@@ -129,3 +129,33 @@ export function formatLoginExpiry(
 		date: formatLoginExpiryDate(expiresAtMs, locale),
 	});
 }
+
+/**
+ * Formats just the day an upcoming sign-in ends ("today", "tomorrow", or
+ * "December 31") for bundled rows where the heading already states that
+ * sign-ins are ending, along with whether it ends today.
+ */
+export function formatLoginExpiryDay(
+	expiresAtMs: number | null | undefined,
+	{
+		locale,
+		nowMs = Date.now(),
+		translate,
+	}: {
+		locale: string;
+		nowMs?: number;
+		translate: SignedOutTranslate;
+	},
+): { readonly label: string; readonly isToday: boolean } | null {
+	if (!isLoginExpiringSoon(expiresAtMs, nowMs) || expiresAtMs == null) {
+		return null;
+	}
+	const days = daysBefore(expiresAtMs, nowMs);
+	if (days === 0) {
+		return { label: translate("agents.signInExpiryNotice.today"), isToday: true };
+	}
+	if (days === -1) {
+		return { label: translate("agents.signInExpiryNotice.tomorrow"), isToday: false };
+	}
+	return { label: formatLoginExpiryDate(expiresAtMs, locale), isToday: false };
+}

@@ -16,6 +16,7 @@ import type { AgentTimelineItemBodyV1 } from "@/lib/agents/chat/agentConversatio
 import { buildPendingQuestionAnswers } from "@/lib/agents/chat/agentPendingPresentation";
 import {
   isTurnFailureCauseRow,
+  saysTurnUnconfirmed,
   TURN_FAILURE_CAUSE_EVIDENCE_KIND,
   type TurnFailureCauseRow,
   turnFailureCause,
@@ -26,7 +27,7 @@ import {
   type TurnFailurePresentation,
   type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
-import { isDeliveryUnconfirmedRow } from "@/lib/agents/chat/unconfirmedDelivery";
+import { DELIVERY_UNCONFIRMED_WORDS, isDeliveryUnconfirmedRow } from "@/lib/agents/chat/unconfirmedDelivery";
 import { summarizedPrompt } from "../../cli/lib/contracts/conversation-summary.mjs";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import type { ToolRunCall } from "./chatTools";
@@ -163,26 +164,32 @@ export function unconfirmedMessage(item: AgentChatItem): string | undefined {
   return row && isDeliveryUnconfirmedRow(row) ? (row.item.clientMessageId ?? undefined) : undefined;
 }
 
-/** What the backend writes when a local agent never answered the hand-over
- * (`AGENT_INPUT_UNCONFIRMED_WORDS` in `crates/dure-app/src/agent_timeline.rs`). */
-const UNCONFIRMED_WORDS = "Message delivery could not be confirmed. Check the conversation before sending again.";
-
 /** What to say of a delivery that could not be confirmed, as a locale key, for
  * the backend's own words. None for other words: those of a cloud's agent send
  * the person to that cloud, where this conversation would not show the message. */
 export function unconfirmedKey(written: string): string | undefined {
-  return written === UNCONFIRMED_WORDS ? "ipc.agentConversation.deliveryUnconfirmed" : undefined;
+  return written === DELIVERY_UNCONFIRMED_WORDS ? "ipc.agentConversation.deliveryUnconfirmed" : undefined;
 }
 
 /** Every message whose delivery could not be confirmed, by its client message
- * ID, with what the backend wrote about it. */
+ * ID, with what the backend wrote about it. Not one that began a turn: that
+ * turn's end says it (`failedTurns`). */
 export function unconfirmedMessages(items: readonly AgentChatItem[]): ReadonlyMap<string, string> {
+  const folded = foldedItems(items, items.map(timelineRow));
   return new Map(
     items.flatMap((item): [string, string][] => {
-      const id = unconfirmedMessage(item);
+      const id = folded.has(item) ? undefined : unconfirmedMessage(item);
       return item.kind === "error" && id !== undefined ? [[id, item.message]] : [];
     }),
   );
+}
+
+/** The rows drawn with a failed turn rather than as rows of their own. */
+function foldedItems(
+  items: readonly AgentChatItem[],
+  rows: readonly (TurnFailureCauseRow | undefined)[],
+): ReadonlySet<AgentChatItem> {
+  return new Set(failedTurns(items, rows).flatMap((failure) => failure.folded));
 }
 
 /** The error rows right before `index`. That a delivery could not be
@@ -219,15 +226,17 @@ function failedTurns(
       const presentation: TurnFailurePresentation = { copy: "agentChat.status.turnFailed", detail: detail || null, recoveries: [] };
       return [{ sequence: item.sequence, prompt, presentation, folded: words }];
     }
-    const cause = (other: number) => {
+    const presentation = presentTurnFailure(reason, turnFailureCause(read, prompt));
+    const part = (other: number) => {
       const row = rows[other];
-      return prompt !== null && row !== undefined && isTurnFailureCauseRow(row, prompt);
+      return prompt !== null && row !== undefined && (isTurnFailureCauseRow(row, prompt) ||
+        (presentation.unconfirmed === true && saysTurnUnconfirmed(row, prompt)));
     };
     return [{
       sequence: item.sequence,
       prompt,
-      presentation: presentTurnFailure(reason, turnFailureCause(read, prompt)),
-      folded: items.filter((_, other) => cause(other)),
+      presentation,
+      folded: items.filter((_, other) => part(other)),
     }];
   });
 }
@@ -253,7 +262,8 @@ function withCurrentSkippedHooks(items: readonly AgentChatItem[]): readonly Agen
 /**
  * The rows the chat draws, by the desktop's rules. A typed `/compact` is its
  * summary's row, not a message of its own (`summarizedPrompt`). What a failed
- * turn's provider reported is drawn with its failure (`failedTurns`). Of the
+ * turn's provider reported is drawn with its failure (`failedTurns`), and so is
+ * that nobody knows whether the agent has the turn's message. Of the
  * hooks a provider skips, only what is true now (`withCurrentSkippedHooks`).
  * That a message's delivery could not be confirmed is said under that message,
  * and is a row of its own only while the message is not among the rows.
@@ -263,7 +273,7 @@ function withCurrentSkippedHooks(items: readonly AgentChatItem[]): readonly Agen
 export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatItem[] {
   const rows = items.map(timelineRow);
   const stands = summarizedPrompt(rows.filter((row) => row !== undefined));
-  const folded = new Set(failedTurns(items, rows).flatMap((failure) => failure.folded));
+  const folded = foldedItems(items, rows);
   const shown = items.filter((item, index) => {
     const row = rows[index];
     return !folded.has(item) && !(row && stands(row.item));
@@ -308,10 +318,18 @@ export interface AgentChatTurnFailure {
   readonly detail: TurnFailurePresentation["detail"];
   /** A limit stopped the turn: another account goes on with it. */
   readonly atLimit?: true;
+  /** Nobody knows whether the agent has the turn's message (#4817). */
+  readonly unconfirmed?: true;
   /** What it says instead of `copy` while Dure goes on by itself (#4529). */
   readonly passing?: string;
   /** On the conversation's latest failure only, while no turn runs. */
   readonly recoveries: readonly AgentChatRecovery[];
+}
+
+/** What a failed turn the conversation stands at says, as an i18n key. One whose
+ * message nobody confirmed says what to do: the phone has no button for it. */
+export function standingFailureCopy({ copy, unconfirmed }: AgentChatTurnFailure): string {
+  return unconfirmed ? "ipc.agentConversation.deliveryUnconfirmed" : copy;
 }
 
 /** The recoveries the phone performs on the latest failure, by what each
@@ -333,11 +351,11 @@ export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, A
   const unconfirmed = unconfirmedMessages(timeline.items);
   return new Map(
     failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, prompt, presentation }) => {
-      const { copy, detail, atLimit, passing, recoveries } = presentation;
+      const { copy, detail, atLimit, unconfirmed: unknown, passing, recoveries } = presentation;
       const offered = latest?.sequence === sequence && !unconfirmed.has(prompt ?? "")
         ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? [])
         : [];
-      return [sequence, { copy, detail, ...(atLimit && { atLimit }), ...(passing && { passing }), recoveries: offered }];
+      return [sequence, { copy, detail, ...(atLimit && { atLimit }), ...(unknown && { unconfirmed: unknown }), ...(passing && { passing }), recoveries: offered }];
     }),
   );
 }

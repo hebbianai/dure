@@ -70,6 +70,7 @@ fn new_host_preserves_legacy_proof_attach_but_fences_current_raw_token_use() {
                     capability_token: ready.capability_token.clone(),
                     authorization_proof_reference: Some(ready.capability_token.clone()),
                     initial_snapshot_profile: None,
+                    input_actor: None,
                 }),
             },
         )

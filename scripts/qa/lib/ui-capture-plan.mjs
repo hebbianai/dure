@@ -202,8 +202,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow"],
-    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane",
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane; and a start that nobody confirmed, beside one its host refused",
   },
   "chat-goes-on": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -332,6 +332,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["menu-empty", "menu-few", "menu-many", "settings", "settings-local", "name", "code", "paste", "failed", "finishing", "done",
       "menu-few-ko", "settings-ko", "settings-local-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
+  },
+  "sign-in-expiry-notice": {
+    page: "scripts/qa/sign-in-expiry-notice.fixture.html",
+    viewport: { width: 460, height: 360 },
+    scenes: ["one", "few", "many", "one-ko", "few-ko"],
+    about: "Bundled 3-day sign-in expiry corner notice with one, few, and many expiring logins",
   },
   "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
   "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },

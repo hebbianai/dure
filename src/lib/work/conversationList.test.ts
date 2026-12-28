@@ -397,6 +397,24 @@ describe("search over the Work list", () => {
 		expect(findWorkConversations(elsewhere.every, "staging", () => ({}))).toHaveLength(1);
 	});
 
+	it("finds waiting children by their displayed name or fallback agentId while keeping agent title precedence", () => {
+		const waiting = workConversationList(
+			[],
+			[],
+			undefined,
+			new Map([
+				["local\nreview", { child: { agentId: "review", name: "Patch reviewer", profile: "local", lead: "local\nlead" }, sinceMs: 10 }],
+				["local\nblank", { child: { agentId: "worker-42", name: "   ", profile: "local", lead: "local\nlead" }, sinceMs: 9 }],
+			]),
+		);
+		expect(findWorkConversations(waiting.every, "reviewer", () => ({})).map((row) => row.key)).toEqual(["local\nreview"]);
+		expect(findWorkConversations(waiting.every, "worker-42", () => ({})).map((row) => row.key)).toEqual(["local\nblank"]);
+		expect(findWorkConversations(waiting.every, "Custom title", () => ({ name: "Custom title" })).map((row) => row.key)).toEqual([
+			"local\nreview",
+			"local\nblank",
+		]);
+	});
+
 	it("is the list itself when it leaves nobody out", () => {
 		const whole = workConversationList([agent("a")], []);
 		expect(whole.every).toBe(whole.rows);

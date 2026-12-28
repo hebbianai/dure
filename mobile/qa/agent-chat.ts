@@ -60,7 +60,8 @@
  * - `unconfirmed`: a message that joined the running turn, whose delivery could
  *   not be confirmed, with later rows of the turn before that was known (#4513).
  *   `&from=agent`: an agent on another backend sent it. `&older`: the message
- *   is on the page before. `&open=older`: that page was loaded.
+ *   is on the page before. `&open=older`: that page was loaded. `&start`:
+ *   the message began a turn, so that turn's end says it (#4817).
  */
 import "../src/styles.css";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
@@ -319,6 +320,12 @@ if (shown === "notices" || shown === "diff") {
   };
   // While the message waits again, the computer sends the session's end alone.
   items.push(...(query.has("withdrawn") ? [message, ended, failed] : [ended]));
+} else if (shown === "unconfirmed" && query.has("start")) {
+  items.push(...turn("prompt-2", "Run the login suite now.", {
+    reason: "provider_error",
+    code: "agent_conversation_turn_unconfirmed",
+    words: "Message delivery could not be confirmed. Check the conversation before sending again.",
+  }));
 } else if (shown === "unconfirmed") {
   items.push(
     said("user", "Run the login suite now.", "prompt-2"),

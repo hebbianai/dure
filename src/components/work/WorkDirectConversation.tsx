@@ -3,7 +3,7 @@ import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
+import { offerStands, startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -63,7 +63,7 @@ import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
 import { WorkCloudOffer } from "@/components/work/WorkCloudOffer";
 import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
-import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { WorkFirstDraftLeftover, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -790,8 +790,6 @@ function DirectTimeline({
 		!(messages ?? []).some((message) =>
 			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
 		);
-	const writtenSince = startedIt &&
-		(messages ?? []).some((message) => message.seq > started.seq && message.author === snapshot.viewer);
 	const reset = startedHere ? startNoteReset(started) : undefined;
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
 	const notice = startedHere && startNote(
@@ -858,7 +856,7 @@ function DirectTimeline({
 					notice={notice || undefined}
 				/>
 			)}
-			{startedIt && started.cloudOffer && !writtenSince && <WorkCloudOffer key={started.requestId} started={started} />}
+			{startedIt && offerStands(started, messages, snapshot.viewer) && <WorkCloudOffer key={started.requestId} started={started} />}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}
@@ -873,23 +871,26 @@ function DirectTimeline({
 					)}
 					{/* Its start ended with the person's answer: no message reaches it. */}
 					{!failedStart?.folderDeclined && (
-						<TeamComposer
-							key={String(key)}
-							conversation={key}
-							granted={granted}
-							extraControl={offer && recipient && (
-								<WorkGiveSecret
-									key={recipient}
-									prepare={() => offer(key, recipient)}
-									kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
-									refresh={() => void actions.refreshMessages?.(key)}
-								/>
-							)}
-							placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
-							focusRequested={focusRequested}
-							onFocusRequestHandled={focusHandled}
-							fileContext={fileContext}
-						/>
+						<>
+							<WorkFirstDraftLeftover profile={profile} agentId={recipient} name={name} fileContext={fileContext} />
+							<TeamComposer
+								key={String(key)}
+								conversation={key}
+								granted={granted}
+								extraControl={offer && recipient && (
+									<WorkGiveSecret
+										key={recipient}
+										prepare={() => offer(key, recipient)}
+										kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
+										refresh={() => void actions.refreshMessages?.(key)}
+									/>
+								)}
+								placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+								focusRequested={focusRequested}
+								onFocusRequestHandled={focusHandled}
+								fileContext={fileContext}
+							/>
+						</>
 					)}
 				</KeptClear>
 			)}
