@@ -5,7 +5,8 @@
  * - `overloaded` (default) and `connection`: a cause that may pass, which
  *   offers Try again;
  * - `usage-limit`: the account's limit, in the colour of what waits (#4493);
- * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
+ * - `signed-out`: an expired sign-in. Use `&switch` to offer another account;
+ * - `runtime`, `model`: causes the computer has to fix;
  * - `cloud_sign_in`, `cloud_environment_unavailable`, `cloud_turn_failed`,
  *   `cloud_not_resumable`, `cloud_cli_missing`, `cloud_cli_old`: Dure's detail
  *   for a Codex Cloud failure;
@@ -476,6 +477,7 @@ const chat = createAgentChatView({
     const wait = { cause: "connection_lost", attemptId: "attempt-1", ...(atMs === undefined ? {} : { atMs }) };
     return { goesOn: goesOn(wait, now, "laptop", { of: () => (state === "not-reached" ? "not_reached" : undefined), choose: async () => {} }) };
   },
+  ...(query.has("switch") ? { switchAccount: () => () => {} } : {}),
   ...(query.has("remove") ? { onRemove: () => {} } : {}),
 });
 document.querySelector("#root")?.replaceChildren(

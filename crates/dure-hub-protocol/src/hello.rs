@@ -92,6 +92,10 @@ pub struct HubHello {
     /// the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tells_held_hosts: bool,
+    /// This phone reads structured failed-turn reasons on catalog rows.
+    /// Absent on older phones, ignored by older hubs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_turn_failures: bool,
     /// This app shows and acknowledges per-file changes on Chat cards.
     /// Absent on older phones, ignored by older hubs. Sent on the read and
     /// the answer so both choose the same presentation independently.
@@ -1002,6 +1006,7 @@ impl std::fmt::Debug for HubHello {
             .field("request", &self.request)
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
+            .field("shows_turn_failures", &self.shows_turn_failures)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
             .field("shows_cloud_changes", &self.shows_cloud_changes)
             .field("answers_chat_alerts", &self.answers_chat_alerts)
@@ -1098,6 +1103,7 @@ fn encode_greeting(
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
+            shows_turn_failures: from_the_phone_app && request.is_catalog(),
             agent_load_v1: (keep_during_handover
                 && matches!(request, HubRequest::AgentPromptV1 { .. }))
                 || from_the_phone_app
@@ -1211,6 +1217,22 @@ mod tests {
             serde_json::to_value(read_hello(&mut framed.as_slice()).unwrap().request).unwrap(),
             wire
         );
+    }
+
+    #[test]
+    fn only_the_phones_catalog_greeting_asks_for_turn_failures() {
+        let phone = encode_phone_hello_for("token", HubRequest::Catalog).unwrap();
+        let old = encode_hello_for("token", HubRequest::Catalog).unwrap();
+        let other = encode_phone_hello_for("token", HubRequest::LaunchOffer).unwrap();
+        for (frame, expected) in [(phone, Some(true)), (old, None), (other, None)] {
+            let hello = read_hello(&mut frame.as_slice()).unwrap();
+            let wire = serde_json::to_value(hello).unwrap();
+            assert_eq!(
+                wire.get("shows_turn_failures")
+                    .and_then(serde_json::Value::as_bool),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -2271,6 +2293,7 @@ mod tests {
                 request: HubRequest::Catalog,
                 removal_notice: false,
                 tells_held_hosts: false,
+                shows_turn_failures: false,
                 shows_chat_diffs: false,
                 shows_cloud_changes: false,
                 answers_chat_alerts: false,
@@ -2320,6 +2343,7 @@ mod tests {
             },
             removal_notice: true,
             tells_held_hosts: true,
+            shows_turn_failures: false,
             shows_chat_diffs: false,
             shows_cloud_changes: false,
             answers_chat_alerts: false,
