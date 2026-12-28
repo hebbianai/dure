@@ -1039,4 +1039,42 @@ describe("dure turn end-to-end", () => {
       await replacement.close();
     }
   });
+
+  it("bounds the wire command label for oversized commands and fails open if request construction throws", async () => {
+    const fixture = await startFixtureTurnServer({ limit: 1 });
+    try {
+      const hugeArg = "x".repeat(100_000);
+      let ran = false;
+      const err = [];
+      expect(await runTurnCommand(["--", "node", "-e", hugeArg], {
+        loadBackend: async () => fixture.backend,
+        stderr: (t) => err.push(t),
+        runChild: async (cmd) => {
+          expect(cmd[2]).toBe(hugeArg);
+          ran = true;
+          return 0;
+        },
+      })).toBe(0);
+      expect(ran).toBe(true);
+      expect(err).toEqual([]);
+
+      // An invalid/corrupted profile that fails request validation still fails open cleanly.
+      const invalidBackend = {
+        profile: {
+          ...fixture.backend.profile,
+          expected: { ...fixture.backend.profile.expected, generation: "not-a-valid-generation" },
+        },
+        transportOptions: {},
+      };
+      const fallbackErr = [];
+      expect(await runTurnCommand(["--", "fallback-cmd"], {
+        loadBackend: async () => invalidBackend,
+        stderr: (t) => fallbackErr.push(t),
+        runChild: async () => 0,
+      })).toBe(0);
+      expect(fallbackErr).toEqual(["Dure isn't running, so this runs now.\n"]);
+    } finally {
+      await fixture.close();
+    }
+  });
 });

@@ -335,18 +335,20 @@ async function acquireTurn(loadBackend, {
     turnId: existing || UNMANAGED_TURN_ID,
     fallbackNotice: unmanagedNested ? null : notice,
   });
+  if (unmanagedNested) return fallback(NO_BACKEND_LINE);
   const readBackend = () => Promise.resolve(loadBackend()).catch(() => null);
   let backend = await readBackend();
   if (!backend?.profile) return fallback(NO_BACKEND_LINE);
 
   const caller = callerClaim(environment);
   const holder = localHolderHint(loadRegistry, caller, environment);
+  const displayCommand = commandLine(command).slice(0, 256);
   const makeRequest = (profile) => createBackendTransportRequest(profile, {
     operation: "heavy_turn.acquire",
     body: {
-      schemaVersion: 1, command: commandLine(command), cwd,
+      schemaVersion: 1, command: displayCommand, cwd,
       ...(caller ? { caller } : {}), ...(holder ? { holder } : {}),
-      ...(existing && !unmanagedNested ? { parentTurnId: existing } : {}),
+      ...(existing ? { parentTurnId: existing } : {}),
     },
     requiredCapabilities: [PERSISTENT_CAPABILITY, HEAVY_TURN_CAPABILITY],
     connection: { mode: "persistent_v1" },
@@ -412,7 +414,12 @@ async function acquireTurn(loadBackend, {
         return fallback(OLDER_BACKEND_LINE);
       }
 
-      const built = makeRequest(backend.profile);
+      let built;
+      try {
+        built = makeRequest(backend.profile);
+      } catch (error) {
+        return fallback(isUnsupportedTurnError(error) ? OLDER_BACKEND_LINE : NO_BACKEND_LINE);
+      }
       const stream = openStream(backend.profile, built.bytes, { platform, environment });
       let retryableFailure = !stream;
       let parsed = null;
