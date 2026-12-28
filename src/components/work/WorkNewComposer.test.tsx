@@ -27,8 +27,7 @@ import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { conversationKey } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
-import { noteHostTools } from "@/lib/ssh/hostTools";
-import { PROVIDERS, type Provider, type SshHostConfig } from "@/types";
+import { PROVIDERS, type Provider } from "@/types";
 
 const fixture = vi.hoisted(() => ({
 	lead: undefined as unknown,
@@ -36,7 +35,7 @@ const fixture = vi.hoisted(() => ({
 	offline: false,
 	isRepo: true,
 	projects: [] as { id: string; name: string; path: string; kind: "local"; isRepo: boolean }[],
-	hosts: [] as Pick<SshHostConfig, "id" | "name" | "host" | "port" | "user">[],
+	hosts: [] as { id: string; name: string }[],
 	providers: ["claude", "codex", "kimi"] as Provider[],
 	installed: [] as Provider[],
 	installedDetected: false,
@@ -216,7 +215,7 @@ describe("New's shared conversation box", () => {
 		);
 	});
 	it("shows a provider refusal on the chosen server with both codes in details", async () => {
-		fixture.hosts = [{ id: "host-1", name: "Build box", host: "10.0.0.1", port: 22, user: "dev" }];
+		fixture.hosts = [{ id: "host-1", name: "Build box" }];
 		useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, hostId: "host-1" } }));
 		const code = "agent_spawn_provider_unavailable";
 		const reasonCode = "provider_executable_not_executable";
@@ -632,23 +631,6 @@ describe("N1: launch progress feedback and send button tooltip", () => {
 		);
 	});
 
-	it("shows how far the download of a server's tools is while an agent starts there", () => {
-		const server = { id: "box", name: "box", host: "10.0.0.1", port: 22, user: "dev" };
-		const said = { ...server, received: 0, total: null, error: null };
-		fixture.hosts = [server];
-		useWorkNewStore.getState().change({ hostId: server.id });
-		render(<WorkNewComposer launch={vi.fn<StartNewAgent>(() => new Promise(() => {}))} />);
-		write("Fix the build there");
-		fireEvent.submit(box().closest("form")!);
-		const status = () => document.querySelector('[data-slot="work-new-starting"]')?.textContent;
-		const mebibyte = 1024 * 1024;
-
-		act(() => noteHostTools({ ...said, done: false, received: 5 * mebibyte, total: 18 * mebibyte }));
-		expect(status()).toContain(t("ssh.hostTools.progress", { received: "5MB", total: "18MB" }));
-		act(() => noteHostTools({ ...said, done: true }));
-		expect(status()).toBe(t("agents.quickDispatch.progress.startingOn", { host: "box" }));
-	});
-
 	it("omits the first Claude chat notice when none applies", () => {
 		fixture.firstLocalChatNoticeKey = undefined;
 		useWorkNewStore.getState().change({ provider: "claude", hostId: null });
@@ -729,7 +711,7 @@ describe("N4: pre-send missing-CLI setup banner", () => {
 	it("never fires for a remote SSH host or cloud destination", () => {
 		fixture.installedDetected = true;
 		fixture.installed = [];
-		fixture.hosts = [{ id: "host-1", name: "Build box", host: "10.0.0.1", port: 22, user: "dev" }];
+		fixture.hosts = [{ id: "host-1", name: "Build box" }];
 		useWorkNewStore.getState().change({ provider: "codex", hostId: "host-1" });
 		const view = render(<WorkNewComposer />);
 		expect(
@@ -879,7 +861,7 @@ describe("N10: direct local folder picker and smart empty-list History shortcut"
 
 	it("opens the remote folder browser instead of the local OS picker for SSH hosts", () => {
 		fixture.tauri = true;
-		fixture.hosts = [{ id: "host-1", name: "Build box", host: "10.0.0.1", port: 22, user: "dev" }];
+		fixture.hosts = [{ id: "host-1", name: "Build box" }];
 		useWorkNewStore.getState().change({ hostId: "host-1" });
 		render(<WorkNewComposer />);
 

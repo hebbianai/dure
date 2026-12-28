@@ -89,8 +89,6 @@ import {
 } from "@/lib/sessions/recentSessionHistoryResource";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import { useRowName } from "./useWorkConversations";
-import { useHostToolsNote } from "@/lib/ssh/hostTools";
-import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 import { PROVIDERS } from "@/types";
 
 /** `hostName` is the server the start was for, null for this computer. */
@@ -99,7 +97,7 @@ function launchErrorText(cause: unknown, hostName: string | null): string {
 		return preflightDisplay(cause.preflight).detail ?? cause.message;
 	}
 	if (startFailureDetails(cause)) return quickDispatchFailureMessage(cause, hostName);
-	return hostToolsSentence(cause) ?? (cause instanceof Error ? cause.message : String(cause));
+	return cause instanceof Error ? cause.message : String(cause);
 }
 
 export function WorkNewComposer(props: {
@@ -176,9 +174,8 @@ function NewComposer({
 	const cloud = state.choices.cloud && cloudProvider(state.choices.provider);
 	const starting = draft.sending && !checking;
 	const activeTarget = state.attempt ?? state.choices;
-	const activeHost = state.hosts.find((host) => host.id === activeTarget.hostId);
-	const activeHostName = activeHost?.name ?? null;
-	const hostTools = useHostToolsNote(activeHost);
+	const activeHostName =
+		state.hosts.find((host) => host.id === activeTarget.hostId)?.name ?? null;
 	const startingLabel = activeHostName
 		? t("agents.quickDispatch.progress.startingOn", { host: activeHostName })
 		: t("agents.quickDispatch.progress.starting");
@@ -795,11 +792,6 @@ function NewComposer({
 							/>
 							<span className="min-w-0">
 								<WholeWords text={startingLabel} />
-								{hostTools && !hostTools.failed && (
-									<span className="block tabular-nums">
-										<WholeWords text={hostTools.text} />
-									</span>
-								)}
 								{firstLocalChatNoticeKey && (
 									<span className="block">
 										<WholeWords text={t(firstLocalChatNoticeKey)} />
