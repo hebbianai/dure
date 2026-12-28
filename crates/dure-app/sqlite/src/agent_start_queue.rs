@@ -1,6 +1,7 @@
 use dure_app::{
-    DomainStoreErrorV1, MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, QueueItemIdV1,
-    QueueLimitSettingV1, QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartWaitReasonV1,
+    AgentStartQueueStore, ChildResultPolicyV1, DomainStoreErrorV1, DomainStoreFuture,
+    MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, QueueItemIdV1, QueueLimitSettingV1,
+    QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartWaitReasonV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -319,6 +320,95 @@ impl SqliteDomainStore {
                 max_working,
                 updated_at_ms: observed_at_ms,
             }))
+    }
+}
+
+impl AgentStartQueueStore for SqliteDomainStore {
+    fn enqueue_agent_start<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+        idempotency_key: &'a str,
+        request: &'a QueuedStartRequestV1,
+        wait_reason: Option<&'a QueuedStartWaitReasonV1>,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, (QueuedStartRecordV1, usize)> {
+        Box::pin(SqliteDomainStore::enqueue_agent_start(
+            self,
+            queue_id,
+            idempotency_key,
+            request,
+            wait_reason,
+            observed_at_ms,
+        ))
+    }
+
+    fn queued_agent_starts(&self) -> DomainStoreFuture<'_, Vec<QueuedStartRecordV1>> {
+        Box::pin(SqliteDomainStore::queued_agent_starts(self))
+    }
+
+    fn queued_agent_start<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+    ) -> DomainStoreFuture<'a, Option<QueuedStartRecordV1>> {
+        Box::pin(SqliteDomainStore::queued_agent_start(self, queue_id))
+    }
+
+    fn update_queued_agent_start_wait<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+        wait_reason: Option<&'a QueuedStartWaitReasonV1>,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(SqliteDomainStore::update_queued_agent_start_wait(
+            self,
+            queue_id,
+            wait_reason,
+            observed_at_ms,
+        ))
+    }
+
+    fn reorder_queued_agent_start<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+        to_front: bool,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Vec<QueuedStartRecordV1>> {
+        Box::pin(SqliteDomainStore::reorder_queued_agent_start(
+            self,
+            queue_id,
+            to_front,
+            observed_at_ms,
+        ))
+    }
+
+    fn remove_queued_agent_start<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+    ) -> DomainStoreFuture<'a, Option<QueuedStartRecordV1>> {
+        Box::pin(SqliteDomainStore::remove_queued_agent_start(self, queue_id))
+    }
+
+    fn agent_start_queue_limit(&self) -> DomainStoreFuture<'_, Option<QueueLimitSettingV1>> {
+        Box::pin(SqliteDomainStore::agent_start_queue_limit(self))
+    }
+
+    fn set_agent_start_queue_limit(
+        &self,
+        max_working: Option<u32>,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'_, QueueLimitSettingV1> {
+        Box::pin(SqliteDomainStore::set_agent_start_queue_limit(
+            self,
+            max_working,
+            observed_at_ms,
+        ))
+    }
+
+    fn put_queued_child_result_policy<'a>(
+        &'a self,
+        policy: &'a ChildResultPolicyV1,
+    ) -> DomainStoreFuture<'a, ()> {
+        Box::pin(SqliteDomainStore::put_child_result_policy(self, policy))
     }
 }
 

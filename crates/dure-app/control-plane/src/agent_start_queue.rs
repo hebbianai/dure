@@ -20,9 +20,9 @@ pub(crate) use dure_app::{
 };
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, ComputerRoomV1, DomainStore,
-    PreparedQueuedStart, ProjectIdV1, ProviderCredentialProfileStore, ProviderIdV1,
-    ProviderRecoveryStore, QueueEnqueueBodyV1, QueueError, QueueFuture, QueuedStartCoreV1,
+    AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, ComputerRoomV1, PreparedQueuedStart,
+    ProjectIdV1, ProviderCredentialProfileStore, ProviderIdV1, ProviderRecoveryStore,
+    QueueEnqueueBodyV1, QueueError, QueueFuture, QueuedStartCoreV1, QueuedStartEnqueueFlags,
     QueuedStartHost, QueuedStartRecordV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
     StartQueueTracker, build_prepared_queued_start, check_queued_stored_prerequisites,
     count_working_queued_agents, default_max_working_agents, invoke_agent_start_queue,
@@ -266,20 +266,20 @@ impl QueuedStartHost for QueueHost<'_> {
                 .agent_providers
                 .provider_ids()
                 .any(|id| id == &core.provider_id);
-            core.validate_for_enqueue(
-                incoming.source,
-                matches!(
+            core.validate_for_enqueue(QueuedStartEnqueueFlags {
+                source: incoming.source,
+                has_cloud_worktree: matches!(
                     extras.worktree,
                     Some(AgentSpawnPreviewWorktree::Cloud { .. })
                 ),
-                matches!(
+                has_existing_workspace: matches!(
                     extras.worktree,
                     Some(AgentSpawnPreviewWorktree::ExistingWorkspace { .. })
                 ),
-                extras.account_choice.is_some(),
-                extras.parent_claim.is_some(),
-                known,
-            )
+                has_account_choice: extras.account_choice.is_some(),
+                has_parent_claim: extras.parent_claim.is_some(),
+                known_provider: known,
+            })
             .map_err(|msg| self.map_error(QueueError::Invalid(msg.map(str::to_owned))))?;
             agent_start::validate_prompt(&core.note, &core.attachments)?;
             if let Some(claim) = &extras.parent_claim {
@@ -435,14 +435,15 @@ async fn check_item_eligibility(
     })?;
     let settings = auto_settings(&core);
     if core.provider_id.as_str() == "auto" {
-        if let Some(cache) = auto_cache
-            && let Some((_, cached)) = cache
+        if let Some(cached) = auto_cache.and_then(|cache| {
+            cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .find(|(k, _)| *k == settings)
-        {
-            return cached.clone();
+                .map(|(_, outcome)| outcome.clone())
+        }) {
+            return cached;
         }
         let model = settings.model.as_ref().map(|m| m.as_str().to_owned());
         let outcome = agent_spawn_preview::check_auto_provider_room(state, settings.clone())

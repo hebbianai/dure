@@ -16,13 +16,65 @@ use crate::{
     AgentSpawnParentAgentV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
     AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnRecoveryDirectiveV1,
     AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, AgentTimelineStore, ChildResultPolicyV1,
-    ComputerRoomV1, DomainStore, DomainStoreErrorV1, ProjectIdV1, ProviderCredentialProfileStore,
-    ProviderIdV1, ProviderLaunchDefaultsV1, ProviderLaunchPermissionOverrideV1,
-    ProviderPermissionModeV1, QueueItemIdV1, QueuedStartRecordV1, QueuedStartRequestV1,
-    QueuedStartSourceV1, QueuedStartWaitReasonV1, WorkflowSessionPrelaunchCommandV1,
-    classify_queued_start_error, combine_queue_wait_reason, parse_child_result_notify,
-    project_queued_start_detail, project_queued_start_summary, queue_id_for_key, valid_agent_name,
+    ComputerRoomV1, DomainStore, DomainStoreErrorV1, DomainStoreFuture, ProjectIdV1,
+    ProviderCredentialProfileStore, ProviderIdV1, ProviderLaunchDefaultsV1,
+    ProviderLaunchPermissionOverrideV1, ProviderPermissionModeV1, QueueItemIdV1,
+    QueueLimitSettingV1, QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartSourceV1,
+    QueuedStartWaitReasonV1, WorkflowSessionPrelaunchCommandV1, classify_queued_start_error,
+    combine_queue_wait_reason, parse_child_result_notify, project_queued_start_detail,
+    project_queued_start_summary, queue_id_for_key, valid_agent_name,
 };
+
+/// Durable store port for the new-agent start queue and its working limit.
+pub trait AgentStartQueueStore: Send + Sync {
+    fn enqueue_agent_start<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+        idempotency_key: &'a str,
+        request: &'a QueuedStartRequestV1,
+        wait_reason: Option<&'a QueuedStartWaitReasonV1>,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, (QueuedStartRecordV1, usize)>;
+
+    fn queued_agent_starts(&self) -> DomainStoreFuture<'_, Vec<QueuedStartRecordV1>>;
+
+    fn queued_agent_start<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+    ) -> DomainStoreFuture<'a, Option<QueuedStartRecordV1>>;
+
+    fn update_queued_agent_start_wait<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+        wait_reason: Option<&'a QueuedStartWaitReasonV1>,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, bool>;
+
+    fn reorder_queued_agent_start<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+        to_front: bool,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Vec<QueuedStartRecordV1>>;
+
+    fn remove_queued_agent_start<'a>(
+        &'a self,
+        queue_id: &'a QueueItemIdV1,
+    ) -> DomainStoreFuture<'a, Option<QueuedStartRecordV1>>;
+
+    fn agent_start_queue_limit(&self) -> DomainStoreFuture<'_, Option<QueueLimitSettingV1>>;
+
+    fn set_agent_start_queue_limit(
+        &self,
+        max_working: Option<u32>,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'_, QueueLimitSettingV1>;
+
+    fn put_queued_child_result_policy<'a>(
+        &'a self,
+        policy: &'a ChildResultPolicyV1,
+    ) -> DomainStoreFuture<'a, ()>;
+}
 
 pub const AGENT_START_QUEUE_CAPABILITY: &str = "agent_spawn.queue.v1";
 pub const AGENT_START_QUEUE_ENQUEUE_OPERATION: &str = "agent_spawn.queue.enqueue";
@@ -311,6 +363,15 @@ pub struct QueuedStartCoreV1 {
     pub include_presentation_project: Option<bool>,
 }
 
+pub struct QueuedStartEnqueueFlags {
+    pub source: QueuedStartSourceV1,
+    pub has_cloud_worktree: bool,
+    pub has_existing_workspace: bool,
+    pub has_account_choice: bool,
+    pub has_parent_claim: bool,
+    pub known_provider: bool,
+}
+
 impl QueuedStartCoreV1 {
     pub fn parse(value: &Value) -> Result<Self, &'static str> {
         let obj = value.as_object().ok_or("invalid_start_body")?;
@@ -332,17 +393,12 @@ impl QueuedStartCoreV1 {
 
     pub fn validate_for_enqueue(
         &self,
-        source: QueuedStartSourceV1,
-        has_cloud_worktree: bool,
-        has_existing_workspace: bool,
-        has_account_choice: bool,
-        has_parent_claim: bool,
-        known_provider: bool,
+        flags: QueuedStartEnqueueFlags,
     ) -> Result<(), Option<&'static str>> {
         if self.schema_version != AGENT_SPAWN_SCHEMA_VERSION_V1 {
             return Err(None);
         }
-        if has_cloud_worktree {
+        if flags.has_cloud_worktree {
             return Err(Some(
                 "Cloud starts run remotely and cannot wait in line here.",
             ));
@@ -360,21 +416,21 @@ impl QueuedStartCoreV1 {
         {
             return Err(Some("Give the agent a name with words."));
         }
-        if has_parent_claim && (self.parent.is_some() || self.parent_agent.is_some()) {
+        if flags.has_parent_claim && (self.parent.is_some() || self.parent_agent.is_some()) {
             return Err(None);
         }
         if self.provider_id.as_str() == "auto" {
-            if matches!(source, QueuedStartSourceV1::Phone)
+            if matches!(flags.source, QueuedStartSourceV1::Phone)
                 || self.execution_profile.is_some()
-                || has_account_choice
-                || has_existing_workspace
+                || flags.has_account_choice
+                || flags.has_existing_workspace
             {
                 return Err(None);
             }
-        } else if !known_provider {
+        } else if !flags.known_provider {
             return Err(Some("Unknown provider."));
         }
-        if has_account_choice
+        if flags.has_account_choice
             && matches!(
                 self.execution_profile,
                 Some(AgentExecutionProfileV1::CredentialReference {
@@ -640,6 +696,7 @@ where
 
 pub trait QueuedStartHost: Sync {
     type Store: DomainStore
+        + AgentStartQueueStore
         + AgentSpawnJournalStore
         + AgentRecoveryStore
         + AgentLifecycleStore
@@ -1298,12 +1355,12 @@ pub async fn apply_queued_start_policies<S>(
     now_ms: i64,
 ) -> Result<(), DomainStoreErrorV1>
 where
-    S: AgentSpawnJournalStore + AgentRecoveryStore + AgentLifecycleStore,
+    S: AgentStartQueueStore + AgentRecoveryStore + AgentLifecycleStore,
 {
     if let Some(notify) = &request.notify {
         let mode = parse_child_result_notify(notify).map_err(|reason| {
             DomainStoreErrorV1::InvalidRecord {
-                entity: "child_result_policy",
+                field: "notify",
                 reason: reason.into(),
             }
         })?;
@@ -1313,7 +1370,7 @@ where
             notify: mode,
             updated_at_ms: now_ms,
         };
-        store.put_child_result_policy(&policy).await?;
+        store.put_queued_child_result_policy(&policy).await?;
     }
     if request.no_recovery {
         store
