@@ -6,8 +6,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    account_usage, agent_conversation_api, agent_spawn_discard, agent_start, client_link,
-    client_outbox, folder_questions, signed_folder_trust, storage_api,
+    account_usage, agent_compaction, agent_conversation_api, agent_spawn_discard, agent_start,
+    client_link, client_outbox, folder_questions, signed_folder_trust, storage_api,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,6 +118,7 @@ pub(super) fn policy_for(
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
+        | crate::pull_requests::review::READER
         | crate::pull_requests::review::REVIEW
         | crate::pull_requests::review::ANSWER
         | crate::agent_compaction::hand_off::OPERATION
@@ -125,6 +126,7 @@ pub(super) fn policy_for(
         | "agent_runtime.wake"
         | "agent_runtime.stop"
         | "agent_runtime.remove"
+        | agent_compaction::handover::OPERATION
         | agent_conversation_api::RECOVER_OPERATION
         | agent_conversation_api::START_TURN_OPERATION
         | agent_conversation_api::CONTINUE_TURN_OPERATION
@@ -339,12 +341,14 @@ mod tests {
             "agent_runtime.native_resume.publish",
             "agent_runtime.project_move.apply.v1",
             "agent_runtime.transition",
+            crate::pull_requests::review::READER,
             crate::pull_requests::review::REVIEW,
             crate::pull_requests::review::ANSWER,
             "agent_runtime.hibernate",
             "agent_runtime.wake",
             "agent_runtime.stop",
             "agent_runtime.remove",
+            agent_compaction::handover::OPERATION,
             agent_conversation_api::RECOVER_OPERATION,
             agent_conversation_api::START_TURN_OPERATION,
             agent_conversation_api::CONTINUE_TURN_OPERATION,

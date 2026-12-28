@@ -214,8 +214,6 @@ impl Replacement {
     }
 
     fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
-        // One at a time: looking holds a lock for a moment, which another look
-        // would take for the process that served it.
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

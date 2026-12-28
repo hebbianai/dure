@@ -1493,8 +1493,8 @@ fn serve_frontend_route(
         window_label,
         |label| app.get_webview_window(label).is_some(),
         || {
-            app.try_state::<crate::full_window::FullWindows>()
-                .and_then(|full_windows| full_windows.any_open())
+            app.try_state::<crate::full_window::OpenedWindows>()
+                .and_then(|windows| windows.any_open())
         },
     );
     if dispatch {

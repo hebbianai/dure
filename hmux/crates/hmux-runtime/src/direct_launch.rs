@@ -11,11 +11,23 @@ pub(crate) fn direct_launch_agent(
     provider_program: &Path,
 ) -> Option<AgentProvider> {
     let provider = AgentProvider::from_id(provider_id)?;
-    provider_program
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| stem.eq_ignore_ascii_case(provider.as_str()))
-        .map(|_| provider)
+    let stem = provider_program.file_stem()?.to_str()?;
+    // Hmux has no dependency on Dure's provider-adapter. The sampler is
+    // a Unix-only dependency here and its classifier is crate-private.
+    // Direct launch also has to distinguish Windows shell names.
+    let entrypoint = match provider {
+        AgentProvider::Continue => stem.eq_ignore_ascii_case("cn"),
+        // Windows' cmd.exe is a shell. Only an explicit npm shim names
+        // Command Code there, even when the request names the provider.
+        AgentProvider::CommandCode if stem.eq_ignore_ascii_case("cmd") => {
+            match provider_program.extension().and_then(|ext| ext.to_str()) {
+                Some(ext) => ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("ps1"),
+                None => !cfg!(windows),
+            }
+        }
+        _ => false,
+    };
+    (entrypoint || stem.eq_ignore_ascii_case(provider.as_str())).then_some(provider)
 }
 
 /// A managed shell starts the named provider. Unlike a direct launch,
@@ -148,7 +160,7 @@ fn launches_agent(agent: AgentProvider, program: &str, arguments: &[String]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hmux_runtime_contract::windows_launch::windows_managed_launch_prefix;
+    use hmux_runtime_contract::windows_launch::{WindowsLaunch, windows_managed_launch_prefix};
 
     #[test]
     fn the_windows_launcher_names_one_provider_program() {
@@ -189,6 +201,18 @@ mod tests {
                         );
                         assert_eq!(launch.program, Path::new(command[0]));
                         assert_eq!(launch.arguments, &argv[first_argument..]);
+
+                        let after_setup = WindowsLaunch {
+                            setup: Some("npm ci"),
+                            ..WindowsLaunch::from_command(launcher, &argv[1..]).unwrap()
+                        }
+                        .to_command(launcher);
+                        let after_setup =
+                            windows_program(agent.as_str(), Path::new(launcher), &after_setup[1..]);
+                        assert_eq!(after_setup.agent, launch.agent);
+                        assert!(after_setup.through_launcher);
+                        assert_eq!(after_setup.program, launch.program);
+                        assert_eq!(after_setup.arguments, launch.arguments);
                     }
                 }
             }
@@ -267,6 +291,32 @@ mod tests {
             None
         );
         assert_eq!(managed_shell_agent("antigravity", Path::new("tool")), None);
+    }
+
+    #[test]
+    fn menu_entrypoints_identify_their_own_provider_but_never_the_windows_shell() {
+        for (provider, binary) in [
+            (AgentProvider::Cline, "cline.exe"),
+            (AgentProvider::Continue, "cn.cmd"),
+            (AgentProvider::CommandCode, "cmd.cmd"),
+        ] {
+            assert_eq!(
+                direct_launch_agent(provider.as_str(), Path::new(binary)),
+                Some(provider)
+            );
+        }
+        assert_eq!(
+            direct_launch_agent("command-code", Path::new("cmd.exe")),
+            None
+        );
+        assert_eq!(
+            direct_launch_agent("command-code", Path::new("cmd")),
+            if cfg!(windows) {
+                None
+            } else {
+                Some(AgentProvider::CommandCode)
+            }
+        );
     }
 
     #[test]

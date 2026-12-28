@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { supersededRefusal } from "./run-reference.mjs";
 import { switchWithoutBackgroundWork } from "./account-switch-wait.mjs";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, keepsTryingMessage,
   readAgentRuntimeChangeOutcome, runtimeHoldReader, underWayMessage } from "./agent-runtime-command.mjs";
@@ -111,6 +112,9 @@ export async function collectRunAccountSwitch({
   environment = whenIdle?.environment,
   onlyIfEnded = false, shareConversations = false, anyway = false, stay, signal = whenIdle?.signal, startedOver,
 }) {
+  const superseded = supersededRefusal(observation);
+  if (superseded) return { ...superseded, agentId: run.agentId, providerId: run.providerId,
+    account: requested, execution: "refused" };
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
   const closed = agentRuntimeRestartableClosedSource(observation);
@@ -133,6 +137,7 @@ export async function collectRunAccountSwitch({
     : source?.providerConversationRef ?? await runningConversation({ source, backend, native });
   const base = { agentId: run.agentId, providerId: run.providerId, account: requested,
     conversationId: closed ? null : recorded, execution: "not_requested",
+    ...(whenIdle ? { whenIdle: true } : {}),
     ...(sourceState ? { source: sourceState } : {}) };
   const failure = (code, message) => ({ ...base, ok: false, error: { code, message } });
   const command = (to, ...options) => ["runs", "switch-account", run.agentId,
@@ -305,8 +310,12 @@ export async function collectRunAccountSwitch({
     ...request(requestId),
     status: statusCommand(run.agentId, backend),
   } };
+  // A definite refusal leaves no wait to repeat. Preview again before
+  // starting a new one. An uncertain answer still needs the exact retry.
+  const afterRefusal = (report) => waits ? { ...report, continuation: { ...report.continuation,
+    start: command(account), retry: command(account) } } : report;
   if (confirmRestart && sharesConversations.length && !shareConversations) {
-    return { ...prepared, ok: false, state: "not_agreed", execution: "refused", error: { code: SHARING_NOT_AGREED,
+    return { ...afterRefusal(prepared), ok: false, state: "not_agreed", execution: "refused", error: { code: SHARING_NOT_AGREED,
       message: `Nothing was stopped or switched. --confirm-restart does not agree to this; ${SHARE_CONVERSATIONS_FLAG} does.` } };
   }
   // What the switch leaves undone. While it waits for a running source, that
@@ -634,6 +643,7 @@ export async function collectRunAccountSwitch({
     ...(restMade ? { restMade } : {}), ...(without.left ? { leftWork: without.left } : {}),
     ...(without.agreed ? { agreedProcesses: without.agreed } : {}),
     continuation: { ...prepared.continuation, ...request(requestId) } };
+  const declined = afterRefusal(applied);
   // The backend is making the switch as the command gives up: it finishes it.
   if (report.underWay) {
     return { ...applied, ok: false, state: "waiting", execution: "admitted",
@@ -665,20 +675,20 @@ export async function collectRunAccountSwitch({
     // A kept source's answer ended that switch, so nothing is left to cancel.
     const asksOnce = whenIdle && pending && !isSourceRetained(report.error) ? { asksOnce: true, continuation: { ...applied.continuation,
       cancelPending: command(sourceProfile?.reference_id ?? "default") } } : {};
-    return { ...applied, ...asksOnce, ...(fromSelf ? { fromSelf: true } : {}),
+    return { ...declined, ...asksOnce, ...(fromSelf ? { fromSelf: true } : {}),
       ok: false, state: "refused", execution: "refused", ...(holder ? {
       runningAgentId: holder, error: { ...error, message: `${error.message} Agent ${holder} runs this conversation ` +
         "now. Open that Agent, below, to continue the conversation there." } } : { error }) };
   }
   // Asked only for an ended source, the backend found none and stopped nothing.
   if (report.error?.remoteCode === "agent_runtime_source_not_ended") {
-    return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
+    return { ...declined, ok: false, state: "refused", execution: "refused", error: { ...report.error,
       message: `The backend did not find ${run.agentId}'s session ended, so nothing was stopped or switched.` } };
   }
   // Refused before anything stopped: an account can't share its
   // conversations now, or the backend knows of one this command did not.
   if (isSharingRefusal(report.error?.remoteCode)) {
-    return { ...applied, ok: false, state: "not_shared", execution: "refused", error: report.error };
+    return { ...declined, ok: false, state: "not_shared", execution: "refused", error: report.error };
   }
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.
@@ -726,7 +736,7 @@ export async function collectRunAccountSwitch({
       ? registeredAccountLabel(profiles, alternativeProfile)
       : alternativeId;
     const refused = (message) => ({
-      ...applied,
+      ...declined,
       ok: false,
       state: "refused",
       execution: "refused",

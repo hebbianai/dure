@@ -153,13 +153,64 @@ pub(crate) async fn is_any_live_agent_descendant(
     .map_err(|_| "processes_unreadable")?
 }
 
+enum AncestorWalk<T> {
+    Found(T),
+    ReachedTop,
+    Uncertain,
+}
+
 /// Single owner for walking a peer's exact parent chain up to `MOST_PARENTS`
 /// levels, verifying the peer generation before and after the walk.
-///
-/// When `fail_closed_on_uncertain` is `false` (proving a caller IS one
-/// specific agent), a changed peer or exhausted depth limit returns `Ok(false)`.
-/// When `fail_closed_on_uncertain` is `true` (proving a caller is NOT any live
-/// agent), a changed peer or exhausted depth limit returns `Ok(true)`.
+fn exact_ancestor_with<T, E>(
+    peer: &ProcessDescriptor,
+    identify: impl Fn(&ProcessDescriptor) -> Option<T>,
+    connected: impl Fn() -> Option<ProcessDescriptor>,
+    mut parent_of: impl FnMut(&ProcessDescriptor) -> Result<Option<ProcessDescriptor>, E>,
+) -> Result<AncestorWalk<T>, &'static str> {
+    if connected().as_ref() != Some(peer) {
+        return Ok(AncestorWalk::Uncertain);
+    }
+    let mut at = peer.clone();
+    for _ in 0..MOST_PARENTS {
+        if let Some(found) = identify(&at) {
+            return Ok(if connected().as_ref() == Some(peer) {
+                AncestorWalk::Found(found)
+            } else {
+                AncestorWalk::Uncertain
+            });
+        }
+        match parent_of(&at).map_err(|_| "processes_unreadable")? {
+            Some(parent) => at = parent,
+            None => {
+                return Ok(if connected().as_ref() == Some(peer) {
+                    AncestorWalk::ReachedTop
+                } else {
+                    AncestorWalk::Uncertain
+                });
+            }
+        }
+    }
+    Ok(AncestorWalk::Uncertain)
+}
+
+fn exact_ancestor<T>(
+    peer: &ProcessDescriptor,
+    identify: impl Fn(&ProcessDescriptor) -> Option<T>,
+) -> Result<Option<T>, &'static str> {
+    match exact_ancestor_with(
+        peer,
+        identify,
+        || hmux_client::exact_local_process_generation(peer.process_id).ok(),
+        crate::held_process::parent_of,
+    )? {
+        AncestorWalk::Found(found) => Ok(Some(found)),
+        AncestorWalk::ReachedTop | AncestorWalk::Uncertain => Ok(None),
+    }
+}
+
+/// Walks `peer`'s parent chain against `roots`, returning `Ok(true)` when a
+/// root matches OR (when `fail_closed_on_uncertain` is true) when the peer
+/// changed or `MOST_PARENTS` was exhausted without reaching the top.
 fn walk_parents_to_roots(
     peer: &ProcessDescriptor,
     roots: &[ProcessDescriptor],
@@ -179,31 +230,18 @@ fn walk_parents_with<E>(
     roots: &[ProcessDescriptor],
     fail_closed_on_uncertain: bool,
     connected: impl Fn() -> Option<ProcessDescriptor>,
-    mut parent_of: impl FnMut(&ProcessDescriptor) -> Result<Option<ProcessDescriptor>, E>,
+    parent_of: impl FnMut(&ProcessDescriptor) -> Result<Option<ProcessDescriptor>, E>,
 ) -> Result<bool, &'static str> {
-    if connected().as_ref() != Some(peer) {
-        return Ok(fail_closed_on_uncertain);
-    }
-    let mut at = peer.clone();
-    let mut reached_top = false;
-    for _ in 0..MOST_PARENTS {
-        if roots.contains(&at) {
-            return Ok(fail_closed_on_uncertain || connected().as_ref() == Some(peer));
-        }
-        match parent_of(&at).map_err(|_| "processes_unreadable")? {
-            Some(parent) => at = parent,
-            None => {
-                reached_top = true;
-                break;
-            }
-        }
-    }
-    if connected().as_ref() != Some(peer) {
-        return Ok(fail_closed_on_uncertain);
-    }
-    // If the ancestor walk hit MOST_PARENTS without reaching the top of the
-    // process tree, fail closed when proving non-descendance.
-    Ok(fail_closed_on_uncertain && !reached_top)
+    Ok(match exact_ancestor_with(
+        peer,
+        |at| roots.contains(at).then_some(()),
+        connected,
+        parent_of,
+    )? {
+        AncestorWalk::Found(()) => true,
+        AncestorWalk::ReachedTop => false,
+        AncestorWalk::Uncertain => fail_closed_on_uncertain,
+    })
 }
 
 /// Whether `peer` runs in `agent`'s own session: it is still the
@@ -230,6 +268,22 @@ pub(crate) async fn of_the_agent(
     descended.then_some(root).ok_or("not_the_agent")
 }
 
+/// Work claims can arrive without a caller ID or any terminal IDs. Find
+/// the Host in the same parent walk, then check the agent's live binding.
+pub(crate) async fn calling_agent(state: &ServiceState, peer: &Peer) -> Option<AgentIdV1> {
+    let launcher = state.credential_aware_workflow_launcher.clone();
+    let process = peer.0.clone();
+    let (agent, host) = tokio::task::spawn_blocking(move || {
+        exact_ancestor(&process, |at| {
+            launcher.agent_of_host(at).map(|agent| (agent, at.clone()))
+        })
+    })
+    .await
+    .ok()?
+    .ok()??;
+    (session_root(state, &agent).await.ok()? == host).then_some(agent)
+}
+
 /// The most parents a walk reads: a terminal session is never this deep.
 const MOST_PARENTS: usize = 64;
 
@@ -240,7 +294,7 @@ pub(crate) fn descends_exactly(
     peer: &ProcessDescriptor,
     root: &ProcessDescriptor,
 ) -> Result<bool, &'static str> {
-    walk_parents_to_roots(peer, std::slice::from_ref(root), false)
+    Ok(exact_ancestor(peer, |at| (at == root).then_some(()))?.is_some())
 }
 
 /// Whether `root` is `process` or one of its parents in `parents`: a

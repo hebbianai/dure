@@ -376,6 +376,14 @@ pub fn account_usage_check_behind(
     state.behind(provider)
 }
 
+/// Checks Antigravity's accounts soon, for an agent here that stopped on an
+/// error with no reason: the reading may say it was a limit. Where the
+/// backend checks them, it sees that error itself.
+#[tauri::command]
+pub fn antigravity_usage_check_after_error(state: tauri::State<'_, AccountUsageCollector>) {
+    state.shared.antigravity.check_after_error();
+}
+
 #[tauri::command(async)]
 pub fn account_usage_profiles_sync(
     state: tauri::State<'_, AccountUsageCollector>,

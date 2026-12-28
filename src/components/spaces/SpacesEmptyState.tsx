@@ -3,18 +3,14 @@ import { DureDotLogo } from "@/components/common/DureDotLogo";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import { openOnboardingPanel } from "@/lib/onboarding/onboardingEntry";
 import type { SpacesEmptyStateKind } from "@/lib/spaces/spacesEmptyState";
 
 export function SpacesEmptyState({
 	kind,
 	onAddFolder,
-	desktopId,
 }: {
 	kind: SpacesEmptyStateKind;
 	onAddFolder: () => void;
-	/** The desktop whose existing New view the guide action opens. */
-	desktopId?: string;
 }) {
 	if (kind === "no_locations") {
 		return (
@@ -29,16 +25,6 @@ export function SpacesEmptyState({
 						<FolderPlus aria-hidden />
 						{t("spaces.empty.addFolder")}
 					</Button>
-					{desktopId ? (
-						<Button
-							variant="link"
-							size="sm"
-							className="h-auto max-w-full whitespace-normal text-meta font-normal text-muted-foreground"
-							onClick={() => openOnboardingPanel(desktopId)}
-						>
-							{t("common.openGettingStarted")}
-						</Button>
-					) : null}
 				</div>
 			</PanelStatus>
 		);
@@ -50,11 +36,6 @@ export function SpacesEmptyState({
 					? t("spaces.empty.noMatches")
 					: t("spaces.empty.noSessions")}
 			</p>
-			{kind === "no_sessions" && (
-				<p className="text-xs text-muted-foreground opacity-70">
-					{t("spaces.empty.useAddButton")}
-				</p>
-			)}
 		</div>
 	);
 }

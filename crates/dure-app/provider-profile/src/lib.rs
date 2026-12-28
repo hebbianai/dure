@@ -53,6 +53,7 @@ pub mod conversation_storage;
 #[path = "../../control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 pub mod left_undone;
+pub mod login_evidence;
 pub mod login_usage;
 pub mod regenerated_copy;
 mod repository_grants;

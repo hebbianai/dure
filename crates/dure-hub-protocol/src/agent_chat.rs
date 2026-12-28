@@ -4,9 +4,9 @@
 //!
 //! A chat-owned (structured) agent has no terminal: the desktop's backend owns
 //! its provider process and keeps its conversation as a timeline
-//! (`agent_conversation.*`). This document carries the phone's four questions
-//! about one such agent — read the timeline, send a message, interrupt the
-//! running turn, answer a pending request — and the desktop's answers. The
+//! (`agent_conversation.*`). The phone can ask for context counts, read the
+//! timeline, send a message, interrupt the running turn or answer a pending
+//! request. Only reading the timeline counts as viewing Chat. The
 //! desktop hub asks its backend exactly what the desktop's own chat asks, so
 //! neither the timeline nor the turn rules gain a second owner.
 //!
@@ -25,7 +25,8 @@
 //! required runtime version ([`AgentChatItem::TurnFailureCause`]), so the
 //! phone can say why the turn failed, and which hooks the provider doesn't run
 //! because nobody has approved them ([`AgentChatItem::SkippedHooks`]), by
-//! event and kind of source and never by path or command.
+//! event and kind of source and never by path or command. Context usage
+//! crosses as two counts only ([`AgentChatContextUsage`]).
 //!
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
@@ -733,6 +734,46 @@ pub struct AgentChatQueued {
     pub notice: Option<AgentChatItemNotice>,
 }
 
+/// The provider's last reading of this conversation's context window.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatContextUsage {
+    pub used_tokens: u64,
+    pub capacity_tokens: u64,
+}
+
+// A malformed advisory field must not make the timeline unreadable.
+fn lenient_context<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AgentChatContextUsage>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
+/// A successful Details reply carries only the provider and its counts.
+/// A refusal never includes backend text.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum AgentChatContext {
+    Reading {
+        provider_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient_context"
+        )]
+        context_usage: Option<AgentChatContextUsage>,
+    },
+    Refused {
+        code: AgentChatRefusal,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HubAgentChatContextResult {
+    pub hub_agent_chat_version: u16,
+    #[serde(flatten)]
+    pub context: AgentChatContext,
+}
+
 /// What the timeline shows now.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTimeline {
@@ -741,6 +782,13 @@ pub struct AgentChatTimeline {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_session_id: Option<String>,
     pub provider_id: String,
+    /// Only on a fresh tail. Absent from older computers.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_context"
+    )]
+    pub context_usage: Option<AgentChatContextUsage>,
     /// Oldest first.
     #[serde(default)]
     pub items: Vec<AgentChatItem>,
@@ -1011,6 +1059,11 @@ impl HubAgentChatActionResult {
 pub struct HubAgentChatWatchEvent {
     pub hub_agent_chat_version: u16,
     pub signal: WatchSignal,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_context::LoadUpdate::unchanged"
+    )]
+    pub agent_load: crate::agent_context::LoadUpdate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<AgentChatRefusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1021,6 +1074,7 @@ impl HubAgentChatWatchEvent {
     #[must_use]
     pub fn signal(signal: WatchSignal) -> Self {
         Self {
+            agent_load: Default::default(),
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
             signal,
             code: None,
@@ -1031,6 +1085,7 @@ impl HubAgentChatWatchEvent {
     #[must_use]
     pub fn refused(code: AgentChatRefusal, detail: impl Into<String>) -> Self {
         Self {
+            agent_load: Default::default(),
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
             signal: WatchSignal::Refused,
             code: Some(code),
@@ -1100,6 +1155,24 @@ fn bound_item(item: &mut AgentChatItem) {
 fn bounded_detail(mut detail: String) -> String {
     truncate_on_char_boundary(&mut detail, MAX_AGENT_CHAT_LABEL_BYTES);
     detail
+}
+
+const MAX_CONTEXT_BYTES: usize = 4096;
+
+/// Encode the small reply to Details.
+///
+/// # Errors
+/// When the answer cannot fit in one frame.
+pub fn encode_context(result: &HubAgentChatContextResult) -> Result<Vec<u8>, FrameError> {
+    frame::encode(result, MAX_CONTEXT_BYTES)
+}
+
+/// Read the answer to Details without accepting a different Chat version.
+///
+/// # Errors
+/// When the frame is broken, the version differs or the document is unreadable.
+pub fn read_context<R: Read>(reader: &mut R) -> Result<HubAgentChatContextResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_CONTEXT_BYTES)
 }
 
 /// Hub side: one timeline answer as a frame.
@@ -1173,10 +1246,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn details_round_trips_only_the_provider_and_optional_counts_or_a_refusal() {
+        for payload in [
+            serde_json::json!({"hub_agent_chat_version":1,"provider_id":"codex"}),
+            serde_json::json!({"hub_agent_chat_version":1,"provider_id":"claude",
+                "context_usage":{"used_tokens":12,"capacity_tokens":20}}),
+            serde_json::json!({"hub_agent_chat_version":1,"code":"agent_not_found"}),
+        ] {
+            let result = serde_json::from_value(payload.clone()).unwrap();
+            let frame = encode_context(&result).unwrap();
+            assert_eq!(
+                serde_json::json!(read_context(&mut frame.as_slice()).unwrap()),
+                payload
+            );
+        }
+    }
+
+    #[test]
+    fn context_usage_is_optional_and_bad_counts_do_not_cost_the_chat() {
+        let mut page = serde_json::json!({"provider_id":"codex","latest":7});
+        let read = |input: &serde_json::Value| {
+            let decoded: AgentChatTimeline = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(decoded.latest, 7);
+            serde_json::json!(decoded)["context_usage"].clone()
+        };
+        assert_eq!(read(&page), serde_json::Value::Null);
+        page["context_usage"] = serde_json::json!({"used_tokens":"bad","capacity_tokens":20});
+        assert_eq!(read(&page), serde_json::Value::Null);
+        page["context_usage"] = serde_json::json!({"used_tokens":12,"capacity_tokens":20});
+        assert_eq!(read(&page), page["context_usage"]);
+    }
+
     fn timeline(items: Vec<AgentChatItem>) -> AgentChatTimeline {
         AgentChatTimeline {
             interaction_session_id: None,
             provider_id: "claude".to_string(),
+            context_usage: None,
             items,
             older: None,
             history_complete: true,

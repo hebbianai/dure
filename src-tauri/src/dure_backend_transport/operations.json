@@ -76,6 +76,8 @@
 		"dispatch.stop.preview": "dispatch.stop.preview",
 		"dispatch.stop.status": "dispatch.stop.status",
 		"folder_trust.untrusted_projects": "folder_trust.projects.v1",
+		"heavy_turn.configure": "heavy_turn.v1",
+		"heavy_turn.list": "heavy_turn.v1",
 		"orchestration.invoke": "orchestration.invoke",
 		"projects.list": "projects.list",
 		"projects.register": "projects.register",

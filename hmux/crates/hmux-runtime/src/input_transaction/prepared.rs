@@ -4,6 +4,8 @@ use std::io;
 use super::*;
 use crate::controller_input::{SubmitScanner, WrittenPrefix, fold_written_input_prefix};
 use crate::controller_input_effect::DraftFold;
+use hmux_host::terminal_replay::SenderEditor;
+use std::time::Instant;
 
 /// Encodes once and retains exact delivery progress across PTY readiness waits.
 /// The caller serializes whole input frames, but holds the Host only for each
@@ -11,10 +13,19 @@ use crate::controller_input_effect::DraftFold;
 pub(crate) struct PreparedInput<'a> {
     encoded: Cow<'a, [u8]>,
     written: usize,
+    text_submit: bool,
+    submit: SubmitTiming,
     effect: ControllerInputEffect,
     admission: InputAdmission,
     input_actor: Option<hmux_host::local_protocol::InputActor>,
     admitted_revision: Option<u64>,
+}
+
+enum SubmitTiming {
+    Together,
+    /// The original transaction owns its final byte through the redraw.
+    /// None fails closed if the first write did not reserve the line.
+    Deferred(Option<Instant>),
 }
 
 pub(crate) enum InputStep {
@@ -40,6 +51,12 @@ impl<'a> PreparedInput<'a> {
             } => ControllerInputEffect::NonInsertingKey,
             _ => effect,
         };
+        // An unbracketed CR at the end of a draft edit is not a submit.
+        let text_submit = matches!(admission, InputAdmission::AgentPrompt(_))
+            || matches!(&input, PtyInput::Structured(intent)
+                if matches!(intent.intent.as_ref(),
+                    Some(terminal_state_protocol::input_intent::Intent::DraftGuarded(guarded))
+                        if guarded.submit && !guarded.utf8.is_empty()));
         let encoded = match admission {
             // Answers reach the hook as they are, and the PTY not at all.
             InputAdmission::QuestionAnswers(_) => Cow::Borrowed(&[][..]),
@@ -50,6 +67,8 @@ impl<'a> PreparedInput<'a> {
         Ok(Self {
             encoded,
             written: 0,
+            text_submit,
+            submit: SubmitTiming::Together,
             effect,
             admission,
             input_actor: None,
@@ -85,6 +104,31 @@ impl<'a> PreparedInput<'a> {
     #[cfg(unix)]
     pub(crate) fn admitted_revision(&self) -> Option<u64> {
         self.admitted_revision
+    }
+
+    pub(crate) fn failed_submit(&self) -> InputTransaction {
+        InputTransaction {
+            outcome: self.failure(OperationReceiptReason::PtyWriteFailed),
+            runtime_state: None,
+            admitted_agent_runtime_revision: self.admitted_revision,
+        }
+    }
+
+    pub(crate) fn awaiting_editor(&self) -> bool {
+        matches!(self.submit, SubmitTiming::Deferred(_)) && self.written + 1 == self.encoded.len()
+    }
+
+    fn sender_before_first_byte(&self) -> bool {
+        self.written == 0
+            && matches!(
+                self.admission,
+                InputAdmission::DraftGuarded { .. } | InputAdmission::AgentPrompt(_)
+            )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn needs_sender_editor(&self, host: &SessionHost) -> bool {
+        self.sender_before_first_byte() && host.sender_editor().is_some()
     }
 
     pub(crate) fn advance(
@@ -138,7 +182,72 @@ impl<'a> PreparedInput<'a> {
             self.admitted_revision
         };
 
-        let progress = write(&self.encoded[self.written..]);
+        // The same admission applies to personal and automated prompts.
+        // A collapsed paste cannot be submitted safely without an empty
+        // frame. Refuse while the sender can still retry the entire text.
+        let sender = self.sender_before_first_byte();
+        let editor = sender.then(|| host.sender_editor()).flatten();
+        let needs_editor = editor.is_some();
+        let defer_text = self.text_submit && editor == Some(SenderEditor::DeferredText);
+        let framed = sender
+            .then(|| WrittenPrefix::submitted_paste(&self.encoded, defer_text))
+            .flatten();
+        let paste = framed.and_then(|text| host.deferred_paste(text));
+        let invalid_submit = (defer_text && paste.is_none())
+            || (needs_editor
+                && self.encoded.len() > 1
+                && self.encoded.ends_with(b"\r")
+                && framed.is_none());
+        if invalid_submit
+            || (needs_editor && read == ProgramStatusRead::Unsettled)
+            || ((needs_editor || paste.is_some())
+                && (scanner.is_in_paste() || !host.deferred_paste_ready()))
+        {
+            // The guarded CLI retries UnsubmittedDraft. Chat reads that
+            // reason as proof that a person typed. Use its existing runtime
+            // recheck. An unreadable editor alone needs no action by the person.
+            let (reason, runtime_state) = if self.admission.agent_prompt().is_some() {
+                self.admission.agent_prompt_refusal(
+                    host,
+                    fence,
+                    OperationReceiptReason::AgentRuntimeChanged,
+                )
+            } else {
+                (OperationReceiptReason::UnsubmittedDraft, None)
+            };
+            return Ok(InputStep::Complete(InputTransaction {
+                outcome: self.failure(reason),
+                runtime_state,
+                admitted_agent_runtime_revision: None,
+            }));
+        }
+        let enter = self.awaiting_editor();
+        if enter && let SubmitTiming::Deferred(id) = self.submit {
+            match id.and_then(|id| host.deferred_enter(fence, id, Instant::now())) {
+                // A full Unix drain can hit its read bound. On Windows
+                // the output reader must publish its pending bytes first.
+                Some(true) if read == ProgramStatusRead::Unsettled => {
+                    return Ok(InputStep::Pending(None));
+                }
+                Some(true) if !scanner.is_in_paste() => {}
+                Some(false) => return Ok(InputStep::Pending(None)),
+                _ => return Ok(InputStep::Complete(self.failed_submit())),
+            }
+        }
+        let body = !enter && (paste.is_some() || matches!(self.submit, SubmitTiming::Deferred(_)));
+        let padding = paste
+            .as_ref()
+            .and_then(|p| p.padding)
+            .map(|padding| WrittenPrefix::pad_paste(self.encoded.to_mut(), padding));
+        let end = self.encoded.len() - usize::from(body);
+        let progress = write(&self.encoded[self.written..end]);
+        // A WouldBlock retry rechecks admission against the original paste.
+        // Once any prefix is written the padded frame is fixed.
+        if progress.bytes_written == 0
+            && let Some(range) = padding
+        {
+            self.encoded.to_mut().drain(range);
+        }
         let start = self.written;
         self.written += progress.bytes_written;
         let prefix = &self.encoded[start..self.written];
@@ -160,6 +269,26 @@ impl<'a> PreparedInput<'a> {
         }
         let runtime_state = if prefix.is_empty() {
             None
+        } else if body {
+            scanner.observe_reserved_paste(prefix, start > 0);
+            if let Some(paste) = paste {
+                self.submit = SubmitTiming::Deferred(
+                    host.record_deferred_paste(fence, paste)
+                        .map_err(InputTransactionFailure::after_write)?,
+                );
+            }
+            None
+        } else if enter {
+            // Only now has the sender submitted. Preserve its original
+            // admission, authorship and revision for the single receipt.
+            host.record_written_submit(
+                fence,
+                self.admission.submit_write(true),
+                read,
+                self.admission.submit_person_override(self.input_actor),
+                None,
+            )
+            .map_err(InputTransactionFailure::after_write)?
         } else {
             match self.effect.draft_fold() {
                 DraftFold::Bytes => fold_written_input_prefix(
@@ -201,7 +330,7 @@ impl<'a> PreparedInput<'a> {
                 }
             }
         };
-        if progress.pending {
+        if progress.pending || (body && progress.outcome.is_ok()) {
             return Ok(InputStep::Pending(runtime_state));
         }
         Ok(InputStep::Complete(InputTransaction {

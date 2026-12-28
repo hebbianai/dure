@@ -172,7 +172,7 @@ export async function earlierHolders({ except, requestBackend, ...rest }) {
 }
 
 /** How a session stands by its health in Hmux here; any other answer is unknown. */
-const SESSION_STATES = { healthy: "running", exited: "ended", stale_transport: "ended" };
+const SESSION_STATES = { healthy: "running", exited: "ended" };
 
 /** The one Agent other than `except` that the backend binds to `session`, the
  * exact session Hmux's writer claim named (#2958), leaving out bindings a

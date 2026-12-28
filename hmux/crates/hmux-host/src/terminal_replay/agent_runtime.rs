@@ -1,4 +1,5 @@
-use super::line_reading::{LineAnchor, PromptFrame};
+use super::left_message::PasteEditor;
+use super::line_reading::{Editor, LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
 use super::turnless_submit::SubmitWaitEnd;
 use super::{
@@ -19,9 +20,19 @@ use crate::local_protocol::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ProviderStart {
     Unreported,
-    AwaitingEditor,
+    AwaitingEditor(Instant),
     Ready,
 }
+
+/// The editor can flash before folder trust. Allow two one-second editor
+/// settling intervals after both SessionStart and a finished nonblank
+/// screen. A question, queue or draft has no such time limit.
+const GEMINI_START_GRACE: Duration = Duration::from_secs(2);
+
+/// With hooks disabled we have no report to start the shorter grace.
+/// Count only from a finished, nonblank screen. Process startup alone
+/// can take longer than this under load, with no editor to take a brief.
+const GEMINI_SILENT_START_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AgentRuntimeObservation {
@@ -675,6 +686,7 @@ impl TerminalReplay {
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
+        self.line_view.startup.started |= acknowledges_input && working_observation;
         let released =
             acknowledges_input && self.acknowledge_provider_report(working_observation, true);
         // A repeated controller-submit remains a fresh acknowledgement even
@@ -1177,6 +1189,7 @@ impl TerminalReplay {
     pub(super) fn input_reserved_for_person_at(&self, now: Instant) -> bool {
         self.has_unsubmitted_controller_draft()
             || self.sent_message_untaken(now)
+            || self.editor_holds_input()
             || self.keys_held_for_person_at(now)
     }
 
@@ -1186,18 +1199,33 @@ impl TerminalReplay {
     pub fn input_reserved_within(&self, scope: DraftGuardScope) -> bool {
         let now = Instant::now();
         match scope {
-            DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
+            // --ignore-draft may join a draft only where the same write's
+            // Enter submits both. Gemini and OpenClaude need the paste alone
+            // for recovery. Hermes needs its paste token and Goose needs a
+            // live readline prompt. Qwen accepts short messages, while a collapsed
+            // paste still requires its own empty editor before the first byte.
+            DraftGuardScope::OverDraft
+                if matches!(
+                    self.paste_editor(),
+                    None | Some(PasteEditor::Qwen | PasteEditor::Startup(_))
+                ) =>
+            {
+                self.keys_held_for_person_at(now)
+            }
+            DraftGuardScope::Whole | DraftGuardScope::OverDraft => {
+                self.sender_editor_pending() || self.input_reserved_for_person_at(now)
+            }
             // The key is for the last message itself, so it doesn't wait until
             // the program has taken that.
             DraftGuardScope::QueuedPrompt => {
                 self.has_unsubmitted_controller_draft()
+                    || self.editor_holds_input()
                     || self.keys_held_for_person_at(now)
                     || !self.queued_line_cleared(now)
                     || self.pending_controller_input
                         != PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
                     || !self.working_prompt()
             }
-            DraftGuardScope::OverDraft => self.keys_held_for_person_at(now),
         }
     }
 
@@ -1611,6 +1639,16 @@ impl TerminalReplay {
         read: ProgramStatusRead,
         person_override: Option<bool>,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.record_written_submit(write, read, person_override, None)
+    }
+
+    pub(crate) fn record_written_submit(
+        &mut self,
+        write: SubmitWrite,
+        read: ProgramStatusRead,
+        person_override: Option<bool>,
+        text: Option<&str>,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let (submitted, write) = match write {
@@ -1642,9 +1680,23 @@ impl TerminalReplay {
                 }
             }
         }
+        if matches!(
+            submitted,
+            SubmittedInput::Prompt | SubmittedInput::QueuedPrompt
+        ) && (!matches!(
+            write,
+            SubmitWrite::OrdinaryEnter | SubmitWrite::AdmittedEnter
+        ) || self.has_unsubmitted_controller_draft())
+        {
+            self.note_startup_submit();
+        }
         let pressed_at = self.enter_reached_line(write);
         self.record_turn_origin_submit(write, submitted, person_override);
-        self.follow_sent_message(write, pressed_at.as_ref());
+        self.follow_sent_message(
+            write,
+            pressed_at.as_ref(),
+            text.filter(|_| person_override != Some(true)),
+        );
         if self.submits_a_persons_line(write) {
             self.person_line_past_start(Instant::now());
         }
@@ -1745,10 +1797,22 @@ impl TerminalReplay {
     /// Text submitted as a prompt and anything admitted for a sender
     /// keep the stricter answer, whatever the program reports.
     fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
+        if write != SubmitWrite::OrdinaryEnter {
+            return SubmittedInput::Prompt;
+        }
         let startup = self.before_startup_answer() && self.has_unsubmitted_controller_draft();
-        if !(write == SubmitWrite::OrdinaryEnter
-            && (startup || self.terminal_dialog_open() || self.start_held()))
+        // Without a report to settle the person's Enter, Gemini must
+        // actually show the question. A hook can be absent altogether,
+        // or the first editor can be up while we still expect the hook.
+        let dialog = if self.provider_start != ProviderStart::Ready
+            && self.is_gemini()
+            && !self.provider_reports_turns()
         {
+            !self.synchronized_update.is_open() && self.gemini_start_question()
+        } else {
+            self.terminal_dialog_open() || self.start_held()
+        };
+        if !startup && !dialog {
             return SubmittedInput::Prompt;
         }
         match &self.unsubmitted_controller_draft {
@@ -1824,7 +1888,16 @@ impl TerminalReplay {
     }
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
+        // A program status change or a return to the same empty prompt
+        // cannot account for an unseen paste. A report settling its own
+        // submit can, even after the sender hold expired.
+        if acknowledgement == InputAcknowledgement::ProviderReport
+            && self.pending_controller_input.unacknowledged_submit() == Some(SubmittedInput::Prompt)
+        {
+            self.unseen_paste.take_if(|paste| paste.submitted);
+        }
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
+        self.forget_taken_message(Instant::now());
         self.turn_origin_acknowledge(acknowledgement);
     }
 
@@ -1853,7 +1926,9 @@ impl TerminalReplay {
         let held_before = self.held_agent_prompts.holds_any();
         if shows_start && self.provider_start != ProviderStart::Ready {
             if !reports_turn && self.startup_editor_pending() {
-                self.provider_start = ProviderStart::AwaitingEditor;
+                if self.provider_start == ProviderStart::Unreported {
+                    self.provider_start = ProviderStart::AwaitingEditor(Instant::now());
+                }
             } else {
                 self.finish_provider_start(reports_turn);
             }
@@ -1881,24 +1956,100 @@ impl TerminalReplay {
     /// A launcher starts before its child can take input. Check the editor
     /// both while waiting and immediately before writing the first byte.
     pub(super) fn shows_startup_editor(&self, agent: AgentProvider) -> bool {
+        if let Some(editor) = PasteEditor::for_provider(agent).filter(|e| e.requires_editor()) {
+            return matches!(editor.read(self), Some(Editor::Empty));
+        }
         !self.synchronized_update.is_open()
             && self.terminal.cursor_visible()
-            && self
-                .cursor_row()
-                .is_ok_and(|row| row.at_launch_prompt(agent))
+            && match agent {
+                // The same framed placeholder must prove the editor empty
+                // for both a launch brief and a later collapsed paste.
+                AgentProvider::QwenCode => self.at_empty_qwen_editor(),
+                _ => self
+                    .cursor_row()
+                    .is_ok_and(|row| row.at_launch_prompt(agent)),
+            }
     }
 
     /// The hook may run before folder trust is answered or after the editor
     /// appears. Require that editor again when the writer takes the keys.
     pub(super) fn startup_editor_pending(&self) -> bool {
+        if self.is_gemini() {
+            // Only follow_startup_editor may finish the settle interval.
+            // Admitting a brief a tick earlier would let finish_provider_start
+            // acknowledge it as startup input before its first redraw.
+            return self.provider_start != ProviderStart::Ready
+                || self.synchronized_update.is_open()
+                || self.line_view.gemini_brief_pending;
+        }
+        if self.sender_editor_pending() {
+            return true;
+        }
         self.provider_conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
             && !self.shows_startup_editor(AgentProvider::QwenCode)
     }
 
-    pub(super) fn follow_startup_editor(&mut self) {
-        if self.provider_start == ProviderStart::AwaitingEditor && !self.startup_editor_pending() {
+    pub(super) fn follow_startup_editor(&mut self, now: Instant) {
+        if let Some(agent) = self.starting_editor()
+            && !self.synchronized_update.is_open()
+        {
+            self.observe_startup_frame(agent, now);
+        }
+        if self.is_gemini() {
+            if self.synchronized_update.is_open()
+                || (self.provider_start == ProviderStart::Ready && self.fresh_agent_prompt_consumed)
+            {
+                return;
+            }
+            let question = self.gemini_start_question();
+            self.follow_held_brief_question(question, now);
+            let empty = !question && self.at_available_gemini_editor();
+            let settled = self.line_view.observe_gemini_start(empty, now);
+            // Time spent answering a question cannot settle the layout
+            // or prove the resumed history arrived.
+            let screen = if question {
+                String::new()
+            } else {
+                self.screen_contents()
+            };
+            let drawn = !empty && !screen.trim().is_empty();
+            let overdue = match self.provider_start {
+                ProviderStart::Unreported => {
+                    self.start_held()
+                        && self.line_view.gemini_drawn.seen_for(
+                            drawn,
+                            GEMINI_SILENT_START_GRACE,
+                            now,
+                        )
+                }
+                ProviderStart::AwaitingEditor(reported) => {
+                    self.line_view
+                        .gemini_drawn
+                        .seen_for(drawn, GEMINI_START_GRACE, now)
+                        && now.saturating_duration_since(reported) >= GEMINI_START_GRACE
+                }
+                ProviderStart::Ready => {
+                    self.line_view
+                        .gemini_drawn
+                        .seen_for(drawn, GEMINI_START_GRACE, now)
+                }
+            };
+            self.line_view.gemini_brief_pending =
+                self.gemini_resume_pending(&screen, now) || (!empty && !overdue);
+            if self.provider_start == ProviderStart::Ready || self.line_view.gemini_brief_pending {
+                return;
+            }
+            if (settled || !empty) && !self.editor_holds_input() {
+                self.start_hold.end();
+                self.finish_provider_start(false);
+            }
+            return;
+        }
+        if matches!(self.provider_start, ProviderStart::AwaitingEditor(_))
+            && !self.startup_editor_pending()
+        {
             self.finish_provider_start(false);
         }
     }

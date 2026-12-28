@@ -44,6 +44,7 @@ pub(crate) fn expected(launch: &Launch<'_>, status_relayed: bool) -> Option<Expe
             launch.provider_id,
             launch.program,
             launch.arguments,
+            &|name| provider_environment(launch.provider_state, name),
         )
     {
         return None;

@@ -347,7 +347,7 @@ impl ChatBackend for TransportBackend {
         operation: &str,
         body: Value,
         within: Duration,
-        origin: Option<dure_app::AgentInputOriginV1>,
+        hint: Option<dure_phone_hub::agent_chat::ChatHint>,
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         let (profile_id, operation) = (profile_id.to_string(), operation.to_string());
@@ -361,7 +361,7 @@ impl ChatBackend for TransportBackend {
                     &profile_id,
                     &operation,
                     body,
-                    origin,
+                    hint,
                     wanted.as_ref().map(|wanted| wanted as &Wanted),
                 )
                 .await

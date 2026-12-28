@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
+import { submitGuardedText } from "./managed-provider-fixture.mjs";
 
 const execute = promisify(execFile);
 const repository = fs.realpathSync(new URL("../..", import.meta.url));
@@ -51,7 +52,9 @@ const server = http.createServer(async (request, response) => {
   let bytes = "";
   for await (const chunk of request) bytes += chunk;
   const body = JSON.parse(bytes);
-  evidence.modelRequests.push({ model: body.model });
+  const content = body.messages.filter((message) => message.role === "user").at(-1)?.content;
+  const text = Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+  evidence.modelRequests.push({ model: body.model, text });
   await new Promise((resolve) => { release = resolve; });
   if (response.destroyed) return;
   response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -65,6 +68,37 @@ const command = async (args) => {
   const { stdout } = await execute(cli, ["--json", ...args], { env: environment, cwd: root, timeout: 20_000 });
   return JSON.parse(stdout);
 };
+const fenceOf = (session) => Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
+    "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, session[key]]));
+async function launch(sessionId, cwd, extensionArguments) {
+  const request = Buffer.from(JSON.stringify({
+    schema: "hmux-managed-create-v1", schemaVersion: 1,
+    idempotencyKey: sessionId, sessionId,
+    workspaceId: "native-pi-activity-workspace", providerId: "pi", permissionMode: "default",
+    providerCwd: cwd, initialRows: 40, initialColumns: 100,
+    command: ["python3", path.join(repository, "scripts/qa/fixtures/native-provider-input-bridge.py"), pi,
+      ...extensionArguments, "--provider", "fixture", "--model", "model-a", "--thinking", "off"],
+  }));
+  const frame = Buffer.alloc(4 + request.length);
+  frame.writeUInt32BE(request.length); request.copy(frame, 4);
+  const created = await new Promise((resolve, reject) => {
+    const child = execFile(runtime, ["--no-autostart", "internal-hmux-managed-create"],
+      { env: environment, cwd, encoding: "buffer", timeout: 20_000 },
+      (error, stdout) => error ? reject(error) : resolve(JSON.parse(stdout.subarray(4).toString())));
+    child.stdin.end(frame);
+  });
+  assert.equal(created.state, "completed", JSON.stringify(created));
+}
+
+async function stop(cwd) {
+  fs.writeFileSync(path.join(cwd, "stop-provider"), "stop");
+  await waitFor(() => fs.existsSync(path.join(cwd, "provider-exit.json")), "owned Pi child reaped");
+  const childExit = JSON.parse(fs.readFileSync(path.join(cwd, "provider-exit.json"), "utf8"));
+  const child = JSON.parse(fs.readFileSync(path.join(cwd, "provider-child.json"), "utf8"));
+  assert.equal(childExit.waitedPid, child.pid, "cleanup must reap the exact owned Pi child");
+  return childExit;
+}
+
 try {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   fs.writeFileSync(path.join(profile, "models.json"), JSON.stringify({ providers: { fixture: {
@@ -83,28 +117,11 @@ try {
     fs.copyFileSync(path.join(path.dirname(extension), "managed-hook-report.mjs"), path.join(root, "managed-hook-report.mjs"));
     extensionArguments.push("--extension", published);
   }
-  const request = Buffer.from(JSON.stringify({
-    schema: "hmux-managed-create-v1", schemaVersion: 1,
-    idempotencyKey: "native-pi-activity", sessionId: "native-pi-activity",
-    workspaceId: "native-pi-activity-workspace", providerId: "pi", permissionMode: "default",
-    providerCwd: root, initialRows: 40, initialColumns: 100,
-    command: ["python3", path.join(repository, "scripts/qa/fixtures/native-provider-input-bridge.py"), pi,
-      ...extensionArguments, "--provider", "fixture", "--model", "model-a", "--thinking", "off"],
-  }));
-  const frame = Buffer.alloc(4 + request.length);
-  frame.writeUInt32BE(request.length); request.copy(frame, 4);
-  const created = await new Promise((resolve, reject) => {
-    const child = execFile(runtime, ["--no-autostart", "internal-hmux-managed-create"],
-      { env: environment, cwd: root, encoding: "buffer", timeout: 20_000 },
-      (error, stdout) => error ? reject(error) : resolve(JSON.parse(stdout.subarray(4).toString())));
-    child.stdin.end(frame);
-  });
-  assert.equal(created.state, "completed", JSON.stringify(created));
+  await launch("native-pi-activity", root, extensionArguments);
   [session] = await command(["ls"]);
   assert.equal(session.session_id, "native-pi-activity");
   evidence.session = session;
-  const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
-    "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, session[key]]));
+  const fence = fenceOf(session);
   const current = () => command(["session", "show", session.session_id]);
   const send = (text) => command(["command-input", "--target", session.session_id,
     "--expected-fence-json", JSON.stringify(fence), "--text", text, "--submit"]);
@@ -159,17 +176,39 @@ try {
   assert.equal((await current()).providerConversationIdentity.conversation_id,
     evidence.conversationIdentity.conversation_id);
   assert.equal(new Set(readEvents().map((event) => event.session)).size, 1);
+  // Keep the fresh transcript and idle model-selection checks above intact.
+  // This second Pi gets its first message as soon as the input rules appear,
+  // without waiting for session_start or the Host's first activity report.
+  const startup = path.join(root, "startup");
+  fs.mkdirSync(startup, { mode: 0o700 });
+  const eventCount = readEvents().length;
+  const requestCount = evidence.modelRequests.length;
+  const id = "native-pi-startup";
+  await launch(id, startup, extensionArguments);
+  try {
+    const fresh = (await command(["ls"])).find((item) => item.session_id === id);
+    assert.ok(fresh);
+    const capture = path.join(startup, "provider-output.bin");
+    const text = "Reply to the first message.";
+    await waitFor(() => fs.existsSync(capture) && fs.readFileSync(capture, "utf8").includes("─".repeat(100)),
+      "first Pi editor");
+    await submitGuardedText(command, ["--target", id, "--expected-fence-json", JSON.stringify(fenceOf(fresh))], text);
+    await waitFor(() => evidence.modelRequests.length > requestCount, "first Pi request");
+    release();
+    await waitFor(() => readEvents().slice(eventCount).some((event) => event.name === "agent_settled"), "first Pi turn");
+    assert.deepEqual(evidence.modelRequests.slice(requestCount), [{ model: "model-a", text }]);
+    evidence.cases.push({ name: "first message at editor paint", text });
+  } finally {
+    release?.();
+    evidence.startupChildExit = await stop(startup);
+  }
   evidence.passed = true;
 } finally {
   release?.();
   evidence.observations = readEvents();
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), { mode: 0o600 });
   if (session) {
-    fs.writeFileSync(path.join(root, "stop-provider"), "stop");
-    await waitFor(() => fs.existsSync(path.join(root, "provider-exit.json")), "owned Pi child reaped");
-    evidence.childExit = JSON.parse(fs.readFileSync(path.join(root, "provider-exit.json"), "utf8"));
-    const child = JSON.parse(fs.readFileSync(path.join(root, "provider-child.json"), "utf8"));
-    assert.equal(evidence.childExit.waitedPid, child.pid, "cleanup must reap the exact owned Pi child");
+    evidence.childExit = await stop(root);
     fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), { mode: 0o600 });
   }
   server.closeAllConnections();

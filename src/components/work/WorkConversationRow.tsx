@@ -28,6 +28,7 @@ import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
+import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
@@ -75,7 +76,15 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; unreachable?: string; resumable?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
+): {
+	words?: string;
+	state?: string;
+	unreachable?: string;
+	resumable?: true;
+	mark?: "waiting" | "working" | "error" | "limit";
+	stopped?: true;
+	heavyTurnWait?: true;
+} {
 	// A message of which nobody knows whether it arrived waits for nothing:
 	// its row says that instead (`unconfirmed` below), and its agent's state
 	// is then for the row's accessible name alone.
@@ -103,6 +112,9 @@ function useAgentWords(
 	const turnStopped = useSyncExternalStore(subscribeSettledWork, () => turnWasStopped(row.key));
 	const time = useWorkedFor(
 		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
+	);
+	const heavyTurnTime = useWorkedFor(
+		now?.kind === "responding" ? now.heavyTurnWait?.sinceMs : undefined,
 	);
 	const resting = useRestingText(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
@@ -151,6 +163,17 @@ function useAgentWords(
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
+	if (now.compactingSinceMs === undefined && now.heavyTurnWait) {
+		return {
+			words: formatHeavyTurnWait(now.heavyTurnWait, heavyTurnTime, {
+				one: () => t("work.conversations.heavyTurnWaitOne"),
+				other: (count) => t("work.conversations.heavyTurnWaitOther", { count }),
+				elapsed: (time) => t("work.conversations.heavyTurnWaitElapsed", { time }),
+			}),
+			mark: "working",
+			heavyTurnWait: true,
+		};
+	}
 	const word = t(
 		now.compactingSinceMs !== undefined ? "common.compacting" : now.unconfirmed
 			? "agents.progress.unconfirmed"
@@ -330,7 +353,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
-								{((compact && (said.stopped || said.unreachable)) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
+								{((compact && (said.stopped || said.unreachable || said.heavyTurnWait)) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{compact && unconfirmed && <span className="sr-only">, {unconfirmed}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
@@ -371,9 +394,11 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 										className={cn(
 											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
 											waits ? "text-foreground/90" : "text-muted-foreground",
-											// Why it stopped or didn't start, and that delivery was not
-											// confirmed, is read whole, though nothing waits.
-											waits || said.stopped || failedStart?.folderDeclined || unconfirmed ? "line-clamp-2" : "truncate",
+											// Why it stopped or didn't start, that delivery was not
+											// confirmed, and a heavy-command turn wait (so its duration
+											// and program stay legible) are read on up to two lines.
+											waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.heavyTurnWait ? "line-clamp-2" : "truncate",
+											said.heavyTurnWait && "tabular-nums",
 										)}
 									>
 										{words}

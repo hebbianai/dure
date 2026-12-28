@@ -136,6 +136,7 @@ An agent that is idle for a day rests, and a message wakes it in most cases;
 ## Accounts, limits and models
 
 `dure accounts list` shows each login and how much of its limits is used.
+`dure accounts list --running` shows only agents with a live session on each login.
 `dure ls` shows an agent that stopped at a limit, and when it continues.
 `dure run --account ID` starts on one account. `dure runs switch-account NAME
 --account ID` previews moving an agent with its conversation, and

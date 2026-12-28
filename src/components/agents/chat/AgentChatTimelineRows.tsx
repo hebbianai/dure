@@ -237,7 +237,13 @@ function TimelineRow({
 	 * row (`joinUnconfirmedDeliveries`). */
 	unconfirmed?: boolean;
 }) {
-	const { body } = projected.timeline.item;
+	const { body, clientMessageId } = projected.timeline.item;
+	const withDelivery = (content: ReactNode) => unconfirmed ? (
+		<div>
+			{content}
+			<ChatDeliveryUnconfirmed clientMessageId={clientMessageId} />
+		</div>
+	) : content;
 	switch (body.type) {
 		case "message": {
 			if (body.role === "assistant") {
@@ -255,15 +261,7 @@ function TimelineRow({
 					queued={queued}
 				/>
 			);
-			if (!unconfirmed) return bubble;
-			return (
-				<div>
-					{bubble}
-					<ChatDeliveryUnconfirmed
-						clientMessageId={projected.timeline.item.clientMessageId}
-					/>
-				</div>
-			);
+			return withDelivery(bubble);
 		}
 		case "goal_continuation":
 			return (
@@ -300,7 +298,7 @@ function TimelineRow({
 				/>
 			);
 		case "notice":
-			return (
+			return withDelivery(
 				<ChatNotice
 					notice={body.notice}
 					markdown={body.markdown}
