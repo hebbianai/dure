@@ -114,6 +114,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-narrow": {
+    page: "scripts/qa/mail.fixture.html",
+    viewport: { width: 390, height: 780 },
+    scenes: ["connect", "tracker", "expired", "renewal"].flatMap((scene) => [scene, `${scene}-ko`]),
+    about: "Settings › Apps with mail and an issue tracker before and after sign-in",
+  },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
     viewport: { width: 760, height: 760 },
@@ -443,11 +449,23 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
     about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
   },
+  "work-goes-on-with": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },
     scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
     about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
+  },
+  "work-message-edit": {
+    page: "scripts/qa/work-not-delivered.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["edit-box", "edit-saved", "edit-read", "edit-delete", "edit-telling", "edit-told"],
+    about: "Editing a Work message, waiting for the agent, its read receipt and deletion before and after the agent is told",
   },
   "work-not-delivered": {
     page: "scripts/qa/work-not-delivered.fixture.html",

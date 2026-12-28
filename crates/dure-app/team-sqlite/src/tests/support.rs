@@ -687,6 +687,7 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
 /// indexes go with the table they are on, after the local deadlines, offers and
 /// local use time and step 15's decisions are removed.
 pub(super) const UNDO_13: &str = "
+    ALTER TABLE delivery DROP COLUMN message_update;
     DROP INDEX message_replaced;
     DROP INDEX message_version;
     ALTER TABLE message DROP COLUMN replaced_by;

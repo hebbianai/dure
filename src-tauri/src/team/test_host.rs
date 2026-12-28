@@ -779,6 +779,7 @@ pub(super) fn messages_page(messages: Vec<Message>) -> Value {
     answered(Answer::Messages(MessagePage {
         messages,
         receipts: Vec::new(),
+        agent_deliveries: Vec::new(),
         progress: None,
         more: true,
         following: None,
