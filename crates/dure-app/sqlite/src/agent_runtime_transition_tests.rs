@@ -1602,7 +1602,12 @@ async fn native_usage_reads_the_binding_and_current_name_without_an_agent_probe(
         .unwrap();
     assert_eq!(
         store.login_agent_names(&provider).await.unwrap(),
-        [("account-work".into(), "agent-1".into(), "Reviewer".into())]
+        [(
+            "account-work".into(),
+            "agent-1".into(),
+            "Reviewer".into(),
+            false
+        )]
     );
     let history = store.usage_bindings(&provider, 10).await.unwrap();
     assert_eq!(history.len(), 1);
