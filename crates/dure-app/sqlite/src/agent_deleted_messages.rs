@@ -25,10 +25,10 @@ use crate::error::map_sqlx;
 
 impl SqliteDomainStore {
     /// Says in the agent's conversation that the sender of `original`
-    /// deleted it, for each form of it that a turn took and the conversation
-    /// shows as a message: the message itself, its edits, and a copy of
-    /// either that a turn took from the queue. An edit that replaced its
-    /// words is no delete, and says nothing.
+    /// deleted it, for each form of it that a turn took: the message
+    /// itself, its edits, and a copy of either that a turn took from the
+    /// queue. An edit that replaced its words is no delete, and says
+    /// nothing.
     ///
     /// It is a write of its own, after the one that withdraws what turns
     /// hold of the message
@@ -59,16 +59,24 @@ impl SqliteDomainStore {
     }
 }
 
-/// The row that says the sender of the message `id` deleted it. With
-/// `in_place` it is that message's own row as a client reads it, and stands
-/// where the message stood. Without, it only tells of the delete, at the
-/// place in the conversation where it happened, and a client draws nothing
-/// for it. The value is an object so that it can say more later, such as
-/// whether the agent was told.
-fn deleted(id: &AgentClientMessageIdV1, in_place: bool) -> AgentTimelineItemBodyV1 {
+/// The message's own row, as a client reads it once the message was deleted:
+/// the sentence stands here.
+const MESSAGE: &str = "message";
+/// The row that said the message's delivery could not be confirmed, as a
+/// client reads it then. It draws nothing. A client still reads from it why
+/// a turn that the message began ended as failed.
+const UNCONFIRMED: &str = "unconfirmed";
+
+/// The row that says the sender of the message `id` deleted it. The delete's
+/// own row says only that, at the place in the conversation where it
+/// happened, and a client draws nothing for it. `was` names the row that a
+/// client reads as this fact instead: [`MESSAGE`] or [`UNCONFIRMED`]. The
+/// value is an object so that it can say more later, such as whether the
+/// agent was told.
+fn deleted(id: &AgentClientMessageIdV1, was: Option<&str>) -> AgentTimelineItemBodyV1 {
     let mut value = serde_json::json!({ "clientMessageId": id.as_str() });
-    if in_place {
-        value["message"] = true.into();
+    if let Some(was) = was {
+        value[was] = true.into();
     }
     AgentTimelineItemBodyV1::ProviderEvidence {
         namespace: "dure.delivery".into(),
@@ -77,8 +85,9 @@ fn deleted(id: &AgentClientMessageIdV1, in_place: bool) -> AgentTimelineItemBody
     }
 }
 
-/// The ID of the one row that says so of `id` in the conversation's rows as
-/// they are now: rows that began anew show no message of before.
+/// The ID of the one row that says so of `id`. It names the rows that the
+/// conversation has now, so rows that began anew since can say it of a
+/// message that they show.
 fn said_id(
     binding: &AgentInteractionBindingV1,
     id: &AgentClientMessageIdV1,
@@ -106,10 +115,13 @@ async fn said_on(
 }
 
 /// Says in the conversation that the sender of `held`, input a turn took,
-/// deleted it: one row at the conversation's end, once. False where the
-/// conversation says so already, and where it shows no message of that ID:
-/// nothing would read as deleted. False too for Dure's notice of a cut turn
-/// with several messages inside it, which is one row: the others stand.
+/// deleted it: one row at the conversation's end, once. A turn can hold a
+/// message before a row shows it: an agent in a cloud is handed a queued
+/// message, and its rows are written once the cloud admits the turn. So this
+/// does not ask for such a row, and one written later reads as deleted too
+/// ([`show_on`]). False where the conversation says so already. False too
+/// for Dure's notice of a cut turn with several messages inside it, which is
+/// one row: the others stand.
 async fn say_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -117,23 +129,9 @@ async fn say_on(
     at_ms: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
     let id = &held.client_message_id;
-    if dure_app::cut_notice_messages(&held.input).len() > 1 {
-        return Ok(false);
-    }
-    let shown: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
-         INDEXED BY agent_timeline_rows_user_messages \
-         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
-           AND client_message_id = ?3 AND body_type = 'message' \
-           AND json_extract(body_json, '$.role') = 'user')",
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .bind(id.as_str())
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_deleted_agent_message", error))?;
-    if !shown || said_on(connection, binding, id).await? {
+    if dure_app::cut_notice_messages(&held.input).len() > 1
+        || said_on(connection, binding, id).await?
+    {
         return Ok(false);
     }
     append_item_on(
@@ -145,17 +143,38 @@ async fn say_on(
             turn_id: None,
             client_message_id: Some(id.clone()),
             provider_message_id: None,
-            body: deleted(id, false),
+            body: deleted(id, None),
             created_at_ms: at_ms,
         },
     )
     .await
 }
 
+/// Whether the conversation's rows show a message under `id`.
+async fn shows_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    id: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+         INDEXED BY agent_timeline_rows_user_messages \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+           AND client_message_id = ?3 AND body_type = 'message' \
+           AND json_extract(body_json, '$.role') = 'user')",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(id.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_deleted_agent_message", error))
+}
+
 /// Gives `rows`, a page that a client reads, with each message whose sender
 /// deleted it as that fact in its place, without its words. A row under it
-/// that says its delivery could not be confirmed says only that it was
-/// deleted: nothing stands under a deleted message.
+/// that says its delivery could not be confirmed reads as the fact too:
+/// nothing stands under a deleted message.
 ///
 /// A message given again stands where the turn that took its copy began
 /// (`dure_app::input_shown_once`), so it reads as deleted there, and its
@@ -171,30 +190,51 @@ pub(crate) async fn show_on(
         let Some(id) = row.item.client_message_id.as_ref() else {
             continue;
         };
-        let message = match &row.item.body {
+        // The message itself, or what a row under it reads as.
+        let under = match &row.item.body {
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 ..
-            } => true,
-            AgentTimelineItemBodyV1::Error { code, .. }
+            } => None,
+            // A cloud's agent says it in words of its own, which no client
+            // reads as the cause of a failed turn.
+            AgentTimelineItemBodyV1::Error { code, message }
                 if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
             {
-                false
+                Some((message == dure_app::AGENT_INPUT_UNCONFIRMED_WORDS).then_some(UNCONFIRMED))
             }
             _ => continue,
         };
         if !said_once_on(connection, binding, &mut gone, id).await? {
             continue;
         }
-        let copy = dure_app::refused_steer_queue_id(id.as_str());
-        let copied = match AgentClientMessageIdV1::new(copy) {
-            Ok(copy) => said_once_on(connection, binding, &mut gone, &copy).await?,
-            // An ID too long for a second one was never given again.
-            Err(_) => false,
+        let was = match under {
+            Some(under) => under,
+            None => {
+                let again = given_again_on(connection, binding, &mut gone, id).await?;
+                (!again).then_some(MESSAGE)
+            }
         };
-        row.item.body = deleted(id, message && !copied);
+        row.item.body = deleted(id, was);
     }
     Ok(())
+}
+
+/// Whether the deleted message `id` stands where a turn took its copy: the
+/// conversation says that the copy was deleted, and shows a row of it.
+async fn given_again_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    gone: &mut BTreeMap<String, bool>,
+    id: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    // An ID too long for a second one was never given again.
+    let Ok(copy) = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(id.as_str()))
+    else {
+        return Ok(false);
+    };
+    Ok(said_once_on(connection, binding, gone, &copy).await?
+        && shows_on(connection, binding, &copy).await?)
 }
 
 /// [`said_on`], read once for each message of a page.

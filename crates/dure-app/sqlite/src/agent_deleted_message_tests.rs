@@ -21,8 +21,9 @@ async fn shown(store: &SqliteDomainStore) -> Vec<AgentTimelineRowV1> {
 }
 
 /// What `rows` say of the input under `message`, row by row: its words, that
-/// its delivery could not be confirmed, or that its sender deleted it, in
-/// the message's place or only as the fact.
+/// its delivery could not be confirmed, or that its sender deleted it: in
+/// the message's place, in the place of the row that said its delivery could
+/// not be confirmed, or only as the fact.
 fn reads(rows: &[AgentTimelineRowV1], message: &str) -> Vec<&'static str> {
     let of_it = |row: &&AgentTimelineRowV1| {
         row.item.client_message_id.as_ref().map(|id| id.as_str()) == Some(message)
@@ -47,6 +48,8 @@ fn reads(rows: &[AgentTimelineRowV1], message: &str) -> Vec<&'static str> {
                 assert_eq!(value["clientMessageId"], message);
                 Some(if value["message"] == true {
                     "deleted, in its place"
+                } else if value["unconfirmed"] == true {
+                    "deleted, was not confirmed"
                 } else {
                     "deleted"
                 })
@@ -207,7 +210,8 @@ async fn a_notice_of_several_messages_that_a_turn_took_is_not_one_deleted_messag
 /// (#5068) each message it left reads as one of which nobody knows whether
 /// the agent has it. One of those that its sender deletes afterwards reads
 /// as deleted, and the row that said its delivery could not be confirmed
-/// says only that: no client offers it for sending again.
+/// reads as the fact too, and as what it was: no client offers the message
+/// for sending again, and one can still tell why a turn it began failed.
 #[tokio::test]
 async fn a_deleted_message_is_not_one_whose_delivery_could_not_be_confirmed() {
     let root = TempDir::new().unwrap();
@@ -243,7 +247,11 @@ async fn a_deleted_message_is_not_one_whose_delivery_could_not_be_confirmed() {
         assert_eq!(reads(&kept, gone), ["words", "not confirmed", "deleted"]);
         assert_eq!(
             reads(&seen, gone),
-            ["deleted, in its place", "deleted", "deleted"],
+            [
+                "deleted, in its place",
+                "deleted, was not confirmed",
+                "deleted"
+            ],
             "{gone}"
         );
     }
@@ -251,5 +259,81 @@ async fn a_deleted_message_is_not_one_whose_delivery_could_not_be_confirmed() {
         !serde_json::to_string(&seen)
             .unwrap()
             .contains(&start_turn().input)
+    );
+}
+
+/// An agent in a cloud is handed a queued message before any row shows it:
+/// its rows are written once the cloud admits the turn. A message that waits
+/// again is handed on so and deleted in between. Until the copy has a row,
+/// the message reads as deleted in its first place. Once it has one, it
+/// reads as deleted there, though the conversation said so before that row
+/// was written.
+#[tokio::test]
+async fn a_message_deleted_before_its_copy_has_a_row_reads_as_deleted_where_it_stands() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("deleted-early.sqlite")).await;
+    let session = session();
+    let message = start_turn();
+    store
+        .record_agent_turn_intent(&message, None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    provider_is_up(&store, 2, 1).await;
+    let next = runtime(2);
+    let handed = store.prepare_queued_agent_turn_with_admission(&session, &next, 170, true, None);
+    let handed = handed.await.unwrap().expect("handed on");
+    let copy = handed.intent.client_message_id;
+    assert_eq!(copy, id("client-message-1-queued"));
+    let before = tail(&store).await.rows;
+    assert_eq!(reads(&before, "client-message-1"), ["words"]);
+    assert_eq!(reads(&before, "client-message-1-queued"), [""; 0]);
+
+    let said = store.say_agent_input_deleted(&session, &message.client_message_id, 180);
+    assert!(said.await.unwrap());
+    let seen = shown(&store).await;
+    assert_eq!(
+        reads(&seen, "client-message-1"),
+        ["deleted, in its place", "deleted"]
+    );
+    assert_eq!(reads(&seen, "client-message-1-queued"), ["deleted"]);
+
+    let admitted = dure_app::AgentCompleteTurnEffectV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(2),
+        client_message_id: copy,
+        state: AgentTurnEffectStateV1::Accepted,
+        provider_receipt: Some(json!({"started": true})),
+        updated_at_ms: 190,
+    };
+    let rows = dure_app::AgentTurnAdmission {
+        retry: false,
+        rows: Vec::new(),
+    };
+    store
+        .complete_agent_turn_effect_with_admission(&admitted, Some(rows))
+        .await
+        .unwrap();
+    let kept = tail(&store).await.rows;
+    assert_eq!(
+        reads(&kept, "client-message-1-queued"),
+        ["deleted", "words"]
+    );
+    let seen = shown(&store).await;
+    assert_eq!(reads(&seen, "client-message-1"), ["deleted", "deleted"]);
+    assert_eq!(
+        reads(&seen, "client-message-1-queued"),
+        ["deleted", "deleted, in its place"]
+    );
+    assert!(
+        !serde_json::to_string(&seen)
+            .unwrap()
+            .contains(&message.input)
     );
 }

@@ -1,5 +1,6 @@
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import {
+	isDeliveryConfirmedRow,
 	isDeliveryUnconfirmedRow,
 	isPersonMessageRow,
 } from "@/lib/agents/chat/unconfirmedDelivery";
@@ -16,19 +17,33 @@ function saysDeleted(body: Body): boolean {
 	);
 }
 
-/** Whether `body` is the row of a message its sender deleted, as the backend
- * gives it to a client: it stands where the message stood, without its
- * words. The row that only tells of the delete, where it happened, draws
- * nothing. */
-export function isDeletedMessage(body: Body): boolean {
+/** Whether `body` says so in the place of the row that `was` there before
+ * the delete: the backend gives a client that row as the fact. */
+function standsFor(body: Body, was: "message" | "unconfirmed"): boolean {
 	if (body.type !== "provider_evidence" || !saysDeleted(body)) return false;
 	const { value } = body;
 	return (
 		typeof value === "object" &&
 		value !== null &&
 		!Array.isArray(value) &&
-		(value as Record<string, unknown>).message === true
+		(value as Record<string, unknown>)[was] === true
 	);
+}
+
+/** Whether `body` is the row of a message its sender deleted, as the backend
+ * gives it to a client: it stands where the message stood, without its
+ * words. The row that only tells of the delete, where it happened, draws
+ * nothing. */
+export function isDeletedMessage(body: Body): boolean {
+	return standsFor(body, "message");
+}
+
+/** Whether `body` is Dure's word that a message's delivery could not be
+ * confirmed, as the backend gives it once that message was deleted. It draws
+ * nothing. A failed turn that the message began still reads from it why it
+ * failed (`turnFailureCause`). */
+export function saidUnconfirmedOfDeleted(body: Body): boolean {
+	return standsFor(body, "unconfirmed");
 }
 
 /** What the backend gives as deleted once a message is: the message itself,
@@ -60,20 +75,30 @@ export function needsResetForDeletedMessage(
 	);
 }
 
-/** Of two reads of one row, the one from after its message was deleted. */
+/** Of two reads of one row that differ by what became of its message, the
+ * later one. The row reads as deleted once the message is. A message's first
+ * row stops being its place once a turn's row shows its copy. And the row
+ * that said its delivery could not be confirmed reads as confirmed once its
+ * provider names the message. */
 export function reconcileDeletedMessageRow(
 	left: AgentTimelineRowV1,
 	right: AgentTimelineRowV1,
 ): AgentTimelineRowV1 | undefined {
+	if (
+		left.item.itemId !== right.item.itemId ||
+		left.item.clientMessageId !== right.item.clientMessageId
+	) {
+		return undefined;
+	}
 	for (const [before, after] of [
 		[left, right],
 		[right, left],
 	] as const) {
+		const [was, is] = [before.item.body, after.item.body];
 		if (
-			saysDeleted(after.item.body) &&
-			readBeforeTheDelete(before) &&
-			after.item.itemId === before.item.itemId &&
-			after.item.clientMessageId === before.item.clientMessageId
+			(saysDeleted(is) && readBeforeTheDelete(before)) ||
+			(isDeletedMessage(was) && saysDeleted(is) && !isDeletedMessage(is)) ||
+			(saidUnconfirmedOfDeleted(was) && isDeliveryConfirmedRow(after))
 		) {
 			return after;
 		}
