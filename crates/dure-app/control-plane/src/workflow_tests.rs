@@ -95,6 +95,7 @@ mod graph_runtime_tests;
 pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
+mod lead_limit_notice_tests;
 mod managed_create_reconcile_tests;
 mod managed_rehost_sweep_tests;
 mod message_sender_tests;

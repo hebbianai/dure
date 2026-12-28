@@ -656,6 +656,38 @@ fn pools_accounts(provider_id: &ProviderIdV1) -> bool {
     !dure_app::quota_group_providers_v1().any(|provider| provider == provider_id.as_str())
 }
 
+impl SqliteDomainStore {
+    /// Whether a move would have a target after the host has observed the
+    /// pool, without starting a recovery attempt. Ranking cannot change
+    /// whether the set of targets is empty.
+    pub async fn recovery_has_target(
+        &self,
+        policy: &ProviderRecoveryPolicyV1,
+        source: &AgentExecutionProfileV1,
+        mut excluded: AgentRecoverySetAsideV1,
+        now: i64,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        if !pools_accounts(&policy.provider_id) {
+            return Ok(false);
+        }
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("recovery_has_target", error))?;
+        let login = RegisteredLogin::read_on(&mut connection, &policy.provider_id, source).await?;
+        excluded.unusable.extend(excluded.other_organization);
+        Ok(!crate::provider_recovery_usage::open_accounts_on(
+            &mut connection,
+            &policy.accounts,
+            now,
+        )
+        .await?
+        .usable_from(&login, &excluded.unusable)
+        .is_empty())
+    }
+}
+
 /// The provider's policy `policies` switches accounts or continues after a
 /// reset. Recovery reads no Agent of any other provider.
 const RECOVERS: &str = "(json_extract(policies.record_json, '$.enabled') = 1 \

@@ -608,6 +608,7 @@ async fn a_refresh_checks_the_provider_it_names_and_no_other() {
     let default_login = catalog_of::<GrokUsage>(Vec::new(), None);
     grok.sync(default_login).1.unwrap();
     let all = AccountUsage {
+        lead_limits: crate::phone_hub::notice_record::NoticeRecord::lead_limits(root.path()),
         calls: Arc::default(),
         claude: Some(claude),
         codex: Some(Arc::clone(&codex)),
