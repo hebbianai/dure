@@ -527,3 +527,69 @@ fn a_blank_at_the_cursor_is_not_a_missing_character() {
         );
     }
 }
+
+#[test]
+fn a_cursor_inside_the_matching_text_cannot_take_enter() {
+    for provider in PROVIDERS {
+        let mut replay = ready(provider, 40, false);
+        draws(&mut replay, &interrupted(provider));
+        let id = reserve(&mut replay, "hello");
+        let bar = "─".repeat(40);
+        let screen = match provider {
+            "cline" => frame(
+                provider,
+                &format!("{bar}\n❯ hello\n{bar}\n model  ○ Plan ● Act (Tab)"),
+                (2, 5),
+            ),
+            "continue" => {
+                let edge = "─".repeat(38);
+                frame(
+                    provider,
+                    &format!(
+                        "╭{edge}╮\n│ ● he\x1b[7ml\x1b[0mlo{}│\n╰{edge}╯\n ◉ Continue CLI",
+                        " ".repeat(30)
+                    ),
+                    (5, 1),
+                )
+            }
+            _ => frame(
+                provider,
+                &format!("{bar}\n❯ he\x1b[7ml\x1b[0mlo\n{bar}"),
+                (8, 1),
+            ),
+        };
+        draws(&mut replay, &screen);
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true),
+            "{provider}"
+        );
+    }
+}
+
+#[test]
+fn a_continue_cursor_on_a_later_row_belongs_to_a_draft() {
+    let mut replay = ready("continue", 40, false);
+    let edge = "─".repeat(38);
+    let rows = format!(
+        "╭{edge}╮\n│ ● ▋{}│\n│   \x1b[7m \x1b[0m{}│\n╰{edge}╯\n ◉ Continue CLI",
+        " ".repeat(34),
+        " ".repeat(34)
+    );
+    draws(&mut replay, &frame("continue", &rows, (6, 1)));
+    assert!(!replay.at_empty_paste_editor(None));
+}
+
+#[test]
+fn a_continue_border_spill_cannot_hide_extra_text() {
+    let mut replay = ready("continue", 40, false);
+    draws(&mut replay, &interrupted("continue"));
+    let id = reserve(&mut replay, "X\tY");
+    let edge = "─".repeat(38);
+    let rows = format!("╭{edge}╮\n│ ● X   Y\nx│\n╰{edge}╯\n ◉ Continue CLI");
+    draws(&mut replay, &frame("continue", &rows, (6, 1)));
+    assert_ne!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+}

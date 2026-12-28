@@ -52,20 +52,24 @@ export async function controlPlanePrograms() {
   };
 }
 
+export async function submitGuardedText(command, target, text) {
+  // Without the guard, command-input waits for the paste receipt before sending Enter.
+  const { receipt } = await command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", "5000"]);
+  assert.equal(receipt.atomic, true, "text and Enter must share one guarded Host transaction");
+  assert.equal(receipt.draftGuarded, true);
+  assert.equal(receipt.text.state, "written_to_pty");
+  assert.equal(receipt.submit.state, "written_to_pty");
+  assert.equal(receipt.submit.recordId, receipt.text.recordId);
+}
+
 /** Exercise a sender's paste and Enter against the model, including a queued turn. */
 export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, editorIdle, reportsFocus = true, multilineLong = false, duringWork = "DURE_DURING_WORK" }) {
   const target = ["--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
   const start = modelRequests.length;
   const expected = [];
   const send = async (text) => {
-    // Without the guard, command-input waits for the paste receipt before sending Enter.
     expected.push(text);
-    const { receipt } = await command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", "5000"]);
-    assert.equal(receipt.atomic, true, "text and Enter must share one guarded Host transaction");
-    assert.equal(receipt.draftGuarded, true);
-    assert.equal(receipt.text.state, "written_to_pty");
-    assert.equal(receipt.submit.state, "written_to_pty");
-    assert.equal(receipt.submit.recordId, receipt.text.recordId);
+    await submitGuardedText(command, target, text);
   };
   const finish = async () => {
     await advanceModel();

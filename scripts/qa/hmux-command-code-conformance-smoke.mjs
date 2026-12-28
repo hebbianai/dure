@@ -7,7 +7,7 @@ import { checkEditor } from "./native-editor-fixture.mjs";
 
 await checkEditor({
   provider: "command-code", binary: "DURE_QA_COMMAND_CODE_BIN", version: "1.100.3",
-  args: ["--model", "fixture/model-a"], hint: "Ask your question...",
+  args: ["--model", "fixture/model-a"],
   configure({ env, write, url }) {
     env.CMD_LOCAL_ONLY = "1";
     write(".commandcode/config.json", { withoutAccount: true });

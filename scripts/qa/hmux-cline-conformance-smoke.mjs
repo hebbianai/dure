@@ -7,7 +7,7 @@ import { checkEditor } from "./native-editor-fixture.mjs";
 
 await checkEditor({
   provider: "cline", binary: "DURE_QA_CLINE_BIN", version: "3.0.77",
-  args: ["--tui"], hint: "What can I do for you?", multilineLong: true,
+  args: ["--tui"], multilineLong: true,
   configure({ env, write, workspace, url }) {
     env.CLINE_SESSION_BACKEND_MODE = "local";
     const settings = { provider: "openai-compatible", apiKey: "fixture-only", model: "gpt-4o", baseUrl: url };

@@ -8,18 +8,22 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { checkSubmittedMessages } from "./managed-provider-fixture.mjs";
+import { checkSubmittedMessages, submitGuardedText } from "./managed-provider-fixture.mjs";
 
 const execute = promisify(execFile);
 const bridge = fileURLToPath(new URL("./fixtures/native-provider-input-bridge.py", import.meta.url));
 
-function prompt(body) {
-  const content = body.messages.findLast((message) => message.role === "user"
+function lastUserContent(body) {
+  return body.messages.findLast((message) => message.role === "user"
     && !String(message.content).startsWith("<system_reminder>")).content;
+}
+
+function prompt(body) {
+  const content = lastUserContent(body);
   return Array.isArray(content) ? content.map((part) => part.text).join("") : content;
 }
 
-export async function checkEditor({ provider, binary, version, args = [], hint, configure, multilineLong = false }) {
+export async function checkEditor({ provider, binary, version, args = [], configure, multilineLong = false }) {
   const runtime = fs.realpathSync(process.env.DURE_QA_HMUX_RUNTIME);
   const cli = fs.realpathSync(process.env.DURE_QA_HMUX_BIN);
   const executable = path.resolve(process.env[binary]);
@@ -42,6 +46,7 @@ export async function checkEditor({ provider, binary, version, args = [], hint, 
   const command = async (args) => JSON.parse((await execute(cli, ["--json", ...args], options)).stdout);
   const requests = [];
   const replies = [];
+  const cancelled = new Set();
   let failure;
   const waitFor = async (condition, description) => {
     for (let attempt = 0; attempt < 300; attempt++) {
@@ -79,7 +84,14 @@ export async function checkEditor({ provider, binary, version, args = [], hint, 
       const send = (delta, reason) => response.write("data: " + JSON.stringify({ ...result, object: "chat.completion.chunk",
         choices: [{ index: 0, delta, finish_reason: reason }] }) + "\n\n");
       send(message, null);
-      if (!title) await new Promise((resolve) => replies.push(resolve));
+      if (!title) {
+        const turn = requests.length;
+        response.on("close", () => {
+          if (!response.writableEnded) cancelled.add(turn);
+        });
+        await new Promise((resolve) => replies.push(resolve));
+        if (response.destroyed) return;
+      }
       send({}, "stop");
       response.end("data: [DONE]\n\n");
     } catch (error) {
@@ -114,7 +126,12 @@ export async function checkEditor({ provider, binary, version, args = [], hint, 
     const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
       "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, session[key]]));
     const screen = async () => (await command(["read", sessionId, "--workspace", session.workspace_id, "--lines", "40"])).lines.join("\n");
-    await waitFor(async () => (await screen()).includes(hint)
+    // The Host checks the style and cursor. The plain read can only show
+    // the shape, and placeholder copy changes after the first turn.
+    const hasEditor = (rows) => provider === "continue"
+      ? /│ ● ?▋/u.test(rows)
+      : /─{8,}\s*\n *❯[^\n]*\n *─{8,}/u.test(rows);
+    await waitFor(async () => hasEditor(await screen())
       && (await command(["session", "show", sessionId])).agentRuntimeState?.activity === "waiting", "the running agent and its editor");
     const advanceModel = async () => {
       await waitFor(() => replies.length, "model request");
@@ -124,15 +141,40 @@ export async function checkEditor({ provider, binary, version, args = [], hint, 
     // working for 30 s. Read the completed reply or the local idle prompt.
     const editorIdle = async (count) => {
       const rows = await screen();
-      if (provider === "cline") return rows.includes("* REPLY_" + count) && rows.includes("❯ Ask anything...");
-      return rows.includes(hint) && !rows.includes("esc to interrupt")
+      if (provider === "cline") return rows.includes("* REPLY_" + count) && hasEditor(rows);
+      return hasEditor(rows) && !rows.includes("esc to interrupt")
         && (provider === "continue" || rows.includes("REPLY_" + count));
     };
     assert.equal(requests.length, 0);
     await checkSubmittedMessages({ command, session, fence, waitFor, modelRequests: requests, prompt,
       advanceModel, editorIdle, reportsFocus: false, multilineLong });
+    // Interrupt a real stream. Its cancellation proves Escape reached
+    // the agent before the follow-up, even without a turn hook.
+    const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
+    const turn = requests.length + 1;
+    const interrupted = "DURE_INTERRUPT";
+    const followUp = "DURE_AFTER  \nX\tY\nend";
+    await submitGuardedText(command, target, interrupted);
+    await waitFor(() => replies.length, "the response to interrupt");
+    assert.equal(prompt(requests[turn - 1]), interrupted);
+    await command(["send-keys", ...target, "--literal", "\x1b"]);
+    await waitFor(() => cancelled.has(turn), "the provider to cancel its model request");
+    await advanceModel();
+    await waitFor(async () => hasEditor(await screen()), "editor after Escape");
+    await submitGuardedText(command, target, followUp);
+    await advanceModel();
+    await waitFor(() => editorIdle(turn + 1), "the completed follow-up");
+    assert.equal(requests.length, turn + 1);
+    // Command Code groups the two adjacent user inputs in separate
+    // content blocks when the interrupted assistant produced no turn.
+    const content = lastUserContent(requests.at(-1));
+    if (provider === "command-code" && Array.isArray(content)) {
+      assert.deepEqual(content.map((part) => part.text), [interrupted, followUp]);
+    } else {
+      assert.equal(prompt(requests.at(-1)), followUp);
+    }
     assert(!failure, String(failure));
-    console.log(provider, version, "passed", requests.length, "distinct model turns");
+    console.log(provider, version, "passed", requests.length, "model requests including interruption");
   } finally {
     for (const release of replies) release();
     server.close();
