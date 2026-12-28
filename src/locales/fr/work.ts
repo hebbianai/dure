@@ -96,6 +96,8 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "Voir son travail",
 	"work.conversation.openPane": "Ouvrir le volet de l’agent",
 	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",
+	"work.conversation.inTerminal": "La conversation avec cet agent se trouve dans son terminal.",
+	"work.conversation.terminalUnconfirmed": "Le message est peut-être arrivé dans le terminal, vérifiez avant de le renvoyer.",
 	"work.conversation.resting": "Au repos depuis {time}. Un message le réveille.",
 	"work.conversation.reading": "Lecture…",
 	"work.conversation.unreachable": "Impossible de joindre {server}.",

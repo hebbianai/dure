@@ -96,6 +96,8 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "작업 보기",
 	"work.conversation.openPane": "작업창 열기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
+	"work.conversation.inTerminal": "이 에이전트의 대화는 터미널에 있습니다.",
+	"work.conversation.terminalUnconfirmed": "메시지가 터미널에 전달됐을 수 있으니 다시 보내기 전에 확인하세요.",
 	"work.conversation.resting": "{time}부터 쉬는 중이에요. 메시지를 보내면 깨어나요.",
 	"work.conversation.reading": "읽는 중…",
 	"work.conversation.unreachable": "{server}에 연결할 수 없습니다.",

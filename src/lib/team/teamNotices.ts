@@ -154,6 +154,11 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	// A file on its way to either.
 	["hosting.upload_busy", "team.notice.uploadBusy"],
 	["hosting.upload_lost", "team.notice.uploadLost"],
+	// Work writes to the terminal itself when no backend runs the agent.
+	["terminal.draft", "agents.nativeChat.error.terminalDraft"],
+	["terminal.changed", "agents.nativeChat.error.changed"],
+	["terminal.refused", "agents.nativeChat.error.refused"],
+	["terminal.unconfirmed", "work.conversation.terminalUnconfirmed"],
 	// What this computer's backend, as the home of its agents, would not do.
 	["home.unknown_agent", "team.notice.agentUnknown"],
 	["hosting.agent_unknown", "team.notice.agentUnknown"],
