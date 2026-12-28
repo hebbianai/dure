@@ -196,6 +196,30 @@ async fn an_inspection_past_its_time_limit_names_what_it_did_not_measure() {
     let whole = inspect(120_000).await;
     assert_eq!(whole["checkouts"].as_array().unwrap().len(), 2, "{whole}");
     assert_eq!(whole["unmeasured"], Value::Null);
+
+    // `storage.partial_build_output.v1` is advertised and accepted by `storage.inspect`.
+    assert!(
+        crate::control_plane_identity()
+            .capabilities
+            .contains(&"storage.partial_build_output.v1"),
+        "control plane must advertise storage.partial_build_output.v1"
+    );
+    let negotiated = request_over_test_connection(
+        Arc::clone(&state),
+        "storage.inspect",
+        "storage.partial_build_output.v1",
+        json!({ "schemaVersion": 1, "timeLimitMs": 120_000, "partialBuildOutput": true }),
+    )
+    .await;
+    assert_eq!(negotiated["kind"], BACKEND_RESPONSE_KIND, "{negotiated}");
+    assert_eq!(
+        negotiated["result"]["repositories"][0]["storage"]["checkouts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{negotiated}"
+    );
 }
 
 /// A worktree in use says who holds it, by the claims on it, and that a stopped

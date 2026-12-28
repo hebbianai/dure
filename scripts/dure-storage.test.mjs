@@ -848,7 +848,7 @@ describe("dure storage refusals", () => {
     expect(fake.requests[1].operation).toBe("storage.reclaim");
   });
 
-  it("distinguishes unknown and partial build-output sizes when Phase 2 stops with empty unmeasured", async () => {
+  it("negotiates partialBuildOutput and uses neutral incomplete wording without blaming a timeout", async () => {
     const unknownOnly = structuredClone(inspected);
     unknownOnly.repositories.pop();
     unknownOnly.repositories[0].storage.unmeasured = [];
@@ -867,12 +867,34 @@ describe("dure storage refusals", () => {
         buildOutputIncomplete: true,
       },
     ];
-    const { text: unknownText } = await run(["--all"], backend(unknownOnly));
-    expect(unknownText).toContain("Not complete: time ran out");
-    expect(unknownText).toContain("Build output unknown; 2 of 2 checkouts not measured in time");
+    // Backend advertising `storage.partial_build_output.v1` receives `partialBuildOutput: true`.
+    const capable = backend(unknownOnly, {
+      capabilities: ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1", "projects.list"],
+    });
+    const { text: unknownText } = await run(["--all"], capable);
+    expect(capable.requests[0]).toEqual({
+      operation: "storage.inspect",
+      body: { schemaVersion: 1, timeLimitMs: 150_000, partialBuildOutput: true },
+      requiredCapabilities: ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1"],
+    });
+    expect(unknownText).toContain(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
+    );
+    expect(unknownText).not.toContain("time ran out");
+    expect(unknownText).not.toContain("NaN");
+    expect(unknownText).toContain("Build output unknown; 2 of 2 checkouts not measured in full");
     expect(unknownText).toMatch(/—  \(main checkout\)\s+not measured/u);
     expect(unknownText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
     expect(unknownText).not.toContain("0 KiB in 0 of 2 checkouts");
+
+    // Without `timeLimitMs` (e.g. a read error on a backend without time limits),
+    // `formatStorage` never prints `NaN seconds` or claims the deadline expired.
+    const withoutLimit = formatStorage(unknownOnly, { all: true, backendId: "local" });
+    expect(withoutLimit).toContain(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
+    );
+    expect(withoutLimit).not.toContain("NaN");
+    expect(withoutLimit).not.toContain("time ran out");
 
     const partial = structuredClone(inspected);
     partial.repositories.pop();
@@ -892,8 +914,12 @@ describe("dure storage refusals", () => {
         buildOutputIncomplete: true,
       },
     ];
-    const { text: partialText } = await run(["--all"], backend(partial));
-    expect(partialText).toContain("Build output at least 12.0 GiB; 2 of 2 checkouts not measured in time");
+    // Older backend without `storage.partial_build_output.v1` is never sent `partialBuildOutput`.
+    const legacy = backend(partial);
+    const { text: partialText } = await run(["--all"], legacy);
+    expect(legacy.requests[0].body.partialBuildOutput).toBeUndefined();
+    expect(legacy.requests[0].requiredCapabilities).toEqual(["storage.v1", "storage.time_limit.v1"]);
+    expect(partialText).toContain("Build output at least 12.0 GiB; 2 of 2 checkouts not measured in full");
     expect(partialText).toMatch(/≥12\.0 GiB  \(main checkout\)\s+not measured in full/u);
     expect(partialText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
     expect(partialText).toContain("Reclaimable 1 worktree");

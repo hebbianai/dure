@@ -10,6 +10,9 @@ const STORAGE_CAPABILITY = "storage.v1";
 /** The backend takes `timeLimitMs`: it answers by then with what it measured
  * and names the checkouts left over. */
 const TIME_LIMIT_CAPABILITY = "storage.time_limit.v1";
+/** The backend accepts `partialBuildOutput: true` and keeps checked worktrees
+ * whose size walk did not finish in `checkouts` with `buildOutputIncomplete`. */
+const PARTIAL_BUILD_OUTPUT_CAPABILITY = "storage.partial_build_output.v1";
 /** Measuring every checkout reads every file of its build output; the backend
  * allows these requests its long response deadline. */
 const STORAGE_DEADLINE_MS = 180_000;
@@ -325,11 +328,11 @@ function unmeasuredRow(storage, checkout) {
   };
 }
 
-function buildOutputLine(building, left, count) {
+function buildOutputLine(building, left, count, timedOut) {
   const bytes = formatBytes(sum(building.map((row) => row.bytes)));
   if (left === 0) return `  Build output ${bytes} in ${building.length} of ${count} checkouts`;
   return `  Build output ${building.length > 0 ? `at least ${bytes}` : "unknown"}; ` +
-    `${left} of ${count} checkouts not measured in time`;
+    `${left} of ${count} checkouts ${timedOut ? "not measured in time" : "not measured in full"}`;
 }
 
 function repositoryLines(result, repository, { all, backendId, holderId }) {
@@ -348,7 +351,7 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
     ...left.map((checkout) => unmeasuredRow(storage, checkout)),
   ].sort((one, other) => other.bytes - one.bytes);
   const building = rows.filter((row) => row.bytes > 0);
-  lines.push(buildOutputLine(building, incompleteCount, rows.length));
+  lines.push(buildOutputLine(building, incompleteCount, rows.length, left.length > 0));
   const ordered = all ? rows : building;
   const shown = all ? ordered : ordered.slice(0, LARGEST_ROWS);
   const sizeWidth = Math.max(9, ...shown.map((row) => row.size.length));
@@ -396,15 +399,17 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs, hol
     return [...backupLines, "No projects are registered on this backend."].join("\n");
   }
   const lines = [...volumeLines(result), ...backupLines];
-  if (
-    result.repositories.some(
-      (repository) =>
-        unmeasured(repository).length > 0 ||
-        (repository.storage?.checkouts ?? []).some(isBuildOutputIncomplete),
-    )
-  ) {
+  const hasUnmeasured = result.repositories.some((repository) => unmeasured(repository).length > 0);
+  const hasIncompleteBuildOutput = result.repositories.some((repository) =>
+    (repository.storage?.checkouts ?? []).some(isBuildOutputIncomplete),
+  );
+  if (hasUnmeasured && Number.isFinite(timeLimitMs)) {
     lines.push(
       `Not complete: time ran out after ${seconds(timeLimitMs)}. A size with ≥ is what was read by then.`,
+    );
+  } else if (hasUnmeasured || hasIncompleteBuildOutput) {
+    lines.push(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
     );
   }
   for (const repository of result.repositories) {
@@ -722,14 +727,22 @@ export async function runStorageCommand(
     }
     const deadlineMs = Math.min(STORAGE_DEADLINE_MS, backend.profile.deadlineMs);
     const timeLimitMs = timeLimit(backend.profile, deadlineMs);
+    const partialBuildOutput = backend.profile.expected.capabilities.includes(
+      PARTIAL_BUILD_OUTPUT_CAPABILITY,
+    );
     const measuring = request(
       "storage.inspect",
       {
         schemaVersion: 1,
         ...(project.projectId ? { projectId: project.projectId } : {}),
         ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
+        ...(partialBuildOutput ? { partialBuildOutput: true } : {}),
       },
-      [STORAGE_CAPABILITY, ...(timeLimitMs === undefined ? [] : [TIME_LIMIT_CAPABILITY])],
+      [
+        STORAGE_CAPABILITY,
+        ...(timeLimitMs === undefined ? [] : [TIME_LIMIT_CAPABILITY]),
+        ...(partialBuildOutput ? [PARTIAL_BUILD_OUTPUT_CAPABILITY] : []),
+      ],
     );
     const inspected = await (parsed.json ? measuring : whenSlow(measuring, () => errorOutput(
       `Measuring build output. This can take up to ${seconds(timeLimitMs ?? deadlineMs)} on a large host.`,
