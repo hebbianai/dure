@@ -191,7 +191,8 @@ function TeamRow({
 								"m-0 min-w-0 text-meta [overflow-wrap:anywhere]",
 								row.waits
 									? "line-clamp-2 text-foreground/90"
-									: "truncate text-muted-foreground",
+									: // That delivery was not confirmed is read whole, though nothing waits.
+										row.unconfirmed ? "line-clamp-2 text-muted-foreground" : "truncate text-muted-foreground",
 							)}
 						>
 							{subtitle}
