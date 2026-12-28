@@ -3,8 +3,8 @@ use std::ffi::c_void;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::{
-    DictationError, Engine, ModelDescriptor, Reading, Speech, Stop, Transcriber, Transcript,
-    WhisperModel,
+    DictationError, Engine, ModelDescriptor, PhraseEnd, Reading, Speech, Stop, Transcriber,
+    Transcript, WhisperModel,
 };
 
 /// OpenAI's Whisper run by whisper.cpp: a multilingual model that hears
@@ -88,14 +88,21 @@ impl Transcriber for WhisperTranscriber {
                 params.set_single_segment(true);
                 params
             }
-            Reading::Phrase { .. } => FullParams::new(SamplingStrategy::BeamSearch {
-                beam_size: 5,
-                patience: -1.0,
-            }),
+            Reading::Phrase { end, .. } => {
+                let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+                    beam_size: 5,
+                    patience: -1.0,
+                });
+                // The pause detector already found the end of this short
+                // phrase. Keep timing for long speech and unfinished words.
+                params.set_no_timestamps(end == PhraseEnd::Pause);
+                params
+            }
         };
         // For short, ambiguous speech only, use the last language as a tie-breaker.
         let language = if let Reading::Phrase {
             previous_language: Some(ref last),
+            ..
         } = reading
             && speech.samples().len() < 3 * crate::SPEECH_RATE as usize
         {
