@@ -58,7 +58,7 @@ fn written(path: &Path) -> notify::Result<notify::Event> {
 /// A registry driven directly, without its thread, for its bookkeeping.
 fn registry_under_test() -> Registry {
     let (events, _ignored) = mpsc::channel();
-    Registry::new(events)
+    Registry::new(events, false)
 }
 
 #[test]
@@ -299,6 +299,131 @@ fn follow_from(path: &Path, id: &str, window: &str, sink: Sender<FollowMessage>)
         sink,
     )
     .unwrap()
+}
+
+#[test]
+fn every_view_sees_a_silent_append_and_an_equal_length_replacement() {
+    let (_directory, path) = transcript("quiet.jsonl");
+    let mut registry = registry_under_test();
+    registry.check_writes = true;
+    assert_eq!(registry.check_due(Instant::now()), None);
+    let (desktop, pane) = subscriber();
+    let (phone, watch) = subscriber();
+    for (window, sink) in [("desktop", desktop), (PHONE_PAGE, phone)] {
+        registry
+            .follow(
+                path.clone(),
+                conversation("shared"),
+                page(window),
+                Box::new(sink),
+            )
+            .unwrap();
+    }
+    let due = registry.check_due(Instant::now()).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "{{}}").unwrap();
+    assert_eq!(
+        registry.check_due(due - Duration::from_millis(1)),
+        Some(due)
+    );
+    assert!(pane.try_recv().is_err());
+    assert!(watch.try_recv().is_err());
+    let next = registry.check_due(due).unwrap();
+    for messages in [&pane, &watch] {
+        assert_eq!(messages.try_recv(), Ok(FollowMessage::Changed));
+        assert!(messages.try_recv().is_err());
+    }
+    drop(file);
+    let replacement = path.with_file_name("new.jsonl");
+    std::fs::write(&replacement, "{}\n{}\n").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    let next = registry.check_due(next).unwrap();
+    for messages in [&pane, &watch] {
+        assert_eq!(messages.try_recv(), Ok(FollowMessage::Replaced));
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(registry.check_due(next), None);
+    for messages in [&pane, &watch] {
+        assert_eq!(messages.try_recv(), Ok(FollowMessage::Ended));
+    }
+    assert!(registry.watcher.is_none());
+}
+
+#[test]
+fn a_phone_sees_an_append_before_the_folder_reports_it() {
+    let (_directory, path) = transcript("open.jsonl");
+    let (sender, messages) = subscriber();
+    let mut registry = registry_under_test();
+    registry.check_writes = true;
+    let id = registry
+        .follow(
+            path.clone(),
+            conversation("phone"),
+            page(PHONE_PAGE),
+            Box::new(sender),
+        )
+        .unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let next = |registry: &mut Registry| {
+        registry.check_due(Instant::now() + CHECK_INTERVAL);
+        messages.recv_timeout(Duration::from_millis(10))
+    };
+    assert_eq!(next(&mut registry), Err(RecvTimeoutError::Timeout));
+    writeln!(file, "{{}}").unwrap();
+    assert_eq!(next(&mut registry), Ok(FollowMessage::Changed));
+    assert_eq!(next(&mut registry), Err(RecvTimeoutError::Timeout));
+    writeln!(file, "{{}}").unwrap();
+    registry.report(written(&path));
+    // Told at once, not at the next check, and not again by it.
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Changed));
+    assert_eq!(next(&mut registry), Err(RecvTimeoutError::Timeout));
+    registry.unfollow(PHONE_PAGE, id);
+    assert_eq!(next(&mut registry), Err(RecvTimeoutError::Disconnected));
+}
+
+/// A virus scanner may hold the file for a moment, right after a write too.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_opened_for_a_moment_is_still_followed() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (_directory, path) = transcript("held.jsonl");
+    let (sender, messages) = subscriber();
+    let mut registry = registry_under_test();
+    registry.check_writes = true;
+    registry
+        .follow(
+            path.clone(),
+            conversation("held"),
+            page(PHONE_PAGE),
+            Box::new(sender),
+        )
+        .unwrap();
+    let mut held = std::fs::OpenOptions::new()
+        .append(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    writeln!(held, "{{}}").unwrap();
+    let start = Instant::now();
+    registry.report(written(&path));
+    let next = registry.check_due(start + CHECK_INTERVAL * 2).unwrap();
+    assert!(
+        next >= start + CHECK_INTERVAL,
+        "it waits for the next check"
+    );
+    assert!(messages.try_recv().is_err());
+    drop(held);
+    registry.check_due(next);
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Changed));
+    std::fs::remove_file(&path).unwrap();
+    registry.report(written(&path));
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Ended));
 }
 
 /// Codex appends through a handle it keeps open and flushes; each write is

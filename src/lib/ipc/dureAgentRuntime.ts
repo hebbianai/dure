@@ -778,7 +778,7 @@ function parseRuntimeReceipt(
 	return {
 		...common,
 		...((notice?.state === "failed" || notice?.state === "uncertain") && positiveInteger(notice.revision)
-			? { scheduleNotice: { state: notice.state, revision: notice.revision } } : {}),
+			? { scheduleNotice: { state: notice.state, revision: notice.revision, ...(notice.handover === true && { handover: true as const }) } } : {}),
 		interactionProfile: "native_cli",
 		sessionId: binding.sessionId,
 		workspaceId: checkpoint.runtimeWorkspaceId,

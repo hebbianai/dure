@@ -34,6 +34,7 @@ use dure_hub_protocol::relay::{
     MAX_RELAY_FRAME_BYTES, RELAY_PROTOCOL_VERSION, RelayAnswer, RelayChallenge, RelayControlEvent,
     RelayHello, RelayProof, RelayRole, decode_nonce, encode_bytes, registration_transcript,
 };
+use dure_hub_protocol::socket::end_connection;
 use redial::{REDIAL, Redial, RedialTimes, RoundEnd};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
@@ -288,7 +289,7 @@ impl RelayLink {
         if let Ok(mut control) = self.control.lock()
             && let Some(control) = control.take()
         {
-            let _ = control.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&control);
         }
         if let Ok(mut connections) = self.connections.lock()
             && let Some(connections) = connections.take()
