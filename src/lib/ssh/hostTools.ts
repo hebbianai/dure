@@ -39,6 +39,11 @@ export function noteHostTools({ host, port, user, done, received, total, error }
 	else useDownloads.setState({ [address]: { received, total, error } });
 }
 
+/** Replaces what the Host's row says after a try that failed for `text`. */
+export function failHostTools(host: SshHostConfig, text: string) {
+	useDownloads.setState({ [dialledAddress(host)]: { received: 0, total: null, error: text } });
+}
+
 export const followHostTools = () =>
 	listenWhenReady<HostToolsEvent>(HOST_TOOLS_EVENT, ({ payload }) => noteHostTools(payload));
 

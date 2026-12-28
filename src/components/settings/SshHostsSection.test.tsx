@@ -124,7 +124,6 @@ import { SshHostsSection } from "@/components/settings/SshHostsSection";
 import { SshHostUnreachedError } from "@/lib/agents/sshHostUnreached";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { noteHostTools } from "@/lib/ssh/hostTools";
-import * as toasts from "@/lib/toast";
 import { useStore } from "@/store";
 
 const PROD_HOST: SshHostConfig = {
@@ -289,16 +288,25 @@ describe("SshHostsSection", () => {
 		fireEvent.click(retry()!);
 		await waitFor(() => expect(mocks.updateHostTools).toHaveBeenCalledWith([PROD_HOST], PROD_HOST));
 
-		// Another failure has no place in the row: it names the host, without a code.
-		const toast = vi.spyOn(toasts, "showErrorToast").mockReturnValue(1);
-		mocks.updateHostTools.mockRejectedValueOnce(
-			new Error("remote_git_checkout_capability_unavailable: could not reach it over SSH"),
+		// Another failure takes the sentence's place, without codes or numbers.
+		const row = () => screen.getByRole("status").textContent;
+		const code = "remote_git_checkout_capability_unavailable: ";
+		const tryAgain = async (failure: string) => {
+			mocks.updateHostTools.mockRejectedValueOnce(new Error(code + failure));
+			await waitFor(() => expect(retry()).toHaveProperty("disabled", false));
+			fireEvent.click(retry()!);
+		};
+		await tryAgain("could not reach 10.0.0.1:2222 over SSH: Connection refused (os error 111)");
+		await waitFor(() =>
+			expect(row()).toBe(
+				t("ssh.hostTools.hostUnreachable", { host: PROD_HOST.name, reason: "Connection refused" }),
+			),
 		);
-		await waitFor(() => expect(retry()).toHaveProperty("disabled", false));
-		fireEvent.click(retry()!);
-		await waitFor(() => expect(toast).toHaveBeenCalledOnce());
-		expect(toast.mock.calls[0][0]).toBe(
-			t("ssh.hostTools.notSetUp", { host: PROD_HOST.name, reason: "could not reach it over SSH" }),
+		await tryAgain("No space left on device (os error 28)");
+		await waitFor(() =>
+			expect(row()).toBe(
+				t("ssh.hostTools.notSetUp", { host: PROD_HOST.name, reason: "No space left on device" }),
+			),
 		);
 
 		act(() => noteHostTools({ ...said, done: true, error: null }));
