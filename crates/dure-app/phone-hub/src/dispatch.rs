@@ -46,7 +46,9 @@ pub(super) fn serve(
         device,
         request,
         takes,
+        agent_load_v1,
     } = hello;
+    let contexts = hub.agent_contexts.filter(|_| agent_load_v1);
     let may_answer = device.answers_allowed_at_ms.is_some();
     if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
         write_frame(&mut tls, framed, name);
@@ -123,7 +125,8 @@ pub(super) fn serve(
             // The control plane always installs the screen link alongside the
             // personal backend, even with no linked servers. Only the backend
             // is needed to offer personal messages.
-            catalog.personal = hub.personal.map(|_| HubPersonal {
+            catalog.personal = hub.personal.map(|backend| HubPersonal {
+                search_v1: backend.supports_search(),
                 secret_v1: hub.secrets.is_some(),
                 secret_until_v1: hub.secrets.is_some(),
                 ..HubPersonal::SERVED
@@ -398,6 +401,33 @@ pub(super) fn serve(
             )),
             "read_mark_answer",
         ),
+        HubRequest::AgentContextV1 {
+            box_id,
+            agent_id,
+            request,
+        } => {
+            use dure_hub_protocol::agent_context::{ContextOutcome, ContextResult, encode};
+            if let Some(contexts) = contexts {
+                let result = if hub.box_route(&box_id) == conversation::BoxRoute::Local
+                    && hub.permission.holds()
+                {
+                    contexts.act(
+                        &hub.source.catalog(),
+                        &device.device_id,
+                        &agent_id,
+                        request,
+                        &hub.permission,
+                    )
+                } else {
+                    ContextOutcome::Refused
+                };
+                write_frame(
+                    &mut tls,
+                    encode(&ContextResult::new(result)),
+                    "agent_context",
+                );
+            }
+        }
         HubRequest::SetAgentSettingV1 { agent_id, setting } => write_frame(
             &mut tls,
             dure_hub_protocol::agent_setting::encode(&agent_setting::answer(
@@ -562,6 +592,7 @@ pub(super) fn serve(
                     text,
                     expected_terminal_epoch,
                     expected_conversation_id,
+                    keep_during_handover: contexts.is_some(),
                     attachments: Vec::new(),
                 },
                 &hub.permission,
@@ -606,6 +637,7 @@ pub(super) fn serve(
                     text,
                     expected_terminal_epoch,
                     expected_conversation_id,
+                    keep_during_handover: false,
                     attachments: Vec::new(),
                 },
                 &images,
@@ -706,6 +738,7 @@ pub(super) fn serve(
                 session_id,
             },
             dure_hub_conversation::FOLLOW_PACE,
+            contexts,
         ),
 
         // A chat-owned agent's conversation lives on this desktop's backend
@@ -738,6 +771,7 @@ pub(super) fn serve(
             hub.box_route(&box_id),
             &agent_id,
             agent_chat::WATCH_PACE,
+            contexts,
         ),
 
         // What this box's agents say to the person (`personal.rs`). The catalog

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { RUN_HELP, SPAWN_USAGE } from "../cli/lib/agent-run-help.mjs";
 import { checkedIdempotencyKey, parseLaunchArgs, parseOpts, RUN_OPTIONS, SPAWN_OPTIONS, SPAWN_ACTION_OPTIONS } from "../cli/lib/cli-options.mjs";
-import { classifyMessageArgs, flagTakenAsMessage } from "../cli/lib/message-arguments.mjs";
+import { classifyMessageArgs, flagTakenAsMessage, unknownMessageFlag } from "../cli/lib/message-arguments.mjs";
 import { installHmuxStub, runSessionCli } from "./lib/dure-session-test-fixture.mjs";
 
 const roots = [];
@@ -37,12 +37,31 @@ describe("message options at the CLI boundary", () => {
     }
   });
 
+  it("says how a server is named where --host is given to a command that takes --backend", () => {
+    const named = "Unknown flag --host: a server is named here by its backend profile, as --backend ID. "
+      + "dure profiles list shows them.";
+    for (const args of [["--host", "db", "run the tests"], ["--host=db", "run the tests"]]) {
+      expect(parseLaunchArgs("run", args).error, args.join(" "))
+        .toBe(`${named} To use it as text, put it after -- or quote it inside the prompt.`);
+    }
+    expect(unknownMessageFlag("--host", ["--backend", "--json"], null)).toBe(named);
+    // A command with no --backend has no profile to name, nor has one that also writes
+    // to another computer, as dure send does; and a near miss is still a typo.
+    for (const flags of [["--json"], ["--backend", "--to-client"]]) {
+      expect(unknownMessageFlag("--host", flags, "message"))
+        .toBe("Unknown flag --host. To use it as text, put it after -- or quote it inside the message.");
+    }
+    expect(unknownMessageFlag("--bakend", ["--backend", "--json"], "message"))
+      .toBe("Unknown flag --bakend. Did you mean --backend? To use it as text, put it after -- or quote it inside the message.");
+  });
+
   it("accepts every option in the help for its launch form", () => {
     const usage = RUN_HELP.split("Usage:\n")[1].split("\n\n")[0];
     for (const form of [usage, SPAWN_USAGE].join("\n").split(/\n\s*(?=dure (?:run|spawn)\b)/)) {
       const [, command, action] = form.match(/dure (run|spawn)(?: (preview|apply|status))?/);
       for (const flag of form.match(/--[a-z][a-z-]*/g) ?? []) {
-        const args = [...(action ? [action] : []), flag, "value"];
+        const args = [...(action ? [action] : []), ...(flag === "--reporter" ? ["--hand-off"] : []),
+          flag, flag === "--issue" ? "123" : "value"];
         const result = parseLaunchArgs(command, args);
         expect(result.opts?.rest, `${command} ${args.join(" ")}`).toBeDefined();
         expect(result.opts.rest).not.toContain(flag);
@@ -60,7 +79,8 @@ describe("message options at the CLI boundary", () => {
     expect(shared).toContain("--permission-mode");
     for (const flag of new Set([...shared, ...Object.keys(options)])) {
       const value = flag === "--issue" ? "123" : "value";
-      const result = parseLaunchArgs(command, [...prefix, flag, value, "tail"]);
+      const context = command === "run" && flag === "--reporter" ? ["--hand-off"] : prefix;
+      const result = parseLaunchArgs(command, [...context, flag, value, "tail"]);
       if (flag === "--help" || flag === "-h") {
         expect(result.help, flag).toBe(true);
       } else if (Object.hasOwn(options, flag)) {
@@ -68,6 +88,8 @@ describe("message options at the CLI boundary", () => {
         expect(result.opts?.rest, flag).toEqual([...prefix, ...[value, "tail"].slice(values)]);
         if (flag === "--issue") {
           expect(parseLaunchArgs(command, [flag, "--foreign"]).error).toBe("--issue needs one positive issue number.");
+        } else if (flag === "--reporter") {
+          expect(parseLaunchArgs(command, [...context, flag, "--foreign"]).error).toContain("--reporter AGENT");
         } else if (flag === "--idempotency-key") {
           const { opts } = parseLaunchArgs(command, [...prefix, flag, "--foreign"]);
           expect(opts.idempotencyKey).toBe("");

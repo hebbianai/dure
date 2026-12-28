@@ -5,6 +5,7 @@ import { LoadingStatus } from "@/components/common/PanelStatus";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Folder } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ConversationStorageSection } from "@/components/settings/ConversationStorageSection";
 import { ProjectStorageSection } from "@/components/settings/ProjectStorageSection";
 import { SectionTitle } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
@@ -110,6 +111,7 @@ export function StoragePage() {
 				</>
 			)}
 			<ProjectStorageSection />
+			<ConversationStorageSection />
 		</div>
 	);
 }

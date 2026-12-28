@@ -28,6 +28,7 @@ pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
 mod held_hosts;
+mod hub_agent_context;
 mod hub_agent_spawn;
 pub mod hub_client;
 pub mod hub_conversation;
@@ -3046,6 +3047,9 @@ fn describe(
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
+        personal_search_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.search_v1),
         messages_replace_v1: catalog
             .personal
             .is_some_and(|served| served.readable() && served.messages_replace_v1),
@@ -3205,6 +3209,8 @@ pub struct HubProbe {
     /// (`HubPersonal::answers`): the phone offers the choices only here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub personal_answers: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal_search_v1: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub secret_v1: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -3738,6 +3744,7 @@ pub fn run() {
             hub_conversation::hub_agent_chat_context,
             hub_conversation::hub_agent_chat_timeline,
             hub_conversation::hub_agent_chat_action,
+            hub_agent_context::hub_agent_context,
             hub_watch::hub_agent_chat_watch,
             hub_watch::hub_conversation_watch,
             hub_watch::hub_personal_watch,
@@ -3859,6 +3866,7 @@ mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -3903,6 +3911,7 @@ mod tests {
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
+                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
@@ -3945,6 +3954,7 @@ mod tests {
             secret_until_v1: false,
             answers: true,
             messages_replace_v1: true,
+            search_v1: true,
         };
         let before: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
@@ -3956,6 +3966,7 @@ mod tests {
             (None, None, None),
         ] {
             let ack = dure_hub_protocol::hello::HubHelloAck {
+                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
@@ -3971,6 +3982,11 @@ mod tests {
             assert_eq!(value.get("personal").cloned(), told, "{personal:?}");
             assert_eq!(
                 value.get("personal_answers").cloned(),
+                answers,
+                "{personal:?}"
+            );
+            assert_eq!(
+                value.get("personal_search_v1").cloned(),
                 answers,
                 "{personal:?}"
             );
@@ -3997,6 +4013,7 @@ mod tests {
         nameless.server = None;
         catalog.server_folder_questions.push(nameless);
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4026,6 +4043,7 @@ mod tests {
         let catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let ack = || dure_hub_protocol::hello::HubHelloAck {
+            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4131,6 +4149,7 @@ mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4211,6 +4230,7 @@ mod tests {
 
     fn probe_of(catalog: &dure_hub_protocol::HubCatalog) -> HubProbe {
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),

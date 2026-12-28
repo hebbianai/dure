@@ -35,7 +35,7 @@ mod admission;
 mod at_rest;
 pub(crate) use at_rest::{
     AgentRuntimeAtRestProjectionV1, Look, Tried, ask as ask_at_rest, holding as at_rest_holding,
-    try_locked as try_at_rest_locked,
+    settle_restarts, try_locked as try_at_rest_locked,
 };
 mod inspection;
 pub(crate) mod left_work;
@@ -64,10 +64,11 @@ pub(crate) use session_settings::{
 };
 pub(super) mod source_background_work;
 mod successor_prompt;
-pub(crate) use provider_handover::newest_step;
+pub(crate) use provider_move::takes_agent;
 pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
+pub(crate) use successor_prompt::tell_moved_target;
 pub(crate) use successor_prompt::tell_restored_session;
 mod workspace;
 use admission::validate_replay;
@@ -114,7 +115,8 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
     /// Another provider the Agent goes on with, on `target_execution_profile`,
     /// one of that provider's logins (#2857). A backend that takes it
-    /// declares `agent_runtime.transition.provider_move.v1`; one that
+    /// declares `agent_runtime.transition.provider_move.v1`, and
+    /// `…provider_move.terminal.v1` when it takes a terminal's too; one that
     /// predates it refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_provider_id: Option<ProviderIdV1>,

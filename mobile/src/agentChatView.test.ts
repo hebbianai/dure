@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createAgentChatPage } from "./agentChatScreen";
 import { turnClock } from "./computerClock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,6 +12,8 @@ import {
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { allowRefusals } from "./allowRefusals";
+import iconArrowLeftRight from "./assets/icon-arrow-left-right.svg";
+import iconInfo from "./assets/icon-info.svg";
 import { cloudAnswers } from "./cloudChanges";
 import { t } from "./i18n";
 import { ko } from "./locales/ko";
@@ -221,6 +224,24 @@ describe("the chat of a chat-owned agent", () => {
     const another = renderAgentChatScreen({ title: "Ada", machine }, { back: vi.fn(), chat: (body) => controller!.mount(body) });
     expect(another.querySelector(".agent-chat-screen__machine")?.textContent).toBe(`${machine} · Context: 85% used`);
     expect(container.querySelector(".session__chat")?.childElementCount).toBe(0);
+  });
+
+  it("keeps the header with its warning when the page is shown again, and moves the warning to a new one", async () => {
+    open({ fetch: async () => answer(timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } })) });
+    const page = createAgentChatPage((body) => controller!.mount(body));
+    const show = (machine: string) => page.show({ title: "Ada", machine }, { back: vi.fn() });
+    const screen = show("MacBook Pro");
+    document.body.append(screen);
+    await flush();
+    const header = screen.querySelector("header");
+    const place = () => screen.querySelector(".agent-chat-screen__machine")?.textContent;
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
+    show("MacBook Pro");
+    expect(screen.querySelector("header")).toBe(header);
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
+    show("Studio");
+    expect(screen.querySelectorAll("header")).toHaveLength(1);
+    expect(place()).toBe("Studio · Context: 85% used");
   });
 
   it("keeps the same field, Send and draft when the header shows context", async () => {
@@ -603,6 +624,50 @@ describe("the chat of a chat-owned agent", () => {
     // It opens onto what the agent was told.
     expect(moved?.querySelector(".chat__summary-text")?.textContent).toContain("Continue where you left off.");
     expect(later?.querySelector(".chat__summary-part")?.textContent).toBe("Something a later Dure says.\u00a0");
+  });
+
+  it.each([
+    ["en", "Moved to Codex after a usage limit. The agent continues.", "Moved to Claude Code. The agent continues."],
+    [
+      "ko",
+      "사용량 한도에 닿아 Codex로 옮겼습니다. 에이전트가 이어서 작업합니다.",
+      "Claude Code로 옮겼습니다. 에이전트가 이어서 작업합니다.",
+    ],
+  ] as const)("draws provider moves with arrows in %s and keeps the info mark for summaries", async (language, limit, other) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+    try {
+      const summary = "The computer's fallback sentence.";
+      const move = { kind: "provider_move", summary };
+      const items = [
+        { ...move, provider: "codex", stopped_by: "usage_limit" },
+        { ...move, provider: "claude", stopped_by: "authentication_failed" },
+        { ...move, provider: "claude" },
+        { ...move, provider: "future_provider" },
+        move,
+        { kind: "other", summary },
+      ].map((notice, index) => ({
+        kind: "message" as const,
+        sequence: index + 1,
+        role: "user" as const,
+        text: "Continue.",
+        notice,
+      }));
+      const { container } = open({ fetch: async () => answer(timeline({ items, latest: items.length })) });
+      await flush();
+      const rows = [...container.querySelectorAll<HTMLElement>(".chat__notice")];
+      expect(rows.map((row) => row.dataset.notice)).toEqual([
+        "provider_move", "provider_move", "provider_move", "other", "other", "other",
+      ]);
+      expect(rows.map(runLine)).toEqual([limit, other, other, summary, summary, summary]);
+      const icons = rows.map((row) =>
+        row.querySelector<HTMLElement>(".chat__summary-icon")?.style.getPropertyValue("--glyph"),
+      );
+      const arrows = `url("${iconArrowLeftRight}")`;
+      const info = `url("${iconInfo}")`;
+      expect(icons).toEqual([arrows, arrows, arrows, info, info, info]);
+    } finally {
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    }
   });
 
   it("opens a remote message onto the whole of it once its first line is cut, and a short one not at all", async () => {
@@ -1615,6 +1680,32 @@ describe("the chat of a chat-owned agent", () => {
       requestId: "request-2",
       answer: { kind: "question", answers: { db: "Postgres" } },
     });
+  });
+
+  it("sends the choices tapped after writing a custom answer on the phone", async () => {
+    vi.useFakeTimers();
+    const question = {
+      id: "checks", question: "Which checks?", options: [{ label: "Lint" }, { label: "Build" }],
+      multi_select: true, allow_other: true, is_secret: false,
+    };
+    const pending = [{ request_id: "request-2", kind: "question" as const, questions: [question] }];
+    const { container, options } = open({ fetch: async () => answer(timeline({ pending })) });
+    await flush();
+    const [lint, build] = container.querySelectorAll<HTMLButtonElement>(".agent-chat__option");
+    const other = container.querySelector<HTMLInputElement>(".agent-chat__other")!;
+    const submit = container.querySelector<HTMLButtonElement>(".agent-chat__card-actions button")!;
+    await stood(lint);
+    lint.click();
+    other.value = "Only run tests";
+    other.dispatchEvent(new Event("input"));
+    expect.soft(lint.getAttribute("aria-pressed")).toBe("false");
+    build.click();
+    expect.soft(other.value).toBe("");
+    submit.click();
+    await flush();
+    expect(options.act).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: "request-2", answer: { kind: "question", answers: { checks: "Build" } },
+    }));
   });
 
   it("shows option descriptions whole on the chat's question card without hover (#3560)", async () => {

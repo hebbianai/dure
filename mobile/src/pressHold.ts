@@ -14,7 +14,7 @@
  * The menu opens against the row, and only the caller knows what it opens, so
  * the row's rectangle is measured once — at the moment the hold fires, before
  * anything can re-render — and handed over. This module reads and writes no
- * app state: it knows one node and one callback.
+ * app state.
  */
 
 /**
@@ -41,8 +41,10 @@ export const HOLD_CANCEL_PX = 6;
 const NATIVE_SELECTION_SETTLE_MS = 300;
 
 export interface PressHoldHooks {
-  /** Held long enough. `rect` is the row as it stood when the press ripened. */
-  readonly hold: (rect: DOMRect) => void;
+  /** Keep the row mounted while its press can still become a hold. */
+  readonly pressing?: (active: boolean) => void;
+  /** Omit on rows that defer redraws during a press but have no hold menu. */
+  readonly hold?: (rect: DOMRect) => void;
   readonly now?: () => number;
 }
 
@@ -73,13 +75,10 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
   let selectionTimer: ReturnType<typeof setTimeout> | undefined;
   /** A hold has fired and the browser still owes this node its click. */
   let swallowClick = false;
-  let transientAttached = false;
   /** A second-finger `pointerdown` already cancelled at capture phase; do not restart on `node`. */
   let suppressedDown: PointerEvent | undefined;
 
   const detachTransient = (): void => {
-    if (!transientAttached) return;
-    transientAttached = false;
     doc.removeEventListener("scroll", onScroll, true);
     doc.removeEventListener("visibilitychange", cancel);
     win?.removeEventListener("scroll", onScroll, true);
@@ -92,8 +91,6 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
   };
 
   const attachTransient = (): void => {
-    if (transientAttached) return;
-    transientAttached = true;
     doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
     doc.addEventListener("visibilitychange", cancel);
     win?.addEventListener("scroll", onScroll, { capture: true, passive: true });
@@ -106,12 +103,14 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
   };
 
   const cancel = (): void => {
+    if (!origin) return;
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     origin = undefined;
     activePointerId = undefined;
     startRect = undefined;
     detachTransient();
+    hooks.pressing?.(false);
   };
 
   /** Only a scroll that carries the row ends its press. In a wide window the
@@ -142,7 +141,7 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
   };
 
   const ripen = (): void => {
-    if (origin === undefined) return;
+    if (origin === undefined || !hooks.hold) return;
     if (!node.isConnected) {
       cancel();
       return;
@@ -213,7 +212,8 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
     startRect = { left: rect.left, top: rect.top };
     deadline = now() + HOLD_DELAY_MS;
     attachTransient();
-    timer = setTimeout(ripen, HOLD_DELAY_MS);
+    hooks.pressing?.(true);
+    if (hooks.hold) timer = setTimeout(ripen, HOLD_DELAY_MS);
     try {
       node.setPointerCapture?.(event.pointerId);
     } catch {

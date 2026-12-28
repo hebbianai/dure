@@ -29,7 +29,7 @@ use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::permission::{Asks, PhonePermission};
-use super::server::{self, ConnectionRegistration};
+use super::server::ConnectionRegistration;
 use super::shown_text::{shown_provider_words, shown_token};
 use dure_app::{
     AgentClientMessageIdV1, AgentCloudChangesWaitingV1, AgentCloudRepositoryV1,
@@ -481,14 +481,25 @@ pub(crate) fn serve_watch(
     route: BoxRoute,
     agent_id: &str,
     pace: WatchPace,
+    contexts: Option<&dyn crate::agent_context::AgentContexts>,
 ) {
     match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => server::serve_watch(connection, &changes, pace, |signal| {
-            watch::tell(
-                out,
-                encode_watch_event(&HubAgentChatWatchEvent::signal(signal)),
-            )
-        }),
+        Ok(changes) => crate::agent_context::serve(
+            connection,
+            Box::new(changes),
+            pace,
+            contexts,
+            crate::agent_context::Target::Chat(agent_id),
+            |signal, agent_load| {
+                watch::tell(
+                    out,
+                    encode_watch_event(&HubAgentChatWatchEvent {
+                        agent_load,
+                        ..HubAgentChatWatchEvent::signal(signal)
+                    }),
+                )
+            },
+        ),
         Err((code, detail)) => {
             let _ = watch::tell(
                 out,
@@ -1768,12 +1779,10 @@ fn write_failure(failure: &BackendFailure) -> HubAgentChatActionResult {
 #[path = "agent_chat_tests.rs"]
 mod tests;
 
-/// Dure's notice in the terms the phone words itself: what became of each
-/// child, by the name it was started under and its outcome's token, who a
-/// remote message is from, or why an account move's turn had stopped; any
-/// other by its summary. None for a remote message without its sender,
-/// which the store never keeps, or a later notice without the summary a
-/// v10 read gives each.
+/// The phone words child outcomes, remote senders and moves in its own
+/// language. Other notices keep their summary. None for a remote message
+/// without its sender or a later notice without the summary a v10 read
+/// gives each.
 fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
     Some(match notice.kind {
         AgentNoticeKindV1::ChildResults => AgentChatItemNotice::ChildResults {
@@ -1802,16 +1811,21 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
                 },
             }
         }
-        // A move to another provider reads by its own sentence, which names
-        // the provider: the phone's account-move line says "another account"
-        // (#2857).
-        AgentNoticeKindV1::AccountMove if notice.provider.is_some() => AgentChatItemNotice::Other {
-            summary: notice.summary.clone()?,
-        },
-        AgentNoticeKindV1::AccountMove => AgentChatItemNotice::AccountMove {
-            stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
-            summary: notice.summary.clone()?,
-        },
+        AgentNoticeKindV1::AccountMove => {
+            let stopped_by = notice.stopped_by.map(|reason| reason.as_token().to_owned());
+            let summary = notice.summary.clone()?;
+            match &notice.provider {
+                Some(provider) => AgentChatItemNotice::ProviderMove {
+                    provider: provider.as_str().to_owned(),
+                    stopped_by,
+                    summary,
+                },
+                None => AgentChatItemNotice::AccountMove {
+                    stopped_by,
+                    summary,
+                },
+            }
+        }
         AgentNoticeKindV1::LostAnswer | AgentNoticeKindV1::CutTurn | AgentNoticeKindV1::Unknown => {
             AgentChatItemNotice::Other {
                 summary: notice.summary.clone()?,

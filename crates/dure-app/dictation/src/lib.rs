@@ -24,14 +24,14 @@ mod source;
 mod whisper;
 
 pub use audio::{SPEECH_RATE, Speech};
-pub use engine::{Engine, Reading, Transcriber, Transcript};
+pub use engine::{Engine, PhraseEnd, Reading, Transcriber, Transcript};
 pub use error::{DictationError, DictationFault};
 #[cfg(any(feature = "microphone", all(unix, feature = "helper")))]
 pub use heard::{FaultSink, Format, Listener};
 pub use live::LiveText;
 #[cfg(feature = "microphone")]
 pub use microphone::Microphone;
-pub use model::{Fetch, ModelDescriptor, ModelStore};
+pub use model::{Fetch, ModelDescriptor, ModelStore, WhisperModel};
 pub use session::Dictation;
 pub use source::{AudioSource, Captured, Ended, Meter, Recording, Stop};
 #[cfg(feature = "whisper")]

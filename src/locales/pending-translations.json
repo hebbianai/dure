@@ -1,4 +1,7 @@
 [
+  "agents.runtime.fromNextStep",
+  "agents.runtime.namedFromNextStep",
+  "agents.runtime.pickAppliesNextStep",
   "agents.startFailure.effortUnsupported",
   "agents.startFailure.modelUnsupported",
   "agents.startFailure.pathMissingHere",
@@ -23,5 +26,9 @@
   "settings.backends.commandMessages.direct.one",
   "settings.backends.commandMessages.direct.other",
   "settings.backends.commandMessages.onTogether",
+  "team.message.agentEditHint",
+  "team.message.deleteAfterRead",
+  "team.message.retractionPending",
+  "team.message.retractionTaken",
   "workspace.rehost.accountRemoved"
 ]

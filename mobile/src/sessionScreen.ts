@@ -33,7 +33,7 @@ import { recoveryText } from "./agentRowText";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { keyTapFeedback } from "./haptics";
 import { t } from "./i18n";
-import { listBack } from "./listBack";
+import { backButton, listBack } from "./listBack";
 import { KEY_CATEGORIES, TERMINAL_KEYS, type TerminalKey } from "./terminalKeys";
 import { lifecycleDisplayState } from "./sessionRows";
 import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
@@ -56,6 +56,8 @@ export interface SessionModel {
   readonly machineLabel: string;
   /** What waits on the Work list the back opens (`waitingElsewhere`). */
   readonly waiting?: number;
+  /** Whether Back opens the Work list (default true). False when opened from another detail screen such as a Work conversation. */
+  readonly backToList?: boolean;
   /**
    * Where this session sits in the laptop's sidebar — desktop, then project.
    *
@@ -171,11 +173,15 @@ function viewSwitch(current: SessionView, switchView: (view: SessionView) => voi
  * The glass header: back, what this session is, and how it is doing.
  */
 function header(
-  model: Pick<SessionModel, "session" | "machineLabel" | "waiting" | "limitResetsAtMs" | "now" | "runtime" | "trail" | "branch" | "unavailable">,
+  model: Pick<SessionModel, "session" | "machineLabel" | "waiting" | "backToList" | "limitResetsAtMs" | "now" | "runtime" | "trail" | "branch" | "unavailable">,
   actions: Pick<SessionActions, "back"> & Partial<Pick<SessionActions, "openSourceControl">>,
 ): HTMLElement {
   const bar = element("header", "session__header");
-  bar.append(listBack(actions.back, model.waiting, "icon-tap session__back"));
+  bar.append(
+    model.backToList === false
+      ? backButton(actions.back, "icon-tap session__back")
+      : listBack(actions.back, model.waiting, "icon-tap session__back"),
+  );
 
   const text = element("div", "session__heading");
   text.append(element("h1", "session__title", sessionTitle(model.session)));
@@ -220,6 +226,18 @@ function header(
   branch.addEventListener("click", actions.openSourceControl);
   icons.append(branch);
   bar.append(icons);
+  return bar;
+}
+
+/** The header over a terminal's picture while the terminal is attached again:
+ * its own, saying so where it said the place, with only its back live. */
+export function renderConnectingHeader(
+  model: Pick<SessionModel, "session" | "machineLabel" | "waiting">,
+  back: () => void,
+): HTMLElement {
+  const bar = header({ ...model, trail: [t("연결 중…")] }, { back, openSourceControl: () => {} });
+  const icons = bar.querySelector<HTMLElement>(".session__icons");
+  if (icons) icons.inert = true;
   return bar;
 }
 
@@ -537,7 +555,7 @@ function reconnectBanner(detail: string, opening: boolean, retry: () => void): H
 
 /** No attachment yet, so there is no transcript, input or live runtime. */
 export function renderFailedTerminal(
-  model: Pick<SessionModel, "session" | "machineLabel" | "opening" | "waiting"> & { unavailable: string },
+  model: Pick<SessionModel, "session" | "machineLabel" | "opening" | "waiting" | "backToList"> & { unavailable: string },
   back: () => void,
   retry: () => void,
 ): HTMLElement {

@@ -1278,6 +1278,13 @@ class SharedClaudeSdkHost {
 			record.state = "waiting_for_input";
 			this.#append(record, "initialized", {
 				providerSessionId: record.binding.providerSessionId,
+				...(controllerTakesTurnSettings(record)
+					? {
+							takesTurnSettings: true,
+							model: record.binding.model,
+							effort: record.binding.effort,
+						}
+					: {}),
 			});
 			record.bindReceipt = Object.freeze({
 				hostIdentity: this.#hostIdentity(),
@@ -1453,7 +1460,17 @@ class SharedClaudeSdkHost {
 			interrupt: undefined,
 		};
 		record.messages.set(clientMessageId, receipt);
-		this.#append(record, "turn_started", { clientMessageId });
+		this.#append(record, "turn_started", {
+			clientMessageId,
+			...(controllerTakesTurnSettings(record)
+				? {
+						turnSettings: {
+							model: record.binding.model,
+							effort: record.binding.effort,
+						},
+					}
+				: {}),
+		});
 		this.#runTurn(record, { clientMessageId, own: true, receipt }, completion);
 	}
 
@@ -1500,7 +1517,17 @@ class SharedClaudeSdkHost {
 				throw controllerActionError(error);
 			}
 		}
-		const acceptedEvent = this.#append(record, "user_message_accepted", { clientMessageId });
+		const acceptedEvent = this.#append(record, "user_message_accepted", {
+			clientMessageId,
+			...(!joins && controllerTakesTurnSettings(record)
+				? {
+						turnSettings: {
+							model: record.binding.model,
+							effort: record.binding.effort,
+						},
+					}
+				: {}),
+		});
 		const acceptance = Object.freeze({
 			acceptedEventSequence: acceptedEvent.sequence,
 			clientMessageId,

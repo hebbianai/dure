@@ -1,3 +1,4 @@
+import { GIT_FOR_WINDOWS_MISSING } from "./backend-transport-error.mjs";
 import { commandUsage } from "./command-help.mjs";
 import {
   createOrchestrationRequest,
@@ -143,6 +144,10 @@ export async function runOrchestrationInvokeFromCli({
     authorization: environment.DURE_ORCHESTRATION_AUTHORIZATION?.trim(),
     environment,
   });
-  output(`${JSON.stringify(receipt, null, json ? 0 : 2)}\n`);
+  const state = receipt.receipt?.task?.state;
+  const missing = orchestrationRequest.method === "workflow.graph.inspect" &&
+    state?.kind === "failed" && state.code === "command_git_for_windows_missing";
+  const report = missing ? { ...receipt, message: GIT_FOR_WINDOWS_MISSING } : receipt;
+  output(`${JSON.stringify(report, null, json ? 0 : 2)}\n`);
   return receipt;
 }

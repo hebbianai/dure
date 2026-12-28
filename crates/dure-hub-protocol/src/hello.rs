@@ -44,7 +44,12 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 ///    once and for how long, a command's message from a server, an agent that
 ///    rests, a message that waits for its session to run again, and quotes in
 ///    Chat.
-pub const NEWEST_PHONE_FEATURE: u16 = 4;
+/// 5. Phone 0.2.3: why an agent stopped and when it goes on, going on now or
+///    with another model, a file change as a diff before it is allowed,
+///    resuming an agent that ended, a failed start with its reason,
+///    cancelling a waiting account switch, a reply to one message in Work,
+///    and when a Claude sign-in ends.
+pub const NEWEST_PHONE_FEATURE: u16 = 5;
 
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.
@@ -106,11 +111,19 @@ pub struct HubHello {
     /// it which conversation the request is in. Absent on older phones.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answers_chat_alerts: bool,
+    /// Reads load changes and understands a held terminal prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_load_v1: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HubRequest {
+    AgentContextV1 {
+        box_id: String,
+        agent_id: String,
+        request: crate::agent_context::ContextRequest,
+    },
     /// Replaces this authenticated device's subscription. None disables push.
     UpdatePushSubscriptionV1 {
         subscription: Option<crate::push::PushSubscription>,
@@ -1005,6 +1018,9 @@ pub struct HubHelloAck {
     /// without one: then the phone learns no reason.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attach_outcome: bool,
+    /// Only echoed by a hub serving context actions for this phone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_load_v1: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1042,7 +1058,7 @@ pub fn encode_hello(token: &str) -> Result<Vec<u8>, FrameError> {
 }
 
 pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
-    encode_greeting(token, request, false)
+    encode_greeting(token, request, false, false)
 }
 
 /// The phone app's greeting: [`encode_hello_for`] that also asks for the
@@ -1052,19 +1068,41 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 /// and, for a timeline, that it shows a cloud agent's changes
 /// ([`HubHello::shows_cloud_changes`]) and answers alerts ([`HubHello::answers_chat_alerts`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
-    encode_greeting(token, request, true)
+    encode_greeting(token, request, true, false)
+}
+
+/// A composer able to tell the person that a terminal prompt waits.
+/// Other writers (including an alert reply) still need a refusal.
+///
+/// # Errors
+/// Returns a framing error for an oversized greeting.
+pub fn encode_phone_hello_with_hold(
+    token: &str,
+    request: HubRequest,
+) -> Result<Vec<u8>, FrameError> {
+    encode_greeting(token, request, true, true)
 }
 
 fn encode_greeting(
     token: &str,
     request: HubRequest,
     from_the_phone_app: bool,
+    keep_during_handover: bool,
 ) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
             shows_chat_context: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
+            agent_load_v1: (keep_during_handover
+                && matches!(request, HubRequest::AgentPromptV1 { .. }))
+                || from_the_phone_app
+                    && matches!(
+                        request,
+                        HubRequest::AgentContextV1 { .. }
+                            | HubRequest::AgentChatWatchV1 { .. }
+                            | HubRequest::ConversationWatchV1 { .. }
+                    ),
             shows_chat_diffs: from_the_phone_app
                 && matches!(
                     request,
@@ -1129,8 +1167,18 @@ pub fn encode_ack_for(
     device_label: &str,
     attach_outcome: bool,
 ) -> Result<Vec<u8>, FrameError> {
+    encode_ack_with_load(device_id, device_label, attach_outcome, false)
+}
+
+pub fn encode_ack_with_load(
+    device_id: &str,
+    device_label: &str,
+    attach_outcome: bool,
+    agent_load_v1: bool,
+) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHelloAck {
+            agent_load_v1,
             attach_outcome,
             hub_hello_version: HUB_HELLO_VERSION,
             device_id: device_id.to_string(),
@@ -2195,6 +2243,7 @@ mod tests {
         assert_eq!(
             ack,
             HubHelloAck {
+                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".to_string(),
@@ -2251,6 +2300,7 @@ mod tests {
                 shows_chat_context: false,
                 shows_cloud_changes: false,
                 answers_chat_alerts: false,
+                agent_load_v1: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -2267,6 +2317,7 @@ mod tests {
     fn ack_rejects_a_version_this_build_does_not_speak() {
         let framed = frame::encode(
             &HubHelloAck {
+                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION + 1,
                 device_id: "device-1".to_string(),
@@ -2299,6 +2350,7 @@ mod tests {
             shows_chat_context: false,
             shows_cloud_changes: false,
             answers_chat_alerts: false,
+            agent_load_v1: false,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");
@@ -2453,5 +2505,109 @@ mod attach_tests {
         let ack = read_ack(&mut new.as_slice()).unwrap();
         assert_ne!(read_ack(&mut old.as_slice()).unwrap(), ack);
         assert_eq!(frame::encode(&ack, MAX_HELLO_BYTES).unwrap(), new);
+    }
+}
+
+#[cfg(test)]
+mod agent_load_tests {
+    use super::*;
+
+    #[test]
+    fn a_terminal_prompt_explicitly_opts_in_to_waiting() {
+        let request = HubRequest::AgentPromptV1 {
+            box_id: "b".into(),
+            session_id: "s".into(),
+            workspace_id: "w".into(),
+            text: "fixture".into(),
+            expected_terminal_epoch: "t".into(),
+            expected_conversation_id: None,
+        };
+        let old = encode_phone_hello_for("t", request.clone()).unwrap();
+        let opted = encode_phone_hello_with_hold("t", request).unwrap();
+        assert!(!read_hello(&mut old.as_slice()).unwrap().agent_load_v1);
+        assert!(read_hello(&mut opted.as_slice()).unwrap().agent_load_v1);
+    }
+
+    #[test]
+    fn an_older_phone_never_negotiates_agent_load() {
+        let bytes = encode_hello_for(
+            "t",
+            HubRequest::AgentChatWatchV1 {
+                box_id: "b".into(),
+                agent_id: "a".into(),
+            },
+        )
+        .unwrap();
+        let hello = read_hello(&mut bytes.as_slice()).unwrap();
+        assert_eq!(
+            serde_json::to_value(hello).unwrap().get("agent_load_v1"),
+            None
+        );
+        let ack = encode_ack("d", "p").unwrap();
+        assert_eq!(
+            serde_json::to_value(read_ack(&mut ack.as_slice()).unwrap())
+                .unwrap()
+                .get("agent_load_v1"),
+            None
+        );
+    }
+
+    #[test]
+    fn an_older_hub_does_not_offer_agent_load() {
+        let bytes = encode_phone_hello_for(
+            "t",
+            HubRequest::AgentChatWatchV1 {
+                box_id: "b".into(),
+                agent_id: "a".into(),
+            },
+        )
+        .unwrap();
+        let hello = read_hello(&mut bytes.as_slice()).unwrap();
+        assert_eq!(serde_json::to_value(hello).unwrap()["agent_load_v1"], true);
+        let old: HubHelloAck = serde_json::from_value(serde_json::json!({
+            "hub_hello_version":2, "device_id":"d", "device_label":"p"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(old).unwrap().get("agent_load_v1"),
+            None
+        );
+    }
+
+    #[test]
+    fn both_watches_keep_the_same_change_and_clear() {
+        use crate::{agent_chat, conversation};
+        let load = serde_json::json!({
+            "can_handover":true, "can_compact":true,
+            "line":{"episode":"c:1","held_up_seconds":3300}
+        });
+        for value in [load, serde_json::Value::Null] {
+            let chat = serde_json::json!({"hub_agent_chat_version":agent_chat::HUB_AGENT_CHAT_VERSION,
+                "signal":"changed", "agent_load":value});
+            let event: agent_chat::HubAgentChatWatchEvent =
+                serde_json::from_value(chat.clone()).unwrap();
+            assert_eq!(serde_json::to_value(event).unwrap(), chat);
+            let terminal = serde_json::json!({"hub_conversation_version":conversation::HUB_CONVERSATION_VERSION,
+                "signal":"changed", "agent_load":value});
+            let event: conversation::HubConversationWatchEvent =
+                serde_json::from_value(terminal.clone()).unwrap();
+            assert_eq!(serde_json::to_value(event).unwrap(), terminal);
+        }
+    }
+
+    #[test]
+    fn agent_load_press_carries_a_key_or_an_episode() {
+        for (action, field) in [
+            ("handover", "action_id"),
+            ("compact", "action_id"),
+            ("cancel", "episode"),
+            ("resend", "episode"),
+            ("dismiss", "episode"),
+        ] {
+            let wire = serde_json::json!({"kind":"agent_context_v1", "box_id":"b", "agent_id":"a",
+                "request":{"action":action, (field):"k"}});
+            let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        }
     }
 }

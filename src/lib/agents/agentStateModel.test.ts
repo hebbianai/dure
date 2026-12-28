@@ -325,6 +325,42 @@ describe("resolveAgentState — 결정표", () => {
       "error",
     ],
     [
+      "a Claude terminal_dialog matched in limitReached resolves as limit (#4724)",
+      {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "input_required",
+          attentionId: "dialog-1",
+          inputReason: "terminal_dialog",
+        },
+        limitReached: {
+          terminalEpoch: "epoch-1",
+          attentionId: "dialog-1",
+        },
+      },
+      "limit",
+    ],
+    [
+      "a stale limitReached leaves a terminal_dialog as input (#4724)",
+      {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "input_required",
+          attentionId: "dialog-2",
+          inputReason: "terminal_dialog",
+        },
+        limitReached: {
+          terminalEpoch: "epoch-1",
+          attentionId: "dialog-1",
+        },
+      },
+      "input",
+    ],
+    [
       "an explicit provider_error is not overridden by limitReached",
       {
         hmux: {

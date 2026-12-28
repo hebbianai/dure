@@ -7,20 +7,23 @@ import { createAccountRecoveryClient, type LimitMove } from "@/lib/ipc/dureAccou
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkRecoveryRisks } from "@/components/work/useWorkRecoveryRisks";
-import { t } from "@/lib/i18n";
+import type { AccountRecoveryRisk } from "@/lib/agents/accountRecoveryOverview";
+import { currentLang, listOf, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import { fmtReset } from "@/lib/usage/usageMeter";
+import { openAgentInWork } from "@/lib/work/openWorkConversation";
 import { type Agent, PROVIDERS } from "@/types";
 
 const MAX_NAMED_AGENTS = 3;
 
-function formatAgents(agents: readonly Agent[]): string {
+function formatAgents(agents: readonly Agent[], style: "summary" | "subject" = "summary"): string {
 	const shown = agents
 		.slice(0, MAX_NAMED_AGENTS)
-		.map((agent) => agent.name)
-		.join(", ");
-	const remaining = agents.length - MAX_NAMED_AGENTS;
-	return remaining > 0 ? `${shown} +${remaining}` : shown;
+		.map((agent) => agent.name);
+	const remaining = agents.length - shown.length;
+	if (remaining > 0) return `${shown.join(", ")} +${remaining}`;
+	return style === "subject" ? listOf(shown) : shown.join(", ");
 }
 
 export function WorkRecoveryRiskBanner() {
@@ -89,14 +92,68 @@ export function WorkRecoveryRiskBanner() {
 	return <ProactiveBanner />;
 }
 
-/** Quiet, grouped proactive banner in Work when a server login running live
- * agents nears or reaches its limit without automatic account recovery. */
 function ProactiveBanner() {
-	const { risks, busyId, error, quickEnable, dismiss, openSettings } =
-		useWorkRecoveryRisks();
-	const primary = risks[0];
-	if (!primary) return null;
+	const state = useWorkRecoveryRisks();
+	if (!state.risks.length) return null;
+	const warnings = state.risks.filter((risk) => risk.reason !== "no_healthy_target");
+	return (
+		<>
+			{warnings.length > 0 && <Banner><ConfigurationWarning {...state} risks={warnings} /></Banner>}
+			{state.risks.map((risk) => risk.reason === "no_healthy_target" && (
+				<LoginRecovery key={risk.id} risk={risk} onClose={() => state.dismiss(risk)} />
+			))}
+		</>
+	);
+}
 
+function LoginRecovery({ risk, onClose }: { risk: AccountRecoveryRisk; onClose: () => void }) {
+	const { agents, planned } = risk;
+	const first = agents[0];
+	const forLogin = (message: string) => t("work.recoveryRisk.forLogin", {
+		server: risk.backendName,
+		provider: PROVIDERS[risk.provider].label,
+		login: risk.loginName,
+		message,
+	});
+	const plan = planned.length > 0 && t(
+		planned.length === 1 ? "work.recoveryRisk.plannedOne" : "work.recoveryRisk.plannedMany",
+		{ count: planned.length, time: clockTimeLabel(planned[0].atMs, currentLang()) },
+	);
+	return (
+		<Banner>
+			<div className="flex min-w-0 items-center gap-2">
+				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+					<div className="flex min-w-0 flex-auto basis-72 items-start gap-2">
+						{first && <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-status-warn" />}
+						<div className="flex min-w-0 flex-col gap-1 [overflow-wrap:anywhere]">
+							{first && (
+								<p className="text-foreground">
+									{forLogin(t(agents.length === 1 ? "work.recoveryRisk.stoppedOne" : "work.recoveryRisk.stoppedMany", {
+										names: formatAgents(agents, "subject"),
+									}))}
+								</p>
+							)}
+							{plan && <p className="text-muted-foreground">{first ? plan : forLogin(plan)}</p>}
+						</div>
+					</div>
+					{first && (
+						<Button size="xs" variant="outline" wrap onClick={() => void openAgentInWork(first)}>
+							{t("work.recoveryRisk.openAgent", { name: first.name })}
+						</Button>
+					)}
+				</div>
+				<IconButton title={t("common.close")} showTooltip={false} onClick={onClose}>
+					<X />
+				</IconButton>
+			</div>
+		</Banner>
+	);
+}
+
+function ConfigurationWarning({
+	risks, busyId, error, quickEnable, dismiss, openSettings,
+}: ReturnType<typeof useWorkRecoveryRisks>) {
+	const primary = risks[0];
 	const nowSec = Date.now() / 1000;
 	const reset = primary.resetsAtMs
 		? usageDurationLabel(fmtReset(primary.resetsAtMs / 1000, nowSec))
@@ -125,7 +182,7 @@ function ProactiveBanner() {
 	const remaining = risks.length - 1;
 
 	return (
-		<Banner>
+		<>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex min-w-0 flex-1 items-center gap-2">
 					<TriangleAlert
@@ -179,7 +236,7 @@ function ProactiveBanner() {
 					{error.message}
 				</p>
 			)}
-		</Banner>
+		</>
 	);
 }
 

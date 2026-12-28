@@ -171,11 +171,17 @@ pub(crate) async fn invoke(
             {
                 return Err("provider_recovery_request_invalid".into());
             }
-            let policy = state
+            let mut policy = state
                 .store
                 .provider_recovery_policy(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            // Beside the policy, whose shape older clients check: they read
+            // it as before.
+            let go_on_with = policy
+                .as_mut()
+                .map(|policy| std::mem::take(&mut policy.go_on_with))
+                .unwrap_or_default();
             let profiles = state
                 .store
                 .provider_credential_profiles(&request.provider_id)
@@ -241,6 +247,7 @@ pub(crate) async fn invoke(
             let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
+                "goOnWith": go_on_with,
                 "profiles": profiles,
                 "signedOut": signed_out,
                 "agentRan": agent_ran,
@@ -281,7 +288,7 @@ pub(crate) async fn invoke(
         "provider_recovery.put" => {
             let request: ProviderRecoveryPolicyPutV1 = serde_json::from_value(body.clone())
                 .map_err(|_| "provider_recovery_request_invalid")?;
-            let policy = state
+            let mut policy = state
                 .store
                 .put_provider_recovery_policy(
                     &request,
@@ -290,6 +297,7 @@ pub(crate) async fn invoke(
                 .await
                 .map_err(store_error)?;
             state.goal_wakeup.notify_one();
+            let go_on_with = std::mem::take(&mut policy.go_on_with);
             let registered = state
                 .store
                 .provider_credential_profiles(&request.provider_id)
@@ -312,7 +320,8 @@ pub(crate) async fn invoke(
                     )
                 })
                 .collect();
-            let mut result = json!({ "schemaVersion": 1, "policy": policy });
+            let mut result =
+                json!({ "schemaVersion": 1, "policy": policy, "goOnWith": go_on_with });
             if !policy.groups.is_empty() {
                 // Always include `warnings` when groups are present so the CLI
                 // trusts the backend's alias-aware check instead of running a
@@ -398,21 +407,19 @@ pub(crate) async fn invoke(
                     attempt_id = Some(latest.attempt_id.clone());
                 }
             }
-            let held = match attempt_id.as_deref() {
-                Some(attempt_id) => state
-                    .store
-                    .agent_recovery_held(attempt_id)
-                    .await
-                    .map_err(store_error)?,
-                None => None,
-            };
-            let held_detail = match attempt_id.as_deref() {
+            let (held, held_detail) = match attempt_id.as_deref() {
                 Some(attempt_id) => {
-                    crate::agent_recovery::agent_recovery_held_detail(state, attempt_id)
-                        .await
-                        .map_err(|_| "provider_recovery_store_failed")?
+                    let observed_at_ms =
+                        now_ms().map_err(|_| "provider_recovery_clock_unavailable")?;
+                    crate::agent_recovery::agent_recovery_held_and_detail(
+                        state,
+                        attempt_id,
+                        observed_at_ms,
+                    )
+                    .await
+                    .map_err(|_| "provider_recovery_store_failed")?
                 }
-                None => None,
+                None => (None, None),
             };
             // Every move recovery made for the Agent, naming both accounts
             // and their organizations; older clients ignore the list.
@@ -511,9 +518,12 @@ pub(crate) async fn invoke(
                 .agent_recovery_waits()
                 .await
                 .map_err(store_error)?;
+            let identities =
+                crate::agent_recovery::observe_grouped_provider_identities(state, observed_at_ms)
+                    .await;
             let signed_out_switches = state
                 .store
-                .agent_signed_out_switches(observed_at_ms)
+                .agent_signed_out_switches_with(observed_at_ms, &identities)
                 .await
                 .map_err(store_error)?;
             // Why a waiting Agent stays on its own account, when it does. A
@@ -525,7 +535,7 @@ pub(crate) async fn invoke(
             } else {
                 state
                     .store
-                    .agent_recovery_wait_holds()
+                    .agent_recovery_wait_holds_with(&identities)
                     .await
                     .map_err(store_error)?
                     .into_iter()

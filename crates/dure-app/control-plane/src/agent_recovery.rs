@@ -24,7 +24,10 @@ mod native_scan;
 pub(crate) mod passing_fault;
 mod target_wait;
 
-pub(crate) use limit_episodes::{AgentLimitReachedV1, LimitEpisodes};
+pub(crate) use limit_episodes::{AgentLimitReachedV1, DialogDecisionV1, LimitEpisodes};
+#[cfg(test)]
+pub(crate) use limit_episodes::{LimitDecisionV1, ReachedRefreshV1};
+#[cfg(not(test))]
 use limit_episodes::{LimitDecisionV1, ReachedRefreshV1};
 pub(crate) use native_scan::NativeFailures;
 #[cfg(test)]
@@ -167,7 +170,7 @@ pub(crate) async fn agent_recovery_moves(
             .await?,
             to: moved_account(
                 state,
-                attempt.provider_id(),
+                &target.profile.provider_id,
                 &target.execution_profile(),
                 observed_at_ms,
             )
@@ -247,59 +250,117 @@ pub(crate) async fn display_account_name(
     shown_name(&raw)
 }
 
-/// Read-only explanation of why a recovery group stopped or held `attempt_id`:
-/// which targets the group refused (`"{C} isn't in a group with {A}."`), and
-/// which accounts in the Agent's own group it could use and what each needs.
-/// Returns `None` when the attempt chose a target or no recovery group applies.
-pub(crate) async fn agent_recovery_held_detail(
+/// Observes provider account identities for every provider whose recovery
+/// policy currently names recovery groups. Providers without groups perform
+/// no filesystem reads.
+pub(crate) async fn observe_grouped_provider_identities(
+    state: &ServiceState,
+    observed_at_ms: i64,
+) -> std::collections::HashMap<ProviderIdV1, dure_app::ProviderRecoveryAccountIdentitiesV1> {
+    let mut by_provider = std::collections::HashMap::new();
+    for provider_id in state.agent_providers.provider_ids() {
+        let Ok(Some(policy)) = state.store.provider_recovery_policy(provider_id).await else {
+            continue;
+        };
+        if policy.groups.is_empty() {
+            continue;
+        }
+        let Ok(registered) = state.store.provider_credential_profiles(provider_id).await else {
+            continue;
+        };
+        let identities = state
+            .credential_profiles
+            .observe_group_identities(provider_id, &registered, &policy, observed_at_ms)
+            .await;
+        by_provider.insert(provider_id.clone(), identities);
+    }
+    by_provider
+}
+
+/// Reads both `held` and `heldDetail` for `attempt_id`, observing provider
+/// account identities at most once and only for the attempt's own provider.
+pub(crate) async fn agent_recovery_held_and_detail(
     state: &ServiceState,
     attempt_id: &str,
-) -> Result<Option<dure_app::AgentRecoveryHeldDetailV1>, &'static str> {
+    observed_at_ms: i64,
+) -> Result<
+    (
+        Option<dure_app::AgentRecoveryHoldV1>,
+        Option<dure_app::AgentRecoveryHeldDetailV1>,
+    ),
+    &'static str,
+> {
     let Some(attempt) = state
         .store
         .agent_recovery(attempt_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?
     else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    if attempt.target().is_some()
-        || matches!(attempt.stopped(), Some(AgentRecoveryStopV1::Superseded))
-    {
-        return Ok(None);
-    }
-    let held_now = state
-        .store
-        .agent_recovery_held(attempt_id)
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?;
-    if matches!(
-        held_now,
-        Some(dure_app::AgentRecoveryHoldV1::Pinned | dure_app::AgentRecoveryHoldV1::Unlisted)
-    ) {
-        return Ok(None);
-    }
     let provider_id = attempt.provider_id();
-    let Some(policy) = state
+    let policy = state
         .store
         .provider_recovery_policy(provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?
-        .filter(|policy| policy.enabled && !policy.groups.is_empty())
-    else {
-        return Ok(None);
+        .filter(|policy| policy.enabled && !policy.groups.is_empty());
+    let registered = if policy.is_some() {
+        state
+            .store
+            .provider_credential_profiles(provider_id)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
     };
-    let registered = state
-        .store
-        .provider_credential_profiles(provider_id)
-        .await
-        .unwrap_or_default();
     let source = attempt.source_login();
+    let source_obs = if policy.is_some() {
+        state
+            .credential_profiles
+            .observe_profile_login(provider_id, &source, observed_at_ms)
+            .await
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let identities = match &policy {
+        Some(policy) => {
+            let mut identities = state
+                .credential_profiles
+                .observe_group_identities(provider_id, &registered, policy, observed_at_ms)
+                .await;
+            identities.insert_login(&source, source_obs.group_identity.as_deref());
+            identities
+        }
+        None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
+    };
+    let mut by_provider = std::collections::HashMap::new();
+    if policy.is_some() {
+        by_provider.insert(provider_id.clone(), identities.clone());
+    }
+    let held = state
+        .store
+        .agent_recovery_held_with(attempt_id, &by_provider)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    if attempt.target().is_some()
+        || matches!(attempt.stopped(), Some(AgentRecoveryStopV1::Superseded))
+        || matches!(
+            held,
+            Some(dure_app::AgentRecoveryHoldV1::Pinned | dure_app::AgentRecoveryHoldV1::Unlisted)
+        )
+    {
+        return Ok((held, None));
+    }
+    let Some(policy) = policy else {
+        return Ok((held, None));
+    };
     let source_name = display_account_name(state, provider_id, &source).await;
     let mut refused = Vec::new();
     for profile in attempt.other_organization_targets() {
         let target = profile.execution_profile();
-        if !policy.group_allows(&registered, &source, &target) {
+        if !policy.group_allows(&registered, &identities, &source, &target) {
             let target_name = display_account_name(state, provider_id, &target).await;
             refused.push(dure_app::AgentRecoveryRefusedTargetV1 {
                 reason: dure_app::outside_group_refusal(&target_name, &source_name),
@@ -307,10 +368,9 @@ pub(crate) async fn agent_recovery_held_detail(
             });
         }
     }
-    let mates = policy.group_mates(&source, &registered);
+    let mates = policy.group_mates(&source, &registered, &identities);
     let mut group_accounts = Vec::with_capacity(mates.len());
     if !mates.is_empty() {
-        let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
         let model = target_model(state, attempt.agent_id()).await?;
         let model = model.as_deref();
         let signed_out_reports = state
@@ -321,11 +381,6 @@ pub(crate) async fn agent_recovery_held_detail(
         let exhausted_reports = state
             .store
             .provider_recovery_exhausted(provider_id, observed_at_ms)
-            .await
-            .unwrap_or_default();
-        let source_obs = state
-            .credential_profiles
-            .observe_profile_login(provider_id, &source, observed_at_ms)
             .await
             .unwrap_or_default();
         let target_signed_out_stop = matches!(
@@ -347,7 +402,7 @@ pub(crate) async fn agent_recovery_held_detail(
                 }
             };
             let mate_name = display_account_name(state, provider_id, &mate_login).await;
-            let needs = if !policy.is_account_listed(&mate_id, &registered) {
+            let needs = if !policy.is_account_listed(&mate_id, &registered, &identities) {
                 dure_app::AgentRecoveryGroupAccountNeedV1::NotListed
             } else {
                 let mate_obs = state
@@ -405,13 +460,16 @@ pub(crate) async fn agent_recovery_held_detail(
         }
     }
     if refused.is_empty() && group_accounts.is_empty() {
-        return Ok(None);
+        return Ok((held, None));
     }
-    Ok(Some(dure_app::AgentRecoveryHeldDetailV1 {
-        account: source_name,
-        refused,
-        group_accounts,
-    }))
+    Ok((
+        held,
+        Some(dure_app::AgentRecoveryHeldDetailV1 {
+            account: source_name,
+            refused,
+            group_accounts,
+        }),
+    ))
 }
 
 pub(crate) async fn account_name(
@@ -547,6 +605,26 @@ async fn policy_allows(
         .is_some_and(|policy| record.permitted_by(policy)))
 }
 
+/// Whether the attempt holds another provider's account that its person no
+/// longer allows, while the policy still covers the failure in its own way:
+/// the Agent then waits or moves as it would have without that permission.
+async fn other_provider_withdrawn(
+    state: &ServiceState,
+    record: &AgentRecoveryAttemptV1,
+) -> Result<bool, &'static str> {
+    if record.other_provider().is_none() {
+        return Ok(false);
+    }
+    let policy = state
+        .store
+        .provider_recovery_policy(record.provider_id())
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    Ok(policy.as_ref().is_some_and(|policy| {
+        !record.permitted_by(policy) && policy.active_at(record.failure_created_at_ms())
+    }))
+}
+
 /// Whether recovery would move the Agent to another account at a usage limit
 /// it stops at from `at_ms` on: its provider's policy switches accounts, and
 /// nothing keeps the Agent on its own (`AgentRecoveryHoldV1::kept`). Which
@@ -599,7 +677,10 @@ const REPAIR_REQUIRED: &str = "agent_runtime_repair_required";
 pub(crate) async fn observe_pool(
     state: &ServiceState,
     policy: &dure_app::ProviderRecoveryPolicyV1,
-    source: &AgentExecutionProfileV1,
+    source: (
+        &dure_app::ProviderRecoveryPolicyV1,
+        &AgentExecutionProfileV1,
+    ),
     model: Option<&str>,
     observed_at_ms: i64,
     terminal: bool,
@@ -616,6 +697,72 @@ pub(crate) async fn observe_pool(
             .map_err(|_| "agent_recovery_store_failed")?;
     }
     Ok(pool)
+}
+
+/// What this host observes about the accounts of other providers the Agent may
+/// go on with (#2857): the ones it can't use, and the room of the rest. The
+/// organization rule and both providers' groups hold as for every move, and an Agent no mode of the
+/// provider fits, such as one in Plan, stays where it is. The model isn't
+/// carried over, so the whole login's use counts.
+async fn observe_go_on_accounts(
+    state: &ServiceState,
+    policy: &dure_app::ProviderRecoveryPolicyV1,
+    record: &AgentRecoveryAttemptV1,
+    selection: Option<&AgentRuntimeSelectionV1>,
+    observed_at_ms: i64,
+) -> Result<
+    (
+        AgentRecoverySetAsideV1,
+        Vec<dure_app::ProviderAccountRoomV1>,
+    ),
+    &'static str,
+> {
+    let mut set_aside = AgentRecoverySetAsideV1::default();
+    let mut rooms = Vec::new();
+    let source = record.source_login();
+    for accounts in state
+        .store
+        .go_on_accounts(policy)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    {
+        let provider_id = accounts[0].profile.provider_id.clone();
+        for account in &accounts {
+            let login = account.execution_profile();
+            if !selection.is_some_and(|source| {
+                agent_runtime_transition_apply::takes_agent(state, source, &provider_id, &login)
+            }) {
+                set_aside.unusable.push(account.profile.clone());
+            }
+        }
+        // An account in a group of its own provider takes no Agent from another.
+        let groups = state
+            .store
+            .provider_recovery_policy(&provider_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .map(|own| own.groups)
+            .unwrap_or_default();
+        let others = dure_app::ProviderRecoveryPolicyV1 {
+            provider_id,
+            accounts,
+            groups,
+            ..policy.clone()
+        };
+        let pool = observe_pool(
+            state,
+            &others,
+            (policy, &source),
+            None,
+            observed_at_ms,
+            false,
+        )
+        .await?;
+        set_aside.unusable.extend(pool.set_aside.unusable);
+        set_aside.unusable.extend(pool.set_aside.other_organization);
+        rooms.extend(pool.rooms);
+    }
+    Ok((set_aside, rooms))
 }
 
 /// Before a target's first apply, read what this host observes about the pool:
@@ -639,10 +786,10 @@ async fn check_target(
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
     // The target goes on with the model its launch inherits.
     let model = target_model(state, record.agent_id()).await?;
-    let pool = observe_pool(
+    let mut pool = observe_pool(
         state,
         &policy,
-        &record.source_login(),
+        (&policy, &record.source_login()),
         model.as_deref(),
         observed_at_ms,
         record.source_interaction_profile() == AgentInteractionProfileV1::NativeCli,
@@ -661,11 +808,39 @@ async fn check_target(
         )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
+    let mut others_observed = false;
     while let Some(target) = record.target().filter(|_| record.stopped().is_none()) {
+        // Only an Agent left without an account of its own provider looks at
+        // another provider's.
+        if record.other_provider().is_some() && !others_observed {
+            let selection = state
+                .store
+                .agent_runtime_selection(record.agent_id())
+                .await
+                .map_err(|_| "agent_recovery_store_failed")?;
+            let (set_aside, rooms) =
+                observe_go_on_accounts(state, &policy, &record, selection.as_ref(), observed_at_ms)
+                    .await?;
+            others_observed = true;
+            pool.rooms.extend(rooms);
+            record = state
+                .store
+                .reselect_agent_recovery_target(
+                    record.attempt_id(),
+                    &set_aside,
+                    &pool.rooms,
+                    None,
+                    observed_at_ms,
+                    last_turn_finished_at_ms,
+                )
+                .await
+                .map_err(|_| "agent_recovery_store_failed")?;
+            continue;
+        }
         if !state
             .credential_profiles
             .login_signed_out(
-                record.provider_id(),
+                &target.profile.provider_id,
                 &target.execution_profile(),
                 observed_at_ms,
             )
@@ -1279,6 +1454,21 @@ async fn advance_attempt(
         }) {
             return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
         }
+        if transition.is_none() && other_provider_withdrawn(state, &record).await? {
+            record = state
+                .store
+                .reselect_agent_recovery_target(
+                    record.attempt_id(),
+                    &AgentRecoverySetAsideV1::default(),
+                    &[],
+                    None,
+                    observed_at_ms,
+                    None,
+                )
+                .await
+                .map_err(|_| "agent_recovery_store_failed")?;
+            continue;
+        }
         let mut on_next_start = false;
         match transition.as_ref().map(|transition| transition.state) {
             Some(AgentRuntimeTransitionStateV1::RepairRequired) => {
@@ -1338,7 +1528,9 @@ async fn advance_attempt(
             },
             _ => {}
         }
-        if on_next_start && record.target().is_none() {
+        // A move to another provider hands over a turn to go on with, which
+        // an Agent that ended without one doesn't start.
+        if on_next_start && (record.target().is_none() || record.other_provider().is_some()) {
             return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
         }
         if let (None, Some(_)) = (record.target(), record.resume_at_ms()) {
@@ -1371,9 +1563,13 @@ async fn advance_attempt(
             }
             break operation_id;
         }
-        if transition
-            .is_some_and(|transition| transition.state == AgentRuntimeTransitionStateV1::Committed)
+        if let Some(committed) = transition
+            .filter(|transition| transition.state == AgentRuntimeTransitionStateV1::Committed)
         {
+            // This process may have ended between the move and its handover.
+            if record.other_provider().is_some() {
+                agent_runtime_transition_apply::tell_moved_target(state, &committed).await;
+            }
             break operation_id;
         }
         let Some(target) = record.target() else {
@@ -1381,12 +1577,13 @@ async fn advance_attempt(
         };
         // The conversation stays in the runtime mode it failed in. Preserve
         // stops a native source only at its exact settled failure.
-        let body = switch_body(
+        let mut body = switch_body(
             agent_id,
             record.source_interaction_profile(),
             record.source_selection_revision(),
             target.execution_profile(),
         );
+        body.target_provider_id = record.other_provider().cloned();
         // Keep the large transition future off the recovery caller's stack.
         let applied = Box::pin(agent_runtime_transition_apply::apply_recovery_locked(
             state,
@@ -1424,6 +1621,13 @@ async fn advance_attempt(
                 record = set_aside_target(state, &record, &[], &error.code).await?;
                 continue;
             }
+            // Another provider that can't take the agent, for whatever
+            // reason, leaves it where it would have been without that
+            // provider: the next one, or the wait for the reset.
+            None if record.other_provider().is_some() => {
+                record = set_aside_target(state, &record, &[], &error.code).await?;
+                continue;
+            }
             // The login it switches to kept the source, so another account
             // may still take the conversation (#2662).
             Some(AgentRuntimeTransitionStateV1::SourceRetained) if target_kept => {
@@ -1443,6 +1647,10 @@ async fn advance_attempt(
             }
         }
     };
+    // The handover the move gave the other provider goes on with the turn.
+    if record.other_provider().is_some() {
+        return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
+    }
     let record = match record {
         AgentRecoveryAttemptV1::Native(native) => {
             return Box::pin(continue_native(state, &native, &operation_id)).await;

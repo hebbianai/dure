@@ -769,18 +769,37 @@ fn a_queued_remote_message_crosses_with_its_notice() {
 }
 
 #[test]
-fn a_move_to_another_provider_reads_by_its_own_sentence_on_the_phone() {
-    let codex = dure_app::ProviderIdV1::new("codex").unwrap();
-    let moved = dure_app::AgentNoticeV1::provider_move(
-        codex,
-        Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
-    );
-    assert_eq!(
-        chat_notice(&moved),
-        Some(AgentChatItemNotice::Other {
-            summary: "Moved to Codex after a usage limit. The agent continues.".to_owned()
-        })
-    );
+fn a_move_to_another_provider_names_the_destination_and_keeps_the_summary() {
+    use dure_app::AgentTurnFailureReasonV1::{AuthenticationFailed, UsageLimit};
+
+    let ordinary = "Moved to Codex. The agent continues.";
+    for (reason, token, summary) in [
+        (
+            Some(UsageLimit),
+            Some("usage_limit"),
+            "Moved to Codex after a usage limit. The agent continues.",
+        ),
+        (
+            Some(AuthenticationFailed),
+            Some("authentication_failed"),
+            ordinary,
+        ),
+        (None, None, ordinary),
+    ] {
+        let moved = dure_app::AgentNoticeV1::provider_move(
+            dure_app::ProviderIdV1::new("claude").unwrap(),
+            dure_app::ProviderIdV1::new("codex").unwrap(),
+            reason,
+        );
+        assert_eq!(
+            chat_notice(&moved),
+            Some(AgentChatItemNotice::ProviderMove {
+                provider: "codex".to_owned(),
+                stopped_by: token.map(str::to_owned),
+                summary: summary.to_owned(),
+            })
+        );
+    }
     assert!(matches!(
         chat_notice(&dure_app::AgentNoticeV1::account_move(
             dure_app::AgentTurnFailureReasonV1::UsageLimit
@@ -4177,6 +4196,7 @@ fn watch(backend: &Arc<Scripted>, phone: &mut Phone, pace: WatchPace) {
         BoxRoute::Local,
         "agent-1",
         pace,
+        None,
     );
 }
 
@@ -4253,6 +4273,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
             route,
             agent_id,
             PACE,
+            None,
         );
         let mut reader = phone.received.as_slice();
         let event = read_watch_event(&mut reader).expect("a frame");
@@ -4358,4 +4379,28 @@ fn a_removed_phone_writes_nothing_to_a_chat() {
         assert_ne!(result.state, AgentChatActionState::Done, "{result:?}");
     }
     assert!(!backend.operations().is_empty(), "each was looked into");
+}
+
+#[test]
+fn phone_context_repeats_no_load_on_conversation_changes() {
+    use crate::agent_context::LoadChanges;
+    use dure_hub_protocol::agent_context::{AgentLoad, LoadUpdate, LongLine};
+    let load = AgentLoad {
+        can_compact: true,
+        can_handover: true,
+        handover: None,
+        line: Some(LongLine {
+            episode: "c:1".into(),
+            held_up_seconds: 3000,
+        }),
+    };
+    let mut seen = LoadChanges::default();
+    assert_eq!(seen.update(None), LoadUpdate::Same);
+    assert_eq!(
+        seen.update(Some(load.clone())),
+        LoadUpdate::Changed(Some(load.clone()))
+    );
+    assert_eq!(seen.update(Some(load)), LoadUpdate::Same);
+    assert_eq!(seen.update(None), LoadUpdate::Changed(None));
+    assert_eq!(seen.update(None), LoadUpdate::Same);
 }

@@ -34,11 +34,15 @@ pub(super) const AGENT_ENDED: &str = "schedule_agent_ended";
 pub(crate) struct ScheduleForm {
     agent_targets: bool,
     progress: bool,
+    cleanup: bool,
 }
 
 impl ScheduleForm {
     pub(crate) fn of(required_capabilities: &[String]) -> Self {
         Self {
+            cleanup: required_capabilities
+                .iter()
+                .any(|name| name == "schedule.cleanup_v1"),
             progress: required_capabilities
                 .iter()
                 .any(|name| name == "schedule.progress_v1"),
@@ -66,7 +70,7 @@ impl ScheduleForm {
         records: &[ScheduleOccurrenceRecordV2],
         include_runtime: bool,
     ) -> Value {
-        observation::occurrences(state, records, include_runtime, self.progress).await
+        observation::occurrences(state, records, include_runtime, self.progress, self.cleanup).await
     }
 
     /// Whether this client reads the occurrence: one of a schedule it reads.

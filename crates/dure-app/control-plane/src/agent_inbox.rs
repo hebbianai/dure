@@ -516,10 +516,16 @@ pub(crate) async fn withdraw(
 /// input itself, its copy under a second ID (a steer was refused, or its
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
-/// input, and leaves such a copy. What a turn took, typed text and a
-/// Session's inbox are past taking back. So is the notice of a cut turn
-/// that gives several messages again: it is one input, under the second ID
-/// of the first, and the others' words stay with it.
+/// input, and leaves such a copy. Typed text and a Session's inbox are past
+/// taking back. The notice of a cut turn that gives several messages again
+/// is one input, which the others' words stay with: the store takes this
+/// message out of it (#5005), in the write below.
+///
+/// What a turn took is past taking back too, but a turn that ends without
+/// reading it, or whose provider refuses it, gives it back. It is left
+/// withdrawn where it would wait then (#4937): before the queue is read, so
+/// that nothing given back meanwhile is missed, and once more after, for
+/// what a turn took from the queue meanwhile.
 pub(crate) async fn withdraw_all(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -533,18 +539,38 @@ pub(crate) async fn withdraw_all(
         return Ok(());
     };
     let (store, session) = (&state.store, binding.interaction_session_id);
-    let (original, mut after, mut done) = (ids.input_id.as_str(), Some(0), Ok(()));
+    let (original, mut after) = (ids.input_id.as_str(), Some(0));
+    let held = async || {
+        let Ok(held) = AgentClientMessageIdV1::new(original) else {
+            return Ok(());
+        };
+        let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+        let reworded = store.withdraw_held_agent_input(&session, &held, now);
+        let reworded = reworded.await.map_err(|_| "agent_queue_store_failed")?;
+        // A notice that waits says less now, where it is the same input
+        // without a row that says so.
+        if reworded {
+            conversations.announce_queue_change(&session).await;
+        }
+        Ok::<(), BackendDispatchError>(())
+    };
+    let mut done = held().await;
     while let Some(sequence) = after {
         let page = store.read_queued_agent_turns(&session, sequence);
         let page = page.await.map_err(|_| "agent_queue_store_failed")?;
         after = page.next_after;
         for input in page.inputs {
             let id = input.client_message_id.as_str();
-            let again = dure_app::refused_steer_original_id(id);
-            if again.unwrap_or(id) != original && !dure_app::is_edited_input_of(id, original) {
+            // A copy that a turn took and gave back waits under a second ID
+            // of its own.
+            let mut first = id;
+            while let Some(of) = dure_app::refused_steer_original_id(first) {
+                first = of;
+            }
+            if first != original && !dure_app::is_edited_input_of(first, original) {
                 continue;
             }
-            if again.is_some() {
+            if first != id {
                 let kept = store.inspect_agent_input(&session, &input.client_message_id);
                 let kept = kept.await.map_err(|_| "agent_queue_store_failed")?;
                 let alone = kept.is_some_and(|kept| {
@@ -566,7 +592,8 @@ pub(crate) async fn withdraw_all(
             }
         }
     }
-    done
+    let held = held().await;
+    done.and(held)
 }
 
 /// Inspect a queued input even if its sender is still waiting for fresh evidence.
@@ -758,6 +785,7 @@ async fn open_message(
 pub(crate) enum Typing<'a> {
     Work(WorkTyping<'a>),
     PullRequest(&'a Delivery),
+    Review(i64),
     Context {
         before: &'a dure_app_sqlite::ContextAction,
         after: &'a dure_app_sqlite::ContextAction,
@@ -774,6 +802,19 @@ impl Typing<'_> {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Work(work) => work.record(sending).await,
+            Self::Review(id) => {
+                let status = if sending { "uncertain" } else { "waiting" };
+                if !state.is_mutation_authority()
+                    || !state
+                        .store
+                        .review_delivery(*id, status, 0)
+                        .await
+                        .map_err(|_| "agent_runtime_store_failed")?
+                {
+                    return Err("agent_inbox_busy".into());
+                }
+                Ok(())
+            }
             Self::PullRequest(f) => f.typing(state, sending).await,
             // As with Work, commit the claim immediately before typing and
             // restore it only on a definite refusal.
@@ -881,6 +922,10 @@ async fn type_message(
                             key,
                             attempt: HeldAttempt::Work(work.attempt()),
                         }),
+                        Some(Typing::Review(id)) => HeldFor::Note(HeldNote {
+                            key,
+                            attempt: HeldAttempt::Review(id),
+                        }),
                         Some(Typing::PullRequest(f)) => HeldFor::Note(HeldNote {
                             key,
                             attempt: HeldAttempt::PullRequest(f.clone()),
@@ -939,6 +984,7 @@ pub(crate) async fn prompt_host(
 enum HeldAttempt {
     Work(TypingAttempt),
     PullRequest(Delivery),
+    Review(i64),
 }
 
 /// A tracked message the Host holds as the agent's first prompt.
@@ -971,6 +1017,9 @@ impl HeldNote {
         if arrived {
             match self.attempt {
                 HeldAttempt::Work(work) => work.arrived(state).await,
+                HeldAttempt::Review(id) => {
+                    let _ = state.store.review_delivery(id, "told", 0).await;
+                }
                 HeldAttempt::PullRequest(f) => {
                     let _ = f.record(state, "told").await;
                 }

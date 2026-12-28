@@ -105,6 +105,7 @@ pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
     pub takes: crate::agent_chat::PhoneTakes,
+    pub agent_load_v1: bool,
 }
 
 /// Read the greeting, before anything is known about who sent it. What its
@@ -137,6 +138,7 @@ pub fn authenticate(
             cloud_changes: hello.shows_cloud_changes,
             chat_alerts: hello.answers_chat_alerts,
         },
+        agent_load_v1: hello.agent_load_v1,
     })
 }
 
@@ -174,16 +176,22 @@ pub(crate) fn end_unaccepted(mut tls: TlsConnection, error: &HandshakeError) -> 
 
 /// 받아들였다고 답한다.
 pub fn write_ack<S: Write>(stream: &mut S, device: &DeviceToken) -> std::io::Result<()> {
-    write_ack_for(stream, device, false)
+    write_ack_for(stream, device, false, false)
 }
 
 pub(super) fn write_ack_for(
     stream: &mut impl Write,
     device: &DeviceToken,
     attach_outcome: bool,
+    agent_load_v1: bool,
 ) -> std::io::Result<()> {
-    let framed = hello::encode_ack_for(&device.device_id, &device.label, attach_outcome)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let framed = hello::encode_ack_with_load(
+        &device.device_id,
+        &device.label,
+        attach_outcome,
+        agent_load_v1,
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))?;
     stream.write_all(&framed)?;
     stream.flush()
 }

@@ -196,6 +196,30 @@ async fn an_inspection_past_its_time_limit_names_what_it_did_not_measure() {
     let whole = inspect(120_000).await;
     assert_eq!(whole["checkouts"].as_array().unwrap().len(), 2, "{whole}");
     assert_eq!(whole["unmeasured"], Value::Null);
+
+    // `storage.partial_build_output.v1` is advertised and accepted by `storage.inspect`.
+    assert!(
+        crate::control_plane_identity()
+            .capabilities
+            .contains(&"storage.partial_build_output.v1"),
+        "control plane must advertise storage.partial_build_output.v1"
+    );
+    let negotiated = request_over_test_connection(
+        Arc::clone(&state),
+        "storage.inspect",
+        "storage.partial_build_output.v1",
+        json!({ "schemaVersion": 1, "timeLimitMs": 120_000, "partialBuildOutput": true }),
+    )
+    .await;
+    assert_eq!(negotiated["kind"], BACKEND_RESPONSE_KIND, "{negotiated}");
+    assert_eq!(
+        negotiated["result"]["repositories"][0]["storage"]["checkouts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{negotiated}"
+    );
 }
 
 /// A worktree in use says who holds it, by the claims on it, and that a stopped
@@ -365,6 +389,120 @@ async fn reclaiming_a_worktree_takes_back_only_the_trust_dure_added() {
         "{reclaimed}"
     );
     trust.assert_as_before();
+}
+
+#[tokio::test]
+async fn conversation_storage_reads_cached_and_measures_under_disposable_home_only() {
+    use std::fs::FileTimes;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let (root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let disposable_home = root.path().join("person-home");
+    fs::create_dir_all(disposable_home.join(".claude/projects")).unwrap();
+    fs::write(
+        disposable_home.join(".claude/settings.json"),
+        r#"{"cleanupPeriodDays": 21}"#,
+    )
+    .unwrap();
+    state
+        .account_usage
+        .set_person_home(Some(disposable_home.clone()));
+
+    let repo_dir = root.path().join("proj-alpha");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let repo_canonical = dunce::canonicalize(&repo_dir).unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "alpha".into(),
+        "Alpha".into(),
+        repo_canonical.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    let key =
+        dure_provider_profile::transcript::claude_project_key(repo_canonical.to_str().unwrap());
+    let old_file = disposable_home.join(format!(".claude/projects/{key}/old-conv.jsonl"));
+    fs::create_dir_all(old_file.parent().unwrap()).unwrap();
+    fs::write(&old_file, vec![b'a'; 16_384]).unwrap();
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let old_time = UNIX_EPOCH + Duration::from_secs(now_secs.saturating_sub(20 * 86_400));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&old_file)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(old_time))
+        .unwrap();
+
+    let state = Arc::new(state);
+    let ask = |body: Value| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "storage.conversations.inspect",
+            "storage.conversations.v1",
+            body,
+        )
+    };
+
+    // Cached before first measure: returns live retention, null snapshot, no walk.
+    let before = ask(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(before["kind"], BACKEND_RESPONSE_KIND, "{before}");
+    assert_eq!(before["result"]["oldCutoffDays"], 14);
+    assert_eq!(
+        before["result"]["retention"]["claude"]["cleanupPeriodDays"],
+        21
+    );
+    assert_eq!(before["result"]["retention"]["claude"]["isDefault"], false);
+    assert_eq!(before["result"]["snapshot"], Value::Null);
+
+    // Measure once: returns sizes and persists snapshot.
+    let measured = ask(json!({
+        "schemaVersion": 1,
+        "mode": "measure",
+        "timeLimitMs": 30_000
+    }))
+    .await;
+    assert_eq!(measured["kind"], BACKEND_RESPONSE_KIND, "{measured}");
+    let snap = &measured["result"]["snapshot"];
+    assert_eq!(snap["stoppedEarly"], false);
+    assert_eq!(snap["fileCount"], 1);
+    assert_eq!(snap["oldConversationCount"], 1);
+    assert_eq!(snap["projects"][0]["projectId"], "alpha");
+    assert_eq!(snap["projects"][0]["displayName"], "Alpha");
+    let measured_at = snap["measuredAtMs"].as_i64().unwrap();
+    assert!(measured_at > 0);
+
+    // Cached after measure: returns the persisted snapshot without walking again.
+    let cached = ask(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(cached["result"]["snapshot"]["measuredAtMs"], measured_at);
+    assert_eq!(cached["result"]["snapshot"]["fileCount"], 1);
+
+    // Unknown projectId is rejected cleanly.
+    let unknown = ask(json!({
+        "schemaVersion": 1,
+        "mode": "cached",
+        "projectId": "no-such-project"
+    }))
+    .await;
+    assert_eq!(unknown["error"]["code"], "backend_project_not_found");
+
+    // Zero time limit stops early without failing the request, and keeps an
+    // existing complete cached snapshot rather than replacing it with a partial one.
+    let cut = ask(json!({
+        "schemaVersion": 1,
+        "mode": "measure",
+        "timeLimitMs": 0
+    }))
+    .await;
+    assert_eq!(cut["kind"], BACKEND_RESPONSE_KIND, "{cut}");
+    assert_eq!(cut["result"]["snapshot"]["stoppedEarly"], true);
+    let kept = ask(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(kept["result"]["snapshot"]["stoppedEarly"], false);
+    assert_eq!(kept["result"]["snapshot"]["measuredAtMs"], measured_at);
+    assert_eq!(kept["result"]["snapshot"]["fileCount"], 1);
 }
 
 #[tokio::test]
@@ -552,4 +690,93 @@ async fn storage_reclaim_binds_ignored_digest_per_worktree_in_one_request() {
         &repository_root,
         &["rev-parse", "--verify", "--quiet", "refs/heads/wt-b"],
     );
+}
+
+#[test]
+fn stopped_phase_two_walk_adapts_shape_for_legacy_and_opt_in_callers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "Dure Test"]);
+    git(&root, &["config", "user.email", "test@example.com"]);
+    fs::write(root.join("README.md"), "hello\n").unwrap();
+    fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    git(&root, &["add", "README.md", ".gitignore"]);
+    git(&root, &["commit", "-m", "initial"]);
+
+    // Create build output on main so Phase 2c has work to stop on.
+    let main_target = root.join("target");
+    fs::create_dir_all(&main_target).unwrap();
+    for index in 0..16 {
+        fs::write(
+            main_target.join(format!("obj-{index}.bin")),
+            vec![1_u8; 512],
+        )
+        .unwrap();
+    }
+    let _wt = finished_worktree(&root, "clean");
+
+    // Find a stop limit where Phase 1 finishes (unmeasured is empty) and at
+    // least one checkout's build-output walk is incomplete.
+    let listing = dure_git_checkout::list_checkouts(&root, &[]).unwrap();
+    let stopped_walk = (1..120usize)
+        .find_map(|limit| {
+            let calls = AtomicUsize::new(0);
+            let measured = listing.measure(|| calls.fetch_add(1, Ordering::Relaxed) >= limit);
+            (measured.unmeasured.is_empty()
+                && measured
+                    .checkouts
+                    .iter()
+                    .any(|entry| entry.build_output_incomplete))
+            .then_some(measured)
+        })
+        .expect(
+            "expected a Phase 2 stop where unmeasured is empty and build_output_incomplete is true",
+        );
+
+    // Opt-in caller (`storage.partial_build_output.v1`): keeps checked
+    // worktrees in `checkouts` with `buildOutputIncomplete: true` and empty `unmeasured`.
+    let opt_in = serde_json::to_value(crate::storage_api::adapt_storage_for_caller(
+        stopped_walk.clone(),
+        true,
+    ))
+    .unwrap();
+    assert_eq!(opt_in["unmeasured"], Value::Null, "{opt_in}");
+    let opt_in_checkouts = opt_in["checkouts"].as_array().unwrap();
+    assert_eq!(opt_in_checkouts.len(), 2, "{opt_in}");
+    assert!(
+        opt_in_checkouts
+            .iter()
+            .any(|entry| entry["buildOutputIncomplete"] == Value::Bool(true)),
+        "opt-in response must carry buildOutputIncomplete: {opt_in}"
+    );
+
+    // Legacy caller (without opt-in): incomplete entries move to `unmeasured`
+    // and no entry in `checkouts` serializes `buildOutputIncomplete`.
+    let legacy = serde_json::to_value(crate::storage_api::adapt_storage_for_caller(
+        stopped_walk,
+        false,
+    ))
+    .unwrap();
+    let legacy_unmeasured = legacy["unmeasured"].as_array().unwrap();
+    assert!(
+        !legacy_unmeasured.is_empty(),
+        "legacy response must move incomplete checkouts to unmeasured: {legacy}"
+    );
+    let legacy_checkouts = legacy["checkouts"].as_array().unwrap();
+    assert_eq!(
+        legacy_checkouts.len() + legacy_unmeasured.len(),
+        2,
+        "no checkout may be dropped: {legacy}"
+    );
+    for entry in legacy_checkouts {
+        assert!(
+            entry.get("buildOutputIncomplete").is_none(),
+            "legacy response must never serialize buildOutputIncomplete: {legacy}"
+        );
+    }
 }

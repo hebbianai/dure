@@ -3,6 +3,26 @@ use std::path::{Path, PathBuf};
 
 const MAX_POINTER_BYTES: u64 = 16 * 1024;
 
+/// Resolves a standard linked worktree's bidirectional `.git` / `gitdir` /
+/// `commondir` pointers without running Git: returns `(canonical_checkout,
+/// canonical_git_dir, canonical_common_dir)`.
+pub(crate) fn linked_worktree_pointers(checkout: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let checkout = dunce::canonicalize(checkout).ok()?;
+    let marker = checkout.join(".git");
+    let record = pointed(&checkout, read_pointer(&marker)?.strip_prefix("gitdir: ")?)?;
+    let worktrees = record.parent()?;
+    if worktrees.file_name()? != "worktrees" {
+        return None;
+    }
+    let common = pointed(&record, &read_pointer(&record.join("commondir"))?)?;
+    if worktrees.parent()? != common
+        || pointed(&record, &read_pointer(&record.join("gitdir"))?)? != marker
+    {
+        return None;
+    }
+    Some((checkout, record, common))
+}
+
 /// The main folder of the repository `checkout` is a linked worktree of. None
 /// for any other folder, and for a worktree of a bare repository, which has no
 /// main folder.
@@ -12,16 +32,8 @@ const MAX_POINTER_BYTES: u64 = 16 * 1024;
 /// Git runs, and no configuration in the folder is read.
 #[must_use]
 pub fn linked_worktree_repository(checkout: &Path) -> Option<PathBuf> {
-    let checkout = dunce::canonicalize(checkout).ok()?;
-    let marker = checkout.join(".git");
-    let record = pointed(&checkout, read_pointer(&marker)?.strip_prefix("gitdir: ")?)?;
-    let worktrees = record.parent()?;
-    let common = worktrees.parent()?;
-    if common.file_name()? != ".git"
-        || worktrees.file_name()? != "worktrees"
-        || pointed(&record, &read_pointer(&record.join("commondir"))?)? != common
-        || pointed(&record, &read_pointer(&record.join("gitdir"))?)? != marker
-    {
+    let (_, _, common) = linked_worktree_pointers(checkout)?;
+    if common.file_name()? != ".git" {
         return None;
     }
     common.parent().map(Path::to_path_buf)

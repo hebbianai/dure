@@ -131,6 +131,7 @@ kinds! {
     AgentQuestionAnswerV1 => Answer,
     SshKeyAnswerV1 => Answer,
     FolderAnswerV1 => Answer,
+    AgentContextV1 => Write,
     SetAgentSettingV1 => Write,
     RemoveAgentV1 => Write,
     MarkAgentReadV1 => Write,
@@ -252,6 +253,27 @@ impl ConversationSink for Sides {
 
     fn watch(&self, _: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
         unreachable!("no example reads")
+    }
+}
+
+impl crate::agent_context::AgentContexts for Sides {
+    fn act(
+        &self,
+        _: &dure_hub_protocol::HubCatalog,
+        _: &str,
+        agent: &str,
+        _: dure_hub_protocol::agent_context::ContextRequest,
+        permission: &PhonePermission,
+    ) -> dure_hub_protocol::agent_context::ContextOutcome {
+        self.write(agent, permission);
+        dure_hub_protocol::agent_context::ContextOutcome::Accepted
+    }
+    fn watch(
+        &self,
+        _: crate::agent_context::Target<'_>,
+        _: crate::agent_context::Publish,
+    ) -> Option<Box<dyn Send>> {
+        None
     }
 }
 
@@ -697,6 +719,14 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::AgentContextV1 {
+                box_id: BOX_ID.into(),
+                agent_id: id("agent"),
+                request: dure_hub_protocol::agent_context::ContextRequest::Handover { action_id: id("press") },
+            },
+            &[],
+        ),
+        with(
             HubRequest::RemoveAgentV1 {
                 agent_id: id("agent"),
                 action_id: id("remove-1"),
@@ -795,6 +825,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .holding_mutes(sides.clone())
             .settling_faults(sides.clone())
             .serving_agent_chats(sides.clone())
+            .serving_agent_contexts(sides.clone())
             .serving_personal(sides.clone())
             .serving_local_secrets(sides.clone())
             .serving_agent_spawn(sides.clone())

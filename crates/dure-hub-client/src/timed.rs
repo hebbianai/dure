@@ -1,9 +1,9 @@
 //! A socket that has to be done by a given moment.
 
 use crate::HubClientError;
-use dure_hub_protocol::hello;
+use dure_hub_protocol::{hello, socket::end_connection};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 /// How long opening a connection may take: the relay's introduction, TLS and
@@ -44,7 +44,7 @@ impl TimedSocket {
 
     /// End the connection for every handle to it.
     pub(crate) fn close(&self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        let _ = end_connection(&self.stream);
     }
 
     /// The plain socket: no deadline, and the protocol's wait for each read and

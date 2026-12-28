@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 
 use dure_app::{
-    BranchRunV1, PullRequestCheckStateV1, PullRequestEventKindV1, PullRequestEventV1,
-    PullRequestStateV1, pull_request_facts,
+    AgentIdV1, BranchRunV1, OperationIdV1, PullRequestCheckStateV1, PullRequestEventKindV1,
+    PullRequestEventV1, PullRequestSourceV1, PullRequestStateV1, pull_request_facts,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -20,6 +20,17 @@ const CLOSED_WINDOW_MS: i64 = 7 * DAY_MS;
 pub(super) struct Learned {
     /// Each repository's default branch, by shared Git directory.
     pub(super) default_branches: BTreeMap<String, String>,
+    pub(super) run_branches: std::collections::BTreeSet<(String, String)>,
+    pub(super) claims: Vec<BranchRunV1>,
+}
+
+impl Learned {
+    pub(super) fn eligible(&self, claim: &BranchRunV1) -> bool {
+        self.default_branches.get(&claim.git_common_dir) != Some(&claim.branch)
+            && !self
+                .run_branches
+                .contains(&(claim.git_common_dir.clone(), claim.branch.clone()))
+    }
 }
 
 /// One repository the observer asks about.
@@ -51,10 +62,21 @@ impl BranchWatch {
         self.runs.last().expect("a watched branch has a Run")
     }
 
+    pub(super) fn key(&self) -> (OperationIdV1, String) {
+        (self.newest().run.clone(), self.branch.clone())
+    }
+
+    pub(super) fn claim_owner(&self) -> Option<&AgentIdV1> {
+        (self.newest().source == PullRequestSourceV1::Claim).then_some(&self.newest().agent_id)
+    }
+
     pub(super) fn pace(&self, events: &[PullRequestEventV1], now_ms: i64) -> Pace {
         let newest = self.newest();
         if events.iter().any(|event| {
-            event.subject.run == newest.run && event.kind == PullRequestEventKindV1::Merged
+            belongs(event, newest)
+                && event.kind == PullRequestEventKindV1::Merged
+                && (newest.source == PullRequestSourceV1::Run
+                    || event.occurred_at_ms >= newest.started_at_ms)
         }) {
             return Pace::Finished;
         }
@@ -62,7 +84,7 @@ impl BranchWatch {
         // Fold its full history before discarding earlier uses of the branch.
         let urls: std::collections::BTreeSet<_> = events
             .iter()
-            .filter(|event| self.runs.iter().any(|run| event.subject.run == run.run))
+            .filter(|event| self.runs.iter().any(|run| belongs(event, run)))
             .map(|event| &event.pull_request.url)
             .collect();
         let mut facts = pull_request_facts(
@@ -108,6 +130,12 @@ impl BranchWatch {
     }
 }
 
+fn belongs(event: &PullRequestEventV1, run: &BranchRunV1) -> bool {
+    event.subject.run == run.run
+        && event.source == run.source
+        && event.pull_request.head_branch == run.branch
+}
+
 /// The repositories to ask about, newest activity first.
 pub(super) fn watches<'a>(
     runs: impl IntoIterator<Item = &'a BranchRunV1>,
@@ -118,6 +146,9 @@ pub(super) fn watches<'a>(
 ) -> Vec<RepositoryWatch> {
     let mut branches: BTreeMap<(&str, &str), Vec<BranchRunV1>> = BTreeMap::new();
     for run in runs {
+        if run.source == PullRequestSourceV1::Claim && !learned.eligible(run) {
+            continue;
+        }
         branches
             .entry((run.git_common_dir.as_str(), run.branch.as_str()))
             .or_default()
@@ -140,7 +171,7 @@ pub(super) fn watches<'a>(
             runs,
         };
         let seen = events.iter().any(|event| {
-            event.subject.run == watch.newest().run && event.kind != PullRequestEventKindV1::Checks
+            belongs(event, watch.newest()) && event.kind != PullRequestEventKindV1::Checks
         });
         if watch.pace(events, now_ms) == Pace::Finished
             || !(seen || watch.runs.iter().any(|run| exists(&run.checkout_path)))
@@ -187,6 +218,7 @@ pub(super) mod tests {
         started_at_ms: i64,
     ) -> BranchRunV1 {
         BranchRunV1 {
+            source: dure_app::PullRequestSourceV1::Run,
             run: OperationIdV1::new(run).unwrap(),
             agent_id: AgentIdV1::new(format!("agent-{run}")).unwrap(),
             branch: branch.into(),

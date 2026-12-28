@@ -464,3 +464,19 @@ VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-
 
 -- step 112 -> 113
 INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);
+
+-- step 113 -> 114
+INSERT INTO agent_hand_offs (agent_id, request_key, fingerprint, conversation_key, episode_start_ms, reserved_at_ms, reuse_id, recipient, summary, completed_at_ms, reporters_pending)
+VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, 'agent-2', 'agent-2', 'Review the tests', 100, 'agent-3');
+
+-- step 114 -> 115
+UPDATE agent_spawn_events SET started_by_agent = 1 WHERE sequence = 1;
+
+-- step 115 -> 116
+UPDATE agent_runtime_transition_requests SET restart_outcomes_json = '{"drop":[{"pid":42,"start_time":12,"stopped":"sleep"}]}' WHERE idempotency_key = 'at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0';
+
+-- step 117 -> 118
+INSERT INTO pull_request_questions (slot, opening, head, request_id, revision, reader, state, review_json)
+VALUES (1, 'pull_request_events.event_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 'agent-2', 'not-yet', '{"author":"agent-1","number":12,"url":"https://github.com/example/app/pull/12","base":"main","asked":20,"backend":"work","reason":"Please check the release build.","answered":21,"previous":null,"proof":null}');
+INSERT INTO pull_request_review_messages (id, slot, state, speaker, reason, delivery, attempts, due_ms)
+VALUES (1, 1, 'not-yet', 'agent-2', 'Please check the release build.', 'retry', 1, 10);

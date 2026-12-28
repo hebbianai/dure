@@ -80,11 +80,13 @@ dure runs notify fix-12                 # 查看当前设置
 
 ### 查看每个 Run 的拉取请求
 
-如果 Run 分到了自己的分支，后端会在 GitHub 上关注这个分支 30 天。它使用后端主机上 `gh` 的登录，应用关闭时也会继续。后端会记录拉取请求打开、关闭、重新打开和合并的时间。拉取请求处于打开状态时，Dure 还会记录检查是否通过以及何时再次运行。如果分支上的所有拉取请求都已关闭且未合并，后端会从最后一次关闭起，每 10 分钟检查一次是否有拉取请求重新打开，最多持续 7 天。`dure runs list` 在 **PULL REQUEST** 列显示最新的一个，`dure runs show <agent>` 连同链接一起列出，`--json` 中以 `pullRequests` 提供。如果后端无法向 GitHub 询问某个仓库，例如那台主机上的 `gh` 没有登录，`dure runs list` 会为该仓库显示一行说明。智能体的会话不会因此被打断。
+如果 Run 分到了自己的分支，后端会在 GitHub 上关注这个分支 30 天。它使用后端主机上 `gh` 的登录，应用关闭时也会继续。后端会记录拉取请求打开、关闭、重新打开和合并的时间。拉取请求处于打开状态时，Dure 还会记录检查是否通过以及何时再次运行。如果分支上的所有拉取请求都已关闭且未合并，后端会从最后一次关闭起，每 10 分钟检查一次是否有拉取请求重新打开，最多持续 7 天。`dure runs list` 在 **PULL REQUEST** 列显示最新的一个，`dure runs show <agent>` 连同链接一起列出，`--json` 中以 `pullRequests` 提供。如果后端无法向 GitHub 询问某个仓库，例如那台主机上的 `gh` 没有登录，`dure runs list` 会为该仓库显示一行说明。智能体的会话不会因此被打断。Dure 也会关注终端中的智能体在其本地仓库中声明的工作分支，最长持续到声明最后更新后的第 30 天，通过声明关联的拉取请求合并后不会触发自动移除。
+
+合并前运行 `dure runs review AGENT NUMBER --reader READER`，如果还没有答复，可以指定另一位审阅者再运行一次，只有输出已获同意的完整提交哈希时退出码才为 0。受邀的智能体可以在本机自己的聊天或终端中运行 `dure runs answer ID yes` 或 `dure runs answer ID not-yet "REASON"` 作答或更改答复。只有 Git 确认新提交只是无冲突地合入了同一目标分支时，原来的同意才继续有效，而使用你 GitHub 账号的智能体可以绕过 Dure 合并。
 
 运行 `dure runs follow-pr <agent> on` 后，Dure 会把智能体自己发起且仍然打开的拉取请求中的检查失败和评审反馈告知智能体。检查失败每次提交只通知一次。有权向仓库推送代码的人要求修改或留下评论时，Dure 会发送评审链接。Dure 会跳过拉取请求作者和 Dure 自己使用的 GitHub 账号提交的评审。用 `dure runs show <agent>` 查看消息是否送达以及未确认推送权限的评审者提交的评审链接。机器人的评审也会显示在这里，但不会唤醒智能体。消息会等到下一轮，智能体若在休眠则会被唤醒。
 
-此功能默认关闭，智能体需要有自己的分支。用 `off` 停止通知并取消等待发送的消息。`follow-checks` 是同一个开关的另一个名字。旧版后端只通知检查失败。
+此功能默认关闭，需要 Run 分配的分支或终端中的智能体当前声明的分支。用 `off` 停止通知并取消等待发送的消息。`follow-checks` 是同一个开关的另一个名字。旧版后端只通知检查失败。
 
 ## 不让自动消息进入智能体的终端
 
@@ -190,6 +192,10 @@ dure schedule show daily-review
 dure schedule runs daily-review
 ```
 
+`dure schedule prune daily-review` 可预览定时运行中卡住的智能体和已完成任务的 Chat 智能体。仍在工作、启动后收到过输入、管理其他智能体、手动启动或有未保存更改的智能体都会保留。
+
+请先查看终端输入警告。加上 `--yes` 后，命令会重新检查，只移除当时已不再使用的智能体，和 `dure remove` 一样保留工作区。退出码为 0 表示没有移除失败的情况。若不想再启动新的运行，请先停用调度。旧版后端只处理卡住的运行，不提供上述保护。
+
 创建后会启用指定时区工作日 09:00 的后续运行。只想保存而不启用重复执行时，添加 `--disabled`。调度运行使用独立 Git worktree。由调度启动的代理在确认空闲 30 分钟后进入休眠，对话会保留，可以再次唤醒。代理停止后，仅当没有未提交或未跟踪的更改，且所有提交都已在默认分支上时，才会移除其 worktree，否则保留。用返回的运行键调用 `dure schedule inspect` 可读取保留的报告。如果后端所在主机上有提供商的聊天运行时，调度运行会像应用中的新智能体一样在聊天运行时上启动；否则是终端会话。对于聊天运行时上的运行，`dure schedule runs` 会显示对应的 `dure runs show` 命令。空闲休眠和 worktree 移除对两者都适用；当对话中没有正在运行或排队的轮次，也没有待回答的问题时，聊天运行时上的运行即视为空闲。在应用中将**新智能体打开方式**设为终端时保存的调度会记录这一选择，其运行以终端会话启动。如果提供商未在该主机上登录，运行会显示 `Start blocked`；请在该主机上用提供商的 CLI 登录，然后再次运行。
 
 之后若要暂停且不丢失历史，请使用 `dure schedule show` 显示的修订号运行 `dure schedule set daily-review --disabled --expected-revision N`；`--enabled` 可恢复。同一命令也可修改 `--cron`、`--timezone`、`--name` 或 `--prompt`。
@@ -200,7 +206,7 @@ dure schedule runs daily-review
 
 要在通过 SSH 连接的另一台计算机上运行智能体，请在那台计算机上启动 Dure 后端，再从你的计算机把它固定为配置。[运行 Dure 的方式](/cn/ways-to-run)比较了后端与由应用驱动的 SSH 主机。
 
-1. 在应用中把那台计算机[添加为 SSH 主机](/cn/remote-and-ssh)，并使用密钥文件或 SSH agent 认证；使用密码认证的主机不能作为后端。应用会在该主机上安装 Hmux。在命令行中，应用运行时可用 `dure client host add <ssh-config-alias>`（或 `--hostname <host> --user <user>`）以同样方式添加，并输出主机 ID。
+1. 在应用中把那台计算机[添加为 SSH 主机](/cn/remote-and-ssh)，并使用 SSH 代理、默认 SSH 密钥或指定的密钥文件进行认证；使用密码认证的主机不能作为后端。应用会在该主机上安装 Hmux。在命令行中，应用运行时可用 `dure client host add <ssh-config-alias>`（或 `--hostname <host> --user <user>`）以同样方式添加，并输出主机 ID。
 2. 在该主机上启动后端。如果是 Linux 主机，请按下文所述在你的计算机上运行 `dure backend install <ID> --host <HOST>`，它也会完成第 3 步。如果是 Mac，请在那里安装并打开 Dure 应用。在其他主机上，或在 `dure backend install` 拒绝的 Linux 主机上，用与你的 CLI 相同的源码在那里构建 Dure CLI：在你的计算机上运行 `dure version --json`，记下 `sourceRevision`（没有该字段时，使用发布标签 `v<packageVersion>`）。在主机上按该提交准备[开发环境](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation)，然后运行 `pnpm dure:install` 和 `dure backend activate`。
 3. 在你的计算机上，用应用中的 SSH 主机 ID 运行 `dure profiles add <ID> --host <HOST>`，再用 `dure profiles test <ID>` 检查。
 4. 对要在该后端使用的每个项目，运行 `dure projects register <project-id> --path <主机上的绝对路径> --backend <ID>` 进行注册。

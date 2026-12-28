@@ -164,15 +164,28 @@ fn answer_on_stream<'s, S: Read, T>(
 /// act on part of a frame. Once it is, every failure — no ack, a lost ack, a
 /// silent close, a broken answer — is `Ok(unknown(..))`, because the desktop
 /// acks before it acts and the write may already have happened.
-fn write_on_stream<S: Read + Write, T>(
+pub(crate) fn write_on_stream<S: Read + Write, T>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
     read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
     unknown: impl FnOnce(String) -> T,
 ) -> Result<T, CommandError> {
-    let framed = hello::encode_phone_hello_for(token, request)
-        .map_err(|error| command_error("hub_protocol", error.to_string()))?;
+    write_greeting(
+        stream,
+        hello::encode_phone_hello_for(token, request),
+        read,
+        unknown,
+    )
+}
+
+fn write_greeting<S: Read + Write, T>(
+    stream: &mut S,
+    greeting: Result<Vec<u8>, FrameError>,
+    read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
+    unknown: impl FnOnce(String) -> T,
+) -> Result<T, CommandError> {
+    let framed = greeting.map_err(|error| command_error("hub_protocol", error.to_string()))?;
     stream
         .write_all(&framed)
         .and_then(|()| stream.flush())
@@ -634,7 +647,23 @@ pub async fn hub_agent_prompt(
     app: tauri::AppHandle,
     id: String,
     input: PromptInput,
+    keep_during_handover: Option<bool>,
 ) -> Result<HubAgentPromptResult, CommandError> {
+    if keep_during_handover == Some(true) && input.pictures.is_empty() {
+        let prompt = match prompt_request(input) {
+            Ok(p) => p,
+            Err(refused) => return Ok(refused),
+        };
+        return exchange(&app, &id, move |stream, token| {
+            write_greeting(
+                stream,
+                hello::encode_phone_hello_with_hold(token, prompt.request),
+                conversation::read_prompt,
+                HubAgentPromptResult::unknown,
+            )
+        })
+        .await;
+    }
     send_prompt(&app, &id, input).await
 }
 

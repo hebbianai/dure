@@ -51,9 +51,10 @@ function noticeGivenAgain(body) {
  *
  * Where Dure could not tell whether the agent had begun on the messages, the
  * copy is its notice of the cut with them inside it, under the second ID of
- * the one that began the turn. Where that notice holds more than one message
- * it is the copy of each: one steered into the turn has none of its own, and
- * leaves the page once the notice runs.
+ * the first one it holds: the one that began the turn, unless its sender
+ * deleted that one meanwhile. Where that notice holds more than one message
+ * it is the copy of each message of the turn: one steered into the turn has
+ * none of its own, and leaves the page once the notice runs.
  *
  * Dure queues that message as the turn fails, so only a copy queued after
  * the failure counts: an older backend's earlier retry under the same ID is

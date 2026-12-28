@@ -20,19 +20,27 @@ use std::time::{Duration, Instant};
 use dure_app::{GitCheckoutRegistrationV1, OperationIdV1};
 use dure_git_checkout::{
     GitCheckoutBuildOutputCandidate, GitCheckoutInstanceError, GitCheckoutInstanceV1,
-    git_repository_identity, list_checkouts, read_git_checkout_claims,
-    read_working_directory_claims, reclaim_build_output, reclaim_checkout,
+    GitCheckoutStorage, GitCheckoutUnmeasured, git_repository_identity, list_checkouts,
+    read_git_checkout_claims, read_working_directory_claims, reclaim_build_output,
+    reclaim_checkout,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::conversation_storage::{
+    ConversationInventory, ConversationProjectRoot, ConversationRoots,
+    OLD_CONVERSATION_CUTOFF_DAYS, ProviderRetentionSettingsV1, current_wall_ms,
+    filter_snapshot_for_project, live_hmux_conversations, load_snapshot, measure_conversations,
+    read_retention, save_snapshot,
+};
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog, ProjectProjection};
 use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, projects_catalog};
 
 pub(crate) const INSPECT_OPERATION: &str = "storage.inspect";
 pub(crate) const RECLAIM_OPERATION: &str = "storage.reclaim";
+pub(crate) const CONVERSATIONS_INSPECT_OPERATION: &str = "storage.conversations.inspect";
 const SCHEMA_VERSION: u16 = 1;
 /// Worktrees removed in one request. Removing one deletes its whole folder,
 /// so a request stays small enough to answer within its deadline; the CLI
@@ -87,6 +95,13 @@ struct Inspect {
     /// inspection is whole or fails at the response deadline.
     #[serde(default)]
     time_limit_ms: Option<u64>,
+    /// Opt in to `buildOutputIncomplete` on `checkouts` entries so checked
+    /// worktrees whose size walk did not finish stay offered (`storage.partial_build_output.v1`).
+    /// Without this opt-in, incomplete entries move into `unmeasured` and
+    /// `buildOutputIncomplete` is omitted so older clients never print exact
+    /// zero or partial totals.
+    #[serde(default)]
+    partial_build_output: bool,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +118,24 @@ struct Reclaim {
     /// removed only while its current digest matches one in this list.
     #[serde(default)]
     include_ignored: Vec<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum ConversationsInspectMode {
+    Cached,
+    Measure,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InspectConversations {
+    schema_version: u16,
+    mode: ConversationsInspectMode,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    time_limit_ms: Option<u64>,
 }
 
 fn request_invalid(detail: &str) -> BackendDispatchError {
@@ -147,11 +180,41 @@ fn by_repository<T>(
         .collect()
 }
 
+/// Preserves the pre-`storage.partial_build_output.v1` response shape for
+/// callers that did not opt in: checkouts whose build-output walk did not
+/// finish move into `unmeasured` (with `build_output_at_least_bytes`) and
+/// `build_output_incomplete` is never serialized on `checkouts`.
+pub(crate) fn adapt_storage_for_caller(
+    mut storage: GitCheckoutStorage,
+    partial_build_output: bool,
+) -> GitCheckoutStorage {
+    if partial_build_output {
+        return storage;
+    }
+    let mut complete = Vec::with_capacity(storage.checkouts.len());
+    for mut entry in storage.checkouts {
+        if entry.build_output_incomplete {
+            storage.unmeasured.push(GitCheckoutUnmeasured {
+                path: entry.path,
+                branch: entry.branch,
+                main: entry.main,
+                build_output_at_least_bytes: entry.build_output_bytes,
+            });
+        } else {
+            entry.build_output_incomplete = false;
+            complete.push(entry);
+        }
+    }
+    storage.checkouts = complete;
+    storage
+}
+
 /// Every repository is listed before the first is measured, so a walk that
 /// `stopped` ends still names every checkout.
 fn inspect_repositories(
     projects: Vec<(ProjectProjection, PathBuf)>,
     protected_roots: &[PathBuf],
+    partial_build_output: bool,
     stopped: impl Fn() -> bool + Sync,
 ) -> Vec<Value> {
     let listed: Vec<_> = by_repository(projects, |root| git_repository_identity(root).ok())
@@ -162,7 +225,9 @@ fn inspect_repositories(
         .into_iter()
         .map(|(members, listing)| match listing {
             Ok(listing) => {
-                json!({ "projects": members, "storage": listing.measure(&stopped) })
+                let storage =
+                    adapt_storage_for_caller(listing.measure(&stopped), partial_build_output);
+                json!({ "projects": members, "storage": storage })
             }
             Err(error) => json!({
                 "projects": members,
@@ -213,11 +278,12 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     let database_path = state.store.database_path().to_path_buf();
+    let partial_build_output = request.partial_build_output;
     // The turn goes with the walk, so a walk still stopping after its request
     // was dropped keeps the next one waiting.
     let (mut repositories, store_backups) = tokio::task::spawn_blocking(move || {
         let _walk = walk;
-        let repositories = inspect_repositories(located, &protected, || {
+        let repositories = inspect_repositories(located, &protected, partial_build_output, || {
             cancel.load(Ordering::Relaxed) || ends.is_some_and(|ends| Instant::now() >= ends)
         });
         let store_backups = dure_app_sqlite::migration_backups_summary(&database_path);
@@ -383,6 +449,126 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     Ok(json!({ "schemaVersion": SCHEMA_VERSION, "outcomes": outcomes }))
 }
 
+async fn inspect_conversations(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let request: InspectConversations = parse(body)?;
+    supported(request.schema_version)?;
+    let catalog = projects_catalog(state).await?;
+    if let Some(project_id) = request.project_id.as_deref() {
+        registered(&catalog, project_id)?;
+    }
+
+    let person_home = state.account_usage.person_home().map(Path::to_path_buf);
+    let dure_home = state.home.clone();
+    let roots = person_home
+        .as_deref()
+        .map(|home| ConversationRoots::for_host(home, &dure_home));
+    let retention = match roots.clone() {
+        Some(roots_for_retention) => {
+            tokio::task::spawn_blocking(move || read_retention(&roots_for_retention))
+                .await
+                .map_err(|_| "storage_inspection_failed")?
+        }
+        None => ProviderRetentionSettingsV1::default(),
+    };
+
+    if request.mode == ConversationsInspectMode::Cached {
+        let snapshot = load_snapshot(state).map(|snapshot| match request.project_id.as_deref() {
+            Some(project_id) => filter_snapshot_for_project(snapshot, project_id),
+            None => snapshot,
+        });
+        return Ok(json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+            "retention": retention,
+            "snapshot": snapshot,
+        }));
+    }
+
+    let measured_at_ms = current_wall_ms()?;
+    let Some(roots) = roots else {
+        let empty = crate::conversation_storage::ConversationStorageSnapshotV1 {
+            schema_version: SCHEMA_VERSION,
+            measured_at_ms,
+            ..Default::default()
+        };
+        return Ok(json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+            "retention": retention,
+            "snapshot": empty,
+        }));
+    };
+
+    let ends = request
+        .time_limit_ms
+        .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
+    let all_projects: Vec<ConversationProjectRoot> = catalog
+        .projects()
+        .map(|project| ConversationProjectRoot {
+            project_id: project.projection().id.clone(),
+            display_name: project.projection().display_name.clone(),
+            root: project.root().to_path_buf(),
+        })
+        .collect();
+    let mut inventory = state
+        .store
+        .conversation_storage_inventory()
+        .await
+        .map_err(|_| "storage_inspection_failed")?;
+    let walk = state
+        .storage_inspection
+        .turn()
+        .await
+        .ok_or("storage_busy: another storage scan is running")?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
+    let discovery_root = state.hmux_identity.discovery_root.clone();
+    let retention_for_walk = retention.clone();
+    let snapshot = tokio::task::spawn_blocking(move || {
+        let _walk = walk;
+        dure_git_checkout::in_background(move || {
+            let live = live_hmux_conversations(&discovery_root);
+            inventory.protected_conversations.extend(live);
+            let view = ConversationInventory {
+                project_roots: &inventory.project_roots,
+                conversation_projects: &inventory.conversation_projects,
+                protected_conversations: &inventory.protected_conversations,
+            };
+            measure_conversations(
+                &roots,
+                &retention_for_walk,
+                &all_projects,
+                &view,
+                measured_at_ms,
+                || {
+                    cancel.load(Ordering::Relaxed)
+                        || ends.is_some_and(|ends| Instant::now() >= ends)
+                },
+            )
+        })
+    })
+    .await
+    .map_err(|_| "storage_inspection_failed")?;
+
+    if request.project_id.is_none() {
+        let _ = save_snapshot(state, &snapshot);
+    }
+    let response_snapshot = match request.project_id.as_deref() {
+        Some(project_id) => filter_snapshot_for_project(snapshot, project_id),
+        None => snapshot,
+    };
+
+    Ok(json!({
+        "schemaVersion": SCHEMA_VERSION,
+        "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+        "retention": retention,
+        "snapshot": response_snapshot,
+    }))
+}
+
 pub(crate) async fn invoke(
     state: &ServiceState,
     operation: &str,
@@ -391,6 +577,7 @@ pub(crate) async fn invoke(
     match operation {
         INSPECT_OPERATION => inspect(state, body).await,
         RECLAIM_OPERATION => reclaim(state, body).await,
+        CONVERSATIONS_INSPECT_OPERATION => inspect_conversations(state, body).await,
         _ => Err("backend_operation_unsupported".into()),
     }
 }

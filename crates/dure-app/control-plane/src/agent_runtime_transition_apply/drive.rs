@@ -144,6 +144,7 @@ pub(super) async fn drive_prepared(
                 )));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
+                Box::pin(left_work::keep_restart(state, &transition)).await?;
                 if !transition.permits_target_effects() {
                     return Ok(TransitionDriveOutcome::Deferred);
                 }
@@ -193,13 +194,23 @@ pub(super) async fn drive_prepared(
                         .await
                         .map_err(Into::into);
                 }
-                match advance_transition(
+                let owes_handover = transition.intent.moves_provider()
+                    && transition.intent.target_interaction_profile
+                        == AgentInteractionProfileV1::NativeCli;
+                let attempt = super::native::target_attempt_operation_id(&transition);
+                if owes_handover {
+                    super::schedule_notice::begin(state, attempt).await;
+                }
+                let advanced = advance_transition(
                     state,
                     &transition,
                     AgentRuntimeTransitionAdvanceV1::Committed,
                 )
-                .await
-                {
+                .await;
+                if owes_handover && advanced.is_err() {
+                    super::schedule_notice::left(state, attempt);
+                }
+                match advanced {
                     Ok(committed) => {
                         if committed.intent.target_interaction_profile
                             == AgentInteractionProfileV1::NativeCli
@@ -237,6 +248,7 @@ pub(super) async fn drive_prepared(
                             state,
                             &committed,
                             launched_at_ms.unwrap_or(transition.updated_at_ms),
+                            None,
                         ))
                         .await;
                         committed

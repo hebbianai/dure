@@ -1,22 +1,40 @@
 //! Reads through the installed MCP bridge. A desktop connection supplies
-//! exactly one operation. No agent request can install one, pass a URL or
+//! only reads for the projects it names. No agent request can install one, pass a URL or
 //! choose an upstream method. Without a connected desktop the map is empty.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
-use dure_app::app_sign_in::ConnectionIdV1;
-use dure_app::{AgentIdV1, AgentSpawnParentV1, DomainStore as _, ProjectIdV1};
+use dure_app::app_sign_in::{
+    ConnectionIdV1,
+    relay::{
+        ActionV1 as Action, AnswerV1 as Answer, ISSUES_CAPABILITY, MAX_HEADER_BYTES, MAX_THREADS,
+        ProjectV1 as Project, QueryV1 as Query, ServiceV1 as Service, issues_fit, messages_fit,
+        valid_issue_id, valid_search,
+    },
+};
+use dure_app::{
+    AgentIdV1, AgentSpawnJournalStore as _, AgentSpawnParentV1, DomainStore as _, ProjectIdV1,
+};
 use dure_team::host::{FEATURES, feature::AGENTS};
 use hmux_client::ProcessDescriptor;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::phone_hub::personal_secret;
+use crate::project_catalog::{ProjectAuthority, ProjectCatalog};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
+mod relay;
+pub(super) use relay::register;
+
+const LIST: &str = "apps.list";
+const SEARCH: &str = "apps.search";
+const GET_ISSUE: &str = "apps.get_issue";
+const SEARCH_ISSUES: &str = "apps.search_issues";
 pub(super) const OPERATION: &str = "apps.read";
 pub(super) const CAPABILITY: &str = "apps.read.v1";
 
@@ -24,29 +42,45 @@ pub(super) const CAPABILITY: &str = "apps.read.v1";
 /// find that same entry before returning anything, even after reconnect.
 pub(super) type Connections = RwLock<BTreeMap<ConnectionIdV1, Arc<Connection>>>;
 
-type ReadThread = dyn Fn(&str) -> Option<String> + Send + Sync;
+pub(super) type Job = (Query, oneshot::Sender<Answer>);
+
+/// A bounded FIFO per desktop. Keep room in the backend's request pool
+/// for other tools even while a mailbox is slow.
+pub(super) fn queue() -> (mpsc::Sender<Job>, mpsc::Receiver<Job>) {
+    mpsc::channel(8)
+}
 
 pub(super) struct Connection {
+    pub service: Service,
     pub account: String,
-    pub projects: BTreeSet<ProjectIdV1>,
-    /// The desktop keeps the sign-in and returns only plain thread text.
-    pub get_thread: Box<ReadThread>,
+    pub projects: BTreeSet<Project>,
+    pub desktop: mpsc::Sender<Job>,
+}
+
+pub(super) fn operation(name: &str) -> bool {
+    matches!(name, OPERATION | LIST | SEARCH | GET_ISSUE | SEARCH_ISSUES)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Read {
+struct Request {
     schema_version: u16,
     session: AgentSpawnParentV1,
-    connection_id: ConnectionIdV1,
-    thread_id: String,
+    connection_id: Option<ConnectionIdV1>,
+    thread_id: Option<String>,
+    issue_id: Option<String>,
+    query: Option<String>,
+}
+
+fn thread_id(id: &str) -> bool {
+    (1..=128).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 #[derive(PartialEq)]
 struct Caller {
     agent: AgentIdV1,
     root: ProcessDescriptor,
-    project: ProjectIdV1,
+    project: Project,
 }
 
 /// Team hosts refuse registration and seating at the feature gate. Personal
@@ -54,6 +88,21 @@ struct Caller {
 /// until we can check membership across all hosts for this exact agent.
 pub(super) fn private_by_construction(team_features: &[&str]) -> bool {
     !team_features.contains(&AGENTS)
+}
+
+pub(super) fn registered(
+    catalog: &ProjectCatalog,
+    scope: &str,
+    id: &ProjectIdV1,
+) -> Option<Project> {
+    let authority = catalog.project(id.as_str())?;
+    let pin = authority.projection();
+    Some(Project {
+        id: id.clone(),
+        scope_id: scope.into(),
+        root_id: pin.root_id.clone(),
+        repository_id: pin.repository_id.clone(),
+    })
 }
 
 async fn caller(
@@ -81,16 +130,73 @@ async fn caller(
         .workspace(sender.workspace_id.as_ref()?)
         .await
         .ok()??;
+    let project = project_of(state, &agent, &workspace).await?;
     Some(Caller {
         agent,
         root,
-        project: workspace.project_id,
+        project,
     })
 }
 
-fn refused() -> BackendDispatchError {
+pub(super) async fn project_of(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    workspace: &dure_app::WorkspaceRecordV1,
+) -> Option<Project> {
+    let id = workspace.project_id.clone();
+    let record = state.store.project(&id).await.ok()??;
+    let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
+    let project = registered(&catalog, &state.scope_id, &id)?;
+    let authority = catalog.project(id.as_str())?;
+    // A new registration at the same path must not relabel an older Run.
+    // Direct desktop launches have no Run receipt. After an explicit move
+    // to a different project it is the destination's authority that applies.
+    if let Some(intent) =
+        crate::agent_runtime_projection_context::committed_move(state, agent, workspace)
+            .await
+            .ok()?
+    {
+        crate::agent_runtime_transition_apply::project_move::verify_target_project(state, &intent)
+            .await
+            .ok()?;
+    } else if let Some(run) = state
+        .store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .ok()?
+    {
+        crate::agent_spawn_apply::validate_project_authority(&run, &authority).ok()?;
+    }
+    // A slug can also name an unregistered folder. Check the agent's recorded
+    // root and reobserve its pins, even when the catalog file hasn't changed.
+    if authority.root() != std::path::Path::new(&record.root_path) {
+        return None;
+    }
+    let observed = tokio::task::spawn_blocking(move || {
+        ProjectAuthority::for_folder(id.as_str().into(), record.display_name, record.root_path)
+    })
+    .await
+    .ok()?
+    .ok()?;
+    if observed.projection().root_id != project.root_id
+        || observed.projection().repository_id != project.repository_id
+    {
+        return None;
+    }
+    Some(project)
+}
+
+fn unavailable() -> BackendDispatchError {
     // Refusal harm (access): distinguishing a missing mailbox from an ungranted one reveals private accounts to other projects.
     BackendDispatchError::terminal("backend_operation_unavailable")
+}
+
+fn retry() -> BackendDispatchError {
+    BackendDispatchError::retry_same("backend_busy", "app is busy or temporarily unavailable")
+}
+
+fn too_long() -> BackendDispatchError {
+    BackendDispatchError::terminal("message_too_large")
 }
 
 pub(super) async fn read(
@@ -98,49 +204,135 @@ pub(super) async fn read(
     peer: Option<&personal_secret::Peer>,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    let peer = peer.ok_or_else(refused)?;
-    if !request
-        .expected
-        .required_capabilities
-        .iter()
-        .any(|name| name == CAPABILITY)
+    let peer = peer.ok_or_else(retry)?;
+    let name = request.operation.as_str();
+    let capability = match name {
+        LIST => "apps.list.v1",
+        SEARCH => "apps.search.v1",
+        OPERATION => CAPABILITY,
+        GET_ISSUE | SEARCH_ISSUES => ISSUES_CAPABILITY,
+        _ => return Err(retry()),
+    };
+    let requested = |capability: &str| {
+        request
+            .expected
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == capability)
+    };
+    if !requested(capability)
+        || request
+            .body
+            .as_object()
+            .is_none_or(|body| body.values().any(Value::is_null))
     {
-        return Err(refused());
+        return Err(retry());
     }
-    let body: Read = serde_json::from_value(request.body.clone()).map_err(|_| refused())?;
-    if body.schema_version != 1
-        || !(1..=128).contains(&body.thread_id.len())
-        || !body
-            .thread_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric())
-    {
-        return Err(refused());
+    let body: Request = serde_json::from_value(request.body.clone()).map_err(|_| retry())?;
+    if body.schema_version != 1 || !state.is_mutation_authority() {
+        return Err(retry());
     }
-    let active = || state.mail.read().ok()?.get(&body.connection_id).cloned();
-    let before = caller(state, peer, &body.session)
-        .await
-        .ok_or_else(refused)?;
-    let connection = active().ok_or_else(refused)?;
-    if !connection.projects.contains(&before.project) || !state.is_mutation_authority() {
-        return Err(refused());
+    let before = caller(state, peer, &body.session).await.ok_or_else(retry)?;
+    let (id, action) = match (
+        name,
+        body.connection_id,
+        body.thread_id,
+        body.issue_id,
+        body.query,
+    ) {
+        (LIST, None, None, None, None) => {
+            // A mail-only bridge would present an issue tracker as a mailbox.
+            let services = requested(ISSUES_CAPABILITY);
+            let apps = state.mail.read().map_err(|_| retry())?;
+            let connections = apps
+                .iter()
+                .filter(|(_, c)| {
+                    (services || c.service.is_mail()) && c.projects.contains(&before.project)
+                })
+                .map(|(id, c)| {
+                    let mut row = json!({"connectionId":id, "account":c.account});
+                    if services {
+                        row["service"] = json!(c.service);
+                    }
+                    row
+                })
+                .collect::<Vec<_>>();
+            return Ok(json!({"schemaVersion":1, "connections":connections}));
+        }
+        (SEARCH, Some(id), None, None, Some(query)) if valid_search(&query) => {
+            (id, Action::Search(query))
+        }
+        (OPERATION, Some(id), Some(thread), None, None) if thread_id(&thread) => {
+            (id, Action::Read(thread))
+        }
+        (SEARCH_ISSUES, Some(id), None, None, Some(query)) if valid_search(&query) => {
+            (id, Action::SearchIssues(query))
+        }
+        (GET_ISSUE, Some(id), None, Some(issue), None) if valid_issue_id(&issue) => {
+            (id, Action::GetIssue(issue))
+        }
+        _ => return Err(retry()),
+    };
+    let active = || state.mail.read().ok()?.get(&id).cloned();
+    let connection = active()
+        .filter(|c| c.service == action.service() && c.projects.contains(&before.project))
+        .ok_or_else(unavailable)?;
+    let job = Query {
+        connection_id: id.clone(),
+        project: before.project.clone(),
+        action,
+    };
+    let (reply, receive) = oneshot::channel();
+    connection
+        .desktop
+        .try_send((job, reply))
+        .map_err(|_| retry())?;
+    let answer = receive.await.map_err(|_| retry())?;
+    // Expiration withdraws the registration immediately after sending this
+    // refusal. No account or mail data is returned on this path.
+    if matches!(answer, Answer::Unavailable) {
+        return Err(unavailable());
     }
-    let reader = Arc::clone(&connection);
-    let thread = body.thread_id.clone();
-    let text = tokio::task::spawn_blocking(move || (reader.get_thread)(&thread))
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(refused)?;
-    if text.len() > 256 * 1024
-        || caller(state, peer, &body.session).await != Some(before)
+    if caller(state, peer, &body.session).await != Some(before)
         || !state.is_mutation_authority()
         || !active().is_some_and(|now| Arc::ptr_eq(&now, &connection))
     {
-        return Err(refused());
+        return Err(retry());
     }
-    Ok(json!({
-        "schemaVersion": 1, "account": connection.account,
-        "connectionId": body.connection_id, "threadId": body.thread_id, "text": text
-    }))
+    let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
+    match (name, answer) {
+        (_, Answer::TooLong) => return Err(too_long()),
+        (GET_ISSUE | SEARCH_ISSUES, Answer::Issues(issues)) if issues_fit(&issues) => {
+            match (name, issues.as_slice()) {
+                (GET_ISSUE, [issue])
+                    if request.body["issueId"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&issue.id)) => {}
+                (SEARCH_ISSUES, _) if issues.iter().all(|issue| issue.text.is_empty()) => {}
+                _ => return Err(retry()),
+            }
+            result["issues"] = json!(issues);
+        }
+        (OPERATION, Answer::Messages(messages)) if !messages.is_empty() => {
+            if !messages_fit(&messages) {
+                return Err(too_long());
+            }
+            result["threadId"] = request.body["threadId"].clone();
+            result["messages"] = json!(messages);
+        }
+        (SEARCH, Answer::Threads(items)) if items.iter().all(|item| thread_id(&item.id)) => {
+            if items.len() > MAX_THREADS
+                || items.iter().any(|item| {
+                    item.subject.len() > MAX_HEADER_BYTES
+                        || item.sender.len() > MAX_HEADER_BYTES
+                        || item.date.len() > MAX_HEADER_BYTES
+                })
+            {
+                return Err(too_long());
+            }
+            result["threads"] = json!(items);
+        }
+        _ => return Err(retry()),
+    }
+    Ok(result)
 }

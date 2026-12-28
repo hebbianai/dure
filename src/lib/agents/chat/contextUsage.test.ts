@@ -136,6 +136,83 @@ describe("context usage", () => {
 		).toBeUndefined();
 	});
 
+	it("keeps a Claude context reading when session_turn_settings names the same model by alias or [1m] (#2718)", () => {
+		const claudeCatalog = {
+			lastSequence: 5,
+			models: [
+				{
+					value: "opus",
+					resolvedModel: "claude-opus-5-5[1m]",
+					displayName: "Opus",
+					supportsEffort: true,
+					supportedEffortLevels: ["high"],
+				},
+				{
+					value: "sonnet",
+					resolvedModel: "claude-sonnet-5-6",
+					displayName: "Sonnet",
+					supportsEffort: true,
+					supportedEffortLevels: ["high"],
+				},
+			],
+		};
+		const claudeUsage1m = evidence(
+			{ usedTokens: 62_000, capacityTokens: 1_000_000, model: "claude-opus-5-5[1m]" },
+			"context_usage",
+			"claude",
+		);
+		const claudeChat = (...items: Parameters<typeof conversation>) => {
+			const chat = conversation(...items);
+			chat.page.binding.providerId = "claude";
+			return chat;
+		};
+		expect(
+			contextUsage(
+				claudeChat(
+					claudeUsage1m,
+					evidence({ phase: "ran", model: "opus" }, "session_turn_settings", "claude"),
+				),
+				undefined,
+				undefined,
+				claudeCatalog,
+			)?.percent,
+		).toBe(6);
+		expect(
+			contextUsage(
+				claudeChat(
+					claudeUsage1m,
+					evidence({ phase: "ran", model: "opus[1m]" }, "session_turn_settings", "claude"),
+				),
+				undefined,
+				undefined,
+				claudeCatalog,
+			)?.percent,
+		).toBe(6);
+		// Switching from 1M to 200k drops the stale 1M context reading.
+		expect(
+			contextUsage(
+				claudeChat(
+					claudeUsage1m,
+					evidence({ phase: "ran", model: "claude-opus-5-5" }, "session_turn_settings", "claude"),
+				),
+				undefined,
+				undefined,
+				claudeCatalog,
+			),
+		).toBeUndefined();
+		expect(
+			contextUsage(
+				claudeChat(
+					claudeUsage1m,
+					evidence({ phase: "ran", model: "sonnet" }, "session_turn_settings", "claude"),
+				),
+				undefined,
+				undefined,
+				claudeCatalog,
+			),
+		).toBeUndefined();
+	});
+
 	it("ignores other providers, account readings and malformed or missing numbers", () => {
 		expect(contextUsage(conversation())).toBeUndefined();
 		expect(

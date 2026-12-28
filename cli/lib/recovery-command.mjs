@@ -17,7 +17,8 @@ const RECOVERY_HELP = `dure recovery — automatic account recovery on the ownin
   dure recovery get PROVIDER [--backend ID] [--json]
   dure recovery put PROVIDER --enabled true|false --accounts JSON
                             --expected-revision N [--continue-after-reset true|false]
-                            [--groups JSON] [--idempotency-key KEY] [--backend ID]
+                            [--groups JSON] [--go-on-with JSON]
+                            [--idempotency-key KEY] [--backend ID]
   dure recovery status AGENT [--backend ID]
   dure recovery waits [--backend ID]
   dure recovery observe --observations JSON [--backend ID]
@@ -99,11 +100,9 @@ each account's organization and plan. Name groups with:
 --groups '[{"name": "Both jobs", "accounts": ["ID", "default"]}]'
 (each put states the groups; omitted means none; default is the provider's own
 login). put warns when a group names an account that is not on --accounts.
-Known limit: groups match logins by account ID (and aliases registered for the
-same profile folder), not by provider account identity. An agent on the
-provider's default login ("default") or on a separate registered profile folder
-signed in to the same provider account is not treated as a member of the group
-unless that login is also named in it.
+Logins signed in to the same provider account and organization (including
+default) count as that account when the provider reports them; a login whose
+account or organization cannot be read does not count as inside a group.
 A move recovery refuses leaves the agent on its account; status then shows
 held "outside_group" (with heldDetail naming refused accounts and what each
 account in the agent's group needs) or held "other_organization". dure run
@@ -125,6 +124,16 @@ cut off, which goes on by itself whatever --continue-after-reset says. The app
 shows "Continues at ..." on these agents' rows and leaves them out of Needs
 you, and dure ls shows it in CONTINUES. A person's input before then
 takes over and ends the wait.
+--go-on-with JSON, accounts of other providers in the form of --accounts (Codex
+for Claude today): at a usage limit, once no account of its own provider is
+open, a Chat agent goes on there by itself as the same agent, within the same
+organization rule, never from plan mode. It works with --enabled false too.
+Naming one account allows its provider: the accounts that provider's own
+recovery switches between count too, not only the one named.
+Set it only when the person asked for it: from then on conversations go to the
+other provider without a question. An account in a recovery group goes to no
+other provider by itself. get --json lists them as goOnWith; a put that leaves
+the option out keeps them, and [] takes them back.
 Joining a workspace does not register or offer personal accounts. Unknown usage
 is eligible; optional observations contain {profile, usedPercent, observedAtMs}.
 A terminal or Chat agent whose sign-in expired moves to the next allowed
@@ -177,7 +186,7 @@ export function parseRecoveryCommand(args) {
     "--backend",
     ...(action === "put"
       ? ["--enabled", "--accounts", "--expected-revision", "--idempotency-key",
-        "--continue-after-reset", "--groups"]
+        "--continue-after-reset", "--groups", "--go-on-with"]
       : []),
     ...(action === "observe" ? ["--observations"] : []),
   ];
@@ -203,7 +212,8 @@ export function parseRecoveryCommand(args) {
         !Number.isSafeInteger(revision)) throw new Error(RECOVERY_HELP);
     const accounts = JSON.parse(options["--accounts"] ?? "null");
     const groups = JSON.parse(options["--groups"] ?? "[]");
-    if (!Array.isArray(accounts) || !Array.isArray(groups)) throw new Error(RECOVERY_HELP);
+    const goOnWith = options["--go-on-with"] === undefined ? [] : JSON.parse(options["--go-on-with"]);
+    if (!Array.isArray(accounts) || !Array.isArray(groups) || !Array.isArray(goOnWith)) throw new Error(RECOVERY_HELP);
     body = {
       schemaVersion: 1, providerId: target, expectedRevision: revision,
       idempotencyKey: options["--idempotency-key"] ?? `recovery-${randomUUID()}`,
@@ -211,6 +221,7 @@ export function parseRecoveryCommand(args) {
       // Each sent only when used, so a backend that predates it accepts the rest.
       ...(options["--continue-after-reset"] === "true" ? { continueAfterReset: true } : {}),
       ...(groups.length ? { groups } : {}),
+      ...(options["--go-on-with"] === undefined ? {} : { goOnWith }),
     };
   } else if (action === "observe") {
     const observations = JSON.parse(options["--observations"] ?? "null");
@@ -229,7 +240,8 @@ export function parseRecoveryCommand(args) {
     requiredCapabilities: action === "waits" ? [RECOVERY_WAITS_CAPABILITY]
       : ["account_recovery.v1",
         ...(body?.continueAfterReset ? ["account_recovery.continue_after_reset.v1"] : []),
-        ...(body?.groups ? [RECOVERY_BOUNDARY_CAPABILITY] : [])],
+        ...(body?.groups ? [RECOVERY_BOUNDARY_CAPABILITY] : []),
+        ...(body?.goOnWith ? ["account_recovery.go_on_with.v1"] : [])],
   };
 }
 

@@ -5874,16 +5874,18 @@ describe("페어링한 컴퓨터", () => {
     expect(releaseHeldDetach).toBeDefined();
     const held = () => {
       const workspace = pick(root, ".workspace--detail.workspace--sliding");
-      expect(workspace.style.getPropertyValue("--work-offset")).toBe("100%");
+      expect(workspace.style.getPropertyValue("--work-progress")).toBe("1");
       return workspace;
     };
     const first = held();
+    const drawn = first.querySelector(".session");
     pick(root, ".list-back").click();
     swipe(surface, 20, 190, false);
     expect(invocations.filter(({ command }) => command === "detach_session")).toHaveLength(1);
     // A terminal read can fail while the phone is still letting go of it.
     pendingTerminalReads.get(activeAttachmentId!)!.reject(new Error("Connection lost"));
-    await vi.waitFor(() => expect(held()).not.toBe(first));
+    await vi.waitFor(() => expect(held().querySelector(".session")).not.toBe(drawn));
+    expect(held()).toBe(first);
     releaseHeldDetach?.();
     await settle();
     expect(root.querySelector(".workspace--drawer .workspace__peek")).not.toBeNull();
@@ -5915,7 +5917,7 @@ describe("페어링한 컴퓨터", () => {
     await settle();
     expect(root.querySelector(".workspace--sliding")).toBeNull();
     expect(root.querySelector(".session--connecting")).toBeNull();
-    expect(pick(root, ".workspace").style.getPropertyValue("--work-offset")).toBe("");
+    expect(pick(root, ".workspace").style.getPropertyValue("--work-progress")).toBe("");
     expect(view.classList.contains("motion-screen")).toBe(false);
     if (outcome === "superseded") {
       pick(root, ".workspace__peek").click();
@@ -5979,6 +5981,43 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter(({ command }) => command === "detach_session").length).toBeGreaterThan(detachesBefore);
   });
 
+  it("puts the reason in sight, and no terminal's picture, when a swiped reattach fails", async () => {
+    const { ipc } = await import("./ipc");
+    const root = await openConversation();
+    pick(root, '.session__view[data-view="terminal"]').click();
+    const swipe = sessionSwipe(root);
+    swipe(".session__stage", 20, 190, true);
+    await settle();
+    expect(root.querySelector(".workspace__behind .session__terminal")).not.toBeNull();
+    vi.spyOn(ipc, "attachHubSession").mockRejectedValue(new Error("this session is gone"));
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(root.querySelector(".session__terminal--picture")).toBeNull();
+    expect(root.querySelector(".session--connecting")).toBeNull();
+    expect(root.querySelector(".workspace--sliding")).toBeNull();
+    expect(pick(root, ".view").textContent).toContain("this session is gone");
+  });
+
+  it("lifts the picture when the terminal swiped back to fails before it draws a row", async () => {
+    const { ipc } = await import("./ipc");
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, '.work-row__open[data-session-id="hub-live"]').click();
+    await settle();
+    const swipe = sessionSwipe(root);
+    swipe(".session__stage", 20, 190, true);
+    await settle();
+    let fail!: (reason: Error) => void;
+    vi.spyOn(ipc, "nextTerminalRecord").mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    // Its stage was drawn twice by now: as it attached, and as opening ended.
+    expect(root.querySelector(".workspace--detail .session__terminal--picture")).not.toBeNull();
+    fail(new Error("Connection lost"));
+    await vi.waitFor(() => expect(root.querySelector(".session__terminal--picture")).toBeNull());
+    expect(root.querySelector(".workspace--detail .session__stage")).not.toBeNull();
+  });
+
   it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {
     const root = await openConversation();
     const field = root.querySelector<HTMLTextAreaElement>(".chat__input")!;
@@ -6032,7 +6071,8 @@ describe("페어링한 컴퓨터", () => {
     swipe("touchstart", 20, 0);
     const session = root.querySelector(".session");
     swipe("touchmove", 70, 150);
-    expect(pick(root, ".workspace--detail").style.getPropertyValue("--work-offset")).toBe("50px");
+    // The page starts from rest: the finger's first 10 px only said which way it goes.
+    expect(Number(pick(root, ".workspace--detail").style.getPropertyValue("--work-progress")) * window.innerWidth).toBeCloseTo(40);
     expect(root.querySelector(".session")).toBe(session);
     swipe("touchmove", 140, 300);
     swipe("touchend", 140, 300);
@@ -6240,7 +6280,10 @@ describe("페어링한 컴퓨터", () => {
       action.click();
       await settle();
       expect(root.querySelector(".terminal")).not.toBeNull();
-      pick(root, ".session__header .session__back").click();
+      // Back returns to the conversation, not the Work list, so wide-window CSS keeps it visible.
+      const back = pick(root, ".session__header .session__back");
+      expect(back.classList.contains("list-back")).toBe(false);
+      back.click();
       await settle();
       expect(root.querySelector(".workspace--drawer")).toBeNull();
       expect(root.querySelector(".talk")).toBe(talk);
@@ -6302,7 +6345,9 @@ describe("페어링한 컴퓨터", () => {
       pick(root, ".talk .chat__meta .needs-you__action--primary").click();
       await settle();
       expect(pick(root, ".session .banner").textContent).toContain(t("terminal.attach.unreachable"));
-      pick(root, ".session__back").click();
+      const back = pick(root, ".session__back");
+      expect(back.classList.contains("list-back")).toBe(false);
+      back.click();
       await settle();
       expect(root.querySelector(".talk")).toBe(talk);
       expect(pick(root, ".talk .chat__scroll").scrollTop).toBe(120);
@@ -8781,6 +8826,152 @@ describe("세션 화면의 데스크탑 묶음", () => {
     await press(CONFIRM);
     expect(removals()).toHaveLength(before);
     expect(row()).toBeDefined();
+  });
+
+  it("keeps the open terminal's details when the Host answers after its computer", async () => {
+    const { ipc } = await import("./ipc");
+    const account = { user: "dev", host_key_fingerprints: ["key"] };
+    const host = { ...hubRow(), id: "server", account };
+    hubRows = [hubRow(), host];
+    let answer!: () => void;
+    const pending = new Promise<void>((resolve) => { answer = resolve; });
+    const reset = Date.now() + 3_600_000;
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => {
+      if (id === host.id) await pending;
+      const computer = id === HUB_ID;
+      return {
+        ...hubProbe(), id, agent_spawn: undefined,
+        boxes: computer ? [{ ...account, box_id: "build" }] : [],
+        layout: computer ? {
+          desktop_order: ["Main"],
+          placements: { shared: { desktop: "Main", project: "Tools", branch: "feature", order: 0 } },
+        } : null,
+        sessions: [{
+          ...remoteSession(), session_id: "shared", session_name: "Builder",
+          box_id: computer ? "build" : "this-laptop", box_label: "Build",
+          presentation: computer ? { displayState: "error", limitResetsAtMs: reset } : undefined,
+        }],
+      };
+    });
+    const status = vi.spyOn(ipc, "hubGitStatus").mockImplementation(() => new Promise(() => {}));
+    try {
+      const root = await openAllSessions();
+      pick(root, '[data-session-id="shared"]').click();
+      await settle();
+      const before = pick(root, ".session__detail").textContent;
+      expect(before).toContain("Main · Tools");
+      answer();
+      await settle();
+      pick(root, ".tray__toggle--history").click();
+      await settle();
+      expect(pick(root, ".session__detail").textContent).toBe(before);
+      pick(root, ".session__icon--connection").click();
+      await settle();
+      expect(status).toHaveBeenCalledWith(HUB_ID, "shared", "changes");
+      expect(pick(root, ".scm__branch-name").textContent).toBe("feature");
+    } finally {
+      answer();
+      probe.mockRestore();
+      status.mockRestore();
+    }
+  });
+
+  it("switches boxes in the sidebar and leaves the other terminal open after removal", async () => {
+    const { ipc } = await import("./ipc");
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    const boxes = ["Alpha", "Beta"].map((box_id) => ({ box_id, user: "dev", host_key_fingerprints: [box_id] }));
+    const hosts = boxes.map((account) => ({ ...hubRow(), id: account.box_id, account }));
+    hubRows = [hubRow(), ...hosts];
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, agent_spawn: undefined, boxes: id === HUB_ID ? boxes : [],
+      sessions: boxes.filter(({ box_id }) => id === HUB_ID || id === box_id).map(({ box_id }) => ({
+        ...remoteSession(), session_id: "shared", session_name: box_id, box_label: box_id,
+        box_id: id === HUB_ID ? box_id : "this-laptop",
+        presentation: id === HUB_ID ? { displayState: "working" as const, agentId: box_id, removable: true } : undefined,
+      })),
+    }));
+    try {
+      const root = await openAllSessions();
+      const row = (name: string) => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+        .find((node) => node.textContent?.includes(name));
+      row("Alpha")?.click();
+      await settle();
+      row("Beta")?.click();
+      await settle();
+      expect(pick(root, ".session .session__title").textContent).toBe("Beta");
+      await holdRow(row("Alpha"));
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+        .find((item) => item.textContent === t("agentRemove.action"))?.click();
+      await settle();
+      pick(root, CONFIRM).click();
+      await settle();
+      expect(root.querySelector(".confirm-dialog")).toBeNull();
+      expect(invocations.filter(({ command }) => command === "hub_remove_agent").pop()?.args)
+        .toMatchObject({ id: HUB_ID, input: { agentId: "Alpha" } });
+      expect(pick(root, ".session .session__title").textContent).toBe("Beta");
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it("keeps placement, reset time and attach errors with the selected Work row", async () => {
+    const { ipc } = await import("./ipc");
+    const server = { ...hubRow(), id: "other", account: { user: "dev", host_key_fingerprints: ["key"] } };
+    hubRows = [hubRow(), server];
+    const reset = Date.now() + 3_600_000;
+    const { recoveryText } = await import("./agentRowText");
+    const limit = recoveryText({ limitResetsAtMs: reset }, Date.now());
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, agent_spawn: undefined,
+      layout: id === HUB_ID ? {
+        desktop_order: ["Main"],
+        placements: { shared: { desktop: "Main", project: "Tools", branch: "feature", order: 0 } },
+      } : null,
+      sessions: [{
+        ...remoteSession(), session_id: "shared", session_name: id === HUB_ID ? "Local" : "Copy",
+        box_id: "this-laptop", box_label: "Box",
+        presentation: id === HUB_ID ? { displayState: "error", limitResetsAtMs: reset } : undefined,
+      }],
+    }));
+    try {
+      const root = await openAllSessions();
+      const row = (name: string) => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+        .find((node) => node.textContent?.includes(name));
+      const info = async (name: string) => {
+        await holdRow(row(name));
+        [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+          .find((item) => item.textContent === t("sessionInfo.action"))?.click();
+        await settle();
+        const sheet = pick(root, ".session-info");
+        sheet.click();
+        await settle();
+        return (id: string) => sheet.querySelector(`[data-fact="${id}"] dd`)?.textContent;
+      };
+      const open = async (name: string) => {
+        row(name)?.click();
+        await settle();
+        const detail = pick(root, ".session__detail").textContent;
+        pick(root, ".session__back").click();
+        await settle();
+        return detail;
+      };
+      refuseWritableAttach = true;
+      expect(await open("Local")).toBe(`${limit} · Main · Tools`);
+      const copy = await info("Copy");
+      expect.soft(copy("branch")).toBeUndefined();
+      expect.soft(copy("lastError")).toBeUndefined();
+      refuseWritableAttach = false;
+      const detail = await open("Copy");
+      expect.soft(detail).not.toContain(limit);
+      expect.soft(detail).not.toContain("Tools");
+      expect.soft(detail).not.toContain("feature");
+      const local = await info("Local");
+      expect(local("branch")).toBe("feature");
+      expect(local("lastError")).toContain("Another client controls");
+    } finally {
+      refuseWritableAttach = false;
+      probe.mockRestore();
+    }
   });
 
   it("shows why the last attach was refused until a controlling attach succeeds", async () => {
