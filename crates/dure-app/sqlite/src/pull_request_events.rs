@@ -547,7 +547,11 @@ mod tests {
 
     use super::*;
 
-    fn event(kind: PullRequestEventKindV1, number: u64, run: &str) -> PullRequestEventV1 {
+    pub(super) fn event(
+        kind: PullRequestEventKindV1,
+        number: u64,
+        run: &str,
+    ) -> PullRequestEventV1 {
         PullRequestEventV1::observed(
             kind,
             PullRequestRefV1 {
@@ -1148,5 +1152,55 @@ mod tests {
                 .runs
                 .is_empty()
         );
+    }
+}
+#[cfg(test)]
+mod pr_review_tests {
+    use super::*;
+    use crate::pr_review::Review;
+    #[tokio::test]
+    async fn pr_review_reopens_with_one_question_one_exact_answer_and_dies_with_the_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let event = tests::event(dure_app::PullRequestEventKindV1::Opened, 12, "spawn-1");
+        store
+            .record_pull_request_events(std::slice::from_ref(&event))
+            .await
+            .unwrap();
+        let question = Review::ask(
+            &event,
+            AgentIdV1::new("reader").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            1,
+        );
+        let one = store.ask_review(&question).await.unwrap();
+        let two = store.ask_review(&question).await.unwrap();
+        assert_eq!(one.id, two.id);
+        assert_eq!(store.pending_reviews().await.unwrap().len(), 1);
+        store.review_delivery(&one, "told").await.unwrap();
+        store.close().await;
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(store.ask_review(&question).await.unwrap().id, one.id);
+        assert!(store.pending_reviews().await.unwrap().is_empty());
+        let mut answer = one.clone();
+        answer.state = "not-yet".into();
+        answer.reason = Some("  \"이전\"\n기록 ".into());
+        answer.answered = Some(2);
+        store.answer_review(&answer).await.unwrap();
+        store.review_delivery(&one, "told").await.unwrap();
+        assert_eq!(store.pending_reviews().await.unwrap().len(), 1);
+        store.review_delivery(&answer, "told").await.unwrap();
+        store.close().await;
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let copy = store.answer_review(&answer).await.unwrap();
+        assert_eq!(copy.reason, answer.reason);
+        assert!(store.pending_reviews().await.unwrap().is_empty());
+        sqlx::query("DELETE FROM pull_request_events")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert!(store.review(one.id).await.unwrap().is_none());
     }
 }

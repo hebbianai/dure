@@ -9,6 +9,7 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, BackendRequest};
 use dure_app::{AgentIdV1, AgentSpawnWorktreePolicyV1, PullRequestCheckStateV1, PullRequestRefV1};
+use dure_app_sqlite::pr_review::Review;
 use dure_source_control::forge::{HeadPullRequest, HeadReview, HeadReviews};
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, PoisonError};
@@ -244,6 +245,7 @@ impl Answer {
                     group.sort_by_key(|r| !r.changes);
                 }
                 due.push(Delivery {
+                    manual: None,
                     agent,
                     url: url.clone(),
                     number: self.pr.number,
@@ -268,6 +270,7 @@ struct Pause {
 
 #[derive(Clone)]
 pub(crate) struct Delivery {
+    manual: Option<Arc<(Review, String)>>,
     attempt: i64,
     pub(super) agent: AgentIdV1,
     pub(super) url: String,
@@ -286,11 +289,45 @@ fn ids(url: &str, head: &str, attempt: i64) -> InboxMessageIds {
 }
 
 impl Delivery {
+    pub(super) fn manual(q: &Review, markdown: String) -> Self {
+        Self {
+            agent: if q.state == "waiting" {
+                q.reader.clone()
+            } else {
+                q.author.clone()
+            },
+            head: format!("manual:{}:{}", q.id, q.state),
+            attempt: 0,
+            number: q.number,
+            url: q.url.clone(),
+            reviews: vec![],
+            since: None,
+            manual: Some(Arc::new((q.clone(), markdown))),
+        }
+    }
+    async fn status(
+        &self,
+        store: &SqliteDomainStore,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        if let Some(m) = &self.manual {
+            store.review_status(&m.0).await
+        } else {
+            store.check_delivery(&self.url, &self.head).await
+        }
+    }
+
     pub(crate) async fn record(
         &self,
         state: &ServiceState,
         status: &str,
     ) -> Result<(), DomainStoreErrorV1> {
+        if let Some(m) = &self.manual {
+            let status = match status {
+                "unavailable" | "waiting_agent" => "retry",
+                s => s,
+            };
+            return state.store.review_delivery(&m.0, status).await;
+        }
         state
             .store
             .record_check_delivery(&self.agent, &self.url, &self.head, status)
@@ -322,6 +359,16 @@ impl Delivery {
 
     pub(crate) fn message(&self) -> InboxMessage {
         let (url, n) = (&self.url, self.number);
+        if let Some(m) = &self.manual {
+            return InboxMessage {
+                ids: ids(url, &self.head, self.attempt),
+                title: format!("Review of PR #{n}"),
+                markdown: m.1.clone(),
+                hearing: Hearing::NextTurn,
+                from: None,
+                chat_notice: None,
+            };
+        }
         if !self.reviews.is_empty() {
             let mut markdown = format!("Review feedback on pull request #{n} ({url}).\n");
             for review in self.reviews.iter().take(5) {
@@ -502,6 +549,7 @@ impl Failures {
             let Some(head) = answer.failed else { continue };
             match store.check_recipient(&url, &head).await {
                 Ok(Some((agent, attempt))) => due.push(Delivery {
+                    manual: None,
                     agent,
                     url,
                     number: answer.pr.number,
@@ -530,6 +578,12 @@ impl Failures {
         store: &SqliteDomainStore,
         f: &Delivery,
     ) -> Result<bool, DomainStoreErrorV1> {
+        if f.manual.is_some() {
+            return Ok(matches!(
+                f.status(store).await?.as_deref(),
+                Some("waiting" | "retry")
+            ));
+        }
         if f.since.is_some() && store.review_start(&f.agent).await? != f.since {
             return Ok(false);
         }
@@ -620,9 +674,25 @@ impl Failures {
         Ok(retry || !pending.is_empty())
     }
 
-    async fn deliver(&self, state: &ServiceState, f: &Delivery) -> Result<(), DomainStoreErrorV1> {
+    pub(super) async fn send_review(
+        &self,
+        state: &ServiceState,
+        f: &Delivery,
+    ) -> Result<(), DomainStoreErrorV1> {
+        self.changed.notify_one();
+        self.deliver(state, f).await
+    }
+
+    pub(super) async fn deliver(
+        &self,
+        state: &ServiceState,
+        f: &Delivery,
+    ) -> Result<(), DomainStoreErrorV1> {
         let store = &state.store;
-        let prior = store.check_delivery(&f.url, &f.head).await?;
+        let prior = f.status(store).await?;
+        if f.manual.is_some() && !self.current(store, f).await? {
+            return Ok(());
+        }
         if prior.is_none() || prior.as_deref() == Some("withdrawn") {
             f.record(state, "waiting").await?;
         }
@@ -644,7 +714,8 @@ impl Failures {
                 let key = message.ids.input_id.clone();
                 // The queue and our receipt commit separately. Cover a crash
                 // between the two by making withdrawal possible first.
-                if matches!(inbox, AgentInbox::Conversation(_))
+                if f.manual.is_none()
+                    && matches!(inbox, AgentInbox::Conversation(_))
                     && prior.as_deref() != Some("queued")
                 {
                     store.queue_check_delivery(&f.url, &f.head, &key).await?;
@@ -652,7 +723,7 @@ impl Failures {
                         return Ok(());
                     }
                 }
-                let handed = if typed {
+                let handed = if typed || f.manual.is_some() {
                     inbox
                         .deliver_with(
                             state,
@@ -670,8 +741,7 @@ impl Failures {
                     Ok(Handed::Taken)
                         if typed
                             && state.typed_messages.attempt(&key) != Attempt::Accepted
-                            && store.check_delivery(&f.url, &f.head).await?.as_deref()
-                                == Some("uncertain") =>
+                            && f.status(store).await?.as_deref() == Some("uncertain") =>
                     {
                         "uncertain"
                     }
@@ -697,7 +767,7 @@ impl Failures {
         {
             return f.record(state, "waiting_agent").await;
         }
-        if matches!(status, "retry" | "unavailable") {
+        if f.manual.is_none() && matches!(status, "retry" | "unavailable") {
             let mut pauses = self.pauses();
             let delay = pauses.get(&f.agent).map_or(Duration::from_secs(15), |p| {
                 (p.delay * 2).min(Duration::from_secs(1800))
@@ -727,6 +797,9 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             () = tokio::time::sleep(Duration::from_secs(15)), if retry => {}
         }
         retry = !state.is_mutation_authority() || failures.pass(&state).await.unwrap_or(true);
+        if state.is_mutation_authority() {
+            retry |= super::review::resume(&state).await.unwrap_or(true);
+        }
     }
 }
 

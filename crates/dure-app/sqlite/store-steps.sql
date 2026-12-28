@@ -2557,3 +2557,14 @@ CREATE TABLE IF NOT EXISTS pull_request_review_starts (
     agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents_following_checks(agent_id) ON DELETE CASCADE,
     since_ms INTEGER NOT NULL
 );
+
+-- step 113 -> 114 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS pull_request_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    opening TEXT NOT NULL REFERENCES pull_request_events(event_id) ON DELETE CASCADE,
+    head TEXT NOT NULL,
+    review_json TEXT NOT NULL CHECK (json_valid(review_json)),
+    delivery TEXT NOT NULL DEFAULT 'waiting',
+    UNIQUE (opening, head)
+);
+CREATE INDEX IF NOT EXISTS pull_request_questions_pending ON pull_request_questions(id) WHERE delivery IN ('waiting','retry');

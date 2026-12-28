@@ -43,10 +43,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub(crate) use crate::agent_process::Peer;
+use crate::agent_process::session_root;
+#[cfg(test)]
+use crate::agent_process::{descends, descends_exactly, peer_of};
+#[cfg(test)]
 use dure_backend_client::local_stream::LocalStream;
 use hmux_client::ProcessDescriptor;
 
-use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
+use dure_app::AgentIdV1;
 use dure_backend_client::wipe_bytes;
 use dure_team::ask::{AskResponse, AskState, Question};
 use dure_team::id::{AgentRef, ClientId, ResourceId};
@@ -57,10 +62,8 @@ use sha2::{Digest, Sha256};
 
 use super::notices::{self, Sender};
 use super::personal_ops::{here, opened, personal_error, withdraw_removed};
-use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Said};
-use crate::workflow_launch::started_hosts::Generation;
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPERATION: &str = "team.personal_secret";
@@ -279,19 +282,6 @@ pub(crate) struct TestComputer {
     pub(crate) pause_give: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) roots: HashMap<String, ProcessDescriptor>,
     pub(crate) parents: Option<HashMap<u32, u32>>,
-}
-
-/// The process at the other end of this computer's socket as it connected:
-/// its ID and its start, so that a process given the same ID later is not
-/// taken for it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Peer(pub(crate) ProcessDescriptor);
-
-/// The process that connected over `stream`, as the kernel names it. Where
-/// the kernel gives a pidfd of it, it is read through that: then one that
-/// has ended is none, whichever process has its pid now.
-pub(crate) fn peer_of(stream: &LocalStream) -> Option<Peer> {
-    dure_backend_client::peer::request_process(stream).map(Peer)
 }
 
 /// Whether this build serves [`OPERATION`]: it advertises it once Dure's
@@ -731,148 +721,12 @@ impl Secrets {
             })
             .collect()
     }
-
-    /// Whether `peer` runs in `agent`'s own session: it is still the
-    /// process that connected, and the session's root process, as Hmux
-    /// started it in the agent's pane, is it or one of its parents.
-    async fn of_the_agent(
-        &self,
-        state: &ServiceState,
-        agent: &Sender,
-        peer: Option<&Peer>,
-    ) -> Result<ProcessDescriptor, &'static str> {
-        let peer = peer.ok_or("not_the_agent")?.0.clone();
-        let root = session_root(state, agent).await?;
-        #[cfg(test)]
-        let parents = self.test().parents.clone();
-        #[cfg(test)]
-        if let Some(parents) = parents {
-            let descended = descends(peer.process_id, root.process_id, &parents);
-            return descended.then_some(root).ok_or("not_the_agent");
-        }
-        let (descended, root) = tokio::task::spawn_blocking(move || {
-            descends_exactly(&peer, &root).map(|yes| (yes, root))
-        })
-        .await
-        .map_err(|_| "processes_unreadable")??;
-        descended.then_some(root).ok_or("not_the_agent")
-    }
-}
-
-/// The most parents a walk reads: a terminal session is never this deep.
-const MOST_PARENTS: usize = 64;
-
-/// Whether `root` is exactly `peer` or one of its parents, each read from
-/// the OS one at a time with its start, and `peer` the process that
-/// connected both before the walk and once it is done.
-fn descends_exactly(
-    peer: &ProcessDescriptor,
-    root: &ProcessDescriptor,
-) -> Result<bool, &'static str> {
-    // The process that connected, not one given its ID since.
-    let connected = || hmux_client::exact_local_process_generation(peer.process_id).ok();
-    if connected().as_ref() != Some(peer) {
-        return Ok(false);
-    }
-    let mut at = peer.clone();
-    let mut found = false;
-    for _ in 0..MOST_PARENTS {
-        if at == *root {
-            found = true;
-            break;
-        }
-        match crate::held_process::parent_of(&at).map_err(|_| "processes_unreadable")? {
-            Some(parent) => at = parent,
-            None => break,
-        }
-    }
-    Ok(found && connected().as_ref() == Some(peer))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Whether `root` is `process` or one of its parents in `parents`: a
-/// test's made-up processes.
-#[cfg(test)]
-fn descends(process: u32, root: u32, parents: &HashMap<u32, u32>) -> bool {
-    let mut at = process;
-    for _ in 0..=parents.len() {
-        if at == root {
-            return true;
-        }
-        match parents.get(&at) {
-            Some(&parent) if parent != at && parent != 0 => at = parent,
-            _ => return false,
-        }
-    }
-    false
-}
-
-/// Only the active runtime can name the Chat session for this binding.
-/// A recorded relay can populate a session listing but cannot authorize a run.
-async fn chat_generation(state: &ServiceState, agent: &AgentIdV1) -> Option<Generation> {
-    let binding = state
-        .store
-        .agent_interaction_for_agent(agent)
-        .await
-        .ok()??;
-    if binding.agent_id != *agent {
-        return None;
-    }
-    state
-        .structured_runtimes
-        .resolve(&binding.provider_id)?
-        .live_generation(&binding)
-        .await
-        .ok()?
-}
-
-/// The current session selects a proof. Only a Host the backend started for
-/// this agent or received in a verified handover can supply that proof.
-async fn session_root(
-    state: &ServiceState,
-    agent: &Sender,
-) -> Result<ProcessDescriptor, &'static str> {
-    #[cfg(test)]
-    if let Some(root) = secrets(state)
-        .test()
-        .roots
-        .get(agent.agent_id.as_str())
-        .cloned()
-    {
-        return Ok(root);
-    }
-    let generation = match current_binding(state, &agent.agent_id).await {
-        CurrentBinding::Terminal(session) => {
-            let authority = state
-                .store
-                .agent_checkpoint_binding_authority(&agent.agent_id)
-                .await
-                .ok()
-                .flatten()
-                .ok_or("not_in_a_terminal")?;
-            Generation::new(
-                &session.workspace_id,
-                &session.session_id,
-                &authority.host_instance_id,
-                &authority.terminal_epoch,
-            )
-        }
-        CurrentBinding::Chat if cfg!(any(target_os = "linux", target_os = "macos")) => {
-            chat_generation(state, &agent.agent_id)
-                .await
-                .ok_or("started_before")?
-        }
-        _ => return Err("not_in_a_terminal"),
-    };
-    state
-        .credential_aware_workflow_launcher
-        .started_host(agent.agent_id.as_str(), &generation)
-        .ok_or("started_before")
 }
 
 #[derive(Deserialize)]
@@ -1233,8 +1087,7 @@ async fn the_agent(
     let agent = notices::resolve(state, claim)
         .await
         .ok_or_else(|| refused("not_an_agent"))?;
-    let root = secrets(state)
-        .of_the_agent(state, &agent, peer)
+    let root = crate::agent_process::of_the_agent(state, &agent.agent_id, peer)
         .await
         .map_err(refused)?;
     Ok((agent, root))

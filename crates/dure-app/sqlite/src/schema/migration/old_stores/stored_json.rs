@@ -263,6 +263,10 @@ const READS: &[(&str, Read)] = &[
         read::<ProviderRecoveryPolicyV1>,
     ),
     ("pull_request_events.event_json", read::<PullRequestEventV1>),
+    (
+        "pull_request_questions.review_json",
+        read::<crate::pr_review::Review>,
+    ),
     ("remote_message_notices.record_json", waiting_notice),
     (
         "schedule_mutation_receipts.result_json",

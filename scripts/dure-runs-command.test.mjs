@@ -7147,3 +7147,72 @@ it.each([
   for (const action of ["handover", "compact"])
     expect(RUNS_HELP).toContain(`dure runs ${action} <agent> [--backend ID] [--json]`);
 });
+
+describe("one reader for an observed pull request", () => {
+  const capability = "agent_runtime.pr_review.v1";
+  const head = "7ac412e" + "1".repeat(33);
+  const run = async (args, review, capabilities = [capability], transport = "local") => {
+    const rejected = review instanceof Error;
+    const f = fixture();
+    f.backend.profile.expected = { capabilities };
+    f.backend.profile.transport.kind = transport;
+    f.entry.name = "Orbit";
+    f.page.runs.push({ ...f.entry, agentId: "agent-finch", operationId: "run-finch", name: "Finch" });
+    const requests = [];
+    const requestBackend = async (profile, request) => {
+      if (request.operation.startsWith("agent_runtime.pr_review.")) {
+        requests.push(request);
+        if (rejected) throw review;
+        return { result: { schemaVersion: 1, number: 42, reader: "Finch", id: "17", head, ...review } };
+      }
+      if (request.operation === "agent_spawn.list") {
+        return { result: { ...f.page, runs: f.page.runs.filter(entry => entry.name === request.body.selector) } };
+      }
+      return f.requestBackend(profile, request);
+    };
+    const report = await collectRunsCommand({ ...f, requestBackend, opts: parseRunsOptions([...args, "--json"]) });
+    return { report, text: formatRunsCommand(report), code: runsCommandExitCode(report), requests, author: f.entry.agentId };
+  };
+  const review = ["review", "Orbit", "42", "--reader", "Finch"];
+  it.each([
+    [{ state: "waiting" }, "PR #42 waits for Finch's yes on 7ac412e. Don't merge yet."],
+    [{ state: "waiting", previous: "6ae32d9" + "b".repeat(33) }, "Finch's yes was for 6ae32d9. PR #42 now waits for its yes on 7ac412e."],
+    [{ state: "not-yet", reason: '이전 "결제"\n기록' }, 'Not yet from Finch: 이전 "결제"\n기록'],
+    [{ state: "yes" }, head],
+  ])("shows %j and only lets an approved head through", async (reply, expected) => {
+    const { report, text, code, requests, author } = await run(review, reply);
+    expect(text).toBe(expected);
+    expect(code === 0).toBe(reply.state === "yes");
+    expect(requests).toMatchObject([{ requiredCapabilities: [capability], body: {
+      agentId: author, readerId: "agent-finch", number: 42,
+    } }]);
+    expect(JSON.parse(JSON.stringify(report)).review).toMatchObject({ head, ...reply });
+  });
+  it("refuses a partial approval", async () => {
+    expect((await run(review, { state: "yes", head: "7ac412e" })).code).not.toBe(0);
+  });
+  it.each([["yes"], ["not-yet", "결제 내역"], ["not-yet", '  "first"\nsecond  ']])("answers %s without naming a caller", async (...answer) => {
+    const { requests, code, report } = await run(["answer", "17", ...answer], { state: answer[0], reason: answer[1] });
+    expect(requests[0].body).toEqual({ schemaVersion: 1, id: "17", answer: answer[0], ...(answer[1] && { reason: answer[1] }) });
+    expect(report.review.state).toBe(answer[0]);
+    expect(code).toBe(0);
+  });
+  it("gives the update step without asking an old backend", async () => {
+    for (const args of [review, ["answer", "17", "yes"]]) {
+      const { requests, code, text } = await run(args, {}, []);
+      expect(requests).toEqual([]);
+      expect(code).not.toBe(0);
+      expect(text).toBe("This Dure backend can't ask another agent yet. Update it.");
+    }
+  });
+  it("keeps the update advice if a profile overstates the backend", async () => {
+    const old = Object.assign(new Error("missing"), { code: "backend_transport_capability_missing" });
+    expect((await run(review, old)).text).toBe("This Dure backend can't ask another agent yet. Update it.");
+  });
+  it("does not send a remote answer from a gateway process", async () => {
+    const result = await run(["answer", "17", "yes"], { state: "yes" }, [capability], "ssh");
+    expect(result.requests).toEqual([]);
+    expect(result.code).not.toBe(0);
+    expect(result.text).toBe("Answer from the reader's own Chat or terminal on this computer.");
+  });
+});

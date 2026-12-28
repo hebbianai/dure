@@ -464,3 +464,7 @@ VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-
 
 -- step 112 -> 113
 INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);
+
+-- step 113 -> 114
+INSERT INTO pull_request_questions (id, opening, head, review_json, delivery)
+VALUES (1, 'pull_request_events.event_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{"opening":"pull_request_events.event_id","author":"agent-1","reader":"agent-2","number":12,"url":"https://github.com/example/app/pull/12","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base":"main","asked":20,"state":"waiting","reason":null,"answered":null,"previous":null,"proof":null}', 'told');
