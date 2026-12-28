@@ -513,6 +513,7 @@ fn the_hub_hears_a_server_s_account_once_the_app_proved_it() {
     let server = |box_id: &str, profile: &str| ServerBox {
         box_id: box_id.into(),
         backend_profile_id: profile.into(),
+        name: None,
     };
     desktop.publish_layout(
         &sidebar,

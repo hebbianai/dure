@@ -469,6 +469,16 @@ fn selection_only_replacement_admits_the_new_launch_selection() {
         Ok(ReplacementDispatch::StructuredSource)
     ));
 
+    let mut handover = stopped.clone();
+    handover.intent.idempotency_key = "handover-123".into();
+    let mut fresh = request.clone();
+    fresh.provider_conversation_ref = None;
+    assert!(matches!(
+        replacement_dispatch(&handover, &fresh),
+        Ok(ReplacementDispatch::StructuredSource)
+    ));
+    assert!(replacement_dispatch(&handover, &request).is_err());
+
     // A request still carrying the OLD source selection must conflict —
     // the intent's effective selection is the one authority.
     let stale = ClaudeStructuredOpenRequestV1 {

@@ -50,6 +50,9 @@ pub(super) async fn dispatch(
         agent_runtime_resting::OPERATION => {
             Ok(boxed_operation(|| agent_runtime_resting::list(state, &request.body)).await?)
         }
+        agent_compaction::handover::OPERATION => {
+            boxed_operation(|| agent_compaction::handover::ask(state, &request.body)).await
+        }
         agent_compaction::OPERATION => {
             boxed_operation(|| agent_compaction::read(state, &request.body)).await
         }

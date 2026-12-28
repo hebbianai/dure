@@ -133,7 +133,9 @@ fn a_remote_box_lists_its_rows_where_the_layout_seats_them() {
     // read names none (#2247).
     assert_eq!(
         catalog.boxes,
-        [HubBox::checked(REMOTE_BOX.into(), remote_account()).unwrap()]
+        [HubBox::checked(REMOTE_BOX.into(), remote_account())
+            .unwrap()
+            .with_label("Gate")]
     );
 }
 
@@ -156,7 +158,7 @@ fn a_server_without_rows_is_named_by_the_account_the_app_proved() {
     assert_eq!(
         sessions.catalog().boxes,
         [
-            named(REMOTE_BOX, remote_account()),
+            named(REMOTE_BOX, remote_account()).with_label("Gate"),
             named(SILENT_BOX, proved()),
             named("chats-alone", proved()),
         ]
