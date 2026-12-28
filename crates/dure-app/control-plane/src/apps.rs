@@ -1,22 +1,31 @@
 //! Reads through the installed MCP bridge. A desktop connection supplies
-//! exactly one operation. No agent request can install one, pass a URL or
+//! only reads for the projects it names. No agent request can install one, pass a URL or
 //! choose an upstream method. Without a connected desktop the map is empty.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
-use dure_app::app_sign_in::ConnectionId;
+use dure_app::app_sign_in::{
+    ConnectionId,
+    relay::{Action, Answer, Query},
+};
 use dure_app::{AgentIdV1, AgentSpawnParentV1, DomainStore as _, ProjectIdV1};
 use dure_team::host::{FEATURES, feature::AGENTS};
 use hmux_client::ProcessDescriptor;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::phone_hub::personal_secret;
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
+mod relay;
+pub(super) use relay::register;
+
+const LIST: &str = "apps.list";
+const SEARCH: &str = "apps.search";
 pub(super) const OPERATION: &str = "apps.read";
 pub(super) const CAPABILITY: &str = "apps.read.v1";
 
@@ -24,22 +33,30 @@ pub(super) const CAPABILITY: &str = "apps.read.v1";
 /// find that same entry before returning anything, even after reconnect.
 pub(super) type Connections = RwLock<BTreeMap<ConnectionId, Arc<Connection>>>;
 
-type ReadThread = dyn Fn(&str) -> Option<String> + Send + Sync;
+pub(super) type Job = (Query, oneshot::Sender<Answer>);
 
 pub(super) struct Connection {
     pub account: String,
     pub projects: BTreeSet<ProjectIdV1>,
-    /// The desktop keeps the sign-in and returns only plain thread text.
-    pub get_thread: Box<ReadThread>,
+    pub desktop: mpsc::Sender<Job>,
+}
+
+pub(super) fn operation(name: &str) -> bool {
+    matches!(name, OPERATION | LIST | SEARCH)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Read {
+struct Request {
     schema_version: u16,
     session: AgentSpawnParentV1,
-    connection_id: ConnectionId,
-    thread_id: String,
+    connection_id: Option<ConnectionId>,
+    thread_id: Option<String>,
+    query: Option<String>,
+}
+
+fn thread_id(id: &str) -> bool {
+    (1..=128).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 #[derive(PartialEq)]
@@ -98,48 +115,91 @@ pub(super) async fn read(
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
     let peer = peer.ok_or_else(refused)?;
+    let name = request.operation.as_str();
+    let capability = match name {
+        LIST => "apps.list.v1",
+        SEARCH => "apps.search.v1",
+        OPERATION => CAPABILITY,
+        _ => return Err(refused()),
+    };
     if !request
         .expected
         .required_capabilities
         .iter()
-        .any(|name| name == CAPABILITY)
+        .any(|cap| cap == capability)
+        || request
+            .body
+            .as_object()
+            .is_none_or(|body| body.values().any(Value::is_null))
     {
         return Err(refused());
     }
-    let body: Read = serde_json::from_value(request.body.clone()).map_err(|_| refused())?;
-    if body.schema_version != 1
-        || !(1..=128).contains(&body.thread_id.len())
-        || !body
-            .thread_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric())
-    {
+    let body: Request = serde_json::from_value(request.body.clone()).map_err(|_| refused())?;
+    if body.schema_version != 1 || !state.is_mutation_authority() {
         return Err(refused());
     }
-    let active = || state.mail.read().ok()?.get(&body.connection_id).cloned();
     let before = caller(state, peer, &body.session)
         .await
         .ok_or_else(refused)?;
+    let (id, action) = match (name, body.connection_id, body.thread_id, body.query) {
+        (LIST, None, None, None) => {
+            let mail = state.mail.read().map_err(|_| refused())?;
+            let connections = mail
+                .iter()
+                .filter(|(_, connection)| connection.projects.contains(&before.project))
+                .map(|(id, connection)| json!({"connectionId":id, "account":connection.account}))
+                .collect::<Vec<_>>();
+            return Ok(json!({"schemaVersion":1, "connections":connections}));
+        }
+        (SEARCH, Some(id), None, Some(query))
+            if !query.trim().is_empty()
+                && query.len() <= 1024
+                && !query.contains(char::is_control) =>
+        {
+            (id, Action::Search(query))
+        }
+        (OPERATION, Some(id), Some(thread), None) if thread_id(&thread) => {
+            (id, Action::Read(thread))
+        }
+        _ => return Err(refused()),
+    };
+    let active = || state.mail.read().ok()?.get(&id).cloned();
     let connection = active().ok_or_else(refused)?;
-    if !connection.projects.contains(&before.project) || !state.is_mutation_authority() {
+    if !connection.projects.contains(&before.project) {
         return Err(refused());
     }
-    let reader = Arc::clone(&connection);
-    let thread = body.thread_id.clone();
-    let text = tokio::task::spawn_blocking(move || (reader.get_thread)(&thread))
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(refused)?;
-    if text.len() > 256 * 1024
-        || caller(state, peer, &body.session).await != Some(before)
+    let job = Query {
+        connection_id: id.clone(),
+        project_id: before.project.clone(),
+        action,
+    };
+    let (reply, receive) = oneshot::channel();
+    connection
+        .desktop
+        .try_send((job, reply))
+        .map_err(|_| refused())?;
+    let answer = receive.await.map_err(|_| refused())?;
+    if caller(state, peer, &body.session).await != Some(before)
         || !state.is_mutation_authority()
         || !active().is_some_and(|now| Arc::ptr_eq(&now, &connection))
     {
         return Err(refused());
     }
-    Ok(json!({
-        "schemaVersion": 1, "account": connection.account,
-        "connectionId": body.connection_id, "threadId": body.thread_id, "text": text
-    }))
+    let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
+    match (name, answer) {
+        (OPERATION, Answer::Text(text)) if text.len() <= 256 * 1024 => {
+            result["threadId"] = request.body["threadId"].clone();
+            result["text"] = Value::String(text);
+        }
+        (SEARCH, Answer::Threads(items))
+            if items.len() <= 20
+                && items
+                    .iter()
+                    .all(|item| thread_id(&item.id) && item.subject.len() <= 4096) =>
+        {
+            result["threads"] = json!(items);
+        }
+        _ => return Err(refused()),
+    }
+    Ok(result)
 }

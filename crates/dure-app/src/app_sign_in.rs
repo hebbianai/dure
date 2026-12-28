@@ -1,5 +1,7 @@
 //! The sign-in for one connected app. Only its ID may enter a saved record.
 
+pub mod relay;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// The desktop generates 16 fresh random bytes per connection. Account labels
