@@ -14,7 +14,7 @@ import type { RemoteSession } from "./sessions";
 
 /** Rust `HubAgentPromptResult` (plus phone-local `ssh_agent_prompt` fields). */
 export interface AgentPromptAnswer {
-  state: "written_to_pty" | "waiting" | "refused" | "unknown"; // unknown: the answer was lost after writing may have started
+  state: "written_to_pty" | "refused" | "unknown"; // unknown: the answer was lost after writing may have started
   record_id?: string | null;
   terminal_epoch?: string | null;
   code?: ConversationRefusal | null;
@@ -52,10 +52,8 @@ export const agentPromptCommands = {
     expectedTerminalEpoch: string,
     expectedConversationId?: string,
     pictures: readonly { readonly mediaType: string; readonly dataB64: string }[] = [],
-    keepDuringHandover = false,
   ) =>
     invoke<AgentPromptAnswer>("hub_agent_prompt", {
-      ...(keepDuringHandover && !pictures.length ? { keepDuringHandover } : {}),
       id: hubId,
       input: {
         ...session,

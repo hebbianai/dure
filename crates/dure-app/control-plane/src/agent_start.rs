@@ -27,13 +27,15 @@ const AGENT_ORIGIN: &str = "agent_spawn.started_by_agent.v1";
 
 mod attachments;
 mod cloud_choice;
-pub(crate) use cloud_choice::{CLOUD_CHOICE, cloud_choice};
+pub(crate) use cloud_choice::{CLOUD_CHOICE, chosen_projects, cloud_choice};
 mod cloud_offer;
 #[cfg(test)]
 pub(crate) use cloud_offer::cloud_offer_when;
 pub(crate) use cloud_offer::{CLOUD_OFFER, cloud_offer};
 mod destination;
 pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
+mod from_phone;
+pub(crate) use from_phone::{end_refused, follow_choice, tell_place, tell_refusal};
 mod environments;
 pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
 mod place;
