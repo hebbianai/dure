@@ -131,7 +131,7 @@ async fn will_stay(
         .await
         .ok()??;
     let source = &selected.execution_profile;
-    let mut pool = observe_pool(state, &policy, source, model, now, terminal)
+    let mut pool = observe_pool(state, &policy, (&policy, source), model, now, terminal)
         .await
         .ok()?;
     pool.set_aside.unusable.extend(pool.listed_signed_out);

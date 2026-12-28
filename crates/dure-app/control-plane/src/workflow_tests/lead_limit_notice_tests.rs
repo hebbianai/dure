@@ -162,6 +162,7 @@ async fn enable(state: &ServiceState, account: dure_app::ProviderRecoveryAccount
                 accounts: vec![account],
                 continue_after_reset: true,
                 groups: vec![],
+                go_on_with: None,
             },
             1,
         )

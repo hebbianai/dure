@@ -42,6 +42,46 @@ describe("SafeMarkdown", () => {
 		expect(screen.queryByText("<script>bad()</script>")).toBeNull();
 	});
 
+	// remark-gfm's links to e-mail addresses use a lookbehind, which WebKit
+	// before Safari 16.4 refuses. The patched library goes on without it (#4964).
+	it("finds the same e-mail addresses where the browser has no lookbehind", () => {
+		const markdown = [
+			"**Write** to a.b+c@example.com, (d@example.org) or -e@example.net.",
+			"한f@example.com 한g-h@example.com /i@example.com x/j@example.com",
+			"k@example.com1 l@example.com_ m@n@example.com 🚀o@example.com «p@example.com»",
+		].join("\n\n");
+		const addresses = () => {
+			const found: string[] = [];
+			const fileLinks = (href: string) => {
+				if (href.startsWith("mailto:")) found.push(href);
+				return null;
+			};
+			render(<SafeMarkdown markdown={markdown} fileLinks={fileLinks} />).unmount();
+			return found;
+		};
+		const modern = addresses();
+		expect(modern).toContain("mailto:a.b+c@example.com");
+		const refused = vi.fn();
+		vi.stubGlobal(
+			"RegExp",
+			new Proxy(RegExp, {
+				construct(target, [pattern, flags], newTarget) {
+					if (/\(\?<[=!]/.test(String(pattern))) {
+						refused();
+						throw new SyntaxError("invalid group specifier name");
+					}
+					return Reflect.construct(target, [pattern, flags], newTarget);
+				},
+			}),
+		);
+		try {
+			expect(addresses()).toEqual(modern);
+			expect(refused).toHaveBeenCalled();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	// A table that scrolls keeps its columns' natural widths: each cell's
 	// words sit in their own box (`.prose-cell`), and its alignment stays
 	// the cell's (#3014).

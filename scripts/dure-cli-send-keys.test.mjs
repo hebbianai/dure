@@ -57,6 +57,15 @@ describe("dure send-keys", () => {
     expect(f.calls()).toEqual([]);
   });
 
+  it("directs a person to the selected backend without writing keys to a local namesake", () => {
+    const f = fixture();
+    const result = f.run(["agent-1", "Enter", "--backend", "server", "--ignore-draft", "--json"]);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).error).toMatchObject({ deliveryState: "not_written",
+      message: expect.stringContaining("dure tui --backend server") });
+    expect(f.calls()).toEqual([]);
+  });
+
   it("sends ordered semantic keys once to an exact fenced target and emits receipts", () => {
     const f = fixture();
     const result = f.run(["agent-1", "C-c", "Up", "Right", "--json"]);

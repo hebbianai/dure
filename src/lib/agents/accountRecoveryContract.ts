@@ -98,6 +98,21 @@ function parseAccount(value: unknown): RecoveryAccount | undefined {
 		: undefined;
 }
 
+/** Accounts of other providers than `providerId`, which its agents may go on
+ * with at a limit (#2857). */
+export function parseGoOnAccounts(
+	value: unknown,
+	providerId: string,
+): RecoveryAccount[] | undefined {
+	if (!Array.isArray(value)) return;
+	const accounts = value.map(parseAccount);
+	return accounts.every(
+		(account) => account && account.profile.providerId !== providerId,
+	)
+		? (accounts as RecoveryAccount[])
+		: undefined;
+}
+
 export function parseRecoveryPolicy(
 	value: unknown,
 ): RecoveryPolicy | undefined {
