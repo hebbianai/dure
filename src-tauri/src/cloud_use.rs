@@ -56,6 +56,8 @@ pub(crate) async fn cloud_use_take_back<R: tauri::Runtime>(
     repository: String,
 ) -> Result<(), String> {
     main_window_only(&window, "cloud_use_take_back")?;
-    in_homes(move |dure_home, _| dure_provider_profile::take_back_cloud_use(&dure_home, &repository))
-        .await
+    in_homes(move |dure_home, _| {
+        dure_provider_profile::take_back_cloud_use(&dure_home, &repository)
+    })
+    .await
 }
