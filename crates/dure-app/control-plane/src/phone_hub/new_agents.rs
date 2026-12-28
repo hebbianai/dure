@@ -99,15 +99,18 @@ impl AgentSpawnBackend for NewAgents {
                             backend_id: state.descriptor.backend_id.clone(),
                             generation: state.descriptor.generation.clone(),
                         };
-                        if permission
-                            .as_ref()
-                            .is_some_and(|permission| !permission.holds())
-                        {
-                            return Err(BackendDispatchError::terminal("phone_not_paired")
-                                .with_message(ENDED));
-                        }
-                        agent_start::end_refused(&state, &mut body).await?;
+                        let paired = || match &permission {
+                            Some(permission) if !permission.holds() => {
+                                Err(BackendDispatchError::terminal("phone_not_paired")
+                                    .with_message(ENDED))
+                            }
+                            _ => Ok(()),
+                        };
+                        paired()?;
+                        agent_start::end_refused(&state, &authority, &mut body).await?;
                         let place = agent_start::follow_choice(&state, &mut body).await;
+                        // The checks can take a while.
+                        paired()?;
                         let asked = AskedStart::of(agent_start::OPERATION, &body);
                         let mut answer = agent_start::start(
                             &state,
@@ -120,9 +123,7 @@ impl AgentSpawnBackend for NewAgents {
                             asked.answered(&state, &answer);
                         }
                         if let Ok(answer) = &mut answer {
-                            if let Some(place) = place {
-                                answer["placeNotice"] = place;
-                            }
+                            agent_start::tell_place(answer, place);
                             agent_start::tell_refusal(&state, answer).await;
                         }
                         answer

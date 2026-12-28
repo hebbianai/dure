@@ -14,7 +14,7 @@ import { folderName } from "./folderBrowser";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
-import { cloudBlocked, cloudTrouble, draftCloud } from "./newAgentCloud";
+import { cloudBlocked, cloudTrouble, draftCloud, failureText, mayBeThere } from "./newAgentCloud";
 import { type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
 	askStatus,
@@ -135,9 +135,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		},
 		settled: () => void send(),
 	});
+	const letsGo = () => !!kept.attempt && mayBeThere(kept.attempt.result, failure ?? kept.attempt.refusal);
 	const canEditRefusal = () =>
-		(kept.attempt?.uncertain === false && !!kept.attempt.refusal) ||
-		kept.attempt?.result?.cloudRefused !== undefined;
+		!letsGo() && (
+			(kept.attempt?.uncertain === false && !!kept.attempt.refusal) ||
+			kept.attempt?.result?.cloudRefused !== undefined
+		);
 	const computer = () =>
 		ports.computers().find(({ id }) => id === kept.draft.hubId);
 	const defaulted = <K extends keyof NewOffer["defaults"]>(key: K) =>
@@ -335,8 +338,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		const text =
 			said?.next ??
 			(typeof notice === "string" ? notice : undefined) ??
-			failure?.message ??
-			kept.attempt?.refusal?.message ??
+			failureText(failure ?? kept.attempt?.refusal) ??
 			(busy
 				? t("new.checking")
 				: !hub?.reachable
@@ -376,6 +378,18 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		}
 		if (failure && !frozen() && !busy && hub?.reachable) {
 			feedback.append(button(t("new.checkAgain"), () => void refresh()));
+		}
+		if (letsGo() && !busy) {
+			feedback.append(
+				button(t("new.cloud.newNote"), () => {
+					const { hubId, place, placeLabel } = kept.draft;
+					kept = emptyNew(hubId);
+					failure = undefined;
+					notice = undefined;
+					edit({ place, placeLabel });
+					redraw();
+				}),
+			);
 		}
 		if (canEditRefusal() && !busy) {
 			feedback.append(
@@ -456,6 +470,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					? {
 							...cached.value,
 							accounts: [],
+							cloudProjects: undefined,
 							models: [],
 							efforts: [],
 							defaults: {},

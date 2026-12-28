@@ -4,7 +4,7 @@ import { cloudTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { startStepDetails } from "@/lib/agents/startStepWords";
 import { asRecord } from "@/lib/payloadGuards";
 import { currentLanguage, t } from "./i18n";
-import type { NewDraft, NewOffer, NewResult } from "./newAgent";
+import type { NewDraft, NewFailure, NewOffer, NewResult } from "./newAgent";
 import type { NewTrouble } from "./newAgentTrouble";
 
 const CLOUDS: Readonly<Record<string, string>> = { claude: "Claude Cloud", codex: "Codex Cloud" };
@@ -43,8 +43,21 @@ const inCloud = ({ receipt }: NewResult) => asRecord(receipt?.plan.request.workt
 function refusal(code: string, cloud: string, account: string | undefined): string {
 	const why = { cloud_usage_limit: "limit", cloud_rate_limit: "rate" }[code];
 	if (why) return t(`new.cloud.${why}${account === undefined ? "Own" : ""}`, { cloud, account: account ?? "" });
-	return [t("new.cloud.refused", { cloud }), cloudStep(code)].filter(Boolean).join(" ");
+	// The cloud was never asked while a step is missing.
+	const step = cloudStep(code);
+	return step ? [t("talk.place.why.setup", { cloud }), step].join(" ") : t("new.cloud.refused", { cloud });
 }
+
+/** The computer can't prove any more that the cloud has nothing of the task. */
+const UNPROVEN = "agent_spawn_cloud_unproven";
+
+/** Whether the task of `attempt` may be in the cloud: New lets go of the note,
+ * and nothing here sends it again. */
+export const mayBeThere = (result: NewResult | undefined, failure: NewFailure | undefined): boolean =>
+	failure?.code === UNPROVEN || (!!result && result.cloudRefused === undefined && !!cloudTrouble(result));
+
+export const failureText = (failure: NewFailure | undefined): string | undefined =>
+	failure?.code === UNPROVEN ? t("new.cloud.sentAgain") : failure?.message;
 
 /** Codes of a first message that say nothing about where it is. */
 const UNANSWERED: ReadonlySet<string | undefined> = new Set([undefined, "agent_conversation_turn_unconfirmed", "cloud_turn_failed"]);

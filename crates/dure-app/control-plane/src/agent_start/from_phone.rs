@@ -3,7 +3,7 @@
 //! task went: without that word a start stays on this computer.
 use super::*;
 use crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1;
-use crate::agent_spawn_discard;
+use crate::{agent_spawn_discard, child_result_policy};
 use dure_app::{AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentSpawnStageV1};
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ pub(crate) async fn follow_choice(state: &ServiceState, body: &mut Value) -> Opt
         Ok(answer) => answer.ok()?["destination"].take(),
         Err(_) => json!({ "kind": "here", "why": { "reason": "unreadable" } }),
     };
-    let mut told = json!({});
+    let mut told = shown(&place);
     if place["kind"] == "cloud" {
         body["worktree"] = json!({ "kind": "cloud" });
         if let Some(environment) = place.get("environmentId") {
@@ -55,12 +55,30 @@ pub(crate) async fn follow_choice(state: &ServiceState, body: &mut Value) -> Opt
     } else if let Some(id) = place.pointer("/why/id") {
         told["account"] = json!(account_name(state, body, id.as_str()?).await);
     }
-    for told_to in ["kind", "why", "leftPercent", "resetsAtMs", "setFor"] {
-        if let Some(value) = place.get(told_to) {
-            told[told_to] = value.clone();
-        }
-    }
     Some(told)
+}
+
+/// What the phone's line is made from: no login and no environment.
+fn shown(place: &Value) -> Value {
+    let picked = |from: &Value, fields: &[&str]| -> Value {
+        let given = |field: &&str| Some((field.to_string(), from.get(*field)?.clone()));
+        Value::Object(fields.iter().filter_map(given).collect())
+    };
+    let mut shown = picked(place, &["kind", "leftPercent", "resetsAtMs", "setFor"]);
+    if let Some(why) = place.get("why") {
+        shown["why"] = picked(why, &["reason", "code", "files", "commits", "name"]);
+    }
+    shown
+}
+
+/// Adds the place to the answer, unless the start keeps another one from the
+/// first time it was sent.
+pub(crate) fn tell_place(answer: &mut Value, place: Option<Value>) {
+    let kept = answer.pointer("/receipt/plan/request/worktree/kind");
+    let in_cloud = kept.is_some_and(|kind| kind == "cloud");
+    if let Some(place) = place.filter(|place| (place["kind"] == "cloud") == in_cloud) {
+        answer["placeNotice"] = place;
+    }
 }
 
 /// What the person calls the account `id` of the start's provider.
@@ -91,6 +109,7 @@ pub(crate) async fn tell_refusal(state: &ServiceState, answer: &mut Value) {
 /// so nothing can send the task there any more. Its history stays.
 pub(crate) async fn end_refused(
     state: &ServiceState,
+    authority: &BackendRequestAuthority,
     body: &mut Value,
 ) -> Result<(), BackendDispatchError> {
     let instead = body
@@ -113,7 +132,10 @@ pub(crate) async fn end_refused(
     {
         return Ok(());
     }
-    let unproven = || BackendDispatchError::terminal("agent_spawn_cloud_unproven");
+    let unproven = || {
+        BackendDispatchError::terminal("agent_spawn_cloud_unproven")
+            .with_message("The cloud may have the task by now, so nothing was started.")
+    };
     let refused = receipt(key).await?.ok_or_else(unproven)?;
     let proven = async || {
         let code = store.refused_cloud_start(&refused).await;
@@ -124,6 +146,12 @@ pub(crate) async fn end_refused(
     proven().await?;
     let agent_id = refused.plan.agent_id.clone();
     if refused.state != AgentSpawnJournalStateV1::Failed {
+        // The lead hears of the agent that has the task, not of this one's end.
+        if refused.plan.request.parent_claim.is_some() {
+            let quiet = json!({ "schemaVersion": 1, "operationId": refused.operation_id, "notify": "none" });
+            let _ = child_result_policy::invoke(state, child_result_policy::PUT_OPERATION, &quiet)
+                .await;
+        }
         let launched = (refused.completed.iter())
             .any(|step| step.stage == AgentSpawnStageV1::StructuredLaunch);
         if launched {
@@ -134,15 +162,37 @@ pub(crate) async fn end_refused(
             let attempt = json!(["phone-refused", key]).to_string();
             crate::agent_runtime_remove_apply::apply_from(state, &attempt, stop, None).await?;
         } else {
-            let _guard = state.agent_operations.acquire(&agent_id).await;
-            agent_spawn_discard::discard_locked(
-                state,
-                refused.clone(),
-                agent_spawn_discard::DISCARDED,
-            )
-            .await?;
+            let reason = agent_spawn_discard::DISCARDED;
+            agent_spawn_discard::discard_as(state, authority, &refused.operation_id, reason)
+                .await?;
         }
     }
     // Somebody may have sent the task there before its agent ended.
     proven().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_phone_hears_no_login_and_no_environment() {
+        let cloud = json!({ "kind": "cloud", "environmentId": "e", "executionProfile": {},
+            "leftPercent": 62, "setFor": "owner/name" });
+        let told = json!({ "kind": "cloud", "leftPercent": 62, "setFor": "owner/name" });
+        assert_eq!(shown(&cloud), told);
+        let here = json!({ "kind": "here", "why": { "reason": "account", "id": "acc" } });
+        let told = json!({ "kind": "here", "why": { "reason": "account" } });
+        assert_eq!(shown(&here), told);
+    }
+
+    #[test]
+    fn a_start_that_kept_its_place_is_told_no_other() {
+        let mut answer = json!({ "receipt": { "plan": { "request": {
+            "worktree": { "kind": "cloud" } } } } });
+        tell_place(&mut answer, Some(json!({ "kind": "here" })));
+        assert_eq!(answer.get("placeNotice"), None);
+        tell_place(&mut answer, Some(json!({ "kind": "cloud" })));
+        assert_eq!(answer["placeNotice"]["kind"], "cloud");
+    }
 }

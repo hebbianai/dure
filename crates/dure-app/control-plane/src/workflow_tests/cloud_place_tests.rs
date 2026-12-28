@@ -288,6 +288,8 @@ async fn a_start_from_the_phone_follows_the_choice() {
 /// it, and the agent that waited for it there is ended first.
 #[tokio::test]
 async fn a_phone_starts_a_refused_task_here_only_with_proof() {
+    use dure_hub_protocol::agent_spawn::Ask;
+    use dure_phone_hub::permission::PhonePermission;
     for (script, code) in [
         (
             "echo 'You hit your usage limit' >&2; exit 1",
@@ -310,28 +312,30 @@ async fn a_phone_starts_a_refused_task_here_only_with_proof() {
             code.map(|code| json!(code)).as_ref()
         );
 
-        let ended = async || {
-            let mut next = json!({ "idempotencyKey": "press-here",
+        state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+        let state = Arc::new(state);
+        let start = async || {
+            let here = json!({ "schemaVersion": 1, "idempotencyKey": "press-here", "note": "First",
+                "providerId": "codex", "place": { "kind": "no_project" },
                 "insteadOf": child.plan.request.idempotency_key });
-            let ended = crate::agent_start::end_refused(&state, &mut next).await;
-            assert_eq!(next, json!({ "idempotencyKey": "press-here" }));
-            ended.map_err(|error| error.code)
+            let paired = PhonePermission::always();
+            super::phone_new_tests::ask(&state, Ask::Start, here, paired).await
         };
         let runs = async || {
             let agents = [child.plan.agent_id.as_str()];
-            !state
-                .store
-                .removable_agents(&agents)
-                .await
-                .unwrap()
-                .is_empty()
+            let found = state.store.removable_agents(&agents).await;
+            !found.unwrap().is_empty()
         };
         assert!(runs().await);
+        let started = start().await;
         if code.is_some() {
-            assert_eq!(ended().await, Ok(()));
+            let agent = started.unwrap()["receipt"]["plan"]["agentId"].clone();
+            assert!(agent.is_string() && agent != child.plan.agent_id.as_str());
             assert!(!runs().await);
+            // The same press again finds its agent.
+            assert_eq!(start().await.unwrap()["receipt"]["plan"]["agentId"], agent);
         } else {
-            assert_eq!(ended().await, Err("agent_spawn_cloud_unproven".into()));
+            assert_eq!(started.unwrap_err().code, "agent_spawn_cloud_unproven");
             assert!(runs().await);
         }
     }

@@ -34,7 +34,7 @@ pub(crate) use cloud_offer::{CLOUD_OFFER, cloud_offer};
 mod destination;
 pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
 mod from_phone;
-pub(crate) use from_phone::{end_refused, follow_choice, tell_refusal};
+pub(crate) use from_phone::{end_refused, follow_choice, tell_place, tell_refusal};
 mod environments;
 pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
 mod place;
