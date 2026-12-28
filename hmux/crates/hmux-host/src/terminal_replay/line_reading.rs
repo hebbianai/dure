@@ -859,7 +859,11 @@ pub(super) enum DraftLayout {
 }
 
 impl Editor {
-    pub(super) fn line(&self, expected: Option<&ExpectedPaste>) -> MessageLine {
+    pub(super) fn line(
+        &self,
+        expected: Option<&ExpectedPaste>,
+        allow_partial: bool,
+    ) -> MessageLine {
         let matches = match (self, expected) {
             (Self::Empty, _) => return MessageLine::Empty,
             (
@@ -870,7 +874,8 @@ impl Editor {
                 },
                 Some(ExpectedPaste::Hermes { text, .. } | ExpectedPaste::Exact(text)),
             ) => {
-                lines.first().is_some_and(|row| row.len() == *cursor)
+                allow_partial
+                    && lines.first().is_some_and(|row| row.len() == *cursor)
                     && scrolled_rows_match(text, *width, lines)
             }
             (
@@ -885,7 +890,8 @@ impl Editor {
                     layout.label_matches(label, *width, lines)
                 } else {
                     layout.rows_match(text, *width, lines)
-                        || (layout.clamped
+                        || (allow_partial
+                            && layout.clamped
                             && hermes_clamped_rows_match(text, *width, lines, layout.cursor))
                 }
             }
@@ -898,7 +904,8 @@ impl Editor {
                 Some(ExpectedPaste::Exact(text)),
             ) => {
                 editor_rows_match(text, *width, lines)
-                    || (matches!(layout, DraftLayout::FullViewport)
+                    || (allow_partial
+                        && matches!(layout, DraftLayout::FullViewport)
                         && scrolled_rows_match(text, *width, lines))
             }
             (Self::Draft { lines, .. }, Some(ExpectedPaste::OpenClaudeLabel { breaks }))

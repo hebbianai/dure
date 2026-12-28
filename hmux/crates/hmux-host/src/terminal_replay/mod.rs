@@ -678,6 +678,8 @@ pub struct TerminalReplay {
     // The last message a sender submitted, while its Enter may have left it on
     // the line. See `left_message`.
     sent_message: Option<left_message::SentMessage>,
+    // Outlives the sender hold. A stalled program may still read this paste.
+    unseen_paste: bool,
     person_enter: Option<person_enter::PersonEnter>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
@@ -1099,6 +1101,7 @@ impl TerminalReplay {
             pending_controller_input: PendingControllerInput::None,
             submit_note: None,
             sent_message: None,
+            unseen_paste: false,
             person_enter: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
@@ -2754,6 +2757,7 @@ impl TerminalReplay {
             self.program_status.clear();
             self.line_view.agent_exited();
             self.sent_message = None;
+            self.unseen_paste = false;
             self.forget_queued_prompts();
             self.turn_origin.clear_current();
         } else if agent_started {

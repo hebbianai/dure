@@ -101,6 +101,8 @@ const LEFT_MESSAGE_WAITS: Duration = LEFT_MESSAGE_SETTLE.saturating_mul(3);
 pub(super) struct SentMessage {
     /// Only the text to compare, discarded as soon as the Enter is spent.
     expected: Option<ExpectedPaste>,
+    /// An earlier paste had not appeared when this one was written.
+    requires_full_match: bool,
     /// A finished frame hid the editor, possibly before even the first
     /// draw. Its absence is not the unseen-message timeout.
     paused: bool,
@@ -297,6 +299,13 @@ fn hermes_label(text: &str) -> HermesLabel {
 }
 
 impl SentMessage {
+    fn editor_line(&self, editor: &Editor, replay: &TerminalReplay) -> MessageLine {
+        // A clipped editor can hide a previous paste or keys typed while
+        // the editor was hidden. Recheck the live draft at the writer too.
+        let allow_partial = !self.requires_full_match && !replay.has_unsubmitted_controller_draft();
+        editor.line(self.expected.as_ref(), allow_partial)
+    }
+
     fn spend_enter(&mut self) {
         self.enter = HostEnter::Spent;
         self.expected = None;
@@ -425,8 +434,22 @@ impl TerminalReplay {
                     && !self.has_unsubmitted_controller_draft()
             })
             .and_then(|text| provider?.expected(text, self.terminal.size().0));
+        // Expiry releases the next sender, but an unchanged empty screen
+        // cannot prove the program read the first paste. Remember that
+        // uncertainty even if the timer or a key discards SentMessage.
+        let requires_full_match = self.unseen_paste;
+        if matches!(
+            provider,
+            Some(PasteEditor::Hermes | PasteEditor::OpenClaude | PasteEditor::Gemini)
+        ) && matches!(
+            write,
+            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::Queueable
+        ) {
+            self.unseen_paste = true;
+        }
         self.sent_message = Some(SentMessage {
             expected,
+            requires_full_match,
             paused: false,
             gemini_resume_brief: write == SubmitWrite::Brief && self.gemini_resume.is_some(),
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
@@ -480,7 +503,7 @@ impl TerminalReplay {
         let mut label = None;
         let line = if let Some(provider) = provider {
             provider.read(self).map(|editor| {
-                let line = editor.line(sent.expected.as_ref());
+                let line = sent.editor_line(&editor, self);
                 if matches!(line, MessageLine::Text { .. })
                     && matches!(sent.expected, Some(ExpectedPaste::OpenClaudeLabel { .. }))
                 {
@@ -506,6 +529,9 @@ impl TerminalReplay {
                 !sent.shown && self.pasting_below_prompt()
             };
         if let Some(sent) = &mut self.sent_message {
+            if provider.is_some() && matches!(line, Some(MessageLine::Text { .. })) {
+                self.unseen_paste = false;
+            }
             if let Some(label) = label {
                 sent.expected = Some(ExpectedPaste::Exact(label));
             }
@@ -721,7 +747,7 @@ impl TerminalReplay {
             && if let Some(provider) = self.paste_editor() {
                 provider
                     .read(self)
-                    .map(|editor| editor.line(sent.expected.as_ref()))
+                    .map(|editor| sent.editor_line(&editor, self))
                     == message
             } else {
                 sent.expected.is_none() && self.program_speaks_status()
