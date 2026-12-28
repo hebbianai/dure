@@ -98,7 +98,7 @@ describe("dureStorage IPC", () => {
 		expect(cached.snapshot).toBeNull();
 		expect(cached.retention.claude.cleanupPeriodDays).toBe(30);
 		expect(invoke).toHaveBeenLastCalledWith("dure_backend_request", {
-			profileId: "local",
+			route: { kind: "selected", profileId: "local" },
 			operation: "storage.conversations.inspect",
 			body: { schemaVersion: 1, mode: "cached" },
 		});
@@ -110,7 +110,7 @@ describe("dureStorage IPC", () => {
 		});
 		expect(measured.snapshot?.fileCount).toBe(120);
 		expect(invoke).toHaveBeenLastCalledWith("dure_backend_request", {
-			profileId: "local",
+			route: { kind: "selected", profileId: "local" },
 			operation: "storage.conversations.inspect",
 			body: {
 				schemaVersion: 1,

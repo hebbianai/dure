@@ -1234,6 +1234,18 @@ fn settle_last_turn(
     Ok(())
 }
 
+/// Gemini CLI's `.gemini` configuration and session folder for `home`,
+/// honoring `GEMINI_CLI_HOME` (which names the parent home root, so Gemini
+/// keeps its state under `$GEMINI_CLI_HOME/.gemini`).
+#[must_use]
+pub fn gemini_config_dir(home: &Path, var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    var("GEMINI_CLI_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.to_path_buf())
+        .join(".gemini")
+}
+
 /// Where each provider keeps its conversations' transcripts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TranscriptRoots {

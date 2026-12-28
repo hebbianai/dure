@@ -15,10 +15,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
 use dure_app_sqlite::ConversationStorageInventoryV1;
+use dure_private_files::open_without_following;
 use dure_provider_profile::conversation_sharing::conversation_is_open;
 use dure_provider_profile::transcript::{
-    TranscriptRoots, account_profile_directories_in, claude_project_key, pi_project_directory_name,
-    transcript_plain_name,
+    TranscriptRoots, account_profile_directories_in, claude_project_key, gemini_config_dir,
+    pi_project_directory_name, transcript_plain_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -67,16 +68,17 @@ impl ConversationRoots {
         dure_home: &Path,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Self {
-        let named = |name: &str| {
-            var(name)
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        };
         let transcripts = TranscriptRoots::resolve(person_home, &var);
-        let claude_config =
-            named("CLAUDE_CONFIG_DIR").unwrap_or_else(|| person_home.join(".claude"));
-        let codex_home = named("CODEX_HOME").unwrap_or_else(|| person_home.join(".codex"));
-        let gemini_home = named("GEMINI_CLI_HOME").unwrap_or_else(|| person_home.join(".gemini"));
+        let claude_config = transcripts
+            .claude_projects
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| person_home.join(".claude"));
+        let codex_archive = transcripts
+            .codex_sessions
+            .parent()
+            .map(|root| root.join("archived_sessions"));
+        let gemini_home = gemini_config_dir(person_home, &var);
         let antigravity_default = transcripts
             .antigravity_brain
             .parent()
@@ -96,16 +98,13 @@ impl ConversationRoots {
                 .chain(claude_accounts.into_iter().map(|dir| dir.join("projects"))),
         );
         let codex_sessions = canonical_unique_dirs(
-            [
-                transcripts.codex_sessions,
-                codex_home.join("archived_sessions"),
-            ]
-            .into_iter()
-            .chain(
-                codex_accounts
-                    .into_iter()
-                    .flat_map(|dir| [dir.join("sessions"), dir.join("archived_sessions")]),
-            ),
+            std::iter::once(transcripts.codex_sessions)
+                .chain(codex_archive)
+                .chain(
+                    codex_accounts
+                        .into_iter()
+                        .flat_map(|dir| [dir.join("sessions"), dir.join("archived_sessions")]),
+                ),
         );
         let antigravity_states = canonical_unique_dirs(
             std::iter::once(antigravity_default).chain(
@@ -291,14 +290,19 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
+/// Returns the canonical path of `path` only if `path` itself is a real
+/// directory (not a symlink). Used inside provider roots so shared-account
+/// symlinks are neither followed nor double-counted.
+fn real_directory(path: &Path) -> Option<PathBuf> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return None;
+    }
+    dunce::canonicalize(path).ok()
+}
+
 fn read_bounded_bytes(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        libc::O_CLOEXEC | libc::O_NONBLOCK,
-    );
-    let mut file = options.read(true).open(path).ok()?;
+    let mut file = open_without_following(path, OpenOptions::new().read(true)).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > limit {
         return None;
@@ -875,8 +879,11 @@ fn walk_bundle_dir<F: Fn() -> bool>(
 ) {
     let mut stack = vec![(root.to_path_buf(), in_subagents, 0usize)];
     while let Some((dir, under_subagents, depth)) = stack.pop() {
-        if guard.check_now() || depth > MAX_SUBDIR_DEPTH {
+        if guard.check_now() {
             return;
+        }
+        if depth > MAX_SUBDIR_DEPTH {
+            continue;
         }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
@@ -1049,8 +1056,11 @@ fn measure_codex<F: Fn() -> bool>(
     for root in &roots.codex_sessions {
         let mut stack = vec![(root.clone(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
-            if guard.check_now() || depth > 4 {
+            if guard.check_now() {
                 break;
+            }
+            if depth > 4 {
+                continue;
             }
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
@@ -1103,6 +1113,7 @@ fn measure_antigravity<F: Fn() -> bool>(
     guard: &mut WalkGuard<'_, F>,
     record: &mut impl FnMut(Option<&str>, &str, &BundleStats, bool),
 ) {
+    let mut visited_folders: HashSet<PathBuf> = HashSet::new();
     for state_dir in &roots.antigravity_states {
         if guard.check_now() {
             return;
@@ -1110,8 +1121,13 @@ fn measure_antigravity<F: Fn() -> bool>(
         let state_root = state_dir.parent().and_then(Path::parent);
         let mut bundles: HashMap<String, BundleStats> = HashMap::new();
 
-        // brain/<conversation-id>/...
-        if let Ok(entries) = fs::read_dir(state_dir.join("brain")) {
+        // brain/<conversation-id>/... (skip symlinks so shared Antigravity
+        // accounts pointing back to the person's default folders are neither
+        // followed nor double-counted).
+        if let Some(brain_dir) = real_directory(&state_dir.join("brain"))
+            && visited_folders.insert(brain_dir.clone())
+            && let Ok(entries) = fs::read_dir(&brain_dir)
+        {
             for entry in entries.flatten() {
                 if guard.tick() {
                     break;
@@ -1138,7 +1154,13 @@ fn measure_antigravity<F: Fn() -> bool>(
             if guard.check_now() {
                 break;
             }
-            let Ok(entries) = fs::read_dir(state_dir.join(folder)) else {
+            let Some(folder_dir) = real_directory(&state_dir.join(folder)) else {
+                continue;
+            };
+            if !visited_folders.insert(folder_dir.clone()) {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&folder_dir) else {
                 continue;
             };
             for entry in entries.flatten() {
@@ -1200,10 +1222,9 @@ fn measure_gemini<F: Fn() -> bool>(
     if guard.check_now() {
         return;
     }
-    let tmp_root = roots.gemini_home.join("tmp");
-    if !tmp_root.is_dir() {
+    let Some(tmp_root) = real_directory(&roots.gemini_home.join("tmp")) else {
         return;
-    }
+    };
     let mut slug_cwds: HashMap<String, PathBuf> = HashMap::new();
     if let Some(root_obj) = read_json_object(&roots.gemini_home.join("projects.json"))
         && let Some(projects) = root_obj.get("projects").and_then(Value::as_object)
@@ -1241,7 +1262,10 @@ fn measure_gemini<F: Fn() -> bool>(
             (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
         });
         let path_project = cwd.as_deref().and_then(|path| index.project_for_cwd(path));
-        let Ok(chats) = fs::read_dir(slug_entry.path().join("chats")) else {
+        let Some(chats_dir) = real_directory(&slug_entry.path().join("chats")) else {
+            continue;
+        };
+        let Ok(chats) = fs::read_dir(&chats_dir) else {
             continue;
         };
         for chat in chats.flatten() {
@@ -1727,5 +1751,155 @@ mod tests {
         );
         assert_eq!(snapshot.total_bytes, 0);
         assert_eq!(snapshot.file_count, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_antigravity_account_symlinks_are_not_double_counted_and_gemini_cli_home_uses_dot_gemini()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let custom_gemini_root = dir.path().join("custom-gemini-root");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+        let now_secs = 1_800_000_000u64;
+
+        // Default Antigravity conversation + a shared account whose folders
+        // symlink to the default `~/.gemini/antigravity-cli/*` directories.
+        let default_agy = home.join(".gemini/antigravity-cli");
+        write_dated_file(
+            &default_agy.join("brain/agy-shared/.system_generated/logs/transcript.jsonl"),
+            16_384,
+            20,
+            now_secs,
+        );
+        write_dated_file(
+            &default_agy.join("conversations/agy-shared.pb"),
+            8_192,
+            20,
+            now_secs,
+        );
+        write_dated_file(
+            &default_agy.join("annotations/agy-shared.pbtxt"),
+            4_096,
+            20,
+            now_secs,
+        );
+        let shared_acct_agy = dure.join("accounts/antigravity-work/.gemini/antigravity-cli");
+        fs::create_dir_all(&shared_acct_agy).unwrap();
+        for folder in ["brain", "conversations", "annotations"] {
+            std::os::unix::fs::symlink(default_agy.join(folder), shared_acct_agy.join(folder))
+                .unwrap();
+        }
+
+        // GEMINI_CLI_HOME points to the parent home root, so Gemini files live
+        // under `$GEMINI_CLI_HOME/.gemini/`.
+        let gemini_dot = custom_gemini_root.join(".gemini");
+        fs::create_dir_all(gemini_dot.join("tmp/slug-app/chats")).unwrap();
+        fs::write(
+            gemini_dot.join("settings.json"),
+            r#"{"general":{"sessionRetention":{"enabled":true,"maxAge":"7d"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            gemini_dot.join("tmp/slug-app/.project_root"),
+            repo.to_str().unwrap(),
+        )
+        .unwrap();
+        write_dated_file(
+            &gemini_dot.join("tmp/slug-app/chats/session-1.json"),
+            8_192,
+            20,
+            now_secs,
+        );
+        // Symlinked chats folder inside Gemini tmp must be skipped.
+        let outside_chats = dir.path().join("outside-chats");
+        write_dated_file(&outside_chats.join("secret.json"), 65_536, 20, now_secs);
+        fs::create_dir_all(gemini_dot.join("tmp/slug-link")).unwrap();
+        std::os::unix::fs::symlink(&outside_chats, gemini_dot.join("tmp/slug-link/chats")).unwrap();
+
+        let roots = ConversationRoots::resolve(&home, &dure, |name| {
+            (name == "GEMINI_CLI_HOME").then(|| custom_gemini_root.as_os_str().to_owned())
+        });
+        let retention = read_retention(&roots);
+        assert!(retention.gemini.present);
+        assert_eq!(retention.gemini.max_age.as_deref(), Some("7d"));
+
+        let mut inventory = ConversationStorageInventoryV1::default();
+        inventory
+            .conversation_projects
+            .insert(("antigravity".into(), "agy-shared".into()), "app".into());
+
+        let snapshot = measure_conversations(
+            &roots,
+            &retention,
+            &[(projection("app", "app"), repo)],
+            &inventory,
+            i64::try_from(now_secs).unwrap() * 1000,
+            || false,
+        );
+        assert_eq!(snapshot.projects.len(), 1);
+        assert!(snapshot.other.is_none());
+        let app = &snapshot.projects[0];
+        let agy = app
+            .providers
+            .iter()
+            .find(|p| p.provider == "antigravity")
+            .expect("antigravity measured");
+        assert_eq!(
+            agy.file_count, 3,
+            "shared account symlinks must not double-count Antigravity files"
+        );
+        assert_eq!(agy.old_conversation_count, 1);
+        let gemini = app
+            .providers
+            .iter()
+            .find(|p| p.provider == "gemini")
+            .expect("gemini measured under GEMINI_CLI_HOME/.gemini");
+        assert_eq!(
+            gemini.file_count, 1,
+            "symlinked chats directory must not be followed"
+        );
+    }
+
+    #[test]
+    fn deep_branch_does_not_abort_sibling_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let now_secs = 1_800_000_000u64;
+
+        // Build one Codex branch deeper than depth 4 alongside valid sibling branches.
+        write_dated_file(
+            &home.join(".codex/sessions/a/b/c/d/e/f/too-deep.jsonl"),
+            4_096,
+            20,
+            now_secs,
+        );
+        write_dated_file(
+            &home.join(".codex/sessions/2025/01/01/rollout-a.jsonl"),
+            8_192,
+            20,
+            now_secs,
+        );
+        write_dated_file(
+            &home.join(".codex/sessions/2026/12/01/rollout-b.jsonl"),
+            8_192,
+            20,
+            now_secs,
+        );
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        let snapshot = measure_conversations(
+            &roots,
+            &retention,
+            &[],
+            &ConversationStorageInventoryV1::default(),
+            i64::try_from(now_secs).unwrap() * 1000,
+            || false,
+        );
+        assert_eq!(snapshot.file_count, 2);
     }
 }

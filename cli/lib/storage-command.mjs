@@ -362,6 +362,11 @@ function conversationBucketFragments(name, bucket, suffix) {
   return suffix ? `${line} (${suffix})` : line;
 }
 
+function conversationElapsed(milliseconds) {
+  const value = Math.max(1, Math.round(milliseconds / 1_000));
+  return value === 1 ? "1 second" : `${value} seconds`;
+}
+
 function conversationLines(conversations) {
   if (!conversations) return [];
   const lines = ["", "Agent conversations"];
@@ -372,13 +377,13 @@ function conversationLines(conversations) {
   } else if (snapshot.totalBytes === 0 && snapshot.fileCount === 0) {
     lines.push(
       snapshot.stoppedEarly
-        ? `  At least ${formatBytes(0)} · the measurement stopped after ${seconds(snapshot.elapsedMs)}`
+        ? `  At least ${formatBytes(0)} · the measurement stopped after ${conversationElapsed(snapshot.elapsedMs)}`
         : "  No conversation files found.",
     );
   } else {
     if (snapshot.stoppedEarly) {
       lines.push(
-        `  At least ${formatBytes(snapshot.totalBytes)} · the measurement stopped after ${seconds(snapshot.elapsedMs)}`,
+        `  At least ${formatBytes(snapshot.totalBytes)} · the measurement stopped after ${conversationElapsed(snapshot.elapsedMs)}`,
       );
     }
     const summary = [

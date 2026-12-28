@@ -809,5 +809,18 @@ describe("dure storage refusals", () => {
     expect(text).toContain("  App · 18.0 GiB\n");
     expect(text).toContain("Claude Code is set not to keep conversations.");
     expect(text).toContain("Gemini CLI removes its conversations after 7d by itself.");
+
+    const subSecond = formatStorage(
+      {
+        ...partial,
+        conversations: {
+          ...partial.conversations,
+          snapshot: { ...partial.conversations.snapshot, elapsedMs: 200 },
+        },
+      },
+      { backendId: "local" },
+    );
+    expect(subSecond).toContain("At least 18.0 GiB · the measurement stopped after 1 second");
+    expect(subSecond).not.toContain("1 seconds");
   });
 });

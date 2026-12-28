@@ -148,10 +148,11 @@ function parseByteCounts(value: Record<string, unknown>): ByteCounts | null {
 
 function parseProviderBytes(raw: unknown): ConversationProviderBytes | null {
 	const value = record(raw);
-	if (!value || typeof value.provider !== "string") return null;
+	const id = value?.provider;
+	if (!value || typeof id !== "string") return null;
 	const counts = parseByteCounts(value);
 	if (!counts) return null;
-	return { provider: value.provider, ...counts };
+	return { provider: id, ...counts };
 }
 
 function parseProviders(raw: unknown): ConversationProviderBytes[] | null {
