@@ -66,6 +66,19 @@ pub enum ProviderAccountRenameV1 {
     Taken,
 }
 
+/// Display label for a registered login: the name a person gave it, or its ID.
+#[must_use]
+pub fn provider_account_label<'a>(
+    names: &'a [ProviderAccountNameV1],
+    reference_id: &'a str,
+    credential_generation: Option<&str>,
+) -> &'a str {
+    names
+        .iter()
+        .find(|name| Some(name.credential_generation.as_str()) == credential_generation)
+        .map_or(reference_id, |name| name.name.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

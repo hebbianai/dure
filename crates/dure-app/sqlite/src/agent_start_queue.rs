@@ -1,8 +1,8 @@
 use dure_app::{
     AgentStartQueueStore, ChildResultPolicyV1, DomainStoreErrorV1, DomainStoreFuture,
-    MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, QueueItemIdV1, QueueLimitSettingV1,
-    QueuedStartEntryV1, QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartWaitReasonV1,
-    UnreadableQueuedStartV1,
+    MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, ProviderAccountNameV1, ProviderIdV1,
+    QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1, QueuedStartRecordV1,
+    QueuedStartRequestV1, QueuedStartWaitReasonV1, UnreadableQueuedStartV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -416,6 +416,13 @@ impl AgentStartQueueStore for SqliteDomainStore {
         policy: &'a ChildResultPolicyV1,
     ) -> DomainStoreFuture<'a, ()> {
         Box::pin(SqliteDomainStore::put_child_result_policy(self, policy))
+    }
+
+    fn queued_provider_account_names<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+    ) -> DomainStoreFuture<'a, Vec<ProviderAccountNameV1>> {
+        Box::pin(SqliteDomainStore::provider_account_names(self, provider_id))
     }
 }
 

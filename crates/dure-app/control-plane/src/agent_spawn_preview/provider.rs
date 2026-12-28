@@ -64,45 +64,38 @@ pub(super) async fn choose(
     Ok(notice)
 }
 
-/// Checks whether Auto has an eligible login with included room right now,
-/// using the exact same `select` rules as planning a start.
 pub(crate) async fn check_room(
     state: &ServiceState,
     settings: Settings,
-) -> Result<Value, BackendDispatchError> {
-    select(state, settings, None, Instant::now() + CHECK_TIME)
-        .await
-        .map(|(_, notice)| notice)
+) -> Result<(), BackendDispatchError> {
+    select(state, settings, None, Instant::now() + CHECK_TIME).await?;
+    Ok(())
 }
 
-/// Checks whether a concrete provider/profile supports the requested launch
-/// settings, reusing the same `supported` check as `agent_spawn_preview` plus
-/// terminal fallback for providers without a chat runtime.
 pub(crate) fn is_supported(
     state: &ServiceState,
     provider_id: &ProviderIdV1,
     execution_profile: &AgentExecutionProfileV1,
     settings: Settings,
 ) -> bool {
-    let candidate = Candidate {
+    let mut c = Candidate {
         provider_id: provider_id.clone(),
         execution_profile: execution_profile.clone(),
         settings,
     };
-    if supported(state, &candidate) {
+    if supported(state, &c) {
         return true;
     }
-    if candidate.settings.interaction_preference.is_none()
-        && (candidate.settings.has_setup_command
+    if c.settings.interaction_preference.is_none()
+        && (c.settings.has_setup_command
             || state
                 .structured_runtimes
                 .new_session_availability(provider_id)
                 .is_err())
     {
-        let mut terminal = candidate;
-        terminal.settings.interaction_preference =
+        c.settings.interaction_preference =
             Some(dure_app::AgentSpawnInteractionPreferenceV1::NativeCli);
-        return supported(state, &terminal);
+        return supported(state, &c);
     }
     false
 }

@@ -87,20 +87,40 @@ fn write_claude_default_limit(home: &Path, now_secs: i64, used_percent: f64, res
     .unwrap();
 }
 
+fn set_load(state: &ServiceState, load: Option<ProcessorLoad>) {
+    state.start_queue.overrides.lock().unwrap().0 = load;
+}
+
+fn set_memory(state: &ServiceState, memory: Option<MemoryPressure>) {
+    state.start_queue.overrides.lock().unwrap().1 = memory;
+}
+
+fn set_working_terminals(state: &ServiceState, agents: BTreeSet<AgentIdV1>) {
+    if state.start_queue.tracker.replace_working_terminals(agents) {
+        state.start_queue.wake.notify_one();
+    }
+}
+
 async fn queue_backend(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
     let (root, mut state, launcher, deliverer) = new_agent_tests::backend_launching(outcomes).await;
     // Pin calm processor load and memory pressure so host state never makes tests flaky.
-    state.start_queue.set_load_override(Some(ProcessorLoad {
-        one_minute: Some(1.0),
-        logical_cores: Some(8),
-    }));
-    state.start_queue.set_memory_override(Some(MemoryPressure {
-        compressed_bytes: Some(8 * 1024 * 1024 * 1024),
-        physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
-        linux_full_avg10: None,
-    }));
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(1.0),
+            logical_cores: Some(8),
+        }),
+    );
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        }),
+    );
     // Clear any leftover system usage files by pointing credential profiles at the temp root.
     state.credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::new(
@@ -127,9 +147,7 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     assert_eq!(limit["room"]["configuredMaxWorking"], 1);
 
     let busy = AgentIdV1::new("agent-busy-1").unwrap();
-    state
-        .start_queue
-        .set_working_terminals_for_test([busy].into());
+    set_working_terminals(&state, [busy].into());
 
     let first = call(
         &state,
@@ -177,13 +195,14 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     assert_eq!(reordered["items"][0]["queueId"], second_id);
 
     // Critical Hmux processor load (>2 waiting per core) holds starts even with 0 working agents.
-    state
-        .start_queue
-        .set_working_terminals_for_test(BTreeSet::new());
-    state.start_queue.set_load_override(Some(ProcessorLoad {
-        one_minute: Some(17.0),
-        logical_cores: Some(8),
-    }));
+    set_working_terminals(&state, BTreeSet::new());
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(17.0),
+            logical_cores: Some(8),
+        }),
+    );
     agent_start_queue::tick(&state, now + 1000).await.unwrap();
     assert_eq!(launcher.requests().len(), 0);
     let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
@@ -193,15 +212,21 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     assert_eq!(listed["items"][0]["waitReason"]["loadCritical"], true);
 
     // High macOS compressor share (>=45% of RAM) also holds starts even under calm CPU load.
-    state.start_queue.set_load_override(Some(ProcessorLoad {
-        one_minute: Some(1.0),
-        logical_cores: Some(8),
-    }));
-    state.start_queue.set_memory_override(Some(MemoryPressure {
-        compressed_bytes: Some(24 * 1024 * 1024 * 1024),
-        physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
-        linux_full_avg10: None,
-    }));
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(1.0),
+            logical_cores: Some(8),
+        }),
+    );
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(24 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        }),
+    );
     agent_start_queue::tick(&state, now + 1500).await.unwrap();
     assert_eq!(launcher.requests().len(), 0);
     let mem_listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
@@ -212,11 +237,14 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
 
     // Normal load + normal memory + room for 1 starts only the front item (moved up), AND a
     // second immediate tick before the next HostPass does NOT stampede past maxWorking=1.
-    state.start_queue.set_memory_override(Some(MemoryPressure {
-        compressed_bytes: Some(8 * 1024 * 1024 * 1024),
-        physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
-        linux_full_avg10: None,
-    }));
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        }),
+    );
     agent_start_queue::tick(&state, now + 2000).await.unwrap();
     agent_start_queue::tick(&state, now + 2100).await.unwrap();
     assert_eq!(launcher.requests().len(), 1);
@@ -340,9 +368,7 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
     )
     .await
     .unwrap();
-    state
-        .start_queue
-        .set_working_terminals_for_test([AgentIdV1::new("agent-busy-2").unwrap()].into());
+    set_working_terminals(&state, [AgentIdV1::new("agent-busy-2").unwrap()].into());
 
     let perm_item = call(
         &state,
@@ -591,7 +617,9 @@ async fn enqueue_rejects_missing_attachment_file_and_incomplete_host_pass_does_n
     // complete pass seeing zero working agents; the stale agent must not leak.
     use crate::host_pass::HostReader;
     let mut reader = state.start_queue.reader();
-    reader.record_working_for_test(AgentIdV1::new("agent-stale-pass").unwrap());
+    reader
+        .seen
+        .insert(AgentIdV1::new("agent-stale-pass").unwrap());
     reader.finish(false);
     reader.finish(true);
     let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))

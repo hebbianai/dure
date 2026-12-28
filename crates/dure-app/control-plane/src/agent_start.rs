@@ -7,7 +7,6 @@ use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentNameInputV1, AgentNamedByV1,
     AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
     AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, AgentTurnEffectStateV1,
-    ProviderAccountNameV1,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
@@ -160,17 +159,14 @@ fn title_from_note(note: &str, occupied: &BTreeSet<String>) -> Option<AgentNameI
     AgentNameInputV1::new(&unoccupied(title, ' ', occupied)).ok()
 }
 
-/// Short display title for a queued start before an Agent exists, derived the
-/// same way as `agent_start::start`.
+/// Short title for a queued start before an Agent exists.
 pub(crate) fn preview_title(name: Option<&str>, note: &str) -> String {
-    if let Some(title) = name.and_then(|words| AgentNameInputV1::new(words).ok()) {
+    if let Some(title) = name.and_then(|w| AgentNameInputV1::new(w).ok()) {
         return title.as_str().to_owned();
     }
     let empty = BTreeSet::new();
-    title_from_note(note, &empty).map_or_else(
-        || name_from_note(note, &empty),
-        |title| title.as_str().to_owned(),
-    )
+    title_from_note(note, &empty)
+        .map_or_else(|| name_from_note(note, &empty), |t| t.as_str().to_owned())
 }
 
 /// A draft can show what its Agent will be called without planning or launching
@@ -201,7 +197,6 @@ pub(crate) async fn suggest_name(
     Ok(json!({"schemaVersion":1,"name":name}))
 }
 
-/// Validates the note and attachment files using `agent_start`'s exact prompt contract.
 pub(crate) fn validate_prompt(
     note: &str,
     attachments: &[String],
@@ -211,8 +206,6 @@ pub(crate) fn validate_prompt(
     Ok(written)
 }
 
-/// Whether `note` and `attachments` match the prompt digest recorded on an
-/// already-planned spawn receipt.
 pub(crate) fn prompt_matches_receipt(
     note: &str,
     attachments: &[String],
@@ -220,7 +213,7 @@ pub(crate) fn prompt_matches_receipt(
 ) -> bool {
     prompt(note, attachments)
         .ok()
-        .is_some_and(|written| planned_prompt(written, planned, note, attachments).is_some())
+        .is_some_and(|w| planned_prompt(w, planned, note, attachments).is_some())
 }
 
 /// The note as written, or with files the shared prompt attachment contract's
@@ -577,17 +570,7 @@ async fn name_account(
     planned["accountNotice"]["name"] = json!(name);
 }
 
-/// What the phone calls an account: the name a person gave its login, or its ID.
-pub(crate) fn account_label<'a>(
-    names: &'a [ProviderAccountNameV1],
-    reference_id: &'a str,
-    credential_generation: Option<&str>,
-) -> &'a str {
-    names
-        .iter()
-        .find(|name| Some(name.credential_generation.as_str()) == credential_generation)
-        .map_or(reference_id, |name| name.name.as_str())
-}
+pub(crate) use dure_app::provider_account_label as account_label;
 
 /// Only an agent on another computer sends a parent client, in any place.
 /// A local parent agent can also mean a person chose "Reports to". The phone

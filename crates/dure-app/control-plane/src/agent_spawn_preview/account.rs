@@ -60,8 +60,7 @@ pub(crate) struct Launch<'a> {
     /// Passes over a login with less than this left, in percent, in any of its
     /// windows (`has_included_room`).
     pub(crate) included_room: Option<f64>,
-    /// True for read-only observations (`agent_spawn.queue.list`/`get`), which
-    /// must not write recovery usage rows into SQLite.
+    /// Read-only observations (`agent_spawn.queue.*`) must not write recovery rows.
     pub(crate) read_only: bool,
 }
 
@@ -194,8 +193,6 @@ pub(crate) async fn alternative(
     chosen(state, request, model, now, root, false, false).await
 }
 
-/// Read-only check for whether another account in the switching list can take
-/// this start right now without writing to SQLite.
 pub(crate) async fn observe_alternative(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
