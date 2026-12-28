@@ -822,7 +822,7 @@ describe("the Work list", () => {
   it("shows a heavy-command turn wait line with live elapsed minutes and safe program name (#4860)", () => {
     vi.useFakeTimers({ now: NOW });
     const clock = turnClock(NOW);
-    const screen = renderHomeScreen(model({
+    const base = {
       hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: clock, sessions: [
         agent("builder", "working", 30, {
           presentation: {
@@ -835,9 +835,20 @@ describe("the Work list", () => {
             heavyTurnWait: { program: "TOKEN=secret", ahead: 2, sinceMs: NOW - 2 * MINUTE },
           },
         }),
+        agent("recovering", "waiting", 30, {
+          presentation: {
+            continuesAtMs: NOW + 10 * MINUTE,
+            heavyTurnWait: { program: "cargo", ahead: 1, sinceMs: NOW - 2 * MINUTE },
+          },
+        }),
       ] }],
-      said: inbox([said("builder", "Running tests.", 5), said("unsafe", "Queued.", 5)]),
-    }), noActions, NOW);
+      said: inbox([
+        said("builder", "Running tests.", 5),
+        said("unsafe", "Queued.", 5),
+        said("recovering", "Limit hit.", 5),
+      ]),
+    };
+    const screen = renderHomeScreen(model(base), noActions, NOW);
     let stop: (() => void) | undefined;
     try {
       expect(rowOf(screen, "builder")?.querySelector(".work-row__words")?.textContent).toBe(
@@ -850,6 +861,14 @@ describe("the Work list", () => {
       for (const [name, value] of Object.entries(agentStatusMarkData("working"))) {
         expect(mark?.getAttribute(name)).toBe(value);
       }
+      // A waiting agent queued on a heavy command counts as Working in Search,
+      // while one waiting on automatic recovery continuation does not.
+      const workingOnly = renderHomeScreen(
+        model({ ...base, search: { query: "", scope: { kind: "working" } } }),
+        noActions,
+        NOW,
+      );
+      expect(names(workingOnly)).toEqual(["builder", "unsafe"]);
       stop = followWorkingMinutes(screen);
       vi.advanceTimersByTime(500);
       expect(rowOf(screen, "builder")?.querySelector(".work-row__words")?.textContent).toBe(

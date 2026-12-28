@@ -52,7 +52,7 @@ function heavyTurnWaitBase(wait: HeavyTurnWait): string {
 
 export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string {
 	if ((state === "working" || state === "waiting") && turn.compactingSinceMs !== undefined) return t("common.compacting");
-	if ((state === "working" || state === "waiting") && turn.heavyTurnWait !== undefined) {
+	if (state === "working" && turn.heavyTurnWait !== undefined) {
 		return heavyTurnWaitBase(turn.heavyTurnWait);
 	}
 	return t(state === "working" && turn.progressUnconfirmed

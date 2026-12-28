@@ -455,6 +455,8 @@ export const HEAVY_TURN: Readonly<Record<string, Partial<Agent>>> = {
 		state: "waiting",
 		heavyTurnWait: { ahead: 3, minutes: 1 },
 	},
+	"image-resize": { state: "working", approval: undefined },
+	"store-migration": { state: "working", approval: undefined },
 };
 
 /** Agents of which nobody knows whether they have the person's message

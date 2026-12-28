@@ -61,14 +61,7 @@ export function agentWay(
 	const opens = sourceOpenable(source);
 	const state = workRowState(view);
 	return {
-		...(state === "working" ||
-		(state === "waiting" &&
-			(view.compactingSinceMs !== undefined ||
-				(view.heavyTurnWait !== undefined &&
-					view.continuesAtMs === undefined &&
-					view.recoveryFault === undefined)))
-			? { works: workingTurn(view) }
-			: {}),
+		...(state === "working" || (state === "waiting" && view.compactingSinceMs !== undefined) ? { works: workingTurn(view) } : {}),
 		...(view.projectName ? { project: view.projectName } : {}),
 		...(opens ? { open: () => open(source) } : {}),
 		...(opens && !opensChatOnly(source.session) && state !== "exited" ? { terminal: source } : {}),

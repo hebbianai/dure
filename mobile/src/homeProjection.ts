@@ -528,11 +528,20 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 		const source = row.source;
 		const seat = row.hostGroup ? undefined : model.layout.placements[row.key];
 		const shown = presentations.get(row.key);
-		const heavyTurnWait = shown ? parseHeavyTurnWait(shown.heavyTurnWait) : undefined;
+		const parsedHeavyTurnWait = shown ? parseHeavyTurnWait(shown.heavyTurnWait) : undefined;
+		const presentedState = shown ? presentedDisplayState(shown) : undefined;
+		const canShowHeavyTurnWait =
+			parsedHeavyTurnWait !== undefined &&
+			shown?.restingSinceMs === undefined &&
+			shown?.continuesAtMs === undefined &&
+			shown?.recoveryFault === undefined;
+		const displayState: AgentDisplayState | undefined =
+			presentedState === "waiting" && canShowHeavyTurnWait ? "working" : presentedState;
 		const presentation: PresentedSession | undefined = shown && {
 			...shown,
-			heavyTurnWait,
-			displayState: presentedDisplayState(shown),
+			heavyTurnWait:
+				displayState === "working" && canShowHeavyTurnWait ? parsedHeavyTurnWait : undefined,
+			displayState,
 		};
 		// A row on a Host's account is on that Host, whichever way it came:
 		// it keeps its machine, and its place, when the way changes.
