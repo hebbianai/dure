@@ -175,8 +175,6 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 	const needsPerson = useNeedsPerson();
 
 	const rows = useMemo(() => {
-		// Sorted once per projects identity; shared with the unopened-agent
-		// list (SpacesPane) through the WeakMap in projectIndexFor.
 		const projectIndex = projectIndexFor(projects);
 		const hostById = new Map(sshHosts.map((host) => [host.id, host]));
 		const desktopById = new Map(spaces.map((desktop) => [desktop.id, desktop]));

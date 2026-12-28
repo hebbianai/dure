@@ -1,7 +1,6 @@
 import { useMemo } from "react";
 import { runShell } from "@/lib/ipc/process";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
-import { quickStartProviders } from "@/lib/agents/providerQuickStart";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { providersForInterfaceMode } from "@/lib/agents/providerCatalog";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
@@ -128,21 +127,6 @@ export function useAvailableProviders(): Provider[] {
   const installed = useStore((s) => s.installedAgents);
   const visible = useVisibleProviders();
   return useMemo(() => filterAvailable(visible, installed), [visible, installed]);
-}
-
-/** The menu's providers plus the prefix of them that earns a button, for
- *  surfaces that show a few inline and keep the rest one hover away. Both come
- *  from the same list, so a button can never offer what the menu does not. */
-export function useQuickStartProviders(limit: number): {
-  available: Provider[];
-  quick: Provider[];
-} {
-  const installed = useStore((s) => s.installedAgents);
-  const visible = useVisibleProviders();
-  return useMemo(() => {
-    const available = filterAvailable(visible, installed);
-    return { available, quick: quickStartProviders(available, installed, limit) };
-  }, [visible, installed, limit]);
 }
 
 /** 설치되어 있고 bundled delegation adapter까지 있는 provider만 남긴다. */

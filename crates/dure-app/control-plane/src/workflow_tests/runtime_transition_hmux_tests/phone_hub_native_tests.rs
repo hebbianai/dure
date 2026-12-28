@@ -66,6 +66,7 @@ exec cat > "$typed"
             session_id: entry.session_id.clone(),
             limit: Some(50),
             after: None,
+            person_views: None,
         })
         .await;
     assert_eq!(
@@ -713,6 +714,7 @@ async fn phone_hub_reads_an_ended_agents_last_conversation_with_no_app() {
             session_id: ended.session_id.clone(),
             limit: Some(50),
             after: None,
+            person_views: None,
         })
         .await;
     assert_eq!(

@@ -1,5 +1,4 @@
-// "Start an agent here" from a repository head row: one canonical Run in the
-// repository's own checkout, no dialog.
+// Quick starts run in the selected folder without opening a dialog.
 //
 // This is not a second creation path. It builds the same
 // CanonicalAddAgentRunPolicy the add-agent dialog submits and hands it to the

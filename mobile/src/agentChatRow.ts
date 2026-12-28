@@ -9,7 +9,7 @@ import type { AgentChatItem } from "./agentChatItemWire";
 import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import type { LogRow } from "./chatFrame";
-import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
+import { messageRow, queuedLook, sendAgainControl, withMeta, withSendAgain } from "./chatMessageRow";
 import { noticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
 import { summaryRow } from "./chatSummaryRow";
@@ -36,6 +36,7 @@ export interface ItemRowContext {
   readonly presses: RequestPresses;
   readonly unconfirmed?: string;
   readonly deleted?: boolean;
+  readonly again?: { disabled: boolean; why?: string; send: () => void };
   readonly recover: (recovery: AgentChatRecovery) => void;
   readonly onRemove?: () => void;
   /** Whether to bring its changes out of the cloud, while that is open. */
@@ -51,14 +52,22 @@ export function personRow(text: string, truncated: boolean, copyText: CopyText):
 }
 
 export function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, presses, unconfirmed, recover, onRemove } = context;
+  const { copyText, opened, failure, presses, unconfirmed, again, recover, onRemove } = context;
   const heldCaption = item.kind === "message" && item.held ? context.compacting ?? t("agentChat.held") : undefined;
   const { question } = context;
   const deleted = item.kind === "message" && item.role === "user" && context.deleted === true;
   const row = (draw: () => HTMLElement): LogRow => ({
-    key: JSON.stringify([item, failure, unconfirmed, heldCaption, question, deleted]),
+    key: JSON.stringify([item, failure, unconfirmed, again, heldCaption, question, deleted]),
     draw,
   });
+  const deliveryLine = (line: HTMLElement) => {
+    if (!again) return line;
+    const control = sendAgainControl();
+    control.button.disabled = again.disabled;
+    control.note.textContent = again.why ?? "";
+    control.button.addEventListener("click", again.send);
+    return withSendAgain(line, control);
+  };
   switch (item.kind) {
     case "message": {
       // The sentence stands in the message's place, as in a Work
@@ -82,7 +91,7 @@ export function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | 
             ? personRow(item.text, item.truncated === true, copyText)
             : messageRow(item.role, item.text, item.truncated === true, copyText);
         if (unconfirmed !== undefined) {
-          return withMeta(message, element("span", "chat__meta-text", unconfirmedText(unconfirmed)));
+          return withMeta(message, deliveryLine(element("span", "chat__meta-text", unconfirmedText(unconfirmed))));
         }
         // The agent has it but has not taken it up: it keeps its place.
         return heldCaption ? queuedLook(message, heldCaption) : message;
@@ -90,7 +99,7 @@ export function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | 
     }
     case "status":
       return row(() =>
-        failure ? failedTurnRow(failure, presses, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
+        failure ? failedTurnRow(failure, presses, recover, onRemove, deliveryLine) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
       return row(() =>

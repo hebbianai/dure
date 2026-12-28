@@ -5,12 +5,14 @@ import {
 	fireEvent,
 	render,
 	screen,
+	waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
+import * as profiles from "@/lib/ipc/dureBackendProfiles";
+import { useStore } from "@/store";
 import { DesktopAddMenuButton } from "@/components/spaces/DesktopAddMenuButton";
-import { onQuickDispatchRequest } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
-import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
 	HOVER_MENU_CLOSE_DELAY_MS,
 	HOVER_MENU_OPEN_DELAY_MS,
@@ -89,35 +91,7 @@ describe("DesktopAddMenuButton", () => {
 		).not.toContain("opacity-0");
 	});
 
-	/** ⌘N의 작성 화면을 포인터로도 연다(사용자 요청) — 메뉴는 오버레이를 직접
-	 *  마운트하지 않고 요청만 보낸다. */
-	it("⌘N의 새 에이전트 요청을 같은 메뉴에서 연다", async () => {
-		const requested = vi.fn();
-		const stop = onQuickDispatchRequest(requested);
-		render(
-			<DesktopAddMenuButton
-				desktop={DESKTOP}
-				onAddAgent={vi.fn()}
-				onAddTerminal={vi.fn()}
-			/>,
-		);
-
-		openMenu();
-		const item = await screen.findByRole("menuitem", {
-			name: /새 에이전트 요청/,
-		});
-		// 단축키는 라벨 안 괄호가 아니라 오른쪽 키캡 슬롯이다 — 라벨에 넣으면
-		// 패널 오른쪽이 비좁아진다(2026-08-31 사용자 제보).
-		expect(screen.getByText("Ctrl").tagName).toBe("KBD");
-		expect(screen.getByText("N").tagName).toBe("KBD");
-
-		fireEvent.click(item);
-
-		expect(requested).toHaveBeenCalledTimes(1);
-		stop();
-	});
-
-	it("is as wide as its widest item, so the shortcut's keycaps are never cut", async () => {
+	it("is as wide as its widest item", async () => {
 		render(
 			<DesktopAddMenuButton
 				desktop={DESKTOP}
@@ -129,23 +103,7 @@ describe("DesktopAddMenuButton", () => {
 		const widths = (await screen.findByRole("menu")).className
 			.split(/\s+/)
 			.filter((name) => /^(min-|max-)?w-/.test(name));
-		// A fixed width cut "Ctrl" + "N", and the longer labels of other languages.
 		expect(widths).toEqual(["w-max", "min-w-56", "max-w-[calc(100vw-1rem)]"]);
-	});
-
-	it("renders the macOS modifier glyph in the menu shortcut on macOS", async () => {
-		setDesktopPlatform("macos");
-		render(
-			<DesktopAddMenuButton
-				desktop={DESKTOP}
-				onAddAgent={vi.fn()}
-				onAddTerminal={vi.fn()}
-			/>,
-		);
-		openMenu();
-		await screen.findByRole("menuitem", { name: /새 에이전트 요청/ });
-		expect(screen.getByText("⌘").tagName).toBe("KBD");
-		expect(screen.getByText("N").tagName).toBe("KBD");
 	});
 
 	it("leaves focus in the new terminal after the menu closes, and returns it on Escape", async () => {
@@ -164,7 +122,7 @@ describe("DesktopAddMenuButton", () => {
 		expect(document.activeElement).toBe(screen.getByRole("button", { name: "desktop 1에 추가" }));
 	});
 
-	it("opens agents, terminals, and the browser on the menu's desktop", async () => {
+	it("offers only terminal, browser and simulator on this computer", async () => {
 		const onAddAgent = vi.fn();
 		const onAddTerminal = vi.fn();
 		render(
@@ -176,12 +134,8 @@ describe("DesktopAddMenuButton", () => {
 		);
 
 		openMenu();
-		fireEvent.click(
-			await screen.findByRole("menuitem", { name: "새 에이전트 시작…" }),
-		);
-		expect(onAddAgent).toHaveBeenCalledWith("d1");
-
-		openMenu();
+		expect(await screen.findAllByRole("menuitem")).toHaveLength(3);
+		expect(screen.queryByRole("menuitem", { name: /새 에이전트/ })).toBeNull();
 		fireEvent.click(
 			await screen.findByRole("menuitem", { name: "터미널 열기" }),
 		);
@@ -196,6 +150,40 @@ describe("DesktopAddMenuButton", () => {
 		openMenu();
 		fireEvent.click(await screen.findByRole("menuitem", { name: "모바일 시뮬레이터" }));
 		expect(openMobileSimulatorPanelOnDesktop).toHaveBeenCalledExactlyOnceWith("d1");
+	});
+
+	it("blocks a second provider until the SSH start settles", async () => {
+		const previous = useStore.getState().sshHosts;
+		const catalog = vi.spyOn(profiles, "listDureBackendProfilesIfAny").mockResolvedValue([]);
+		const folder = { hostId: "dev", path: "/repo" };
+		let release!: () => void;
+		const pending = new Promise<void>((resolve) => { release = resolve; });
+		const start = vi.fn(() => pending);
+		const submenu = () => screen.findByRole("menuitem", { name: t("common.startNewAgent") });
+		try {
+			useStore.setState({ sshHosts: [{
+				id: folder.hostId, name: "Dev", user: "dev", auth: "auto", host: "dev.test", port: 22,
+			}] });
+			render(<DesktopAddMenuButton desktop={DESKTOP} sshFolder={folder} onAddAgent={start} onAddTerminal={vi.fn()} />);
+			openMenu();
+			fireEvent.keyDown(await submenu(), { key: "ArrowRight" });
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Claude Code" }));
+			expect(start).toHaveBeenCalledExactlyOnceWith("d1", folder, "claude");
+			await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "desktop 1에 추가" })));
+			openMenu();
+			expect((await submenu()).getAttribute("aria-disabled")).toBe("true");
+			fireEvent.keyDown(await submenu(), { key: "ArrowRight" });
+			expect(screen.queryByRole("menuitem", { name: "Codex" })).toBeNull();
+			await act(async () => release());
+			fireEvent.keyDown(await submenu(), { key: "ArrowRight" });
+			const codex = await screen.findByRole("menuitem", { name: "Codex" });
+			await act(async () => { fireEvent.click(codex); });
+			expect(start).toHaveBeenCalledTimes(2);
+			expect(start).toHaveBeenLastCalledWith("d1", folder, "codex");
+		} finally {
+			catalog.mockRestore();
+			useStore.setState({ sshHosts: previous });
+		}
 	});
 
 	/** hover로 열어 둔 메뉴를 클릭하면 닫히던 문제(2026-08-31 사용자 제보):

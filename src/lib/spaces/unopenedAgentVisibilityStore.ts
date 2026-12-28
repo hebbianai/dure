@@ -15,7 +15,6 @@ interface UnopenedAgentVisibilityStore {
 	hidden: readonly HiddenUnopenedAgent[];
 	hide: (target: UnopenedAgentVisibilityTarget) => void;
 	restore: (agentId: string) => void;
-	restoreAll: () => void;
 }
 
 export const unopenedAgentVisibilityStorage =
@@ -36,8 +35,6 @@ export const useUnopenedAgentVisibilityStore =
 					set((current) => ({
 						hidden: current.hidden.filter((record) => record.id !== agentId),
 					})),
-				restoreAll: () =>
-					set((current) => (current.hidden.length === 0 ? {} : { hidden: [] })),
 			}),
 			{
 				name: UNOPENED_AGENT_VISIBILITY_STORAGE_KEY,

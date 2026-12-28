@@ -18,6 +18,8 @@ import {
 import { quickDispatchAgentId, runRemoteQuickDispatch } from "./quickDispatchRemote";
 import { quickDispatchRemoteTarget, sameQuickDispatchRemoteTarget } from "./quickDispatchDefaults";
 import { gitExec } from "@/lib/scm/history/git";
+import { canonicalAgentNameCandidate } from "@/lib/agents/agentName";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { suggestAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
 import { resolveAgentLaunchCredential } from "@/lib/agents/agentLaunchCredential";
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
@@ -122,7 +124,7 @@ export interface QuickDispatchRunDependencies {
 	probeSetup: (project: Project) => Promise<string | null>;
 	/** Where the spawned agent's pane should open — the space active at
 	 *  presentation time. `null` (no space resolvable) means the run projects
-	 *  into the store only and the agent lands in the Spaces unopened list. */
+	 *  into the store only and the agent appears in Work. */
 	resolvePaneTarget: () => CanonicalRunPaneTarget | null;
 	/** Null when the app starts the agent itself, with `runRemote`. */
 	prepareCanonical: typeof prepareCanonicalAddAgentRun;
@@ -187,7 +189,7 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 	// A window that closes lets go of its locks.
 	inTurn: async (intentId, work) => {
 		const locks = globalThis.navigator?.locks;
-		await (locks ? locks.request(`dure:quick-dispatch-run:${intentId}`, work) : work());
+		await (locks ? locks.request(`dure:quick-dispatch-run:${intentId}`, { mode: "exclusive" }, work) : work());
 	},
 	pending: ({ intentId }) =>
 		readQuickDispatchIntents().find((one) => one.intentId === intentId && one.state === "pending"),
@@ -266,7 +268,7 @@ function startHostName(
 async function runIntent(
 	intent: QuickDispatchIntentV1,
 	deps: QuickDispatchRunDependencies,
-): Promise<void> {
+): Promise<string | undefined> {
 	try {
 		const state = deps.readState();
 		const project = state.projects.find(
@@ -308,7 +310,8 @@ async function runIntent(
 		// Pin deterministic identity in every language; AI naming only updates
 		// the display title after launch and never delays worktree creation.
 		let suggestedDisplayName: Promise<string> | null = null;
-		let agentName = intent.resolvedName ?? intent.typedName ?? "";
+		// Keep the person's words for display, even when they cannot name a branch.
+		let agentName = intent.resolvedName ?? canonicalAgentNameCandidate(intent.typedName ?? "") ?? "";
 		if (!agentName) {
 			// Isolated launches must also avoid branches and worktrees left by
 			// deleted agents. Project-root launches only need an unused agent name.
@@ -324,7 +327,7 @@ async function runIntent(
 					: []),
 			];
 			// ponytail: remote naming uses the deterministic name until a remote naming API exists.
-			suggestedDisplayName = project.kind === "ssh" ? null : deps.suggestName({
+			suggestedDisplayName = project.kind === "ssh" || intent.typedName ? null : deps.suggestName({
 				prompt: intent.promptText,
 				providerId: intent.providerId,
 				projectPath: project.path,
@@ -426,7 +429,13 @@ async function runIntent(
 				);
 				if (starter === "app") {
 					spawnedAgentId = (
-						await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)
+						await deps.runRemote(
+							intent.typedName && intent.typedName !== agentName
+								? { ...runPolicy, displayName: intent.typedName }
+								: runPolicy,
+							paneTarget,
+							intent.remoteTarget!,
+						)
 					).id;
 				} else if (prepared) {
 					spawnedAgentId = (
@@ -466,6 +475,7 @@ async function runIntent(
 				})
 				.catch(() => {});
 		}
+		return spawnedAgentId;
 	} catch (cause) {
 		// Journaling the failure must never itself become a rejection — the
 		// intent journal (quickDispatchIntent.ts) can throw on storage edge
@@ -474,10 +484,11 @@ async function runIntent(
 		// header). Log and swallow rather than propagate, matching
 		// delegateOnceRuntime.ts's resume guard and spawnResume.ts's
 		// finishStale guard.
+		const signIn = serverSignInNeeded(cause);
 		try {
 			await deps.fail(intent.intentId, {
 				code: quickDispatchFailureCode(cause),
-				message: quickDispatchFailureMessage(cause, startHostName(intent, deps)),
+				message: signIn ?? quickDispatchFailureMessage(cause, startHostName(intent, deps)),
 				atMs: deps.nowMs(),
 				...(isPromptDeliveryUncertain(cause) ? { doNotReplay: true as const } : {}),
 			});
@@ -490,7 +501,7 @@ async function runIntent(
 	}
 }
 
-const running = new Map<string, Promise<void>>();
+const running = new Map<string, Promise<string | undefined>>();
 
 /** Runs one dispatch. One that is still running is joined, not run again: a
  *  second run could outlive the intent the first completes. Of several windows
@@ -499,23 +510,25 @@ const running = new Map<string, Promise<void>>();
 export function runQuickDispatch(
 	intent: QuickDispatchIntentV1,
 	deps: QuickDispatchRunDependencies = defaultDependencies,
-): Promise<void> {
+): Promise<string | undefined> {
 	const { intentId } = intent;
 	const current = running.get(intentId);
 	if (current) return current;
+	let agentId: string | undefined;
 	const run = deps
 		.inTurn(intentId, async () => {
 			const pending = deps.pending(intent);
-			if (pending) await runIntent(pending, deps);
+			if (pending) agentId = await runIntent(pending, deps);
 		})
+		.then(() => agentId)
 		.finally(() => running.delete(intentId));
 	running.set(intentId, run);
 	return run;
 }
 
 /** Starts a request again that failed, or joins the start under way. */
-export async function retryQuickDispatch(intentId: string): Promise<void> {
-	await runQuickDispatch(await reopenQuickDispatchIntent(intentId));
+export async function retryQuickDispatch(intentId: string): Promise<string | undefined> {
+	return runQuickDispatch(await reopenQuickDispatchIntent(intentId));
 }
 
 /** How long a start in the journal is left to the window that wrote it. It has
@@ -527,7 +540,7 @@ const ADOPT_AFTER_MS = 5_000;
 export interface QuickDispatchFollowDependencies {
 	readIntents: () => readonly QuickDispatchIntentV1[];
 	subscribe: (listener: () => void) => () => void;
-	run: (intent: QuickDispatchIntentV1) => Promise<void>;
+	run: (intent: QuickDispatchIntentV1) => Promise<unknown>;
 }
 
 const defaultFollowDependencies: QuickDispatchFollowDependencies = {

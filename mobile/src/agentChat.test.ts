@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
   actionError,
   actionNotice,
@@ -11,6 +12,7 @@ import {
   lastTurnFailure,
   mergeNewest,
   mergeOlder,
+  phoneResends,
   pollDelay,
   questionAnswers,
   shownItems,
@@ -32,7 +34,7 @@ function timeline(items: AgentChatItem[], older: number | null = null): AgentCha
     provider_id: "claude",
     items,
     older,
-    history_complete: older === null,
+    history_complete: true,
     latest: 99,
     turn: null,
     live_text: null,
@@ -157,10 +159,28 @@ describe("agent chat timeline", () => {
     expect(mergeNewest(paged, whole)).toEqual(whole);
   });
 
-  it("an older page that reaches the beginning completes the history", () => {
-    const paged = mergeOlder(timeline([message(5)], 5), timeline([message(1)], null));
-    expect(paged.older).toBeNull();
-    expect(paged.history_complete).toBe(true);
+  it("keeps the computer's own word on whether the history has a gap, whatever pages are loaded", () => {
+    for (const complete of [true, false]) {
+      const newest = { ...timeline([message(5), message(6)], 5), history_complete: complete };
+      const older = { ...timeline([message(3)], 3), history_complete: !complete };
+      const paged = mergeOlder(newest, older);
+      expect(paged).toMatchObject({ older: 3, history_complete: complete });
+      expect(mergeOlder(newest, { ...older, older: null })).toMatchObject({ older: null, history_complete: complete });
+      const moved = { ...timeline([message(6), message(7)], 6), history_complete: !complete };
+      expect(mergeNewest(paged, moved)).toMatchObject({ older: 3, history_complete: !complete });
+    }
+  });
+
+  it("still offers Send again once a new row or an older page comes in", () => {
+    const lost: AgentChatItem[] = [
+      { kind: "message", sequence: 5, role: "user", text: "Also run lint", client_message_id: "steered" },
+      { kind: "error", sequence: 6, client_message_id: "steered", code: "agent_conversation_turn_unconfirmed", message: DELIVERY_UNCONFIRMED_WORDS },
+    ];
+    const offered = (shown: AgentChatTimeline) => [...phoneResends(shown, new Map()).keys()];
+    const first = timeline(lost, 5);
+    expect(offered(first)).toEqual(["steered"]);
+    expect(offered(mergeNewest(first, timeline([lost[1]!, message(7)], 6)))).toEqual(["steered"]);
+    expect(offered(mergeOlder(first, timeline([message(3)], 3)))).toEqual(["steered"]);
   });
 
   it("waits on a refusal rather than giving up", () => {

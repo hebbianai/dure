@@ -10,7 +10,7 @@
 //! (`HostWriterRuntime::write_for_sender`), so it is written at most once,
 //! never into a dialog and never after the person's own prompt. It waits
 //! through every refusal that passes and lets the brief go only when its
-//! attempt is over (`TerminalReplay::fresh_prompt_attempt_over`), the Host
+//! attempt is over (`TerminalReplay::fresh_prompt_end`), the Host
 //! exits, or the terminal took nothing of it twice. The sender was told only
 //! that the brief is held, so each step is published with the agent's state
 //! (`AgentRuntimeStateProjection::fresh_prompt`).
@@ -62,8 +62,8 @@ pub(crate) trait HostWriterRuntime: Send + Sync + 'static {
 enum HoldEnd {
     /// The brief's attempt was over, or the Host exits.
     Over,
-    /// The terminal took nothing of it.
-    WriteFailed,
+    /// A final refusal or the terminal took nothing of it.
+    Unwritten(FreshPromptLetGoReason),
 }
 
 /// Claims the hold for a fresh prompt whose sender asked for it, when its
@@ -88,7 +88,7 @@ pub(crate) fn claim(
         return None;
     }
     match host.hold_fresh_prompt(fence, key) {
-        Ok(FreshPromptHold::Taken) | Err(_) => None,
+        Ok(FreshPromptHold::Taken | FreshPromptHold::Unavailable) | Err(_) => None,
         Ok(hold) => Some(hold),
     }
 }
@@ -130,7 +130,11 @@ fn start_writer_on<R: HostWriterRuntime>(
         release(writer_runtime.as_ref(), &admission, end);
     }));
     if spawned.is_err() {
-        release(runtime.as_ref(), &held_admission, HoldEnd::WriteFailed);
+        release(
+            runtime.as_ref(),
+            &held_admission,
+            HoldEnd::Unwritten(FreshPromptLetGoReason::WriteFailed),
+        );
         return OperationReceiptReason::AgentRuntimeChanged;
     }
     OperationReceiptReason::FreshPromptHeld
@@ -149,11 +153,10 @@ fn publish_fresh_prompt(runtime: &impl HostWriterRuntime, mut host: MutexGuard<'
 fn release(runtime: &impl HostWriterRuntime, admission: &InputAdmission, end: HoldEnd) {
     if let Ok(mut host) = runtime.host().lock() {
         let unwritten = match end {
-            HoldEnd::Over if admission.fresh_prompt_spent(&host, runtime.fence()) => {
-                FreshPromptLetGoReason::PersonPrompt
-            }
-            HoldEnd::Over => FreshPromptLetGoReason::AgentExited,
-            HoldEnd::WriteFailed => FreshPromptLetGoReason::WriteFailed,
+            HoldEnd::Over => admission
+                .fresh_prompt_end(&host, runtime.fence())
+                .unwrap_or(FreshPromptLetGoReason::AgentExited),
+            HoldEnd::Unwritten(reason) => reason,
         };
         host.release_fresh_prompt(runtime.fence(), unwritten);
         publish_fresh_prompt(runtime, host);
@@ -174,10 +177,8 @@ fn write_once_admitted(
 ) -> HoldEnd {
     let mut failed = false;
     loop {
-        match wait_until_admitted(runtime, admission) {
-            Some(AgentPromptWaitOutcome::Ready) => {}
-            Some(AgentPromptWaitOutcome::TimedOut) => continue,
-            Some(AgentPromptWaitOutcome::Refused) | None => return HoldEnd::Over,
+        if let Err(end) = wait_until_admitted(runtime, admission) {
+            return end;
         }
         match runtime.write_for_sender(intent, input_effect, admission) {
             Some(InputTransactionOutcome::NotWritten(
@@ -196,28 +197,30 @@ fn write_once_admitted(
                 return HoldEnd::Over;
             }
             Some(InputTransactionOutcome::NotWritten(_)) | None if failed => {
-                return HoldEnd::WriteFailed;
+                return HoldEnd::Unwritten(FreshPromptLetGoReason::WriteFailed);
             }
             Some(InputTransactionOutcome::NotWritten(_)) | None => failed = true,
         }
     }
 }
 
-/// One pass of the wait. A refusal that passes, such as the person's answer
-/// a program has not acknowledged yet, waits for the next change like a
-/// start still converging; only the end of the brief's attempt refuses.
+/// Keep waiting through temporary refusals, such as the person's answer
+/// a program has yet to acknowledge. Only a final refusal ends the attempt.
 fn wait_until_admitted(
     runtime: &impl HostWriterRuntime,
     admission: &InputAdmission,
-) -> Option<AgentPromptWaitOutcome> {
-    runtime
-        .admission_signal()
-        .wait(HELD_PROMPT_PASS, None, || {
+) -> Result<(), HoldEnd> {
+    loop {
+        let mut end = HoldEnd::Over;
+        let outcome = runtime.admission_signal().wait(HELD_PROMPT_PASS, None, || {
             if runtime.exiting() {
                 return Ok(AgentPromptAdmission::Refused);
             }
             let host = crate::lock(runtime.host())?;
-            if admission.fresh_prompt_attempt_over(&host, runtime.fence()) {
+            if let Some(reason) = admission.fresh_prompt_end(&host, runtime.fence()) {
+                // A late editor may appear before release takes the lock.
+                // Keep the reason from the decision that ended the attempt.
+                end = HoldEnd::Unwritten(reason);
                 return Ok(AgentPromptAdmission::Refused);
             }
             Ok(match admission.host_readiness(&host, runtime.fence()) {
@@ -225,8 +228,13 @@ fn wait_until_admitted(
                 Ok(_) => AgentPromptAdmission::Pending,
                 Err(_) => AgentPromptAdmission::Refused,
             })
-        })
-        .ok()
+        });
+        match outcome {
+            Ok(AgentPromptWaitOutcome::Ready) => return Ok(()),
+            Ok(AgentPromptWaitOutcome::TimedOut) => continue,
+            Ok(AgentPromptWaitOutcome::Refused) | Err(_) => return Err(end),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -28,8 +28,13 @@ import {
   type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
 import { DELIVERY_UNCONFIRMED_WORDS, isDeliveryUnconfirmedRow } from "@/lib/agents/chat/unconfirmedDelivery";
+import { unconfirmedResends } from "@/lib/agents/chat/unconfirmedResend";
+import { isWorkInputId } from "@/lib/agents/chat/workMessageDraft";
+import { remoteQuote } from "@/lib/interactions/framedMessage";
 import { summarizedPrompt } from "../../cli/lib/contracts/conversation-summary.mjs";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
+import { normalizePrompt } from "./chatQueue";
+import { chatItemNotice } from "./agentChatItemNotice";
 import type { ToolRunCall } from "./chatTools";
 import { isCommandError } from "./commandError";
 import type { AgentChatQuestion } from "./agentChatPendingWire";
@@ -101,7 +106,6 @@ export function mergeNewest(
     ...next,
     items: [...kept, ...next.items],
     older: previous.older ?? null,
-    history_complete: previous.history_complete && previous.older == null,
   };
 }
 
@@ -199,6 +203,39 @@ export function unconfirmedMessages(items: readonly AgentChatItem[]): ReadonlyMa
       return item.kind === "error" && id !== undefined ? [[id, item.message]] : [];
     }),
   );
+}
+
+/** The hub sends queue previews without IDs, and history completeness
+ * instead of the boundary row. Neither can safely identify a hidden copy.
+ * A cloud writes its own diagnostic, never the local delivery sentence. */
+export function phoneResends(timeline: AgentChatTimeline, refusals: ReadonlyMap<string, number>) {
+  const { items } = timeline;
+  const { available } = unconfirmedResends(items.map(timelineRow).filter((row) => row !== undefined), {
+    held: !timeline.history_complete || timeline.queued.length > 0,
+    cloud: items.some((item) => item.kind === "cloud_changes" ||
+      (item.kind === "error" && unconfirmedMessage(item) !== undefined && !unconfirmedKey(item.message))),
+    queued: [],
+    refusals,
+  });
+  for (const item of items) {
+    if (item.kind !== "message" || !item.client_message_id) continue;
+    const id = item.client_message_id;
+    const again = available.get(id);
+    if (!again) continue;
+    const prompt = normalizePrompt(again.message);
+    // The hub flattens several messages in a cut notice to one string
+    // separated by blank lines under the fallback ID. It cannot name an
+    // edited Work input either: send those from Work itself (talkDelivery).
+    const notice = chatItemNotice(item.notice);
+    if (item.notice != null && (notice?.kind !== "remote_message" || !remoteQuote(item.text)?.ends)) {
+      available.delete(id);
+      continue;
+    }
+    if (item.truncated || !prompt.ok || prompt.text !== again.message ||
+        (id.endsWith("-queued") && item.text.includes("\n\n")) ||
+        isWorkInputId(id)) available.delete(id);
+  }
+  return available;
 }
 
 /** The rows drawn with a failed turn rather than as rows of their own. */
@@ -350,7 +387,7 @@ export interface AgentChatTurnFailure {
 }
 
 /** What a failed turn the conversation stands at says, as an i18n key. One whose
- * message nobody confirmed says what to do: the phone has no button for it. */
+ * message nobody confirmed asks the person to check the conversation. */
 export function standingFailureCopy({ copy, unconfirmed }: AgentChatTurnFailure): string {
   return unconfirmed ? "ipc.agentConversation.deliveryUnconfirmed" : copy;
 }
@@ -429,7 +466,6 @@ export function mergeOlder(current: AgentChatTimeline, page: AgentChatTimeline):
     ...current,
     items: [...older, ...current.items],
     older: page.older ?? null,
-    history_complete: page.history_complete && page.older == null,
   };
 }
 

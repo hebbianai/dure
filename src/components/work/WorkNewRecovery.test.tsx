@@ -13,7 +13,14 @@ const state = {
 	activeSpaceId: "space-1",
 } as unknown as ReturnType<typeof useWorkNew>;
 const show = (props: { cause: unknown; failure?: { text: string; details: string } }) =>
-	render(<WorkNewRecovery state={state} onInstalled={vi.fn()} {...props} />);
+	render(
+		<WorkNewRecovery
+			terminal={{ intents: [], waiting: undefined, disabled: true, start: vi.fn() }}
+			state={state}
+			onInstalled={vi.fn()}
+			{...props}
+		/>,
+	);
 
 it("says a failed step once, and its code only in the details", () => {
 	show({ cause: new Error("general"), failure: { text: "It didn't start.", details: "worktree\na_code" } });

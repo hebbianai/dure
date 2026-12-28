@@ -21,16 +21,9 @@
  * it on catalog entries, separate from the durable placement projection, so
  * activity changes do not rewrite the phone's layout cache.
  *
- * # The title is the sidebar's title
- *
- * A row's title on the phone is whatever the laptop puts in this table; the
- * phone has no conversation of its own to read one from. So the table has to
- * carry the same title the sidebar draws, and for an agent with no open pane
- * that is not `agent.name`: the name is the worktree slug (`codex-14`), which
- * on the phone read as a list of branches. The sidebar resolves the unopened
- * row's title from the provider's conversation history and the live session
- * title (`unopenedAgentRows`); this hook resolves it the same way, from the
- * same inputs, so the two screens name the same session the same thing.
+ * The phone has no local conversation history. For agents without panes
+ * it needs the live or provider title here, otherwise it shows a list of
+ * worktree names such as codex-14.
  *
  * Titles change rarely — once when the conversation earns one — so carrying
  * them keeps to the change-only rule above.
@@ -42,6 +35,7 @@ import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessio
 import { readerMessageUnanswered } from "@/lib/team/recentConversations";
 import { agentNow } from "@/lib/work/agentNow";
 import { directOfAgent } from "@/lib/work/conversationList";
+import { missedNotice, surelyUntold, useDismissedNotices } from "@/lib/work/scheduleNotice";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
 import { agentPinOrder } from "@/lib/agents/agentPin";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -94,7 +88,7 @@ import {
 	agentRowActivityAt,
 	agentRowPrompt,
 	indexUnopenedAgentConversations,
-	resolveUnopenedAgentPresentation,
+	resolveUnopenedAgentTitle,
 	unopenedAgentConversation,
 } from "@/lib/spaces/unopenedAgentPresentation";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -157,6 +151,8 @@ export function useHubSidebarLayoutForSpaces(
 	// The model each of those can go on with (#4621).
 	const modelOffers = useModelOffers();
 	const untoldAgents = useUntoldAgents();
+	const scheduleNotices = useStore((state) => state.sessionScheduleNotices);
+	const dismissedNotices = useDismissedNotices();
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -300,7 +296,7 @@ export function useHubSidebarLayoutForSpaces(
 				goOnWithModel: offered ? modelOffers[agent.id]?.offer : undefined,
 				modelChangeWaits: offered ? modelOffers[agent.id]?.waits : undefined,
 				// One that ended is told nothing any more; one that rests wakes.
-				goOnUntold: untoldAgents[agent.id] && (displayState !== "exited" || restingSince[agent.id] !== undefined),
+				goOnUntold: (untoldAgents[agent.id] || surelyUntold(missedNotice({ sessionScheduleNotices: scheduleNotices, sessionAgentRuntimeState: runtimeStates }, dismissedNotices, agent))) && (displayState !== "exited" || restingSince[agent.id] !== undefined),
 				restingSinceMs: restingSince[agent.id],
 				waitsForLead: waitsForLead[agent.id],
 				switchingAccount: switchingAccount[agent.id],
@@ -309,7 +305,7 @@ export function useHubSidebarLayoutForSpaces(
 				recoveryPinned: recoveryKept[agent.id],
 			};
 		},
-		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, untoldAgents, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, untoldAgents, scheduleNotices, dismissedNotices, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */
@@ -371,12 +367,12 @@ export function useHubSidebarLayoutForSpaces(
 				chatAgent: chatOwnedAgent(agent),
 				branch: branchOf(agent.id),
 				projectName: repository?.projectName ?? pathBasename(agent.worktreePath),
-				title: resolveUnopenedAgentPresentation({
+				title: resolveUnopenedAgentTitle({
 					agent,
 					liveConversationTitle: conversationTitle(agent.id),
 					liveSessionTitle: sessionTitle[agent.sessionId],
 					conversation: unopenedAgentConversation(conversationIndex, agent, project),
-				}).title,
+				}),
 				hostId: project?.sshHostId,
 				presentation: sessionPresentation({
 					kind: "agent", provider: agent.provider,
