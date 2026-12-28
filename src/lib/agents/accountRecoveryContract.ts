@@ -314,6 +314,10 @@ export interface RecoveryWaits {
 	 * app's card (#4740). `attentionId` is the failed item. Absent or
 	 * empty from a backend that predates the list, and while it lists none. */
 	chatLimitsReached?: RecoveryLimitReached[];
+	/** The limit episode each waiting terminal Agent stopped at, while its
+	 * recovery waits for that limit's reset (#4621). Absent from a backend
+	 * that predates the list, and while it lists none. */
+	waitedLimits?: RecoveryLimitReached[];
 	faults?: RecoveryFault[];
 	faultsOver?: RecoveryFaultOver[];
 	/** The providers whose agents it continues after a passing fault. */
