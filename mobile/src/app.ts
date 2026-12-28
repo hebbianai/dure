@@ -148,6 +148,8 @@ import iconKey from "./assets/icon-key.svg";
 import { type RowMenuItem, renderSessionRowMenu } from "./sessionRowMenu";
 import {
   type AttachFailures,
+  type RowInfo,
+  readInfoContext,
   sessionInfoFacts,
   sessionInfoText,
   withAttachFailure,
@@ -175,7 +177,7 @@ import {
 } from "./hostKeys";
 import { renderHostKeysScreen } from "./hostKeysView";
 import { renderConfirmDialog } from "./confirmDialog";
-import { asNotice, type Notice, renderToast } from "./toast";
+import { asNotice, type Notice, renderToast, REPORT_MS } from "./toast";
 import { createKeyboardHeightRecorder } from "./keyboardHeight";
 import { EMPTY_LEDGER, markEntrances, type MotionLedger } from "./enterMotion";
 import {
@@ -207,15 +209,8 @@ type ScmSheet =
 
 /** One open row menu. See `State.rowMenu`. */
 interface RowMenu {
-  readonly sessionId: string;
+  readonly key: string;
   readonly anchor: MenuAnchor;
-}
-
-/** The info sheet a row menu opened. See `State.rowInfo`. */
-interface RowInfo {
-  readonly sessionId: string;
-  /** The copy button has put the lines on the clipboard. */
-  readonly copied?: true;
 }
 
 type Screen =
@@ -511,15 +506,15 @@ interface State {
   /**
    * The info sheet over one session row, opened from its menu (#227).
    *
-   * A session id for the same reason as `rowMenu`: the sheet is drawn from the
+   * A row key for the same reason as `rowMenu`: the sheet is drawn from the
    * current listing on every render, so its lines follow the census, and a row
    * that left the listing takes its sheet with it.
    */
   rowInfo?: RowInfo;
   failedStartKey?: string;
   /**
-   * The account sheet over one session row (#287). Held by session id like
-   * `rowInfo`, but it keeps its own title: the switch it sends may replace the
+   * The account sheet over one session row (#287). It keeps its own title
+   * alongside the session id because the switch it sends may replace the
    * session, and its answer must still be readable afterwards.
    */
   accountSheet?: AccountSheet;
@@ -658,8 +653,6 @@ async function biometricBridge(): Promise<BiometricBridge> {
  * on a phone is far taller.
  */
 const KEYBOARD_MIN_HEIGHT = 120;
-/** How long a plain report stays up: the desktop toast's own clock. */
-const REPORT_MS = 2500;
 /** The least time between two reconnects a lost connection starts on its own (`reconnectLostTerminal`). */
 const AUTOMATIC_RECONNECT_SPACING_MS = 10_000;
 /** The state home's list is read from (`homeListing`). */
@@ -894,6 +887,11 @@ export function startApp(root: HTMLElement): () => void {
     // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) { home.landed(); chatOnly.listed(); }
+    if (state.rowInfo && (listed || "rowInfo" in next)) {
+      state.rowInfo = readInfoContext(state.rowInfo, listedRows(), ipc.hubAgentChatTimeline, (rowInfo) => {
+        if (state.rowInfo?.request === rowInfo.request) setState({ rowInfo });
+      });
+    }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
     // Search and a failed start's sheet close with the list, and the conversation now open is the one the app opens on next time.
@@ -2044,7 +2042,7 @@ export function startApp(root: HTMLElement): () => void {
    * with nothing behind it.
    */
   function rowMenu(open: RowMenu): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.sessionId === open.sessionId);
+    const row = listedRows().find((candidate) => candidate.key === open.key);
     if (!row) {
       queueMicrotask(() => setState({ rowMenu: undefined }));
       return undefined;
@@ -2097,7 +2095,7 @@ export function startApp(root: HTMLElement): () => void {
       icon: iconInfo,
       // One render that swaps the menu for the sheet, so nothing paints the
       // list bare in between.
-      run: () => setState({ rowMenu: undefined, rowInfo: { sessionId: row.sessionId } }),
+      run: () => setState({ rowMenu: undefined, rowInfo: { key: row.key } }),
     });
     const removeItem = removeAgentMenuItem(Object.values(state.hubSessions), row.sessionId, row.title,
       (target) => setState({ rowMenu: undefined, removeConfirm: target }));
@@ -2119,13 +2117,13 @@ export function startApp(root: HTMLElement): () => void {
    * closes once the row is gone.
    */
   function rowInfoSheet(open: RowInfo): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.sessionId === open.sessionId);
+    const row = listedRows().find((candidate) => candidate.key === open.key);
     if (!row) {
       queueMicrotask(() => setState({ rowInfo: undefined }));
       return undefined;
     }
     const facts = sessionInfoFacts({
-      row,
+      row, context: open.context,
       hubs: Object.values(state.hubSessions),
       seat: mergeLayouts(state.hubLayouts).placements[row.sessionId],
       failure: state.attachFailures[row.sessionId],
@@ -2136,7 +2134,7 @@ export function startApp(root: HTMLElement): () => void {
       { title: row.title, facts, copied: open.copied === true },
       {
         dismiss: close,
-        copy: () => void copySessionInfo(row.sessionId, sessionInfoText(row.title, facts)),
+        copy: () => void copySessionInfo(open, sessionInfoText(row.title, facts)),
       },
     );
   }
@@ -2156,9 +2154,9 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  async function copySessionInfo(sessionId: string, text: string): Promise<void> {
-    if (!(await copyText(text)) || state.rowInfo?.sessionId !== sessionId) return;
-    setState({ rowInfo: { sessionId, copied: true }, banner: undefined });
+  async function copySessionInfo(open: RowInfo, text: string): Promise<void> {
+    if (!(await copyText(text)) || state.rowInfo !== open) return;
+    setState({ rowInfo: { ...open, copied: true }, banner: undefined });
   }
 
   /**
@@ -2395,9 +2393,9 @@ export function startApp(root: HTMLElement): () => void {
         },
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
-        hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
+        hold: (row, anchor) => setState({ rowMenu: { key: row.key, anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
-        info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
+        info: (row) => setState({ rowInfo: { key: row.key } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },

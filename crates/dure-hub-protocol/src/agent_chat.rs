@@ -25,7 +25,8 @@
 //! required runtime version ([`AgentChatItem::TurnFailureCause`]), so the
 //! phone can say why the turn failed, and which hooks the provider doesn't run
 //! because nobody has approved them ([`AgentChatItem::SkippedHooks`]), by
-//! event and kind of source and never by path or command.
+//! event and kind of source and never by path or command. Context usage
+//! crosses as two counts only ([`AgentChatContextUsage`]).
 //!
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
@@ -682,10 +683,31 @@ pub struct AgentChatQueued {
     pub notice: Option<AgentChatItemNotice>,
 }
 
+/// The provider's last reading of this conversation's context window.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatContextUsage {
+    pub used_tokens: u64,
+    pub capacity_tokens: u64,
+}
+
+// A malformed advisory field must not make the timeline unreadable.
+fn lenient_context<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AgentChatContextUsage>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
 /// What the timeline shows now.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTimeline {
     pub provider_id: String,
+    /// Only on a fresh tail. Absent from older computers.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_context"
+    )]
+    pub context_usage: Option<AgentChatContextUsage>,
     /// Oldest first.
     #[serde(default)]
     pub items: Vec<AgentChatItem>,
@@ -1115,9 +1137,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn context_usage_is_optional_and_bad_counts_do_not_cost_the_chat() {
+        let mut page = serde_json::json!({"provider_id":"codex","latest":7});
+        let read = |input: &serde_json::Value| {
+            let decoded: AgentChatTimeline = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(decoded.latest, 7);
+            serde_json::json!(decoded)["context_usage"].clone()
+        };
+        assert_eq!(read(&page), serde_json::Value::Null);
+        page["context_usage"] = serde_json::json!({"used_tokens":"bad","capacity_tokens":20});
+        assert_eq!(read(&page), serde_json::Value::Null);
+        page["context_usage"] = serde_json::json!({"used_tokens":12,"capacity_tokens":20});
+        assert_eq!(read(&page), page["context_usage"]);
+    }
+
     fn timeline(items: Vec<AgentChatItem>) -> AgentChatTimeline {
         AgentChatTimeline {
             provider_id: "claude".to_string(),
+            context_usage: None,
             items,
             older: None,
             history_complete: true,

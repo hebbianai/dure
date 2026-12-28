@@ -10,17 +10,20 @@
  *
  * # Only what the phone was told
  *
- * Every line comes from the listing, the laptop's placement or this phone's own
- * attach attempts. A field nobody reported is left out rather than drawn as a
- * dash: "unknown" and "none" would otherwise read the same, which is the rule
+ * Every line comes from the listing, the laptop's placement, this phone's own
+ * attach attempts or the current Chat page. Omit fields nobody reported.
+ * A dash would make "unknown" and "none" read the same, which is the rule
  * `HubPlacement.branch` already states.
  */
 
 import { accountSummaryText } from "./accountSwitch";
 import { recoveryText } from "./agentRowText";
 import type { HubSessions, UnifiedRow } from "./allSessions";
+import { AGENT_CHAT_PAGE } from "./agentChat";
+import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import { contextUsage, reportsContext } from "./contextUsage";
 import { t } from "./i18n";
-import type { HubPlacement, HubProbeSession } from "./ipc";
+import type { HubPlacement, HubProbeSession, ipc } from "./ipc";
 import { relativeTime } from "./relativeTime";
 import { RUN_STATE_LABEL, sessionRestingSince } from "./sessionRows";
 
@@ -52,6 +55,7 @@ export function withoutAttachFailure(failures: AttachFailures, sessionId: string
 type SessionInfoFactId =
   | "status"
   | "provider"
+  | "context"
   | "account"
   | "program"
   | "name"
@@ -74,12 +78,44 @@ export interface SessionInfoFact {
 
 export interface SessionInfoInput {
   readonly row: UnifiedRow;
+  readonly context?: Pick<AgentChatTimeline, "provider_id" | "context_usage">;
   /** Every paired computer's listing: the row may have come by SSH while a laptop also lists it. */
   readonly hubs: readonly HubSessions[];
   /** Where the laptop's sidebar placed the session, if it published one. */
   readonly seat?: HubPlacement;
   readonly failure?: AttachFailure;
   readonly now: number;
+}
+
+export interface RowInfo {
+  readonly key: string;
+  readonly copied?: true;
+  readonly request?: { readonly observed: string };
+  readonly context?: SessionInfoInput["context"];
+}
+
+/** Read on opening and when this agent's listing changes. The request
+ * identifies this particular opening even if the same sheet opens again. */
+export function readInfoContext(
+  open: RowInfo,
+  rows: readonly UnifiedRow[],
+  read: typeof ipc.hubAgentChatTimeline,
+  show: (info: RowInfo) => void,
+): RowInfo {
+  const source = rows.find((row) => row.key === open.key)?.source;
+  if (source?.kind !== "hub" || !source.reachable || !source.session.agent_chat || !reportsContext(source.session.provider_id)) {
+    return open.request ? { key: open.key } : open;
+  }
+  const { session_id: agentId, box_id: boxId, provider_id, presentation } = source.session;
+  const observed = JSON.stringify([source.hubId, boxId, agentId, provider_id, presentation?.activityAt, presentation?.displayState]);
+  if (observed === open.request?.observed) return open;
+  const pending = { key: open.key, request: { observed } };
+  void read(source.hubId, { boxId, agentId }, undefined, AGENT_CHAT_PAGE).then(({ outcome, timeline }) => {
+    if (outcome === "timeline" && timeline?.provider_id === provider_id && timeline.context_usage) {
+      show({ ...pending, context: { provider_id, context_usage: timeline.context_usage } });
+    }
+  }, () => {}); // The other facts stand even if the computer is unreachable.
+  return pending;
 }
 
 /** The lines of the info sheet, in the order it draws them and the copy writes them. */
@@ -107,6 +143,10 @@ export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
     value: folded && lifecycle !== "" ? `${state} · ${lifecycle}` : state,
   });
   add({ id: "provider", label: t("sessionInfo.provider"), value: session.provider_id });
+  const context = contextUsage(input.context);
+  if (context && input.context?.provider_id === session.provider_id && row.source.kind === "hub" && row.source.session.agent_chat) {
+    add({ id: "context", label: context.title, value: context.detail });
+  }
   // Only when the computer reported one: a session without an account line is
   // not "on the default account", it is one the phone was told nothing about.
   add({ id: "account", label: t("sessionInfo.account"), value: listed ? (accountSummaryText(listed) ?? "") : "" });

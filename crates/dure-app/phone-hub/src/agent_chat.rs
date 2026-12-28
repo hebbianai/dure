@@ -830,7 +830,13 @@ impl AgentChatSink for BackendAgentChats {
                     None => waiting_prompts(&page.rows, page.active_turn.as_ref()),
                     Some(_) => BTreeSet::new(),
                 };
+                let usage = if before.is_none() && bound.binding.agent_id.as_str() == agent_id {
+                    super::agent_chat_context::context_usage(&bound.binding, &page)
+                } else {
+                    None
+                };
                 let mut timeline = project(&bound.binding, page, &held, shows_chat_diffs);
+                timeline.context_usage = usage;
                 if let Some(turn) = &mut timeline.turn {
                     turn.cannot_stop = cannot_stop;
                 }
@@ -1253,6 +1259,7 @@ fn project(
     });
     AgentChatTimeline {
         provider_id: binding.provider_id.as_str().to_string(),
+        context_usage: None,
         items,
         older,
         history_complete: binding.history_complete,

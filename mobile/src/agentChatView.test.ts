@@ -186,6 +186,75 @@ describe("the chat of a chat-owned agent", () => {
     expect(status()).toContain(t("chat.status.working"));
   });
 
+  it("shows a tappable context ring only from 80% and still sends the same draft", async () => {
+    vi.useFakeTimers();
+    const styles = document.body.appendChild(document.createElement("style"));
+    styles.textContent = ["chatView.css", "agentChatView.css"]
+      .map((name) => readFileSync(join(import.meta.dirname, name), "utf8")).join("\n");
+    let used = 124000;
+    const { container, options } = open({
+      idlePollMs: 100,
+      fetch: async () => answer(timeline({ context_usage: { used_tokens: used, capacity_tokens: 200000 } })),
+    });
+    await flush();
+    const ring = () => container.querySelector<HTMLButtonElement>("button.agent-chat__context");
+    const input = container.querySelector("textarea")!;
+    const draft = "Look at this:\nline two\nline three";
+    input.value = draft;
+    input.dispatchEvent(new Event("input"));
+    input.focus();
+    input.setSelectionRange(4, 8);
+    const sizes = () => [input, container.querySelector(".chat__send")!].map((node) => {
+      const { flex, width, height, minWidth, minHeight, maxHeight } = getComputedStyle(node);
+      return { flex, width, height, minWidth, minHeight, maxHeight };
+    });
+    const before = sizes();
+    expect(ring()).toBeNull();
+    used = 160000;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ring()?.getAttribute("aria-label")).toBe("Context: 80% used. 160k of 200k tokens in this conversation");
+    used = 170000;
+    await vi.advanceTimersByTimeAsync(100);
+    const button = ring()!;
+    expect(button.nextElementSibling).toBe(container.querySelector(".chat__send"));
+    // Out of the flex flow, the button cannot take width from the text.
+    const style = getComputedStyle(button);
+    expect(style.position).toBe("absolute");
+    expect(parseFloat(style.width)).toBeGreaterThanOrEqual(44);
+    expect(parseFloat(style.height)).toBeGreaterThanOrEqual(44);
+    expect(sizes()).toEqual(before);
+    expect(before[1]).toMatchObject({ width: "32px", height: "32px" });
+    expect(button.getAttribute("aria-label")).toBe("Context: 85% used. 170k of 200k tokens in this conversation");
+    button.click();
+    expect(container.querySelector(".toast--neutral .toast__title")?.textContent).toBe("Context: 85% used");
+    expect(container.querySelector(".toast__detail")?.textContent).toBe("170k of 200k tokens in this conversation");
+    expect(options.act).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([4, 8]);
+    container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    expect(options.act).toHaveBeenCalledWith({ kind: "send", actionId: "press-1", text: draft });
+    used = 24000;
+    await vi.advanceTimersByTimeAsync(150);
+    expect(ring()).toBeNull();
+    expect(container.querySelector(".toast")).toBeNull();
+  });
+
+  it("removes an open context note when the next answer has no reading or cannot be read", async () => {
+    vi.useFakeTimers();
+    const report = timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } });
+    const { container } = open({ idlePollMs: 100, fetch: vi.fn()
+      .mockResolvedValueOnce(answer(report)).mockResolvedValueOnce(answer(timeline()))
+      .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce(new Error("lost connection")) });
+    await flush();
+    for (let i = 0; i < 2; i++) {
+      container.querySelector<HTMLButtonElement>(".agent-chat__context")!.click();
+      expect(container.querySelector(".toast")).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(container.querySelector(".agent-chat__context, .toast")).toBeNull();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+  });
+
   it("draws messages and a tool by name and state", async () => {
     const { container } = open();
     await flush();

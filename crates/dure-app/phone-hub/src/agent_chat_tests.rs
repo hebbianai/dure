@@ -943,6 +943,159 @@ fn a_follow_up_refused_as_a_steer_crosses_once() {
     assert_eq!(older.items, steered.items[..1]);
 }
 
+const PRIVATE_CONTEXT: &str = "model-metadata-must-stay-on-the-computer";
+
+fn context_event(seq: i64, kind: &str, value: Value) -> Value {
+    row(
+        seq,
+        json!({"type": "provider_evidence", "namespace": "provider.claude", "kind": kind, "value": value}),
+    )
+}
+
+fn context_on(rows: Vec<Value>, before: Option<u64>) -> Value {
+    let timeline = shown(read(
+        &chats(&backend_with_rows(rows, None)),
+        "agent-1",
+        before,
+        None,
+    ));
+    assert!(
+        !serde_json::to_string(&timeline)
+            .unwrap()
+            .contains(PRIVATE_CONTEXT)
+    );
+    json!(timeline)["context_usage"].clone()
+}
+
+#[test]
+fn context_usage_crosses_only_as_counts_on_the_newest_page() {
+    let report = context_event(
+        11,
+        "context_usage",
+        json!({
+            "model": "sol", "usedTokens": 124000, "capacityTokens": 200000, "other": PRIVATE_CONTEXT
+        }),
+    );
+    assert_eq!(
+        context_on(vec![report.clone()], None),
+        json!({"used_tokens": 124000, "capacity_tokens": 200000})
+    );
+    assert_eq!(context_on(vec![report.clone()], Some(12)), Value::Null);
+    let mut other = report;
+    other["item"]["body"]["namespace"] = json!("provider.codex");
+    assert_eq!(context_on(vec![other], None), Value::Null);
+}
+
+#[test]
+fn context_usage_requires_an_unbroken_tail_and_matching_models() {
+    let usage = |seq| {
+        context_event(
+            seq,
+            "context_usage",
+            json!({
+                "usedTokens": 170000, "capacityTokens": 200000, "model": "sol"
+            }),
+        )
+    };
+    let same = context_event(11, "turn_settings", json!({"phase":"ran", "model":"sol"}));
+    assert_ne!(context_on(vec![usage(10), same.clone()], None), Value::Null);
+    for mut boundary in [
+        context_event(11, "conversation_summary", json!({})),
+        context_event(
+            11,
+            "turn_settings",
+            json!({"phase":"started", "model":"luna"}),
+        ),
+        context_event(11, "provider_session_initialized", json!({"model":"luna"})),
+        context_event(
+            11,
+            "context_usage",
+            json!({"usedTokens":-1,"capacityTokens":10}),
+        ),
+        context_event(
+            11,
+            "context_usage",
+            json!({"usedTokens":3,"capacityTokens":0,"model":"sol"}),
+        ),
+        context_event(
+            11,
+            "context_usage",
+            json!({"usedTokens":3,"capacityTokens":10,"model":12}),
+        ),
+        row(
+            11,
+            json!({"type":"history_boundary","reason":"provider_replay_gap",
+            "requested_after_provider_sequence":2,"dropped_through_provider_sequence":5}),
+        ),
+    ] {
+        assert_eq!(
+            context_on(vec![usage(10), boundary.clone()], None),
+            Value::Null
+        );
+        boundary["cursor"]["sequence"] = json!(10);
+        assert_ne!(context_on(vec![boundary, usage(11)], None), Value::Null);
+    }
+    assert_eq!(context_on(vec![usage(9), same], None), Value::Null);
+    assert_eq!(context_on(vec![usage(10)], None), Value::Null);
+    let mut reset = usage(11);
+    reset["cursor"]["epoch"] = json!("another");
+    assert_eq!(context_on(vec![reset], None), Value::Null);
+}
+
+#[test]
+fn context_usage_cannot_borrow_a_model_from_a_previous_runtime() {
+    for state in ["session_ready", "session_exited"] {
+        let rows = vec![
+            context_event(9, "turn_settings", json!({"phase":"ran", "model":"sol"})),
+            row(10, json!({"type":"lifecycle","state":state,"detail":null})),
+            context_event(
+                11,
+                "context_usage",
+                json!({"usedTokens":5,"capacityTokens":10}),
+            ),
+        ];
+        assert_eq!(context_on(rows, None), Value::Null);
+    }
+}
+
+#[test]
+fn context_usage_requires_the_same_binding_and_a_known_codex_model() {
+    let serve = |model: &'static str, changed: bool| {
+        let backend = Scripted::new(move |operation, _| {
+            let mut current = binding();
+            current["providerId"] = json!("codex");
+            if operation == "agent_conversation.inspect" {
+                return Ok(json!({"binding": current}));
+            }
+            let mut read = page(false);
+            if changed {
+                current["providerConversationRef"] = json!("another");
+            }
+            read["page"]["binding"] = current;
+            read["page"]["rows"] = json!([
+                row(
+                    10,
+                    json!({"type":"provider_evidence","namespace":"provider.codex",
+                    "kind":"turn_settings","value":{"phase":"ran","model":model}})
+                ),
+                row(
+                    11,
+                    json!({"type":"provider_evidence","namespace":"provider.codex",
+                    "kind":"context_usage","value":{"usedTokens":1,"capacityTokens":2}})
+                )
+            ]);
+            Ok(json!({"read": read}))
+        });
+        json!(shown(read(&chats(&backend), "agent-1", None, None)))["context_usage"].clone()
+    };
+    assert_eq!(
+        serve("sol", false),
+        json!({"used_tokens":1,"capacity_tokens":2})
+    );
+    assert_eq!(serve("", false), Value::Null);
+    assert_eq!(serve("sol", true), Value::Null);
+}
+
 #[test]
 fn the_timeline_crosses_as_messages_and_tool_names() {
     let backend = backend(true, |_, _| unreachable!());

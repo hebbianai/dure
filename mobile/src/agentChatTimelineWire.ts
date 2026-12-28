@@ -21,6 +21,8 @@ export interface AgentChatLatestFailure {
 export interface AgentChatTimeline {
   provider_id: string;
   items: AgentChatItem[];
+  /** Newest page only. Older computers omit it. Validated by contextUsage. */
+  context_usage?: unknown;
   /** Older rows exist: read them with this as `before`. */
   older?: number | null;
   history_complete: boolean;

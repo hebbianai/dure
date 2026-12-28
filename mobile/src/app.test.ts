@@ -1,6 +1,6 @@
 /** Mobile app wiring from a Tauri attach receipt to complete TerminalSurface records. */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
@@ -7801,6 +7801,54 @@ describe("세션 화면의 데스크탑 묶음", () => {
     );
     await settle();
     expect(labels()).toEqual([]);
+  });
+
+  it("reads context for the selected Chat only, even before opening it and on a shared account", async () => {
+    pairedLaptop();
+    hubCatalogSessions = ["First", "Second", "Older", "Unrelated"].map((name) => ({
+      ...remoteSession(), session_id: name, session_name: name, workspace_id: "", session_class: "chat_owned",
+      provider_id: name === "Unrelated" ? "other" : "codex", launch_program: null,
+      box_id: "this-laptop", box_label: "Mac", agent_chat: true,
+      presentation: { kind: "agent" as const, account: { label: "Work" } },
+    }));
+    const { ipc } = await import("./ipc");
+    let release!: () => void;
+    const pause = new Promise<void>((resolve) => { release = resolve; });
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async (_, { agentId }) => {
+      if (agentId === "First") await pause;
+      return {
+        outcome: "timeline", timeline: {
+          provider_id: "codex", items: [], history_complete: true, latest: 1, pending: [], queued: [],
+          ...(agentId === "Older" ? {} : { context_usage: { used_tokens: agentId === "First" ? 124000 : 24000, capacity_tokens: 200000 } }),
+        },
+      };
+    });
+    onTestFinished(() => { read.mockRestore(); });
+    const root = await openAllSessions();
+    for (const [agentId, title, detail] of [
+      ["First", "Context: 62% used", "124k of 200k tokens in this conversation"],
+      ["Second", "Context: 12% used", "24k of 200k tokens in this conversation"],
+      ["Older", undefined, undefined],
+      ["Unrelated", undefined, undefined],
+    ] as const) {
+      await holdRow([...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) => node.textContent?.includes(agentId)));
+      await settle();
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")].find((node) => node.textContent === t("sessionInfo.action"))?.click();
+      await settle();
+      if (agentId === "Unrelated") expect(read).toHaveBeenCalledTimes(3);
+      else expect(read).toHaveBeenLastCalledWith(HUB_ID, { boxId: "this-laptop", agentId }, undefined, 60);
+      if (agentId === "First") {
+        pick(root, ".session-info__copy").click();
+        await settle();
+        release();
+        await settle();
+      }
+      const context = root.querySelector('.session-info [data-fact="context"]');
+      expect(context?.querySelector("dt")?.textContent).toBe(title);
+      expect(context?.querySelector("dd")?.textContent).toBe(detail);
+      root.querySelector<HTMLElement>(".session-info")!.click();
+      await settle();
+    }
   });
 
   /** #227: two rows can share a title; the sheet names the session the way the computer does. */

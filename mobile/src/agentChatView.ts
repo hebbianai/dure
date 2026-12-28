@@ -23,6 +23,7 @@
  */
 
 import "./agentChatView.css";
+import { contextButton } from "./agentChatContextView";
 import { turnErrorDetail } from "@/lib/agents/chat/turnFailureReason";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
@@ -292,6 +293,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     refresh: () => void refresh(),
   });
   const { outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  const showContext = contextButton(send);
   input.placeholder = t("chat.composer.placeholder");
   send.setAttribute("aria-label", t("chat.composer.send"));
 
@@ -673,6 +675,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   const applyStep = (step: AgentChatStep) => {
+    showContext(visible && step.kind === "show" ? step.timeline : undefined);
     if (step.kind === "fallback") {
       wait = undefined;
       fallback = step.fallback;
@@ -834,6 +837,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (visible) {
         void refresh();
       } else {
+        showContext();
         frame.release();
         resetQueueWait();
         if (timer !== undefined) clearTimeout(timer);
@@ -842,6 +846,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       holdWatch();
     },
     dispose() {
+      showContext();
       disposed = true;
       followStatus(false);
       resetQueueWait();

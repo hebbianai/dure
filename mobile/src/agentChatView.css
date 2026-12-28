@@ -361,6 +361,64 @@
   font: 400 calc(15 * var(--type))/1.467 var(--font-ui);
 }
 
+/* Stack the two targets in Send's existing column, even at 320px.
+   A single-line draft needs room above it. Longer drafts already have it. */
+.agent-chat .chat__composer:has(.agent-chat__context) {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: calc(98px + env(safe-area-inset-bottom));
+}
+
+html[data-keyboard="on"] .agent-chat .chat__composer:has(.agent-chat__context) {
+  min-height: 98px;
+}
+
+.agent-chat .chat__field {
+  position: relative;
+}
+
+.agent-chat__context {
+  position: absolute;
+  right: -2px;
+  bottom: 38px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.agent-chat__context::before,
+.agent-chat__context::after {
+  content: "";
+  grid-area: 1 / 1;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--glass-chip);
+}
+
+.agent-chat__context:active::before {
+  background: var(--glass-edge);
+}
+
+.agent-chat__context::after {
+  width: 18px;
+  height: 18px;
+  background: conic-gradient(var(--status-warn) var(--used), var(--glass-edge) 0);
+  -webkit-mask: radial-gradient(transparent 6px, currentColor 7px);
+  mask: radial-gradient(transparent 6px, currentColor 7px);
+}
+
+.agent-chat .chat__field > .toast {
+  position: absolute;
+  bottom: max(90px, calc(100% + 8px));
+  inset-inline: 0;
+}
+
 /* Stop sits in the field beside Send while a turn runs, a chip on the
    field's last line like Send's circle. */
 .agent-chat__stop {
