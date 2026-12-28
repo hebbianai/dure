@@ -3,6 +3,7 @@
 pub(crate) mod handover;
 mod messages;
 mod notice;
+pub(crate) mod phone;
 mod worker;
 use crate::{
     BackendDispatchError, ServiceState,
@@ -358,6 +359,7 @@ struct TerminalState {
 
 #[derive(Default)]
 pub(super) struct Compactions {
+    presses: phone::Presses,
     restored: tokio::sync::OnceCell<()>,
     actions: Mutex<std::collections::BTreeSet<AgentIdV1>>,
     writes: Mutex<BTreeMap<AgentIdV1, String>>,

@@ -507,6 +507,21 @@ async fn switched_terminal(
     AgentIdV1,
     String,
 ) {
+    switch_with_handover(target, outcomes, false).await
+}
+
+async fn switch_with_handover(
+    target: Value,
+    outcomes: impl IntoIterator<Item = DeliveryOutcome>,
+    from_phone: bool,
+) -> (
+    TempDir,
+    TempDir,
+    ServiceState,
+    FakePromptDeliverer,
+    AgentIdV1,
+    String,
+) {
     use crate::agent_compaction::handover::{advance, ask, prompt};
     use dure_app_sqlite::ContextStep;
     let (root, _destination, mut state, launcher) =
@@ -516,12 +531,30 @@ async fn switched_terminal(
     state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
     write_restart_inspection(&mut state, "claude", json!({}), false, None);
     let id = AgentIdV1::new("coordinator-1").unwrap();
-    ask(
-        &state,
-        &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),
-    )
-    .await
-    .unwrap();
+    if from_phone {
+        let result = crate::agent_compaction::phone::act(
+            &state,
+            &id,
+            "device",
+            dure_hub_protocol::agent_context::ContextRequest::Handover {
+                action_id: "press".into(),
+            },
+            &dure_phone_hub::permission::PhonePermission::always(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result,
+            dure_hub_protocol::agent_context::ContextOutcome::Accepted
+        );
+    } else {
+        ask(
+            &state,
+            &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),
+        )
+        .await
+        .unwrap();
+    }
     let mut job = state.store.context_action(&id).await.unwrap().unwrap();
     let path = root.path().join(format!(
         ".claude/projects/original-project/{CONVERSATION}.jsonl"
