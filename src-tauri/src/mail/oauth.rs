@@ -14,7 +14,7 @@ use tauri_plugin_opener::OpenerExt;
 use zeroize::{Zeroize, Zeroizing};
 
 mod reads;
-pub(super) use reads::{get_thread, search_threads, Message, Thread};
+pub(super) use reads::{get_thread, search_threads};
 
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const MAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.messages.readonly";
