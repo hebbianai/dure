@@ -165,7 +165,7 @@ pub(crate) async fn read(
         body,
         chat_runtimes,
         std::env::var(crate::person_home::VARIABLE).ok().as_deref(),
-        std::env::var_os("PATH").as_deref(),
+        person_launch::search_path().as_deref(),
     )
     .await
 }

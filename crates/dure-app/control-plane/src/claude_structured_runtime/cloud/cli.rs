@@ -19,6 +19,7 @@ pub(super) async fn check(program: &Path) -> Result<(), CommandError> {
     let output = timeout(
         Duration::from_secs(5),
         Command::new(program)
+            .envs(hebbian_bounded_process::person_launch::path_override())
             .arg("--help")
             .stdin(Stdio::null())
             .kill_on_drop(true)

@@ -733,7 +733,7 @@ async fn claude_auth_status_detail(
     observed_at_ms: i64,
 ) -> Option<ClaudeAuthStatus> {
     let executable = crate::provider_executable::resolve_provider_executable("claude").ok()?;
-    let ambient = std::env::vars_os().collect();
+    let ambient = hebbian_bounded_process::person_launch::environment().collect();
     ask_claude_auth_status_detail(&executable, ambient, environment, observed_at_ms).await
 }
 

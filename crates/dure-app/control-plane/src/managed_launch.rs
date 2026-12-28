@@ -55,11 +55,10 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
         command.env_remove(key);
     }
     command.env("DURE_APP_CHANNEL", launch.channel);
-    if let Some(directory) = launch.command_directory {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let entries = std::iter::once(directory.into()).chain(std::env::split_paths(&path));
-        let path = std::env::join_paths(entries)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let path = launch
+        .command_path(hebbian_bounded_process::person_launch::search_path())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    if let Some(path) = path {
         command.env("PATH", path);
     }
     Ok(command)
