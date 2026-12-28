@@ -1093,44 +1093,49 @@ test("a subagent, an unknown event or an unfenced terminal reports nothing", () 
   assert.equal(normalizeAntigravityReport(legacy, fence).report.activity, "working");
 });
 
-/** agy's folder as its terminal keeps it, with the conversations it opened there. */
-function agyFolder(t, ...opened) {
-  const { home } = scratch(t, "dure-agy-presence-", { runtime: false });
-  const agy = path.join(home, ".gemini/antigravity-cli");
-  if (opened.length > 0) fs.mkdirSync(path.join(agy, "presence"), { recursive: true });
-  for (const id of opened) fs.writeFileSync(path.join(agy, "presence", `${id}.lock`), "");
-  return (hookEventName, id, fields = {}) => event(hookEventName, { conversationId: id, rootConversationId: id,
-    artifactDirectoryPath: path.join(agy, "brain", id), ...fields });
-}
 const another = "0b0b0b0b-1b1a-4923-93fb-2d0ab52d9a51";
 
-test("a turn in a conversation opened in agy's terminal names the agy process that moved there", (t) => {
-  const on = agyFolder(t, conversationId, another);
-  for (const id of [conversationId, another]) {
-    const begun = normalizeAntigravityReport(on("PreInvocation", id, { invocationNum: 0 }), fence);
-    assert.equal(begun.announcedByProcess, process.ppid);
-    assert.equal(begun.schemaVersion, 1);
-    assert.equal(begun.report.conversation_identity.conversation_id, id);
+/** agy's folder with a lock file for each of `locks`, held by another process
+ * for `shown`, the conversation on screen. */
+async function agyFolder(t, locks, shown) {
+  const { home } = scratch(t, "dure-agy-presence-", { runtime: false });
+  const agy = path.join(home, ".gemini/antigravity-cli");
+  fs.mkdirSync(path.join(agy, "presence"), { recursive: true });
+  const lock = (id) => path.join(agy, "presence", `${id}.lock`);
+  for (const id of locks) fs.writeFileSync(lock(id), "");
+  if (shown) {
+    const holder = spawn("python3", ["-I", "-S", "-c", "import fcntl,sys\nf=open(sys.argv[1],'r+')\n" +
+      "fcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.read()", lock(shown)],
+    { stdio: ["pipe", "pipe", "inherit"] });
+    t.after(() => holder.stdin.end());
+    await new Promise((resolve, reject) => { holder.stdout.once("data", resolve); holder.once("error", reject); });
   }
-  // A turn that goes on after the person opened another one brings nobody back.
-  for (const input of [on("PreInvocation", conversationId, { invocationNum: 1 }), on("PostToolUse", conversationId),
-    on("Stop", conversationId, { terminationReason: "NO_TOOL_CALL", fullyIdle: true })]) {
-    const request = normalizeAntigravityReport(input, fence);
-    assert.equal("announcedByProcess" in request, false, input.hookEventName);
-    assert.equal(request.report.conversation_identity.conversation_id, conversationId);
+  return (hookEventName, id) => normalizeAntigravityReport(event(hookEventName, { conversationId: id, rootConversationId: id,
+    artifactDirectoryPath: path.join(agy, "brain", id), terminationReason: "NO_TOOL_CALL", fullyIdle: true }), fence);
+}
+const reported = ["PreInvocation", "PostToolUse", "Stop"];
+
+test("the conversation agy's terminal shows names the agy process, and no other reports", async (t) => {
+  // The person opened `another` and left `conversationId`, where a timer may still start a turn.
+  const report = await agyFolder(t, [conversationId, another], another);
+  for (const name of reported) {
+    const request = report(name, another);
+    assert.equal(request.announcedByProcess, process.ppid, name);
+    assert.equal(request.report.conversation_identity.conversation_id, another, name);
+    assert.equal(report(name, conversationId), undefined, name);
   }
 });
 
-test("a side question reports nothing", (t) => {
-  const on = agyFolder(t, conversationId);
-  for (const [name, fields] of [["PreInvocation", { invocationNum: 0 }], ["PostToolUse", {}],
-    ["Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: true }]]) {
-    assert.equal(normalizeAntigravityReport(on(name, another, fields), fence), undefined, name);
-  }
+test("a side question, which has no lock, reports nothing", async (t) => {
+  const report = await agyFolder(t, [conversationId], conversationId);
+  for (const name of reported) assert.equal(report(name, another), undefined, name);
 });
 
-test("an agy that doesn't say what its terminal opened reports as before, and announces nothing", (t) => {
-  const request = normalizeAntigravityReport(agyFolder(t)("PreInvocation", conversationId, { invocationNum: 0 }), fence);
-  assert.equal(request.report.activity, "working");
-  assert.equal("announcedByProcess" in request, false);
+test("where no lock is held, agy reports as before and announces nothing", async (t) => {
+  // An agy without these locks: Dure itself makes the folder for its accounts.
+  for (const report of [await agyFolder(t, []), await agyFolder(t, [conversationId])]) {
+    const request = report("PreInvocation", conversationId);
+    assert.equal(request.report.activity, "working");
+    assert.equal("announcedByProcess" in request, false);
+  }
 });
