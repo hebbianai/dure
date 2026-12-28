@@ -1,13 +1,12 @@
-// What is wrong with the options of a start, said in one line. `dure run`
-// answered every such mistake with its whole help, which names none of them.
-import { isDureSlugV1 } from "./contracts/protocol-identity.mjs";
-import { isProviderEffortSelection, isProviderModelSelection } from "./contracts/provider-launch-selection.mjs";
+// What is wrong with the options of a start, said in one line that names the
+// option and what it takes.
+import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
+import { launchSelectionProblem } from "./run-launch-selection.mjs";
 
 const PERMISSION_OVERRIDES = Object.freeze(["require_approvals", "auto_edit", "bypass_approvals"]);
 const RUNTIMES = ["chat", "terminal"];
-/** Where every option is, said after the one that is wrong. */
-export const RUN_OPTIONS_HINT = "Every option: dure run --help";
-const NAME_RULE = "1 to 64 lowercase letters, digits, dots, underscores or hyphens, beginning and ending with a letter or digit";
+/** Where the options are, said after the one that is wrong. */
+export const RUN_OPTIONS_HINT = "The options: dure run --help";
 
 const oneOf = (values) => (values.length > 1 ? `${values.slice(0, -1).join(", ")} or ${values.at(-1)}` : values[0]);
 /** The problem of the first check that is wrong and has one to name. */
@@ -18,26 +17,16 @@ const first = (checks) => checks.find(([wrong, problem]) => wrong && problem)?.[
  * --no-parent), or null. */
 export function runParentProblem(opts) {
   return first([
+    [opts.noParent === true && (opts.parent !== undefined || opts.parentWorkspace !== undefined),
+      "--no-parent goes without --parent and --parent-workspace: give one or the other."],
     [opts.parent !== undefined && !opts.parent, "--parent needs an agent's name, Agent ID or Session ID."],
     [opts.parentWorkspace !== undefined && (!opts.parentWorkspace || opts.parent === undefined),
       "--parent-workspace needs a workspace ID, and --parent SESSION_ID beside it."],
-    [opts.noParent === true && opts.parent !== undefined, "--no-parent and --parent say opposite things: give one."],
-  ]);
-}
-
-/** What is wrong with a given --model or --effort, or null: neither is a
- * value a provider can be passed. */
-function launchSelectionProblem(opts) {
-  return first([
-    [opts.model !== undefined && !isProviderModelSelection(opts.model),
-      "--model takes a model's name: letters, digits and . _ [ ] / : - without spaces, at most 256 characters."],
-    [opts.effort !== undefined && !isProviderEffortSelection(opts.effort),
-      "--effort takes one word: letters, digits and . _ - without spaces, at most 64 characters."],
   ]);
 }
 
 /** What is wrong with the approvals a start asks for, or null. */
-function permissionProblem(opts) {
+export function permissionProblem(opts) {
   return first([
     [opts.skipPermissions === true && opts.permissionOverride !== undefined,
       "--skip-permissions and --permission-override both choose the approvals: give one."],
@@ -65,9 +54,9 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
     [opts.projectSpecified && opts.pathSpecified, "--project and --path both select the project: give one."],
     [opts.spaceSpecified && !opts.space, "--space needs a Space's ID or name; dure spaces list shows them."],
     [opts.worktreeSpecified && opts.worktree !== false && !opts.worktree, "--worktree needs a name."],
-    [typeof opts.worktree === "string" && !isDureSlugV1(opts.worktree), `--worktree takes a name of ${NAME_RULE}.`],
+    [typeof opts.worktree === "string" && !isDureSlugV1(opts.worktree), `--worktree takes a name of ${DURE_SLUG_RULE}.`],
     [(opts.baseCommit !== undefined || opts.branch !== undefined) && typeof opts.worktree !== "string",
-      "--base-commit and --branch belong to --worktree NAME."],
+      "--base-commit and --branch only go with --worktree NAME."],
     [opts.setupCommand !== undefined && (!opts.setupCommand || typeof opts.worktree !== "string"),
       "--setup-command needs a command, and --worktree NAME to run it in."],
     [opts.runtime !== undefined && !RUNTIMES.includes(opts.runtime), `--runtime is ${oneOf(RUNTIMES)}.`],
@@ -88,7 +77,8 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
 }
 
 /** The first thing wrong with a `dure spawn --reuse`, or null. It continues
- * an agent that exists, so it takes no option that starts a new one. */
+ * an agent that exists, so it takes none of the options listed here, which
+ * start a new one. */
 export function spawnReuseProblem(opts, { positionalPrompt }) {
   const starting = [
     [opts.pathSpecified === true, "--path"], [opts.worktreeSpecified === true, "--worktree"], [opts.spaceSpecified === true, "--space"],

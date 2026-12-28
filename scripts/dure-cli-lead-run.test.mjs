@@ -301,7 +301,7 @@ describe("dure run --lead", () => {
     const result = isolatedCli(args);
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toBe(`${problem}\nEvery option: dure run --help\n`);
+    expect(result.stderr).toBe(`${problem}\nThe options: dure run --help\n`);
     expect(existsSync(join(result.env.DURE_HOME, "backend-profiles.json"))).toBe(false);
   });
 

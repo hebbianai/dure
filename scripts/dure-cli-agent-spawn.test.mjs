@@ -3566,7 +3566,7 @@ describe("dure run and spawn CLI", () => {
       const planned = args[1] === "status" || args[1] === "apply";
       expect(result.status, args.join(" ")).toBe(planned ? 2 : 1);
       const flag = args.find((arg) => arg === "--model" || arg === "--effort");
-      expect(result.stderr).toContain(planned ? `Unknown flag ${flag}.` : `${flag} `);
+      expect(result.stderr).toContain(planned ? `Unknown flag ${flag}.` : args[1] === "--reuse" ? `it takes no ${flag}.` : `${flag} takes `);
       expect(result.stderr).not.toContain("Usage:");
     }
     expect(existsSync(remote.log)).toBe(false);
@@ -3702,7 +3702,7 @@ describe("dure run and spawn CLI", () => {
     );
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toBe("--project and --path both select the project: give one.\nEvery option: dure run --help\n");
+    expect(result.stderr).toBe("--project and --path both select the project: give one.\nThe options: dure run --help\n");
     expect(existsSync(remote.log)).toBe(false);
   });
 
@@ -4198,7 +4198,7 @@ describe("dure run and spawn CLI", () => {
     const text = await run(false);
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
     expect(text.stdout).toContain(
-      "pane\tbackground (worker_column_full); the Run continues without a pane.",
+      "pane\tbackground (worker_column_full); the Run continues without a pane. dure runs open AGENT --space ID gives it one.",
     );
   });
 

@@ -1,8 +1,9 @@
 # Dure: run
 
-`dure run --help` has every option, what the receipt holds and each exit code,
-and `dure projects register --help` has registration. This page has the starts
-agents make most, and what to do when a start doesn't begin its work.
+`dure run --help` has the options, what the receipt holds, each exit code and
+what a person or a command can answer for an agent; `dure projects register
+--help` has registration. This page has the starts agents make most, and what
+to do when a start doesn't begin its work.
 
 ## Common starts
 
@@ -36,33 +37,35 @@ dure projects register project-id --path /workspace/project
 
 ## When a start doesn't begin its work
 
-The command says what happened and what to do: on stderr, and in
-`summary.error.message` with `--json`. In short:
+The command says what happened and, where it knows, what to do. With `--json`
+the same is in the field named here:
 
-- **A wrong option** is named in one line, and nothing starts.
-- **Exit 2**: no receipt confirmed a start. Run the same command again with
-  the `--idempotency-key` it printed as `Retry key`: that resumes the one
-  start and makes no second agent. For a project the backend doesn't know,
-  register it first.
-- **Exit 3**: the agent works; only its pane did not open. The message gives
-  the `dure runs open` command that opens it.
+- **An option it refuses** is named in one line on stderr, and nothing starts.
+- **Exit 2**: no receipt confirmed a start (`error.message`). Run the same
+  command again with the `--idempotency-key` it printed as `Retry key`: that
+  resumes the one start and makes no second agent. For a project the backend
+  doesn't know, register it first.
+- **Exit 3**: the agent works; only its pane did not open.
+  `presentation.error.message` gives the `dure runs open` command that opens it.
 - **Exit 4**: the start was made and waits, mostly for the person: whether to
   trust the folder, a sign-in, Claude's Code Mode question, Codex's question
-  about new hooks. They answer, in the app or in the agent's terminal. The
-  message says what becomes of your brief: mostly the agent takes it by itself
-  once they have answered, so send it again only where the message says so.
-  `dure runs show AGENT_ID` says where the agent stands.
+  about new hooks. They answer, in the app or in the agent's terminal.
+  `summary.error.message` says what becomes of your brief: mostly the agent
+  takes it by itself once they have answered, so don't send it again then.
+  `dure runs show AGENT_ID` says where the agent stands, and when it says
+  that the agent didn't get its first prompt, send it.
 
 ## Approvals while it works
 
 An agent you start asks for approvals as any other does, and waits until the
-person answers: in the app for a Chat agent, in its terminal for a terminal
-agent. `dure transcript AGENT_ID` ends with what a Chat agent waits for. Tell
-the person what is asked, and go on with other work.
+person answers: in the app for a Chat agent, which no `dure` command answers,
+and in its terminal for a terminal agent. `dure transcript AGENT_ID` ends with
+what a Chat agent waits for. Tell the person what is asked, and go on with
+other work.
 
 When nobody will be there to answer, the person chooses before the start what
-the agent may do without asking: `--permission-override require_approvals`,
-`auto_edit` or `bypass_approvals`, which can turn the provider's sandbox off
-too. Later, on their word,
+the agent may do without asking; don't widen it for them:
+`--permission-override require_approvals`, `auto_edit` or `bypass_approvals`,
+which can turn the provider's sandbox off too. Later, on their word,
 `dure runs resume AGENT --permission-override MODE --confirm-restart` changes it
 between turns.

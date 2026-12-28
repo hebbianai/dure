@@ -33,7 +33,7 @@ describe("what dure run says about options it can't take", () => {
       { skipPermissions: true },
     ]) expect(problem(opts), JSON.stringify(opts)).toBeNull();
     expect(problem({ listEnvironments: true }, { prompt: "" })).toBeNull();
-    // A bare `dure spawn` reads its task later.
+    // A bare `dure spawn` may start without a task.
     expect(problem({}, { prompt: "", legacySpawn: true })).toBeNull();
   });
 
@@ -49,8 +49,8 @@ describe("what dure run says about options it can't take", () => {
     [{ worktreeSpecified: true, worktree: "" }, "--worktree needs a name."],
     [{ worktreeSpecified: true, worktree: "Fix_12!" },
       "--worktree takes a name of 1 to 64 lowercase letters, digits, dots, underscores or hyphens, beginning and ending with a letter or digit."],
-    [{ branch: "fix/12" }, "--base-commit and --branch belong to --worktree NAME."],
-    [{ worktreeSpecified: true, worktree: false, baseCommit: "abc123" }, "--base-commit and --branch belong to --worktree NAME."],
+    [{ branch: "fix/12" }, "--base-commit and --branch only go with --worktree NAME."],
+    [{ worktreeSpecified: true, worktree: false, baseCommit: "abc123" }, "--base-commit and --branch only go with --worktree NAME."],
     [{ setupCommand: "pnpm install" }, "--setup-command needs a command, and --worktree NAME to run it in."],
     [{ worktreeSpecified: true, worktree: "fix-12", setupCommand: "" }, "--setup-command needs a command, and --worktree NAME to run it in."],
     [{ runtime: "fast" }, "--runtime is chat or terminal."],
@@ -64,9 +64,14 @@ describe("what dure run says about options it can't take", () => {
     [{ parent: "" }, "--parent needs an agent's name, Agent ID or Session ID."],
     [{ parentWorkspace: "workspace-1" }, "--parent-workspace needs a workspace ID, and --parent SESSION_ID beside it."],
     [{ parent: "session-1", parentWorkspace: "" }, "--parent-workspace needs a workspace ID, and --parent SESSION_ID beside it."],
-    [{ noParent: true, parent: "lead" }, "--no-parent and --parent say opposite things: give one."],
-    [{ model: "model 6" }, "--model takes a model's name: letters, digits and . _ [ ] / : - without spaces, at most 256 characters."],
-    [{ effort: "provider/high" }, "--effort takes one word: letters, digits and . _ - without spaces, at most 64 characters."],
+    [{ noParent: true, parent: "lead" }, "--no-parent goes without --parent and --parent-workspace: give one or the other."],
+    [{ noParent: true, parentWorkspace: "workspace-1" }, "--no-parent goes without --parent and --parent-workspace: give one or the other."],
+    [{ model: "model 6" },
+      "--model takes a model's name: it begins with a letter or digit, then letters, digits and . _ [ ] / : - without spaces, at most 256 characters."],
+    [{ model: "--effort" },
+      "--model takes a model's name: it begins with a letter or digit, then letters, digits and . _ [ ] / : - without spaces, at most 256 characters."],
+    [{ effort: "provider/high" },
+      "--effort takes one word: it begins with a letter or digit, then letters, digits and . _ - without spaces, at most 64 characters."],
     [{ notify: "some" }, "--notify is all, attention or none."],
     [{ skipPermissions: true, permissionOverride: "auto_edit" }, "--skip-permissions and --permission-override both choose the approvals: give one."],
     [{ permissionOverride: "everything" }, "--permission-override is require_approvals, auto_edit or bypass_approvals."],

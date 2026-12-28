@@ -664,12 +664,19 @@ describe("dure projects CLI", () => {
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
 
-  it("says what a project ID may be when one is refused, and what a deadline may be", () => {
+  it("says what a project ID, a name and a deadline may be when one is refused", () => {
     const root = temporaryRoot();
     const id = runCli(root, ["projects", "register", "Bad_ID!"]);
     expect(id.status).toBe(2);
     expect(id.stdout + id.stderr).toBe("A project ID is 1 to 64 lowercase letters, digits, dots, underscores or hyphens, " +
-      "beginning and ending with a letter or digit. dure projects list shows the projects there are.\n");
+      "beginning and ending with a letter or digit.\n");
+    expect(runCli(root, ["projects", "register", "--help"]).stdout).toContain("<project-id> is a stable ID:\n1 to 64 lowercase letters");
+    const shown = runCli(root, ["projects", "show", "My App"]);
+    expect(shown.status).toBe(2);
+    expect(shown.stdout + shown.stderr).toBe("\"My App\" is not a project ID, and names no project that could be read. " +
+      "dure projects list shows the projects there are.\n");
+    const name = runCli(root, ["projects", "register", "demo", "--name", "a\tb"]);
+    expect(name.stdout + name.stderr).toBe("--name takes 1 to 256 bytes on one line, without control characters.\n");
     const deadline = runCli(root, ["projects", "list", "--deadline-ms", "0"]);
     expect(deadline.status).toBe(2);
     expect(deadline.stdout + deadline.stderr).toBe("--deadline-ms is a whole number from 1 to 10000.\n");
