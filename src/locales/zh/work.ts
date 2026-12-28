@@ -79,6 +79,8 @@ export const work: Record<string, string> = {
 	"work.scheduleNotice.failed": "{name} 已迁移，但 Dure 未能通知它重新设置定时提示词。这些提示词可能不会执行。",
 	"work.scheduleNotice.uncertain": "{name} 已迁移，但可能没有收到重新设置定时提示词的通知。这些提示词可能不会执行。",
 	"work.scheduleNotice.retry": "再次通知智能体",
+	"work.turnNotice.failed": "{name} 已重新启动，但没有收到继续工作的消息。",
+	"work.turnNotice.uncertain": "{name} 已重新启动，但可能没有收到继续工作的消息。",
 	"work.failedStart.cutOff": "智能体运行之前，启动就中断了。",
 	"work.failedStart.onlyRemove": "此次启动无法重试。请将其移除，并启动一个新的智能体。",
 	"work.failedStart.removeQuestion": "要移除 {name} 吗？其工作树和分支会保留。",

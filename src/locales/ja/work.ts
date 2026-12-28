@@ -79,6 +79,8 @@ export const work: Record<string, string> = {
 	"work.scheduleNotice.failed": "{name} の移動後、Dure は予約済みのプロンプトを再設定するよう伝えられませんでした。実行されない可能性があります。",
 	"work.scheduleNotice.uncertain": "{name} の移動後、予約済みのプロンプトを再設定するよう伝わらなかった可能性があります。実行されないおそれがあります。",
 	"work.scheduleNotice.retry": "エージェントにもう一度伝える",
+	"work.turnNotice.failed": "{name} は再開しましたが、作業を続けるよう伝えるメッセージが届きませんでした。",
+	"work.turnNotice.uncertain": "{name} は再開しましたが、作業を続けるよう伝えるメッセージが届いていない可能性があります。",
 	"work.failedStart.cutOff": "エージェントが実行される前に開始が中断されました。",
 	"work.failedStart.onlyRemove": "この開始は再試行できません。削除して、新しいエージェントを開始してください。",
 	"work.failedStart.removeQuestion": "{name} を削除しますか？ワークツリーとブランチは残ります。",

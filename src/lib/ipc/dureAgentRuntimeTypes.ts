@@ -56,6 +56,8 @@ export interface StructuredRuntimeTransitionProjectionV1
 export interface ScheduleNotice {
 	readonly state: "failed" | "uncertain";
 	readonly revision: number;
+	/** The word to continue a stopped turn was missed, and no schedule (#4621). */
+	readonly turn?: true;
 }
 
 export interface NativeRuntimeTransitionProjectionV1

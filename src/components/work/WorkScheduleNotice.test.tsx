@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { t } from "@/lib/i18n";
 import { sendNativeAgentPrompt } from "@/lib/ipc/dureAgentNativeInput";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -14,18 +15,18 @@ vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({ sendNativeAgentPrompt: vi.fn(
 
 afterEach(() => {
 	cleanup();
-	useStore.setState({ sessionScheduleNotices: {} });
+	useStore.setState({ sessionScheduleNotices: {}, sessionAgentRuntimeState: {} });
 	vi.resetAllMocks();
 });
 
-function moved(id: string) {
+function moved(id: string, missed: { turn?: true } = {}) {
 	const agent = managedAgentFixture({ id, runtimeBinding: managedBindingFixture({ stopFence: stopFenceFixture() }) });
 	useStore.setState({ sessionScheduleNotices: {
 		[agent.sessionId]: { local: {
 			ownerKey: agentRuntimePresentationOwnerKey(agent),
 			routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
 			selectionRevision: 4,
-			state: "failed", revision: 2,
+			state: "failed", revision: 2, ...missed,
 		} },
 	} });
 	return agent;
@@ -45,6 +46,25 @@ it("keeps a refusal inline, sends once per click and clears both views on accept
 	fireEvent.click(button);
 	await waitFor(() => expect(screen.queryAllByRole("status")).toHaveLength(0));
 	expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("says that the word to go on was missed only until the agent has worked (#4621)", () => {
+	const agent = moved("untold", { turn: true });
+	render(<WorkScheduleNotice agent={agent} name="Deployer" />);
+	const now = (changed: Partial<HmuxAgentRuntimeState>) => act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: {
+		terminalEpoch: stopFenceFixture().terminalEpoch, revision: "1", observedThroughOutputSeq: "1",
+		lifecycle: "running", activity: "waiting", attention: "none", source: "process_lifecycle", ...changed,
+	} } }));
+	const shown = () => screen.queryByRole("status")?.textContent;
+	expect(shown()).toBeUndefined();
+	now({});
+	expect(shown()).toContain(t("work.turnNotice.failed", { name: "Deployer" }));
+	now({ activity: "working" });
+	expect(shown()).toBeUndefined();
+	now({ turnCompletedCount: "1" });
+	expect(shown()).toBeUndefined();
+	now({ terminalEpoch: "another" });
+	expect(shown()).toBeUndefined();
 });
 
 it("dismisses this move without sending and never offers it on a different session", () => {

@@ -79,6 +79,8 @@ export const work: Record<string, string> = {
 	"work.scheduleNotice.failed": "Após a mudança de {name}, o Dure não conseguiu avisar o agente para configurar novamente os prompts agendados. Eles podem não ser executados.",
 	"work.scheduleNotice.uncertain": "Após a mudança, {name} pode não ter recebido o aviso para configurar novamente os prompts agendados. Eles podem não ser executados.",
 	"work.scheduleNotice.retry": "Avisar o agente novamente",
+	"work.turnNotice.failed": "{name} foi reiniciado, mas não recebeu a mensagem para continuar.",
+	"work.turnNotice.uncertain": "{name} foi reiniciado, mas pode não ter recebido a mensagem para continuar.",
 	"work.failedStart.cutOff": "O início foi interrompido antes de o agente ser executado.",
 	"work.failedStart.onlyRemove": "Este início não pode ser tentado novamente. Remova-o e inicie um novo agente.",
 	"work.failedStart.removeQuestion": "Remover {name}? A worktree e a branch são mantidas.",

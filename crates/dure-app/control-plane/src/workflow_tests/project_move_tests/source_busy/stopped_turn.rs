@@ -110,6 +110,63 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
     }
 }
 
+/// Word to continue that reached nobody shows on the agent, and is sent again
+/// once to its own terminal, about the stopped turn and no schedule (#4621).
+#[tokio::test]
+async fn missed_word_to_continue_shows_and_can_be_sent_again() {
+    for (outcome, expected) in [
+        (
+            DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+            "failed",
+        ),
+        (
+            DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+            "uncertain",
+        ),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        let deliverer = FakePromptDeliverer::new([outcome, DeliveryOutcome::Succeed]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        write_restart_inspection(&mut state, "claude", settled_on("usage_limit"), false, None);
+        let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+        let _ = agent_runtime_transition_apply::apply(&state, "limit-missed", switch.clone()).await;
+        let (told, receipt) = commit(&state, &deliverer, "limit-missed", switch).await;
+        assert_eq!(told.len(), 1, "{expected}");
+        assert_eq!(receipt["turnNotice"]["state"], expected, "{receipt}");
+        assert!(receipt.get("scheduleNotice").is_none(), "{receipt}");
+
+        let mut retry = orchestration_backend_request(&state, "retry-turn", "", Value::Null);
+        retry.operation = "agent_runtime.native.input".into();
+        retry.expected.required_capabilities.clear();
+        retry.body = json!({"schemaVersion": 1, "agentId": "coordinator-1",
+            "expectedSelectionRevision": 2, "expectedTerminalEpoch": "worker-terminal",
+            "retryScheduleNoticeRevision": receipt["turnNotice"]["revision"]});
+        dispatch(&state, &retry).await.unwrap();
+        assert_eq!(
+            dispatch(&state, &retry).await.unwrap_err().code,
+            "agent_runtime_native_changed"
+        );
+        let told = deliverer.requests();
+        assert_eq!(told.len(), 2, "{expected}");
+        assert_eq!(told[1].handoff, told[0].handoff);
+        let value = serde_json::to_value(
+            agent_runtime_transition_apply::inspect(
+                &state,
+                agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+                    schema_version: 1,
+                    agent_id: AgentIdV1::new("coordinator-1").unwrap(),
+                },
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(value["receipt"].get("turnNotice").is_none(), "{value}");
+    }
+}
+
 /// A switch at the limit goes at once, so Claude Code drops the wakeup the
 /// session had set as it resumes on the new account: the same first prompt
 /// names the restart gap, any cut-off workflows, and the wakeup to be set
