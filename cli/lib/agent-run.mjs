@@ -83,9 +83,11 @@ export async function resolveAgentRunInteractionPreference(
   requestClient = requestAppControl,
 ) {
   if (!descriptor) return undefined;
-  // Without a pane a Run starts in a terminal, as it did while the app's
-  // background lifecycle adopted only terminal Runs; it adopts chat Runs too.
-  const background = () => appAdoptsBackgroundRuns(descriptor, profile) ? "native_cli" : undefined;
+  // Without a pane a local Run starts in a terminal, as it did while the app's
+  // background lifecycle adopted only terminal Runs; remote backends stay
+  // unpinned so chat-capable providers prefer their chat runtime (#411).
+  const background = () => profile?.transport?.kind === "local" && appAdoptsBackgroundRuns(descriptor, profile)
+    ? "native_cli" : undefined;
   if (!presenting) return background();
   if (
     !Array.isArray(descriptor.capabilities) ||
@@ -463,6 +465,7 @@ async function startAgentRun({
   // This computer records the Run before its child can act, so that the
   // child's first result finds it (#1799). Without the record, no result of
   // the Run reaches the agent that starts it.
+  let recordedLocalParent;
   if (validSpawnParentClient(parent)) {
     const { operationId, plan: { agentId } } = previewReport.receipt;
     const recorded = await recordRun({
@@ -470,7 +473,9 @@ async function startAgentRun({
       caller: { agentId: parent.agentId },
       run: { operationId, agentId },
     });
-    if (!recorded) {
+    if (recorded) {
+      recordedLocalParent = { agentId: recorded.agentId };
+    } else {
       warn(`This computer's backend did not record the Run, so its results won't reach agent ${parent.agentId}. ` +
         `Follow it with \`dure wait ${agentId} --backend ${backend.profile.id}\`.\n`);
     }
@@ -511,7 +516,12 @@ async function startAgentRun({
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
     await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
   }
-  return { report, presentationProject: presentationProject ?? null, interactionFallback };
+  return {
+    report,
+    presentationProject: presentationProject ?? null,
+    interactionFallback,
+    ...(recordedLocalParent ? { recordedLocalParent } : {}),
+  };
 }
 
 /** `dure run` exits 4 when the start was made but waits, mostly for a person.
@@ -528,12 +538,18 @@ export function agentRunExitCode(report) {
  * (`presentation`) and a failed `registration` in the app's Agent list, when
  * there is one. */
 export function formatAgentRun(report, { presentation, registration } = {}) {
+  const profileId = report.source?.profileId;
+  const backendArgs = profileId && profileId !== "local" ? ["--backend", profileId] : [];
+  const agentId = report.receipt?.plan?.agentId;
   return [
     formatRunReceipt(report),
     report.namesakes && launchNamesakeLine(report.namesakes),
     runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
-    registration?.state === "failed" && `registration\tfailed (${registration.error.code}); inspect with ` +
-      dureCommandLine(["runs", "show", shortId(report.receipt.plan.agentId)]),
+    registration?.state === "failed" && agentId && `registration\tfailed (${registration.error.code}); inspect with ` +
+      dureCommandLine(["runs", "show", shortId(agentId), ...backendArgs]) +
+      (presentation?.state === "opened"
+        ? ""
+        : `, or open with ${dureCommandLine(["runs", "open", shortId(agentId), ...backendArgs, "--space", "<space-id>"])}`),
   ].filter(Boolean).join("\n");
 }

@@ -379,3 +379,18 @@ it("recovers a late SSH background registration when the profile still points at
 	}]);
 	expect(flush).toHaveBeenCalledOnce();
 });
+
+it("refuses late SSH recovery when the profile moved to another server (#5008)", async () => {
+	const { deliver, resolveRoute, inspect, request } = await backgroundRun("build-box");
+	const moved = testDureBackendRouteAuthority("other-backend", "1", "build-box");
+	resolveRoute.mockResolvedValue({
+		...moved,
+		target: { source: "ssh", hostId: "build-box", remote: { host: "other.example.test", port: 22, user: "dure" } },
+	});
+	await deliver({
+		source: "ssh", hostId: "build-box", remote: { host: "backend.example.test", port: 22, user: "dure" },
+	});
+	expect(resolveRoute).toHaveBeenCalledWith("build-box");
+	expect(inspect).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
+});

@@ -122,9 +122,10 @@ describe("dure run records the Run on this computer before it starts", () => {
     const order = [];
     const recordRun = vi.fn(async () => { order.push("record"); return CLIENT; });
     const warn = vi.fn();
-    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
+    const { report, recordedLocalParent } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
       requestBackend: orderedBackend(order), parent: CLIENT, introduce: async () => CLIENT, recordRun, warn });
     expect(report.receipt.state).toBe("succeeded");
+    expect(recordedLocalParent).toEqual({ agentId: CLIENT.agentId });
     expect(order).toEqual(["agent_spawn.preview", "record", "agent_spawn.apply"]);
     expect(recordRun).toHaveBeenCalledWith({
       profileId: "remote-a",
@@ -136,10 +137,11 @@ describe("dure run records the Run on this computer before it starts", () => {
 
   it("starts it anyway when this computer's backend can't, and says its results won't come", async () => {
     const warn = vi.fn();
-    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
+    const { report, recordedLocalParent } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
       requestBackend: orderedBackend([]), parent: CLIENT, introduce: async () => CLIENT,
       recordRun: async () => undefined, warn });
     expect(report.receipt.state).toBe("succeeded");
+    expect(recordedLocalParent).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
       `This computer's backend did not record the Run, so its results won't reach agent ${CLIENT.agentId}. ` +
       `Follow it with \`dure wait ${report.receipt.plan.agentId} --backend remote-a\`.\n`,

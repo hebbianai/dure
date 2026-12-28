@@ -1,5 +1,6 @@
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { presentManagedRunProjectionInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
 import {
 	type ManagedRunSpawnProjectionInput,
@@ -7,7 +8,16 @@ import {
 } from "@/lib/cli/managedRunPresentationModel";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { readRunLaunch } from "@/lib/ipc/dureRunLaunch";
+import { sameSshAddress } from "@/lib/ssh/sshAddress";
 import { useStore } from "@/store";
+
+function sameRegistrationTarget(
+	hint: ManagedRunSpawnProjectionInput,
+	target: DureBackendRouteAuthorityV1["target"],
+): boolean {
+	if (hint.source === "local") return target.source === "local";
+	return target.source === "ssh" && sameSshAddress(hint.remote, target.remote);
+}
 
 /** The native broker can retire a request before the main window receives
  * its event. Use it only to locate a Run. The backend supplies both the
@@ -16,9 +26,9 @@ async function recoverRegistration(hint: ManagedRunSpawnProjectionInput) {
 	const { agentId, operationId, backendProfileId } = hint;
 	const listed = () =>
 		useStore.getState().agents.some((agent) => agent.id === agentId);
-	if (hint.source !== "local" || !backendProfileId || listed()) return;
+	if (!backendProfileId || listed()) return;
 	const authority = await resolveSelectedDureBackendRouteAuthority(backendProfileId);
-	if (authority.target.source !== "local") return;
+	if (!sameRegistrationTarget(hint, authority.target)) return;
 	const client = createDureAgentRuntimeClient({ profileId: backendProfileId });
 	const current = await client.inspectExact(agentId, authority);
 	if (

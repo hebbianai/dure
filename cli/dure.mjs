@@ -1986,7 +1986,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     return;
   }
   const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
-  const { report, presentationProject, interactionFallback } = await collectAgentRun({
+  const { report, presentationProject, interactionFallback, recordedLocalParent } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
     newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
@@ -2029,8 +2029,12 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     return;
   }
   const noProject = report.place?.kind === "no_project";
-  const registration = noProject ? undefined : await registerAgentRunInBackground({ report, profile: backend.profile,
-    projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
+  const registration = noProject ? undefined : await registerAgentRunInBackground({
+    report, profile: backend.profile,
+    projectPath: presentationProject?.root ?? projectPath,
+    descriptor: loadServer(),
+    localParent: recordedLocalParent,
+  });
   let presentation;
   try {
     presentation = await presentAgentRunRuntime({
@@ -2038,7 +2042,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       target: noProject ? { state: "headless", reason: "no_project" } : presentationTarget,
       profile: backend.profile,
       projectPath: presentationProject?.root ?? projectPath,
-      descriptor: loadServer(), workerColumnFloor: true,
+      descriptor: loadServer(),
+      localParent: recordedLocalParent,
+      workerColumnFloor: true,
     });
   } catch (error) {
     presentation = failedRunPresentation(error, { report, target: presentationTarget });

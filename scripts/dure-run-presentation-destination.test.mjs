@@ -473,9 +473,10 @@ describe("native Run background registration", () => {
     expect(result).toMatchObject({ state: "registered", agentId: receipt.plan.agentId });
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
-  it("keeps headless no-client and remote launches independent of local registration", async () => {
+  it("keeps headless no-client and unsupported launches independent of background registration", async () => {
     const fetchImpl=vi.fn();
-    expect(await registerAgentRunInBackground({profile:{transport:{kind:"ssh"}},descriptor:{capabilities:["agent.run_background_v1"]},fetchImpl})).toBeUndefined();
+    expect(await registerAgentRunInBackground({profile:{transport:{kind:"ssh"}},descriptor:{capabilities:[]},fetchImpl})).toBeUndefined();
+    expect(await registerAgentRunInBackground({profile:{transport:{kind:"unknown"}},descriptor:{capabilities:["agent.run_background_v1"]},fetchImpl})).toBeUndefined();
     expect(await registerAgentRunInBackground({profile:{transport:{kind:"local"}},fetchImpl})).toBeUndefined();
     expect(fetchImpl).not.toHaveBeenCalled();
   });

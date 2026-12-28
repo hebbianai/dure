@@ -365,12 +365,17 @@ function appPresentsRunParent(descriptor) {
 export const RUN_PARENT_AGENT_PRESENTATION_CAPABILITY = "agent.run_parent_agent_v1";
 
 /** The receipt's parent, for an app that accepts it: the parent Agent where
- * the app reads one, else the parent Session. An older app rejects unknown
- * request keys and shapes, so it gets only what it declares. */
-function presentedParent(request, descriptor) {
-  if (descriptor?.capabilities?.includes(RUN_PARENT_AGENT_PRESENTATION_CAPABILITY) === true &&
-      validSpawnParentAgent(request?.parentAgent)) {
-    return { parent: { agentId: request.parentAgent.agentId } };
+ * the app reads one (including a local parent recorded on this computer for a
+ * remote Run), else the parent Session. An older app rejects unknown request
+ * keys and shapes, so it gets only what it declares. */
+function presentedParent(request, descriptor, localParent) {
+  if (descriptor?.capabilities?.includes(RUN_PARENT_AGENT_PRESENTATION_CAPABILITY) === true) {
+    if (validSpawnParentAgent(request?.parentAgent)) {
+      return { parent: { agentId: request.parentAgent.agentId } };
+    }
+    if (validSpawnParentAgent(localParent)) {
+      return { parent: { agentId: localParent.agentId } };
+    }
   }
   return appPresentsRunParent(descriptor) && validSpawnParent(request?.parent)
     ? { parent: { sessionId: request.parent.sessionId, workspaceId: request.parent.workspaceId } }
@@ -411,7 +416,7 @@ function presentedWorkerColumnFloor(target, workerColumnFloor, descriptor) {
 }
 
 function managedRunPresentationRequestFromPlan(projected, destination) {
-  const { target, profile, projectPath, descriptor, workerColumnFloor } = destination;
+  const { target, profile, projectPath, descriptor, localParent, workerColumnFloor } = destination;
   if (target?.state !== "requested" && target?.state !== "background") {
     fail("client_space_target_invalid", "A Space is required to open the pane.");
   }
@@ -456,14 +461,14 @@ function managedRunPresentationRequestFromPlan(projected, destination) {
       ? { referencePanelId: target.referencePanelId }
       : {}),
     ...(projectPath ? { projectPath } : {}),
-    ...presentedParent(request, descriptor),
+    ...presentedParent(request, descriptor, localParent),
     ...presentedStartOrder(receipt, descriptor),
     ...presentedWorkerColumnFloor(target, workerColumnFloor, descriptor),
   };
 }
 
 function structuredRunPresentationRequestFromPlan(projected, destination) {
-  const { target, profile, projectPath, descriptor, workerColumnFloor } = destination;
+  const { target, profile, projectPath, descriptor, localParent, workerColumnFloor } = destination;
   if (target?.state !== "requested" && target?.state !== "background") {
     fail("client_space_target_invalid", "A Space is required to open the pane.");
   }
@@ -494,7 +499,7 @@ function structuredRunPresentationRequestFromPlan(projected, destination) {
       ? { referencePanelId: target.referencePanelId }
       : {}),
     ...(projectPath ? { projectPath } : {}),
-    ...presentedParent(request, descriptor),
+    ...presentedParent(request, descriptor, localParent),
     ...presentedStartOrder(receipt, descriptor),
     ...presentedWorkerColumnFloor(target, workerColumnFloor, descriptor),
   };
@@ -647,32 +652,39 @@ function publicPane(payload, expected) {
 
 /** Whether a connected app adopts Runs on this backend without showing a pane. */
 export function appAdoptsBackgroundRuns(descriptor, profile) {
-  return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true && profile?.transport?.kind === "local";
+  return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true &&
+    ["local", "ssh"].includes(profile?.transport?.kind);
 }
 
-/** Register a started local Run, terminal or chat, so the app lists it
- * without a pane, also when no pane opens for it (#2905). A terminal Run
- * joins the existing durable Agent recovery lifecycle; a chat Run is
+/** Register a started Run (local or SSH), terminal or chat, so the app lists
+ * it without a pane, also when no pane opens for it (#2905, #5008). A terminal
+ * Run joins the existing durable Agent recovery lifecycle; a chat Run is
  * presented in the background, which every app that adopts background Runs
  * accepts. The Run has started either way: a registration the app refused
  * is reported, never thrown. */
-export async function registerAgentRunInBackground({report,profile,projectPath,descriptor,fetchImpl}) {
+export async function registerAgentRunInBackground({
+  report, profile, projectPath, descriptor, localParent, loadLinks, fetchImpl,
+}) {
   if (!appAdoptsBackgroundRuns(descriptor, profile)) return undefined;
   try {
     const projected = presentableRunPlan(report);
     if (projected.interactionProfile === "structured_protocol") {
-      const { agent } = await presentAgentRunRuntime({ report, target: { state: "background", windowLabel: "main" },
-        profile, projectPath, descriptor, fetchImpl });
+      const { agent } = await presentAgentRunRuntime({
+        report, target: { state: "background", windowLabel: "main" },
+        profile, projectPath, descriptor, localParent, loadLinks, fetchImpl,
+      });
       return { state: "registered", agentId: agent.agentId, interactionSessionId: agent.interactionSessionId };
     }
-    const body = managedRunPresentationRequestFromPlan(projected, {target:{state:"background"},profile,projectPath,descriptor});
-    const payload = await requestAppControl({descriptor,path:"/agent/run-background",body,fetchImpl});
+    const body = managedRunPresentationRequestFromPlan(projected, {
+      target: { state: "background" }, profile, projectPath, descriptor, localParent, loadLinks,
+    });
+    const payload = await requestAppControl({ descriptor, path: "/agent/run-background", body, fetchImpl });
     if (payload?.agent?.agentId !== body.agentId || payload.agent.sessionId !== body.sessionId) {
       fail("client_response_invalid", "The client did not register the exact Run.");
     }
-    return {state:"registered",agentId:body.agentId,sessionId:body.sessionId};
+    return { state: "registered", agentId: body.agentId, sessionId: body.sessionId };
   } catch (error) {
-    return {state:"failed",error:{code:error?.code ?? "run_background_registration_failed"}};
+    return { state: "failed", error: { code: error?.code ?? "run_background_registration_failed" } };
   }
 }
 
@@ -693,6 +705,7 @@ export async function presentAgentRunRuntime({
   profile,
   projectPath,
   descriptor,
+  localParent,
   workerColumnFloor,
   loadLinks,
   fetchImpl,
@@ -712,6 +725,7 @@ export async function presentAgentRunRuntime({
     profile,
     projectPath,
     descriptor,
+    localParent,
     workerColumnFloor,
     loadLinks,
   });

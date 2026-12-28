@@ -470,6 +470,15 @@ it("watches configured SSH backends that support manager links before any remote
 		feeds.get("build-box")?.({ kind: "changed", agentIds: ["remote-child"] });
 		await settle();
 		expect([...children.entries()]).toEqual([["remote-child", { profile: "build-box", lead: "local\nlead" }]]);
+		// A profile added after startup (such as dure backend install) is also watched.
+		useBackendCompatibilityStore.setState({
+			profiles: [
+				...useBackendCompatibilityStore.getState().profiles,
+				testDureBackendProfile("late-box", "ssh"),
+			],
+		});
+		await settle();
+		expect(subscribed.sort()).toEqual(["build-box", "late-box", "local"]);
 	} finally {
 		stop();
 		vi.restoreAllMocks();
