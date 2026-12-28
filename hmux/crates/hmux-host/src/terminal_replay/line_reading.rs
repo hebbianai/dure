@@ -994,10 +994,9 @@ impl super::TerminalReplay {
         // Before startNewSession the status has an empty model field.
         // The compact layout pads it up to the right-hand separator.
         // With the status off the composer has a blank spacer instead.
-        let mut voice_off = false;
         let status = bar.strip_prefix(" ─ ");
         if let Some(status) = status {
-            let mut fields = status.split(" │ ");
+            let mut fields = status.split(" ─ ").next()?.split(" │ ");
             let first = fields.next()?;
             if first.starts_with(['⚡', '🔋']) && first.ends_with('%') {
                 fields.next()?; // The battery precedes the status or notice.
@@ -1006,33 +1005,11 @@ impl super::TerminalReplay {
             if model.is_empty() || model.starts_with(['│', '─']) {
                 return None;
             }
-            // useMainApp marks dictation as REC or STT. The same dots
-            // also mark focus and cache time, so match the whole field.
-            // appChrome omits voice entirely on narrow terminals.
-            for field in fields {
-                let label = field.split(" ─ ").next()?.trim_end();
-                match label.strip_suffix(" [tts]").unwrap_or(label) {
-                    "● REC" | "● KAYIT" | "● ЗАПИС" | "● تسجيل" | "● 录音" | "● 錄音" | "◉ STT"
-                    | "◉ 轉寫" | "◉ 转写" => return None,
-                    "voice off"
-                    | "stem af"
-                    | "الصوت معطّل"
-                    | "Sprache aus"
-                    | "voz desactivada"
-                    | "voix désactivée"
-                    | "guth as"
-                    | "hang ki"
-                    | "voce off"
-                    | "音声 オフ"
-                    | "음성 꺼짐"
-                    | "voz desativada"
-                    | "голос выкл"
-                    | "ses kapalı"
-                    | "голос вимк"
-                    | "語音已關"
-                    | "语音已关" => voice_off = true,
-                    _ => {}
-                }
+            // Match a whole field before the title. Focus and cache time
+            // use the same dots. With the status bar off or voice omitted,
+            // streaming dictation is indistinguishable from a styled hint.
+            if fields.any(|field| matches!(field.trim_end(), "● REC" | "◉ STT")) {
+                return None;
             }
         } else if !above.trim().is_empty() {
             return None;
@@ -1076,7 +1053,7 @@ impl super::TerminalReplay {
             let empty = if visible {
                 usize::from(column) == start && !paste_hint
             } else {
-                hermes_suggestion(&lines[0], styles.get(start..)?, width, voice_off)
+                hermes_suggestion(&lines[0], styles.get(start..)?, width)
             };
             return (empty && (status.is_some() || self.hermes_session_started()))
                 .then_some(Editor::Empty);
@@ -1821,45 +1798,45 @@ fn hermes_prefix(cells: &[RowCell], styles: &[ProjectedStyle]) -> Option<usize> 
     (cells.get(gap)? == &Blank).then_some(gap + 1)
 }
 
-// textInput draws a block in the hint color, then uses it for
-// the following text. composerHint draws streaming speech identically.
-// If the voice field or the color is missing, only a known hint from
-// Hermes v1.1.2 (composer.placeholders, interruptHint or Tab) counts.
-fn hermes_suggestion(
-    cells: &[RowCell],
-    styles: &[ProjectedStyle],
-    width: usize,
-    voice_off: bool,
-) -> bool {
-    if cells.is_empty() {
+// textInput draws a block in the hint color, then uses it for the
+// following text. A single foreground color alone can be a draft.
+fn hermes_suggestion(cells: &[RowCell], styles: &[ProjectedStyle], width: usize) -> bool {
+    if cells.iter().all(|c| c.is_blank() || c.is_faint_text()) {
         return true;
     }
     let color = styles[0].background;
-    let styled = cells.iter().all(|c| c.is_blank() || c.is_faint_text())
-        || (color != ProjectedColor::Default
-            && cells.iter().zip(styles).skip(1).all(|(cell, style)| {
-                cell.is_blank()
-                    || (style.foreground == color && style.background == ProjectedColor::Default)
-            }));
-    if styled && voice_off {
-        return true;
-    }
-    if !styled
-        && styles.iter().take(cells.len()).any(|s| {
-            s.foreground != ProjectedColor::Default
-                || s.background != ProjectedColor::Default
-                || s.flags != 0
+    if color != ProjectedColor::Default
+        && cells.iter().zip(styles).skip(1).all(|(cell, style)| {
+            cell.is_blank()
+                || (style.foreground == color && style.background == ProjectedColor::Default)
         })
     {
+        return true;
+    }
+
+    // FORCE_COLOR=0 removes the hint's distinguishing style. Accept only
+    // the eight English hints at the parked cursor. Other languages and
+    // arbitrary predictions without color remain refused.
+    if styles.iter().take(cells.len()).any(|s| {
+        s.foreground != ProjectedColor::Default
+            || s.background != ProjectedColor::Default
+            || s.flags != 0
+    }) {
         return false;
     }
     let hint = super::approval_dialog::text_of(cells);
-    hint.ends_with("  ⇥ Tab")
-        || include_str!("hermes_hints.txt")
-            .lines()
-            .any(|known| known == hint)
-        || (hint == "Try \"how does the config loader"
-            && (hint.len().."Try \"how does the config loader work?\"".len()).contains(&width))
+    matches!(
+        hint.as_str(),
+        "Ctrl+C to interrupt…"
+            | "Ask me anything…"
+            | "Try \"explain this codebase\""
+            | "Try \"write a test for…\""
+            | "Try \"refactor the auth module\""
+            | "Try \"/help\" for commands"
+            | "Try \"fix the lint errors\""
+            | "Try \"how does the config loader work?\""
+    ) || (hint == "Try \"how does the config loader"
+        && (hint.len().."Try \"how does the config loader work?\"".len()).contains(&width))
 }
 
 pub(super) struct HermesLayout {
