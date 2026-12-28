@@ -15,5 +15,5 @@ export function directConversationActions(
 	client: TeamClient,
 	files: WorkspaceFiles | undefined,
 ): TeamChannelsActions {
-	return channelsActions(store, client, files && { files, show: (file, bytes) => showReceivedFile(file.name, bytes) });
+	return channelsActions(store, client, files && { files, show: (file, bytes, target) => showReceivedFile(file.name, bytes, target) });
 }

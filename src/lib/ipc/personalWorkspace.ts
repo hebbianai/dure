@@ -2,8 +2,9 @@
 // `hub_personal` (`src-tauri/src/hub/personal.rs`). It passes each `team.*`
 // operation on to this computer's backend as it is. For a server's it says
 // what may go there and checks what comes back.
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { PRESENTED_MEDIA_SCHEME } from "@/lib/files/presentedMedia";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
@@ -60,6 +61,18 @@ export const workspaceCalls = (backend: WorkspaceBackend) =>
 			askWorkspace(backend, "watch", { limit, ...(cursor === undefined ? {} : { cursor }), ...(reads ? { reads } : {}) }),
 		upload: (step) => askWorkspace(backend, "upload", step),
 		file: (asked) => askWorkspace(backend, "file", asked),
+		streamVideo: async (conversation, file, seq) => {
+			const token = await invoke<string>("open_work_video", { video: { backend, conversation, seq, file } });
+			const release = () => {
+				void invoke("close_work_video", { token }).catch((error) => console.error("[work video]", error));
+			};
+			try {
+				return { src: convertFileSrc(token, PRESENTED_MEDIA_SCHEME), release };
+			} catch (error) {
+				release();
+				throw error;
+			}
+		},
 	}) satisfies PersonalCalls & FileCalls;
 
 export const personalCalls = {

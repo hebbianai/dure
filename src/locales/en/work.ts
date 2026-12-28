@@ -291,6 +291,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.files.links": "Links",
 	"work.side.files.goToMessage": "Go to message",
 	"work.side.files.open": "Open",
+	"work.side.files.openWindow": "Open in window",
+	"work.side.files.cannotPlay": "Can’t be played here.",
 	"work.side.files.previewFailed": "Could not preview this file.",
 	"work.side.team.waitsForYou": "Waits for you",
 	"work.side.team.inProgress": "In progress",

@@ -292,6 +292,8 @@ export const work: Record<string, string> = {
 	"work.side.files.links": "链接",
 	"work.side.files.goToMessage": "转到消息",
 	"work.side.files.open": "打开",
+	"work.side.files.openWindow": "在新窗口中打开",
+	"work.side.files.cannotPlay": "无法在此处播放。",
 	"work.side.files.previewFailed": "无法预览此文件。",
 	"work.side.team.waitsForYou": "等你处理",
 	"work.side.team.inProgress": "进行中",
