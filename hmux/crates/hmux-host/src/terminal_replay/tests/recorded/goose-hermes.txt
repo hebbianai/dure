@@ -1,0 +1,70 @@
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ 0% 22/128k
+> Enter to send · Ctrl+J newline
+
+> ZQhold
+
+OK2ZQbusy1x3
+QLINE2
+QLINE3
+
+  ⏱ 0.70s
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ 0% 22/128k
+> ZQbusy1x3
+QLINE2
+QLINE3
+
+> ZQpair2x3
+QLINE2
+QLINE3
+
+OK2
+  ⏱ 0.03s
+ZQsecond2x3
+QLINE2
+QLINE3
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ 0% 22/128k
+> ZQsecond2x3
+QLINE2
+QLINE3
+
+ ─ summoning hermes… │  │ voice off                                                        ─ ~/room
+ ❯ Try "how does the config loader work?"
+
+ ─ summoning hermes… │  │ voice off                                                        ─ ~/room
+ ❯ [[ ZQfirst1x7 QLINE.. [7 lines] .. QLINE4 QLINE5 QLINE6 QLINE7 ]]
+   Ctrl+P expand paste to read / edit
+
+ ─ ready │ gpt 4o │ 1s │ voice off │ 7 sessions                                            ─ ~/room
+ ❯ [[ ZQfirst1x7 QLINE.. [7 lines] .. QLINE4 QLINE5 QLINE6 QLINE7 ]]
+
+ ─ ready │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 2s │ ✓ 0s │ voice off                ─  ZQfirst1x3
+ ❯
+
+ ─ ready │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 3s │ ✓ 1s │ voice off                  ─  Title #2
+ ❯ ZQrest1x3
+   QLINE2
+   QLINE3
+
+ ─ ready │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 3s │ ✓ 1s │ voice off                  ─  Title #4
+ ❯ [[ ZQrest1x7 QLINE2.. [7 lines] .. QLINE4 QLINE5 QLINE6 QLINE7 ]]
+   Ctrl+P expand paste to read / edit
+
+ ─ ( •_•)>⌐■-■ musing…        · 0s │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 9s           ─  Title #7
+ ❯ Ctrl+C to interrupt…
+
+ ─ ( •_•)>⌐■-■ musing…        · 0s │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 9s           ─  Title #7
+ ❯ [[ ZQbusy1x3000qqqq.. [1 lines] .. qqqqqqqqqqqqqqqqqqqqqqqqqqqq ]]
+   Ctrl+P expand paste to read / edit
+
+ ─ ready │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 11s │ ✓ 1s │ voice off                 ─  Title #7
+ ❯ [[ ZQbusy1x3000qqqq.. [1 lines] .. qqqqqqqqqqqqqqqqqqqqqqqqqqqq ]]
+   Ctrl+P expand paste to read / edit
+
+ ─ ready │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 12s │ ✓ 0s │ voice off                    ─  Title
+ ❯ ZQpair1x1
+
+ ─ (⊙_⊙) reflecting…    │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 12s │ voice off            ─  Title
+ ❯ Ctrl+C to interrupt…
+
+ ─ ready │ gpt 4o │ 20/128k │ [░░░░░░░░░░] 0% │ 13s │ ✓ 1s │ voice off                    ─  Title
+ ❯

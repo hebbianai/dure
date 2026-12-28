@@ -326,6 +326,9 @@ pub struct ChatRequest {
         deserialize_with = "known_input_origin"
     )]
     pub input_origin: Option<dure_app::AgentInputOriginV1>,
+    /// Ask for the selection only if the remote backend advertises it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selection: bool,
 }
 
 fn known_input_origin<'de, D: serde::Deserializer<'de>>(

@@ -133,6 +133,70 @@ pub fn reclaim_worktrees(
     Ok(outcomes)
 }
 
+const MAX_AUTO_REMOVE_REPOS: usize = 256;
+
+fn auto_remove_dure_home() -> Result<std::path::PathBuf, GitCheckoutInstanceError> {
+    crate::app_home::app_root_resolution()
+        .map(|(home, _)| home)
+        .map_err(|message| GitCheckoutInstanceError {
+            code: "worktree_path_unavailable",
+            message,
+        })
+}
+
+/// Reads per-project automatic finished-worktree removal preferences and
+/// quiet last-removed summaries for Settings → Storage (#4806).
+#[tauri::command(async)]
+pub fn read_worktree_auto_remove(
+    repos: Vec<String>,
+) -> Result<
+    std::collections::BTreeMap<
+        String,
+        dure_git_checkout::auto_remove::WorktreeAutoRemoveProjectState,
+    >,
+    GitCheckoutInstanceError,
+> {
+    if repos.len() > MAX_AUTO_REMOVE_REPOS {
+        return Err(GitCheckoutInstanceError {
+            code: "worktree_request_invalid",
+            message: "too many repositories in auto-remove read request".to_owned(),
+        });
+    }
+    let dure_home = auto_remove_dure_home()?;
+    dure_git_checkout::auto_remove::project_states(&dure_home, &repos)
+}
+
+/// Turns per-project automatic finished-worktree removal on or off (#4806).
+/// Exposed only as a desktop Tauri command so only the person in the app can
+/// enable it.
+#[tauri::command(async)]
+pub fn set_worktree_auto_remove(
+    repo: String,
+    enabled: bool,
+) -> Result<dure_git_checkout::auto_remove::WorktreeAutoRemoveProjectState, GitCheckoutInstanceError>
+{
+    let dure_home = auto_remove_dure_home()?;
+    dure_git_checkout::auto_remove::update_pref(&dure_home, std::path::Path::new(&repo), |pref| {
+        pref.enabled = enabled;
+        if enabled {
+            pref.offer_dismissed = true;
+        }
+    })
+}
+
+/// Records that the person dismissed the one-time in-place auto-remove offer
+/// for this project without turning it on (#4806).
+#[tauri::command(async)]
+pub fn dismiss_worktree_auto_remove_offer(
+    repo: String,
+) -> Result<dure_git_checkout::auto_remove::WorktreeAutoRemoveProjectState, GitCheckoutInstanceError>
+{
+    let dure_home = auto_remove_dure_home()?;
+    dure_git_checkout::auto_remove::update_pref(&dure_home, std::path::Path::new(&repo), |pref| {
+        pref.offer_dismissed = true;
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +215,16 @@ mod tests {
         );
         assert_eq!(
             locate_git_checkout_paths(vec!["/tmp".to_string(); 257])
+                .unwrap_err()
+                .code,
+            "worktree_request_invalid"
+        );
+    }
+
+    #[test]
+    fn auto_remove_read_requests_are_bounded() {
+        assert_eq!(
+            read_worktree_auto_remove(vec!["/tmp".to_string(); 257])
                 .unwrap_err()
                 .code,
             "worktree_request_invalid"

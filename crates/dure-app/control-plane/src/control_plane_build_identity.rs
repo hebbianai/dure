@@ -165,7 +165,7 @@ pub(super) fn capabilities() -> &'static [String] {
     &CAPABILITIES
 }
 
-pub(super) fn release_version() -> &'static str {
+pub(crate) fn release_version() -> &'static str {
     &RELEASE_VERSION
 }
 

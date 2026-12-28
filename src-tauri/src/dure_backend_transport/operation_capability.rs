@@ -35,6 +35,9 @@ const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
 /// What a person chose for an agent that goes on by itself (#4529). Asked only
 /// of a backend that lists such agents, so one that lists none isn't missing it.
 const FAULT_CHOICE: &str = "account_recovery.fault.v1";
+/// Heavy command turn queue (#4860). A backend that predates it simply reports
+/// no waiting heavy commands.
+const HEAVY_TURN: &str = "heavy_turn.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -458,6 +461,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
+                    | HEAVY_TURN
             ) && enabled_in_build(capability)
         })
 }
@@ -906,6 +910,7 @@ mod tests {
             super::REDUCE_CONTEXT,
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
+            super::HEAVY_TURN,
             "agent_runtime.native_session.resolve.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",
@@ -1166,6 +1171,51 @@ mod tests {
                 );
                 selected.profile.expected.capabilities.pop();
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_selection_is_asked_only_with_its_hint_and_only_of_a_backend_that_has_it() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use dure_phone_hub::agent_chat::{ChatHint, SELECTION_CAPABILITY};
+        use serde_json::json;
+
+        let body = json!({});
+        for (name, hint, asks) in [
+            ("agent_conversation.read", Some(ChatHint::Selection), true),
+            ("agent_conversation.read", None, false),
+            (
+                "agent_conversation.inspect",
+                Some(ChatHint::Selection),
+                false,
+            ),
+        ] {
+            let mut operation = SupportedOperation::parse(name, &body).unwrap();
+            operation.hint = hint;
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            let capabilities = &mut selected.profile.expected.capabilities;
+            capabilities.push(operation.capability.into());
+            let older = operation.required(&selected, &body).unwrap();
+            assert!(!older.contains(&SELECTION_CAPABILITY), "{name}");
+            selected
+                .profile
+                .expected
+                .capabilities
+                .push(SELECTION_CAPABILITY.into());
+            let mut expected = older;
+            if asks {
+                expected.push(SELECTION_CAPABILITY);
+            }
+            assert_eq!(
+                operation.required(&selected, &body).unwrap(),
+                expected,
+                "{name} {hint:?}"
+            );
         }
     }
 
