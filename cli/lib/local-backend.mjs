@@ -1,6 +1,5 @@
 import { ownerDirectory, realPath, regularProgram, retryWhileHeld, syncDirectory } from "./owner-file.mjs";
 import { absoluteProgramPath, controlPlaneProgram, environmentValue, isProgramPath, programCandidates } from "./program-launch.mjs";
-import { runBoundedCommand } from "./bounded-command.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -79,6 +78,7 @@ import {
   descriptorRecordsInstallation,
   descriptorRecordsPayload,
   ensureLocalBackendReplacementIntent,
+  probeControlPlanePreflight,
   probeGenerationState,
   replacementIntentForDescriptor,
 } from "./local-backend-replacement.mjs";
@@ -449,56 +449,6 @@ function validateControlPlaneContract(identity, environment) {
     }
     fail("local_backend_control_plane_identity_invalid", { cause: error });
   }
-}
-
-async function validateControlPlanePreflight({
-  claudeRuntime,
-  controlPlaneIdentity,
-  environment,
-  hmuxIdentity,
-  root,
-}) {
-  const executable = validateControlPlaneIdentity(
-    controlPlaneIdentity,
-    environment,
-  ).executablePath;
-  const result = await runBoundedCommand(
-    [
-      executable,
-      "preflight",
-      "--home",
-      root,
-      "--hmux-bin",
-      hmuxIdentity.executablePath,
-      "--hmux-runtime-bin",
-      hmuxIdentity.runtimeExecutablePath,
-      "--hmux-discovery-root",
-      hmuxIdentity.discoveryRoot,
-      ...claudeStructuredRuntimeArguments(claudeRuntime),
-    ],
-    {
-      env: environment,
-      maxCaptureBytes: MAX_DESCRIPTOR_BYTES,
-      timeoutMs: 5_000,
-    },
-  );
-  let receipt;
-  try {
-    receipt = JSON.parse(result.stdout);
-  } catch {}
-  if (
-    result.kind !== "success" ||
-    !receipt ||
-    Object.keys(receipt).length !== 5 ||
-    receipt.schemaVersion !== 1 ||
-    receipt.kind !== "dure.control_plane.preflight" ||
-    receipt.buildId !== CONTROL_PLANE_BUILD_ID ||
-    receipt.descriptorSchemaVersion !== CURRENT_DESCRIPTOR_SCHEMA_VERSION ||
-    !isDeepStrictEqual(receipt.hmuxIdentity, hmuxIdentity)
-  ) {
-    fail("cli_update_required", { cause: result.message ? new Error(result.message) : undefined });
-  }
-  validateControlPlaneIdentity(controlPlaneIdentity, environment);
 }
 
 function requestedHmuxExecutable(environment, cliScriptPath) {
@@ -1033,10 +983,11 @@ async function ensureService(options) {
       // If the compatible owner still holds its generation lock (or its lock
       // state cannot be proven stopped), wait or refuse without hashing the
       // bundle or spawning identity/preflight subprocesses.
-      const executable = resolveLocalBackendExecutable(
-        options.cliScriptPath,
+      const executable = resolveExecutablePath(
+        resolveLocalBackendExecutable(options.cliScriptPath, options.environment),
         options.environment,
-      );
+        "local_backend_executable_missing",
+      ).path;
       const state = await probeGenerationState({
         executable,
         root,
@@ -1063,13 +1014,17 @@ async function ensureService(options) {
   );
   validateControlPlaneContract(controlPlaneIdentity, options.environment);
   const hmuxIdentity = resolveHmuxToolchainIdentity(options.environment, options.cliScriptPath);
-  await validateControlPlanePreflight({
-    claudeRuntime,
-    controlPlaneIdentity,
+  const preflightExecutable = validateControlPlaneIdentity(controlPlaneIdentity, options.environment).executablePath;
+  await probeControlPlanePreflight({
+    buildId: CONTROL_PLANE_BUILD_ID,
+    claudeArguments: claudeStructuredRuntimeArguments(claudeRuntime),
+    descriptorSchemaVersion: CURRENT_DESCRIPTOR_SCHEMA_VERSION,
     environment: options.environment,
+    executable: preflightExecutable,
     hmuxIdentity,
     root,
   });
+  validateControlPlaneIdentity(controlPlaneIdentity, options.environment);
   if (existingDescriptor) {
     const observation = await pingObservation(existingDescriptor, options.environment);
     // An owner of this build that does not answer restarts where it is

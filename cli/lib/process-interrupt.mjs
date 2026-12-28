@@ -32,20 +32,62 @@ export function captureInterruption({ takesBack = false } = {}) {
 
 // Multiple independent cleanup owners (such as temporary SSH material and live
 // child process groups) share one listener per signal so they never mask each
-// other while still yielding to an explicit interruption handler.
+// other while still yielding to an explicit interruption handler. Owned child
+// process groups are always terminated before other cleanups run.
+const ownedChildren = new Set();
 const signalCleanUps = new Set();
+let signalListenersAttached = false;
+let exitListenerAttached = false;
+
+function syncExitListener() {
+  if (ownedChildren.size > 0) {
+    if (!exitListenerAttached) {
+      exitListenerAttached = true;
+      process.prependListener("exit", killOwnedChildren);
+    }
+  } else if (exitListenerAttached) {
+    exitListenerAttached = false;
+    process.off("exit", killOwnedChildren);
+  }
+}
+
+function syncSignalListeners() {
+  if (ownedChildren.size > 0 || signalCleanUps.size > 0) {
+    if (!signalListenersAttached) {
+      signalListenersAttached = true;
+      for (const signal of CLEANUP_SIGNALS) process.prependListener(signal, endOnSignal);
+    }
+  } else if (signalListenersAttached) {
+    signalListenersAttached = false;
+    for (const signal of CLEANUP_SIGNALS) process.off(signal, endOnSignal);
+  }
+}
+
+function killOwnedChildren() {
+  for (const entry of [...ownedChildren]) {
+    killOwnedChild(entry.child, entry.grouped);
+  }
+  ownedChildren.clear();
+  syncExitListener();
+}
 
 function endOnSignal(signal) {
   // First in line, so a `once` handler that takes this signal still counts.
   if (process.listenerCount(signal) > 1) return;
-  for (const cleanUp of [...signalCleanUps]) {
+  // End owned child process groups before removing temporary files they use.
+  killOwnedChildren();
+  for (const entry of [...signalCleanUps]) {
     try {
-      cleanUp();
+      entry.cleanUp();
     } catch {}
   }
-  for (const name of CLEANUP_SIGNALS) process.off(name, endOnSignal);
   signalCleanUps.clear();
-  process.kill(process.pid, signal);
+  syncSignalListeners();
+  try {
+    process.kill(process.pid, signal);
+  } catch {
+    process.exit(129);
+  }
 }
 
 /** Calls `cleanUp` when a termination signal ends this process, which it still
@@ -53,15 +95,14 @@ function endOnSignal(signal) {
  * process its own way, or not at all. Returns what stops listening. */
 export function beforeSignalEnds(cleanUp) {
   let active = true;
-  if (signalCleanUps.size === 0) {
-    for (const signal of CLEANUP_SIGNALS) process.prependListener(signal, endOnSignal);
-  }
-  signalCleanUps.add(cleanUp);
+  const entry = { cleanUp };
+  signalCleanUps.add(entry);
+  syncSignalListeners();
   return () => {
     if (!active) return;
     active = false;
-    if (!signalCleanUps.delete(cleanUp) || signalCleanUps.size > 0) return;
-    for (const signal of CLEANUP_SIGNALS) process.off(signal, endOnSignal);
+    signalCleanUps.delete(entry);
+    syncSignalListeners();
   };
 }
 
@@ -69,29 +110,17 @@ export function beforeSignalEnds(cleanUp) {
  * group when `grouped` is true, so descendants cannot survive as orphans. */
 export function killOwnedChild(child, grouped = false) {
   if (!child) return;
+  const alive = child.exitCode === null && child.signalCode === null;
   if (grouped && Number.isInteger(child.pid) && child.pid > 0) {
     try {
       process.kill(-child.pid, "SIGKILL");
-      return;
-    } catch (error) {
-      if (error?.code === "ESRCH") return;
-    }
+    } catch {}
   }
-  if (child.exitCode === null && child.signalCode === null) {
+  if (alive) {
     try {
       child.kill("SIGKILL");
     } catch {}
   }
-}
-
-const ownedChildren = new Set();
-let stopOwnedChildSignals;
-
-function killOwnedChildren() {
-  for (const entry of [...ownedChildren]) {
-    killOwnedChild(entry.child, entry.grouped);
-  }
-  ownedChildren.clear();
 }
 
 /** Tracks an owned child process so it (and its process group when `grouped`
@@ -100,18 +129,15 @@ function killOwnedChildren() {
 export function trackOwnedChild(child, grouped = false) {
   if (!child) return () => {};
   const entry = { child, grouped };
-  if (ownedChildren.size === 0) {
-    process.on("exit", killOwnedChildren);
-    stopOwnedChildSignals = beforeSignalEnds(killOwnedChildren);
-  }
   ownedChildren.add(entry);
+  syncExitListener();
+  syncSignalListeners();
   let active = true;
   return () => {
     if (!active) return;
     active = false;
-    if (!ownedChildren.delete(entry) || ownedChildren.size > 0) return;
-    process.off("exit", killOwnedChildren);
-    stopOwnedChildSignals?.();
-    stopOwnedChildSignals = undefined;
+    ownedChildren.delete(entry);
+    syncExitListener();
+    syncSignalListeners();
   };
 }

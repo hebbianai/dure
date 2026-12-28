@@ -747,9 +747,11 @@ async function sendManagedInputDirect(binding, text, enter, draftGuard) {
             "Inspect the target with dure read and dure inspect before sending again. Input was not retried.",
           { deliveryState: OUTCOME_UNKNOWN })
         : new SendFailure("hmux_command_input_failed",
-          result.stderr?.trim() ||
-            result.message ||
-            `Managed Hmux input command exited with status ${result.code ?? result.signal ?? "unknown"}`,
+          result.kind === "output_limit"
+            ? "Managed Hmux input command exceeded its output limit"
+            : result.stderr?.trim() ||
+                result.message ||
+                `Managed Hmux input command exited with status ${result.code ?? result.signal ?? "unknown"}`,
           { deliveryState: OUTCOME_UNKNOWN });
     // Only Hmux's own verdict, before anything was written, that the Session is
     // unavailable lets a caller follow the Agent elsewhere; see failDirectInput.

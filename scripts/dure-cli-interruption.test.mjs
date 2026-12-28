@@ -27,12 +27,19 @@ function scratch() {
 }
 
 function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch {
     return false;
   }
+}
+
+function readPositivePid(path) {
+  if (!existsSync(path)) return null;
+  const parsed = Number(readFileSync(path, "utf8").trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 function trackPid(pid) {
@@ -42,6 +49,25 @@ function trackPid(pid) {
       process.kill(pid, "SIGKILL");
     } catch {}
   });
+}
+
+async function waitForPid(path, timeoutMs = 5_000) {
+  let pid = null;
+  await waitUntil(() => {
+    pid = readPositivePid(path);
+    return pid !== null;
+  }, timeoutMs);
+  trackPid(pid);
+  return pid;
+}
+
+/** Minimal clean environment for spawning the CLI without inheriting ambient DURE_*/HEBBIAN_*/HMUX_* overrides. */
+function isolatedCliEnv(overrides) {
+  const clean = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!/^(?:DURE_|HEBBIAN_|HMUX_)/i.test(key)) clean[key] = value;
+  }
+  return { ...clean, ...overrides };
 }
 
 async function waitUntil(condition, timeoutMs = 5_000) {
@@ -99,16 +125,17 @@ describe("captureInterruption", () => {
 });
 
 describe("beforeSignalEnds and owned child process groups", () => {
-  it("shares one listener per signal across multiple cleanup owners and releases cleanly", () => {
+  it("shares one listener per signal across multiple cleanup owners, including duplicate callbacks", () => {
     const before = CLEANUP_SIGNALS.map((name) => process.listenerCount(name));
-    const stopFirst = beforeSignalEnds(() => {});
-    const stopSecond = beforeSignalEnds(() => {});
+    const shared = () => {};
+    const stopFirst = beforeSignalEnds(shared);
+    const stopSecond = beforeSignalEnds(shared);
     try {
       expect(CLEANUP_SIGNALS.map((name) => process.listenerCount(name))).toEqual(
         before.map((count) => count + 1),
       );
       stopFirst();
-      // Stopping once is idempotent and keeps the shared listener while another owner remains.
+      // Stopping once is idempotent and keeps the shared listener while the second registration remains.
       stopFirst();
       expect(CLEANUP_SIGNALS.map((name) => process.listenerCount(name))).toEqual(
         before.map((count) => count + 1),
@@ -120,11 +147,29 @@ describe("beforeSignalEnds and owned child process groups", () => {
     expect(CLEANUP_SIGNALS.map((name) => process.listenerCount(name))).toEqual(before);
   });
 
+  it("yields SIGINT to captureInterruption while still keeping signal cleanups registered", () => {
+    const cleanUp = () => {
+      throw new Error("should not run when captureInterruption owns SIGINT");
+    };
+    const stop = beforeSignalEnds(cleanUp);
+    const interruption = captureInterruption();
+    try {
+      const sigintListeners = process.rawListeners("SIGINT");
+      // beforeSignalEnds prepends endOnSignal; calling it while captureInterruption is active is a no-op.
+      expect(() => sigintListeners[0]("SIGINT")).not.toThrow();
+      expect(interruption.interrupted()).toBe(false);
+    } finally {
+      interruption.dispose();
+      stop();
+    }
+  });
+
   it.skipIf(!unix).each(["SIGALRM", "SIGTERM"])(
     "runs all registered beforeSignalEnds cleanups on %s before terminating",
     async (signal) => {
       const root = scratch();
       const readyFile = join(root, "ready");
+      const readyTmp = join(root, "ready.tmp");
       const logFile = join(root, "log");
       const child = spawn(
         process.execPath,
@@ -132,11 +177,12 @@ describe("beforeSignalEnds and owned child process groups", () => {
           "--input-type=module",
           "-e",
           `
-            import { appendFileSync, writeFileSync } from "node:fs";
+            import { appendFileSync, renameSync, writeFileSync } from "node:fs";
             import { beforeSignalEnds } from ${JSON.stringify(moduleUrl)};
             beforeSignalEnds(() => appendFileSync(${JSON.stringify(logFile)}, "first\\n"));
             beforeSignalEnds(() => appendFileSync(${JSON.stringify(logFile)}, "second\\n"));
-            writeFileSync(${JSON.stringify(readyFile)}, "ok");
+            writeFileSync(${JSON.stringify(readyTmp)}, "ok");
+            renameSync(${JSON.stringify(readyTmp)}, ${JSON.stringify(readyFile)});
             setInterval(() => {}, 1000);
           `,
         ],
@@ -154,35 +200,118 @@ describe("beforeSignalEnds and owned child process groups", () => {
     10_000,
   );
 
-  it.skipIf(!unix).each(["timeout", "abort"])(
+  it.skipIf(!unix)(
+    "kills owned children before running earlier-registered beforeSignalEnds cleanups",
+    async () => {
+      const root = scratch();
+      const readyFile = join(root, "ready");
+      const readyTmp = join(root, "ready.tmp");
+      const orderFile = join(root, "order");
+      const child = spawn(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+            import { appendFileSync, renameSync, writeFileSync } from "node:fs";
+            import { beforeSignalEnds, trackOwnedChild } from ${JSON.stringify(moduleUrl)};
+            // Register non-child cleanup first (as pinned SSH material does before spawning ssh).
+            beforeSignalEnds(() => appendFileSync(${JSON.stringify(orderFile)}, "cleanup\\n"));
+            trackOwnedChild({
+              exitCode: null,
+              signalCode: null,
+              kill() { appendFileSync(${JSON.stringify(orderFile)}, "kill-child\\n"); },
+            }, false);
+            writeFileSync(${JSON.stringify(readyTmp)}, "ok");
+            renameSync(${JSON.stringify(readyTmp)}, ${JSON.stringify(readyFile)});
+            setInterval(() => {}, 1000);
+          `,
+        ],
+        { stdio: "ignore" },
+      );
+      trackPid(child.pid);
+      await waitUntil(() => existsSync(readyFile));
+      process.kill(child.pid, "SIGTERM");
+      const exit = await new Promise((resolve) =>
+        child.once("exit", (code, sig) => resolve({ code, sig })),
+      );
+      expect(exit).toEqual({ code: null, sig: "SIGTERM" });
+      expect(readFileSync(orderFile, "utf8").trim().split("\n")).toEqual([
+        "kill-child",
+        "cleanup",
+      ]);
+    },
+    10_000,
+  );
+
+  it.skipIf(!unix).each(["timeout", "abort", "output_limit"])(
     "runBoundedCommand kills both child and grandchild process group on %s",
     async (trigger) => {
       const root = scratch();
       const gcPidFile = join(root, "gc.pid");
+      const gcPidTmp = join(root, "gc.pid.tmp");
       const script = join(root, "spawn-grandchild.mjs");
       writeFileSync(
         script,
         `
           import { spawn } from "node:child_process";
-          import { writeFileSync } from "node:fs";
+          import { renameSync, writeFileSync } from "node:fs";
           const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-          writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
+          writeFileSync(${JSON.stringify(gcPidTmp)}, String(gc.pid));
+          renameSync(${JSON.stringify(gcPidTmp)}, ${JSON.stringify(gcPidFile)});
+          if (${JSON.stringify(trigger === "output_limit")}) {
+            process.stdout.write("x".repeat(256));
+          }
           setInterval(() => {}, 1000);
         `,
       );
       const controller = new AbortController();
       const pending = runBoundedCommand([process.execPath, script], {
-        timeoutMs: trigger === "timeout" ? 400 : 10_000,
+        timeoutMs: trigger === "timeout" ? 1_500 : 10_000,
+        maxCaptureBytes: trigger === "output_limit" ? 32 : 1024 * 1024,
         signal: controller.signal,
       });
-      await waitUntil(() => existsSync(gcPidFile));
-      const gcPid = Number(readFileSync(gcPidFile, "utf8"));
-      trackPid(gcPid);
+      const gcPid = await waitForPid(gcPidFile);
       if (trigger === "abort") controller.abort();
       const result = await pending;
-      expect(result.kind).toBe(trigger === "timeout" ? "timeout" : "aborted");
+      expect(result.kind).toBe(
+        trigger === "timeout" ? "timeout" : trigger === "abort" ? "aborted" : "output_limit",
+      );
       await waitUntil(() => !processAlive(gcPid), 2_000);
       expect(processAlive(gcPid)).toBe(false);
+    },
+    10_000,
+  );
+
+  it.skipIf(!unix)(
+    "runBoundedCommand settles promptly on timeout even when a detached grandchild keeps stdout open",
+    async () => {
+      const root = scratch();
+      const gcPidFile = join(root, "detached-gc.pid");
+      const gcPidTmp = join(root, "detached-gc.pid.tmp");
+      const script = join(root, "spawn-detached-grandchild.mjs");
+      writeFileSync(
+        script,
+        `
+          import { spawn } from "node:child_process";
+          import { renameSync, writeFileSync } from "node:fs";
+          const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+            detached: true,
+            stdio: ["ignore", 1, 2],
+          });
+          gc.unref();
+          writeFileSync(${JSON.stringify(gcPidTmp)}, String(gc.pid));
+          renameSync(${JSON.stringify(gcPidTmp)}, ${JSON.stringify(gcPidFile)});
+          setInterval(() => {}, 1000);
+        `,
+      );
+      const started = Date.now();
+      const pending = runBoundedCommand([process.execPath, script], { timeoutMs: 800 });
+      await waitForPid(gcPidFile);
+      const result = await pending;
+      expect(result.kind).toBe("timeout");
+      // Settled right after the timeout rather than waiting for the detached grandchild to exit.
+      expect(Date.now() - started).toBeLessThan(3_000);
     },
     10_000,
   );
@@ -196,37 +325,44 @@ describe("beforeSignalEnds and owned child process groups", () => {
       mkdirSync(home, { mode: 0o700 });
       mkdirSync(discovery, { mode: 0o700 });
       const hmuxPidFile = join(root, "hmux.pid");
+      const hmuxPidTmp = join(root, "hmux.pid.tmp");
       const grandchildPidFile = join(root, "grandchild.pid");
+      const grandchildPidTmp = join(root, "grandchild.pid.tmp");
+      const fakeHmuxScript = join(root, "fake-hmux.mjs");
+      writeFileSync(
+        fakeHmuxScript,
+        `
+          import { spawn } from "node:child_process";
+          import { renameSync, writeFileSync } from "node:fs";
+          const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+          writeFileSync(${JSON.stringify(grandchildPidTmp)}, String(gc.pid));
+          renameSync(${JSON.stringify(grandchildPidTmp)}, ${JSON.stringify(grandchildPidFile)});
+          writeFileSync(${JSON.stringify(hmuxPidTmp)}, String(process.pid));
+          renameSync(${JSON.stringify(hmuxPidTmp)}, ${JSON.stringify(hmuxPidFile)});
+          setInterval(() => {}, 1000);
+        `,
+      );
       const fakeHmux = join(root, "fake-hmux");
       writeFileSync(
         fakeHmux,
-        `#!${process.execPath}
-          import { spawn } from "node:child_process";
-          import { writeFileSync } from "node:fs";
-          const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-          writeFileSync(${JSON.stringify(grandchildPidFile)}, String(gc.pid));
-          writeFileSync(${JSON.stringify(hmuxPidFile)}, String(process.pid));
-          setInterval(() => {}, 1000);
-        `,
+        '#!/bin/sh\nexec "$TEST_NODE" "$TEST_HMUX_SCRIPT" "$@"\n',
         { mode: 0o755 },
       );
       const dure = spawn(process.execPath, [cliPath, "ls"], {
-        env: {
-          ...process.env,
+        env: isolatedCliEnv({
           HOME: home,
           DURE_HOME: home,
           HMUX_DISCOVERY_ROOT: discovery,
           DURE_HMUX_BIN: fakeHmux,
           DURE_HMUX_RUNTIME_BIN: fakeHmux,
-        },
+          TEST_NODE: process.execPath,
+          TEST_HMUX_SCRIPT: fakeHmuxScript,
+        }),
         stdio: "ignore",
       });
       trackPid(dure.pid);
-      await waitUntil(() => existsSync(hmuxPidFile));
-      const hmuxPid = Number(readFileSync(hmuxPidFile, "utf8"));
-      const grandchildPid = Number(readFileSync(grandchildPidFile, "utf8"));
-      trackPid(hmuxPid);
-      trackPid(grandchildPid);
+      const hmuxPid = await waitForPid(hmuxPidFile);
+      const grandchildPid = await waitForPid(grandchildPidFile);
       process.kill(dure.pid, signal);
       const exit = await new Promise((resolve) =>
         dure.once("exit", (code, sig) => resolve({ code, sig })),

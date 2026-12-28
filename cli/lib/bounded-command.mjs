@@ -17,7 +17,9 @@ export function runBoundedCommand(
       typeof argv[0] !== "string" ||
       !argv[0] ||
       !Number.isFinite(timeoutMs) ||
-      timeoutMs < 0
+      timeoutMs < 0 ||
+      !Number.isFinite(maxCaptureBytes) ||
+      maxCaptureBytes < 0
     ) {
       resolve({ kind: "unavailable", stdout: "", stderr: "" });
       return;
@@ -53,6 +55,8 @@ export function runBoundedCommand(
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       killOwnedChild(child, grouped);
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
     };
 
     const onAbort = () => stop("aborted");

@@ -469,7 +469,7 @@ function classifyGenerationStatus(status) {
 /** What the lock of `generation` proves to `executable`, a control plane of
  * this CLI's own bundle: "stopped" when no process serves it, "running" when
  * one does, or null when it could not tell. */
-export function generationState({ executable, root, generation, environment }) {
+function generationState({ executable, root, generation, environment }) {
   const result = spawnSync(
     executable,
     generationProbeArguments(root, generation),
@@ -494,6 +494,51 @@ export async function probeGenerationState({ executable, root, generation, envir
   }
   if (result.kind === "unavailable") return "unavailable";
   return null;
+}
+
+/** Runs `dure-control-plane preflight` in an owned process group and verifies
+ * its typed receipt against the expected build, schema, and Hmux toolchain. */
+export async function probeControlPlanePreflight({
+  buildId,
+  claudeArguments,
+  descriptorSchemaVersion,
+  environment,
+  executable,
+  hmuxIdentity,
+  root,
+}) {
+  const result = await runBoundedCommand(
+    [
+      executable,
+      "preflight",
+      "--home",
+      root,
+      "--hmux-bin",
+      hmuxIdentity.executablePath,
+      "--hmux-runtime-bin",
+      hmuxIdentity.runtimeExecutablePath,
+      "--hmux-discovery-root",
+      hmuxIdentity.discoveryRoot,
+      ...claudeArguments,
+    ],
+    { env: environment, maxCaptureBytes: MAX_INTENT_BYTES, timeoutMs: 5_000 },
+  );
+  let receipt;
+  try {
+    receipt = JSON.parse(result.stdout);
+  } catch {}
+  if (
+    result.kind !== "success" ||
+    !receipt ||
+    Object.keys(receipt).length !== 5 ||
+    receipt.schemaVersion !== 1 ||
+    receipt.kind !== "dure.control_plane.preflight" ||
+    receipt.buildId !== buildId ||
+    receipt.descriptorSchemaVersion !== descriptorSchemaVersion ||
+    !isDeepStrictEqual(receipt.hmuxIdentity, hmuxIdentity)
+  ) {
+    fail("cli_update_required", { cause: result.message ? new Error(result.message) : undefined });
+  }
 }
 
 /** Whether `target` is a newer Dure than `other`, by control-plane build, then

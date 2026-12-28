@@ -33,6 +33,10 @@ export function exchangeCommandStdio(
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       killOwnedChild(child, grouped);
+      if (isReadable(input) && child?.stdin) input.unpipe(child.stdin);
+      child?.stdin?.destroy();
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
     };
     const onAbort = () => stop("aborted");
     const timer = setTimeout(() => stop("timeout"), deadlineMs);

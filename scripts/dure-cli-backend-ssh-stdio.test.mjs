@@ -72,29 +72,38 @@ it.skipIf(process.platform === "win32")(
     const root = mkdtempSync(join(tmpdir(), "dure-ssh-stdio-"));
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const gcPidFile = join(root, "gc.pid");
+    const gcPidTmp = join(root, "gc.pid.tmp");
     const script = join(root, "parent.mjs");
     writeFileSync(
       script,
       `
         import { spawn } from "node:child_process";
-        import { writeFileSync } from "node:fs";
+        import { renameSync, writeFileSync } from "node:fs";
         const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-        writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
+        writeFileSync(${JSON.stringify(gcPidTmp)}, String(gc.pid));
+        renameSync(${JSON.stringify(gcPidTmp)}, ${JSON.stringify(gcPidFile)});
         setInterval(() => {}, 1000);
       `,
     );
     const pending = exchangeSshBackendRequest([process.execPath, script], Buffer.from("{}\n"), {
-      deadlineMs: 400,
+      deadlineMs: 1_500,
     });
     const deadline = Date.now() + 5_000;
-    while (!existsSync(gcPidFile) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    let gcPid = null;
+    while (gcPid === null && Date.now() < deadline) {
+      if (existsSync(gcPidFile)) {
+        const parsed = Number(readFileSync(gcPidFile, "utf8").trim());
+        if (Number.isInteger(parsed) && parsed > 0) gcPid = parsed;
+      }
+      if (gcPid === null) await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    const gcPid = Number(readFileSync(gcPidFile, "utf8"));
+    expect(gcPid).toBeGreaterThan(0);
     cleanups.push(() => {
-      try {
-        process.kill(gcPid, "SIGKILL");
-      } catch {}
+      if (Number.isInteger(gcPid) && gcPid > 0) {
+        try {
+          process.kill(gcPid, "SIGKILL");
+        } catch {}
+      }
     });
     const result = await pending;
     expect(result.kind).toBe("timeout");
