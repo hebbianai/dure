@@ -4,7 +4,6 @@
 
 import {
   memo,
-  useCallback,
   useEffect,
   useRef,
   useState,
@@ -12,30 +11,18 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { EyeOff, GitBranch, Pin, ShieldCheck } from "lucide-react";
+import { EyeOff, Pin, ShieldCheck } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { HoverFacts } from "@/components/ui/hover-facts";
 import { ProgramStatusNoticeBadge } from "@/components/agents/ProgramStatusBadge";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
-import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
-import {
-  useAgentAccountName,
-  useAgentRecovery,
-} from "@/components/agents/useAgentRowFacts";
 import { AgentNotificationsMutedMarker } from "@/components/agents/AgentNotificationsMutedMarker";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
-import { UnopenedAgentDetails } from "@/components/spaces/UnopenedAgentDetails";
 import { PaneChromeIcon } from "@/components/workspace/PaneChromeIcon";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
-import {
-  type RowInfoPart,
-  SpacesRowInfoLine,
-} from "@/components/spaces/SpacesRowInfoLine";
-import {
-  OpenSpaceRowMenu,
-  UnopenedAgentRowMenu,
-} from "@/components/spaces/SpacesRowMenus";
+import { SpacesRowInfoLine } from "./SpacesRowInfoLine";
+import { OpenSpaceRowMenu } from "./SpacesRowMenus";
 import type {
   SpaceMenuHandlers,
   SpaceRowView,
@@ -50,35 +37,18 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import {
-  useOpenSpaceRowState,
-  useUnopenedAgentRowState,
-} from "@/components/spaces/useSpacesRowsState";
-import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
-import { agentRecoveryNote } from "@/lib/agents/agentRowModel";
-import {
-  type AgentDisplayState,
-  recoveryAdjustedDisplayState,
-  restingMarkState,
-} from "@/lib/agents/agentStateModel";
-import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
+import { useOpenSpaceRowState } from "./useSpacesRowsState";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { encodeDureDragPayload } from "@/lib/platform/productDragPayload";
-import type { Agent, Provider } from "@/types";
 import { hmuxManagedPromotionLabel } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import {
   clearSpacesPaneHover,
   setSpacesPaneHover,
   spacesPaneHoverKey,
 } from "@/lib/spaces/spacesPaneHover";
-import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
-import { latestAgentActivity } from "@/lib/spaces/spacesDisplay";
-import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
-import { resolveUnopenedAgentPresentation } from "@/lib/spaces/unopenedAgentPresentation";
 import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
-import { useNowTick } from "@/components/spaces/useNowTick";
 export type {
   SpaceMenuHandlers,
   SpaceRowView,
@@ -339,8 +309,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
             setDragging(true);
             if (space.hidden && space.agentId) {
               // 숨긴 pane은 이동할 패널이 없다 — 에이전트 페이로드로 바꿔
-              // Workspace 드롭이 드롭 지점에 pane을 다시 연다(열리면 숨김
-              // 자동 해제). UnopenedAgentRow와 같은 계약.
+              // Dropping the pane on the workspace reopens it there.
               event.dataTransfer.setData(
                 "text/plain",
                 encodeDureDragPayload({
@@ -423,7 +392,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
                           {recovery}
                         </span>
                       )}
-                      <SpacesRowInfoLine wrap parts={infoParts} />
+                      <SpacesRowInfoLine parts={infoParts} />
                     </span>
                   )}
                 </span>
@@ -501,237 +470,3 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
     </ContextMenu>
   );
 }, openSpaceRowPropsEqual);
-
-export const UnopenedAgentRow = memo(function UnopenedAgentRow({
-  agent,
-  displayState,
-  unread,
-  projectName,
-  computer,
-  detail,
-  conversation,
-  onOpen,
-  onViewDiff,
-  onFork,
-  onHide,
-  onKill,
-}: {
-  agent: Agent;
-  displayState: AgentDisplayState;
-  unread: boolean;
-  projectName: string;
-  /** The server it runs on, where its repository has copies on others. */
-  computer?: string;
-  detail: string;
-  conversation?: ProviderConversationRecord;
-  onOpen: (agent: Agent) => void;
-  onViewDiff: (agent: Agent) => void;
-  onFork: (agent: Agent, provider: Provider) => void;
-  /** 목록에서 숨기기 — 등록·세션은 그대로, 새 attention 에피소드가 되살린다 */
-  onHide: (agent: Agent) => void;
-  /** 에이전트 제거 — 세션 종료(canonical stop) 포함, 확인은 부모가 담당 */
-  onKill: (agent: Agent) => void;
-}) {
-  // undefined = the dialog was never requested, so it never mounts for the
-  // dozens of rows nobody renames; after the first open it stays mounted so
-  // the close transition still runs.
-  const [renameOpen, setRenameOpen] = useState<boolean>();
-  const requestRename = useCallback(
-    // The menu unmounts on select — reopen the dialog outside that tick.
-    () => window.setTimeout(() => setRenameOpen(true), 0),
-    [],
-  );
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const {
-    promptActivity,
-    sessionTitle,
-    conversationTitle,
-    conversationActivityAt,
-  } = useUnopenedAgentRowState(agent);
-  const unopenedNow = useNowTick();
-  const recentActivity = latestAgentActivity(promptActivity);
-  const presentation = resolveUnopenedAgentPresentation({
-    agent,
-    liveConversationTitle: conversationTitle,
-    conversationActivityAt,
-    liveSessionTitle: sessionTitle,
-    conversation,
-    promptActivity,
-  });
-  const lastActivity =
-    presentation.activityAt === undefined
-      ? undefined
-      : formatRelativeAge(presentation.activityAt, unopenedNow);
-  // The same rule and words as the open rows: an unopened Agent is often a
-  // headless Run, the likeliest to wait out a limit overnight.
-  const {
-    continuesAtMs,
-    heldReason,
-    limitResetsAtMs,
-    switchingAccount,
-    restingSinceMs,
-  } = useAgentRecovery(agent.id);
-  const heldAccount = useAgentAccountName(agent);
-  const listed = useNeedsPerson().has(agent.id);
-  const recoveryText =
-    agentRecoveryText(
-      agentRecoveryNote(
-        {
-          continuesAtMs,
-          heldReason,
-          heldAccount,
-          switchingAccount,
-          limitResetsAtMs,
-          restingSinceMs,
-        },
-        displayState,
-        listed,
-      ),
-    ) ?? "";
-  const infoParts: RowInfoPart[] = [
-    { text: recoveryText },
-    ...(recentActivity
-      ? [{ text: projectName }, { text: recentActivity.text }]
-      : [{ text: detail, mono: isMonoRowDetail("location") }]),
-  ].filter(({ text }) => text);
-  const activityLabel = lastActivity && (
-    <span className="shrink-0 font-mono text-meta text-muted-foreground">
-      {lastActivity}
-    </span>
-  );
-  const toggleDetails = () => setDetailsOpen((open) => !open);
-  const notificationsMuted = agentNotificationsMuted(agent);
-  const hasInfoLine =
-    infoParts.length > 0 || Boolean(computer) || notificationsMuted;
-  return (
-    <>
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          <div
-            // 열린 세션 행(2386:41129)과 같은 상자다 — 같은 목록 안에서 두
-            // 섹션의 행 높이·들여쓰기·모서리가 다르면 목록이 둘로 읽힌다.
-            // The sessions card's three states and geometry (RecentWorkSection):
-            // flat at rest, the hover tint under the pointer, the selected tint
-            // while open; 8px sides and 8px top and bottom, the info line 6px
-            // under the title (owner call 2026-09-10: the unopened card follows
-            // the sessions card's style).
-            className={cn(
-              "group/unopened-row flex w-full min-w-0 cursor-grab flex-wrap items-center gap-x-2 gap-y-0 rounded-md px-2 py-2 transition-colors duration-150 ease-out hover:bg-glass-tint-hover active:cursor-grabbing active:bg-glass-tint-hover focus-within:bg-glass-tint-hover data-[state=open]:bg-glass-tint-selected",
-              detailsOpen && "bg-glass-tint-selected",
-            )}
-            data-agent-id={agent.id}
-            data-space-kind="unopened-agent"
-            onKeyDown={openContextMenuFromKey}
-            draggable
-            onDragStart={(event) => {
-              // Sidebar 에이전트 행과 같은 페이로드 — Workspace 드롭이 pane을 연다.
-              event.dataTransfer.setData(
-                "text/plain",
-                encodeDureDragPayload({ type: "agent", agentId: agent.id }),
-              );
-              event.dataTransfer.effectAllowed = "copyMove";
-            }}
-          >
-            <button
-              type="button"
-              className="flex min-w-0 flex-1 cursor-grab! items-center gap-2 text-left active:cursor-grabbing! focus-visible:outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring"
-              aria-expanded={detailsOpen}
-              onClick={toggleDetails}
-            >
-              {/* Same leading slot as the open rows above — the provider glyph
-                with the state (working's breathing dot, exited's hollow one)
-                as a corner badge. One slot shape keeps the two
-                lists reading as one list. The slot stays the glyph in every
-                state: the row folds from its own click with no disclosure
-                marker, the same as the sessions card (owner call: unify,
-                replacing the 2026-09-03 hover chevron). */}
-              <span className="flex size-3.5 shrink-0 items-center justify-center self-start">
-                <AgentActivityGlyph
-                  size={14}
-                  provider={agent.provider}
-                  activity={
-                    displayState
-                      ? restingMarkState(
-                          recoveryAdjustedDisplayState(
-                            displayState,
-                            continuesAtMs,
-                          ),
-                          restingSinceMs,
-                        )
-                      : displayState
-                  }
-                  unread={unread}
-                />
-              </span>
-              {/* 열린 세션 행(위)과 같은 구성으로 둔다 — 같은 목록 안에서 행마다
-                제공자 아이콘이 제목 줄에 있다 정보 줄에 있다 하면 목록이 두
-                종류로 읽힌다. 시안 559:31527/31532의 2px 간격도 그대로.
-                열린 행과 달리 min-w는 0이다 — 이 목록은 @container 밖이라
-                좁은 사이드바에서 줄바꿈으로 도망칠 곳이 없다. */}
-              <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-                {/* 열린 세션 행과 같은 13px 줄 상자 */}
-                <span className="flex h-[13px] min-w-0 items-center gap-2">
-                  <OverflowRevealText
-                    text={presentation.title}
-                    className="flex-1 text-xs font-normal text-sidebar-foreground"
-                  />
-                </span>
-                {hasInfoLine && (
-                  <span className="flex min-h-[15px] min-w-0 items-start gap-[2px] text-sidebar-foreground/70">
-                    {notificationsMuted && <AgentNotificationsMutedMarker />}
-                    {/* The branch glyph labels a branch name; with nothing to name
-                      (an agent at its repository root writes no path) it would
-                      stand alone — owner report 2026-09-03. */}
-                    {detail &&
-                      !recentActivity &&
-                      !computer &&
-                      infoParts.length === 1 && (
-                        <GitBranch className="h-[15px] w-[10px] shrink-0" />
-                      )}
-                    <SpacesRowInfoLine computer={computer} parts={infoParts} />
-                  </span>
-                )}
-              </span>
-            </button>
-            <SpacesRowTrailingMeta
-              activity={activityLabel}
-              hasInfoLine={hasInfoLine}
-            />
-            {detailsOpen && (
-              <UnopenedAgentDetails
-                agent={agent}
-                displayState={displayState}
-                unread={unread}
-                projectName={projectName}
-                recentActivity={recentActivity}
-                activityAt={presentation.activityAt}
-                lastActivity={lastActivity}
-                onResume={() => onOpen(agent)}
-                onClose={() => onKill(agent)}
-              />
-            )}
-          </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          <UnopenedAgentRowMenu
-            agent={agent}
-            displayName={presentation.title}
-            onOpen={onOpen}
-            onViewDiff={onViewDiff}
-            onRename={requestRename}
-            onHide={onHide}
-            onFork={onFork}
-            onKill={onKill}
-          />
-        </ContextMenuContent>
-      </ContextMenu>
-      {renameOpen !== undefined && (
-        <AgentRenameDialog
-          agent={agent}
-          open={renameOpen}
-          onOpenChange={setRenameOpen}
-        />
-      )}
-    </>
-  );
-});

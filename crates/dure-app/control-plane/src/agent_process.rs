@@ -45,6 +45,22 @@ pub(crate) async fn of_the_agent(
     descended.then_some(root).ok_or("not_the_agent")
 }
 
+/// Work claims can arrive without a caller ID or any terminal IDs. Find
+/// the Host in the same parent walk, then check the agent's live binding.
+pub(crate) async fn calling_agent(state: &ServiceState, peer: &Peer) -> Option<AgentIdV1> {
+    let launcher = state.credential_aware_workflow_launcher.clone();
+    let process = peer.0.clone();
+    let (agent, host) = tokio::task::spawn_blocking(move || {
+        exact_ancestor(&process, |at| {
+            launcher.agent_of_host(at).map(|agent| (agent, at.clone()))
+        })
+    })
+    .await
+    .ok()?
+    .ok()??;
+    (session_root(state, &agent).await.ok()? == host).then_some(agent)
+}
+
 /// The most parents a walk reads: a terminal session is never this deep.
 const MOST_PARENTS: usize = 64;
 
@@ -55,24 +71,29 @@ pub(crate) fn descends_exactly(
     peer: &ProcessDescriptor,
     root: &ProcessDescriptor,
 ) -> Result<bool, &'static str> {
+    Ok(exact_ancestor(peer, |at| (at == root).then_some(()))?.is_some())
+}
+
+fn exact_ancestor<T>(
+    peer: &ProcessDescriptor,
+    identify: impl Fn(&ProcessDescriptor) -> Option<T>,
+) -> Result<Option<T>, &'static str> {
     // The process that connected, not one given its ID since.
     let connected = || hmux_client::exact_local_process_generation(peer.process_id).ok();
     if connected().as_ref() != Some(peer) {
-        return Ok(false);
+        return Ok(None);
     }
     let mut at = peer.clone();
-    let mut found = false;
     for _ in 0..MOST_PARENTS {
-        if at == *root {
-            found = true;
-            break;
+        if let Some(found) = identify(&at) {
+            return Ok((connected().as_ref() == Some(peer)).then_some(found));
         }
         match crate::held_process::parent_of(&at).map_err(|_| "processes_unreadable")? {
             Some(parent) => at = parent,
             None => break,
         }
     }
-    Ok(found && connected().as_ref() == Some(peer))
+    Ok(None)
 }
 
 /// Whether `root` is `process` or one of its parents in `parents`: a

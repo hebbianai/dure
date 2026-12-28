@@ -322,3 +322,26 @@ fn a_provider_attention_replaces_the_held_prompts_wait_and_a_new_one_follows_it(
         "a wait raised after another attention is a new one"
     );
 }
+
+#[test]
+fn an_unreadable_qwen_editor_never_counts_prompts_or_raises_a_person_wait() {
+    let mut replay = super::paste_submit::ready("qwen-code", 100, false);
+    let start = Instant::now();
+    for n in 1..=HELD_PROMPTS_DUE_COUNT {
+        assert!(hold(&mut replay, &n.to_be_bytes()).is_none());
+    }
+    replay
+        .expire_agent_runtime_state(start + HELD_PROMPTS_GRACE)
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(wait_of(state), NO_WAIT);
+    assert_eq!(state.held_prompts, None);
+    assert!(
+        replay
+            .hold_agent_prompt(AgentPromptKey::of(b"unrelated"), 2000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!replay.input_reserved_for_person());
+    assert!(!replay.unsent_text_holds_prompts());
+}

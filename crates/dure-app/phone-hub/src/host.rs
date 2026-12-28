@@ -62,6 +62,16 @@ pub const LOCAL_PROFILE: &str = "local";
 
 /// This box's Hmux sessions and processes.
 pub trait LocalBox: Send + Sync {
+    /// A managed terminal holds the agent lock until the Host answers.
+    /// A backend may instead accept the message into its handover queue.
+    fn prompt_guard(
+        &self,
+        _: &crate::conversation::PromptRequest,
+        _: &crate::permission::PhonePermission,
+    ) -> Result<Box<dyn Send>, dure_hub_protocol::conversation::HubAgentPromptResult> {
+        Ok(Box::new(()))
+    }
+
     /// The catalog one of this box's sessions is looked up in.
     fn catalog(&self) -> Result<LocalSessionCatalog, ClientError>;
 

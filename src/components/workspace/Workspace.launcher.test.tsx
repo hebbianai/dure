@@ -168,7 +168,7 @@ it("reconnects the retained grid after Fast Refresh without restoring its panes"
 	);
 	expect(mocks.agent).toHaveBeenCalledWith(
 		"desk-launcher",
-		{ label: "chosen after refresh", path: "/chosen after refresh" },
+		{ path: "/chosen after refresh" },
 		"codex",
 	);
 	fireEvent.click(target.getByRole("button", { name: t("common.terminal") }));

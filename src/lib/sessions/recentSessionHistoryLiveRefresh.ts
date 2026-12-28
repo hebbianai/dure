@@ -40,8 +40,8 @@ function atWork(
 /** A submitted prompt or a completed turn is when a provider rewrites the
  * conversation title it stores on disk (Codex names a thread after its first
  * prompt and renames it once a summary exists; Claude rewrites its summary).
- * Both are already projected into the store, so the history snapshot the
- * unopened rows read is refreshed from those transitions instead of on a
+ * Both are already projected into the store, so the history snapshot
+ * is refreshed from those transitions instead of on a
  * timer. The time of an agent at work is neither: a Chat's moves while its
  * words arrive. Returns the sessions such a transition happened in. */
 export function recentSessionHistoryTitleTransitions(
