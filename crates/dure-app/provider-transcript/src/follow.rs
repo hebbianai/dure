@@ -121,12 +121,12 @@ struct Followed {
     subscribers: BTreeMap<u64, Subscriber>,
 }
 
-/// Windows directory events and the length check can describe the same
-/// write. Collect events until the next check and tell all subscribers once.
+/// Windows reports a write only when the file is closed. Between its reports
+/// the length says whether something was written. A report is passed on at once
+/// and brings the length up to date, so one write is told once.
 struct WriteCheck {
     length: u64,
     due: Instant,
-    pending: Option<FollowMessage>,
 }
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(500);
@@ -144,7 +144,6 @@ fn observe(path: &Path, check_writes: bool) -> std::io::Result<(String, Option<W
         Some(WriteCheck {
             length,
             due: Instant::now() + CHECK_INTERVAL,
-            pending: None,
         }),
     ))
 }
@@ -390,11 +389,11 @@ impl Registry {
             .iter()
             .filter_map(|(path, file)| {
                 let check = file.check.as_ref()?;
-                (check.due <= now).then(|| (path.clone(), check.pending))
+                (check.due <= now).then(|| path.clone())
             })
             .collect();
-        for (path, pending) in due {
-            self.refresh(&path, pending);
+        for path in due {
+            self.refresh(&path, None);
         }
         self.followed
             .values()
@@ -594,16 +593,7 @@ impl Registry {
             FollowMessage::Changed
         };
         for path in paths {
-            let Some(followed) = self.followed.get_mut(&path) else {
-                continue;
-            };
-            if let Some(check) = &mut followed.check {
-                if lost || check.pending.is_none() {
-                    check.pending = Some(message);
-                }
-            } else {
-                self.refresh(&path, Some(message));
-            }
+            self.refresh(&path, Some(message));
         }
     }
 

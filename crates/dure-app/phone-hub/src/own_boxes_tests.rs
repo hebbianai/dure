@@ -129,6 +129,61 @@ fn a_private_key_must_be_a_plain_file() {
     assert_eq!(fs::read(path).unwrap(), b"secret");
 }
 
+/// Each of the files that say which key a box has, one after another.
+#[cfg(windows)]
+#[test]
+fn a_file_another_account_can_write_opens_no_box() {
+    for shared in [".ssh/config", ".ssh/known_hosts", ".dure/ssh/known_hosts"] {
+        let person = Person::new();
+        person.key(".ssh/id_ed25519", &ED25519);
+        let host = person.key("host", &ED25519);
+        let trusted = if shared == ".ssh/config" {
+            ".ssh/known_hosts"
+        } else {
+            shared
+        };
+        person.file(trusted, &[&host]);
+        person.opens(&address(None), false).unwrap();
+        let granted = Command::new("icacls")
+            .arg(person.path(shared))
+            .args(["/grant", "*S-1-1-0:(M)"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success(), "{granted:?}");
+        let refused = person.opens(&address(None), false).unwrap_err();
+        assert_eq!(refused, Unreached::UnsafeFiles, "{shared}");
+    }
+}
+
+/// The person's own `ssh` may add a host key during a lookup, but nobody can
+/// put another file in the place of one that was checked.
+#[cfg(windows)]
+#[test]
+fn a_checked_file_stays_the_one_that_was_checked() {
+    let person = Person::new();
+    person.trusts(&[]);
+    let (list, other) = (person.path(".ssh/known_hosts"), person.path("other"));
+    fs::write(&other, "other").unwrap();
+    let held = TrustedFiles::of([&list]).unwrap();
+    let mut open = fs::File::options().append(true).open(&list).unwrap();
+    open.write_all(b"# added\n").unwrap();
+    drop(open);
+    assert!(fs::rename(&other, &list).is_err());
+    held.still().unwrap();
+    fs::rename(&other, &list).unwrap();
+}
+
+#[test]
+fn a_file_that_comes_during_a_lookup_is_checked_too() {
+    let person = Person::new();
+    let late = person.path("late");
+    let looked = || TrustedFiles::of([&late]).unwrap();
+    looked().still().unwrap();
+    let before = looked();
+    fs::create_dir(&late).unwrap();
+    assert_eq!(before.still(), Err(Unreached::UnsafeFiles));
+}
+
 #[test]
 fn a_lookup_leaves_the_persons_ssh_files_as_they_were() {
     let person = Person::new();

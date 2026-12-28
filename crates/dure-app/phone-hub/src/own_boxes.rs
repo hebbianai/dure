@@ -80,6 +80,9 @@ pub enum Unreached {
     Revoked,
     /// Its SSH configuration leads nowhere this hub follows.
     Route,
+    /// A file that says where it is or which key it has can't be relied on:
+    /// another account may write it, or it is a link or can't be opened.
+    UnsafeFiles,
     /// It showed another host key than the trusted one. Nobody signed in.
     OtherHostKey,
     /// It refused the key the hub signs in with.
@@ -136,7 +139,7 @@ impl Unreached {
             Unreached::KeyUnusable => Failure::KeyUnusable,
             Unreached::Untrusted => Failure::Untrusted,
             Unreached::Revoked => Failure::Revoked,
-            Unreached::Route => Failure::Route,
+            Unreached::Route | Unreached::UnsafeFiles => Failure::Route,
             Unreached::OtherHostKey => Failure::OtherHostKey,
             Unreached::LoginRefused => Failure::LoginRefused,
             Unreached::Unreachable => Failure::Unreachable,
@@ -202,6 +205,10 @@ impl fmt::Display for Unreached {
                 "The computer could not reach this server. It may be off or on another network"
             }
             Self::Route => "The computer's SSH config for this server could not be followed",
+            Self::UnsafeFiles => {
+                "Dure can't rely on the computer's SSH files for this server: another account there \
+                 can change one of them, or it is a link or can't be opened"
+            }
             Self::OtherHostKey => {
                 "This server showed another host key than the one the computer trusts. Open Dure \
                  there to check it"
@@ -270,14 +277,16 @@ impl PersonsSsh {
             return Err(Unreached::refused_route(located.destination.proxy()));
         }
         #[cfg(windows)]
-        let _trust = {
+        let (theirs, accepted) = {
             let host = &located.known_host;
-            host.user_files
-                .iter()
-                .chain(&host.global_files)
-                .chain(&host.revoked_keys)
-                .map(|path| trust_file(path))
-                .collect::<Result<Vec<_>, _>>()?
+            let theirs = host.user_files.iter().chain(&host.global_files);
+            let accepted = move || TrustedFiles::of(&host.accepted_in_dure);
+            // Not held yet: Dure may replace its own file below.
+            accepted()?;
+            (
+                TrustedFiles::of(theirs.chain(&host.revoked_keys))?,
+                accepted,
+            )
         };
         let jump_host = self
             .openssh
@@ -291,7 +300,13 @@ impl PersonsSsh {
         if let Err(error) = self.accepted.retire_superseded(&located.known_host) {
             report(HubTrouble::KeptHostKey, error.raw_os_error(), &error);
         }
+        #[cfg(windows)]
+        let accepted = accepted()?;
         let keys = located.trusted_keys()?;
+        #[cfg(windows)]
+        for files in [theirs, accepted] {
+            files.still()?;
+        }
         if keys
             .iter()
             .all(|key| host_key_algorithms_for(&key.key_type).is_empty())
@@ -368,8 +383,39 @@ fn read_windows_key(path: &Path) -> std::io::Result<String> {
     String::from_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData.into())
 }
 
+/// The files a lookup goes by, as they were checked.
+#[cfg(any(windows, test))]
+struct TrustedFiles {
+    /// Open, so that nobody puts another file in their place meanwhile.
+    held: Vec<std::fs::File>,
+    missing: Vec<PathBuf>,
+}
+
+#[cfg(any(windows, test))]
+impl TrustedFiles {
+    fn of<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Result<Self, Unreached> {
+        let (mut held, mut missing) = (Vec::new(), Vec::new());
+        for path in paths {
+            match trust_file(path)? {
+                Some(file) => held.push(file),
+                None => missing.push(path.clone()),
+            }
+        }
+        Ok(Self { held, missing })
+    }
+
+    /// Once the lookup is over: a file that came meanwhile has to be one to
+    /// rely on too.
+    fn still(self) -> Result<(), Unreached> {
+        Self::of(&self.missing)?;
+        drop(self.held);
+        Ok(())
+    }
+}
+
 /// Config and public keys may be readable, but nobody else may write them.
-/// Keep the file open for sharing with readers only while OpenSSH uses it.
+/// While it is open, nobody can move it or put another in its place; who may
+/// write it, as the person's own `ssh`, still can.
 #[cfg(any(windows, test))]
 fn trust_file(path: &Path) -> Result<Option<std::fs::File>, Unreached> {
     use dure_private_files::{Entry, open_without_following};
@@ -379,19 +425,20 @@ fn trust_file(path: &Path) -> Result<Option<std::fs::File>, Unreached> {
     {
         use std::os::windows::fs::OpenOptionsExt as _;
         const FILE_SHARE_READ: u32 = 1;
-        options.share_mode(FILE_SHARE_READ);
+        const FILE_SHARE_WRITE: u32 = 2;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
     let file = match open_without_following(path, &mut options) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(Unreached::Untrusted),
+        Err(_) => return Err(Unreached::UnsafeFiles),
     };
-    let entry = Entry::of(&file).map_err(|_| Unreached::Untrusted)?;
+    let entry = Entry::of(&file).map_err(|_| Unreached::UnsafeFiles)?;
     if !entry.metadata().is_file()
         || !(entry.is_this_accounts() || entry.is_the_systems())
         || entry.others_may_write()
     {
-        return Err(Unreached::Untrusted);
+        return Err(Unreached::UnsafeFiles);
     }
     Ok(Some(file))
 }

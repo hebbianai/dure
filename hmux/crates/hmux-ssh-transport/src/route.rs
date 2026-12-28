@@ -747,9 +747,16 @@ fn explicit_config<'a>(config: &'a Path, usual: &Path) -> Option<&'a Path> {
     (config != usual).then_some(config)
 }
 
+/// Where `ssh` keeps the person's files. The client of Windows never reads
+/// `HOME`, which Git's shell may set to another folder.
 fn home_directory() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let [first, second] = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    };
+    std::env::var_os(first)
+        .or_else(|| std::env::var_os(second))
         .map_or_else(|| PathBuf::from("~"), PathBuf::from)
 }
 

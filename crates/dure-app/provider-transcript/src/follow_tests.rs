@@ -380,7 +380,8 @@ fn a_phone_sees_an_append_before_the_folder_reports_it() {
     assert_eq!(next(&mut registry), Err(RecvTimeoutError::Timeout));
     writeln!(file, "{{}}").unwrap();
     registry.report(written(&path));
-    assert_eq!(next(&mut registry), Ok(FollowMessage::Changed));
+    // Told at once, not at the next check, and not again by it.
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Changed));
     assert_eq!(next(&mut registry), Err(RecvTimeoutError::Timeout));
     registry.unfollow(PHONE_PAGE, id);
     assert_eq!(next(&mut registry), Err(RecvTimeoutError::Disconnected));
