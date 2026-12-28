@@ -97,7 +97,7 @@ function openLocalTerminal(
 		}).catch((error: unknown) => {
 			const detail = errorMessage(error);
 			console.error(`[local terminal] ${detail}`);
-			showErrorToast(t("terminal.failure.create", { detail }), { transient: true });
+			showErrorToast(t("terminal.failure.create", { detail }));
 			// Reject the owned creation so a failure is not cached as a pane;
 			// coalesced requests share this one notice.
 			throw error;

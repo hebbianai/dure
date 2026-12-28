@@ -253,7 +253,7 @@ describe("repository quick Add Agent action", () => {
 		);
 		expect(mocks.showErrorToast).toHaveBeenCalledWith(
 			expect.stringContaining("remote unavailable"),
-			{ transient: true },
+			undefined,
 		);
 	});
 
@@ -397,7 +397,7 @@ describe("repository quick Add Agent action", () => {
 
 		expect(mocks.showErrorToast).toHaveBeenCalledWith(
 			sentence(),
-			{ transient: true },
+			undefined,
 		);
 	});
 
@@ -456,7 +456,7 @@ describe("repository quick Add Agent action", () => {
 		);
 		expect(mocks.showErrorToast).toHaveBeenCalledWith(
 			expect.stringContaining("profile unavailable"),
-			{ paneId: "pane-9", transient: true },
+			{ paneId: "pane-9" },
 		);
 	});
 
@@ -484,7 +484,7 @@ describe("repository quick Add Agent action", () => {
 			expect(mocks.message).not.toHaveBeenCalled();
 			expect(mocks.showErrorToast).toHaveBeenCalledWith(
 				expect.stringContaining("profile unavailable"),
-				{ transient: true },
+				undefined,
 			);
 			expect(mocks.runPrepared).not.toHaveBeenCalled();
 		} finally {

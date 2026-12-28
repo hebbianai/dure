@@ -5,7 +5,7 @@
 // Errors travel this channel too, so a last-write-wins single slot would let
 // consecutive failures erase each other (2026-08-01 UX review). Keep it short
 // but stacked: at most three rows, an ordinary toast auto-dismisses, and an
-// error stays until the reader closes it unless it is explicitly transient.
+// error stays until the reader closes it.
 //
 // A report that belongs to a pane names it (`paneId`), and the column that
 // pane mounts shows it at the pane's own bottom edge — a copy made in one
@@ -102,14 +102,14 @@ export function showToast(
   return push(text, "info", options.ms ?? AUTO_DISMISS_MS, options);
 }
 
-/** Errors stay available to copy by default. Repeating a transient error
- * renews it in its own column. Never time out a recovery action. */
-export function showErrorToast(text: string, options?: ToastOptions & { transient?: boolean }): number {
-  if (!options?.transient || options.action) return push(text, "error", null, options);
-  const previous = toasts.find((item) => item.severity === "error" && timers.has(item.id)
-    && item.text === text && item.paneId === options.paneId);
-  if (previous) dismissToast(previous.id);
-  return push(text, "error", 8000, options);
+/** Failure toast — stays until it is dismissed, and the Toaster lets the reader
+ *  select and copy it. A failure that vanishes on a timer cannot be read back.
+ *  The same failure again takes the place of the one still shown. */
+export function showErrorToast(text: string, options?: ToastOptions): number {
+  toasts = toasts.filter(
+    (item) => item.severity !== "error" || item.text !== text || item.paneId !== options?.paneId,
+  );
+  return push(text, "error", null, options);
 }
 
 export function dismissToast(id: number) {

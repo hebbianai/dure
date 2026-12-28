@@ -24,18 +24,18 @@ afterEach(() => {
 });
 
 describe("toast channel", () => {
-	it("renews only the same transient error in the same pane", () => {
+	it("shows the same failure once in each place, as the newest, and keeps it", () => {
 		vi.useFakeTimers();
-		const report = (paneId: string) => showErrorToast("Failed", { paneId, transient: true });
+		const report = (paneId?: string) => showErrorToast("Failed", paneId ? { paneId } : undefined);
 		report("a");
 		const b = report("b");
-		vi.advanceTimersByTime(4_000);
+		const everywhere = report();
+		const other = showErrorToast("Something else", { paneId: "a" });
+		dismissToast(other);
 		const a = report("a");
-		expect(live().map((item) => item.id)).toEqual([b, a]);
-		vi.advanceTimersByTime(4_000);
-		expect(live().map((item) => item.id)).toEqual([a]);
-		vi.advanceTimersByTime(4_000);
-		expect(live()).toEqual([]);
+		expect(live().map((item) => item.id)).toEqual([b, everywhere, a]);
+		vi.advanceTimersByTime(60_000);
+		expect(live().map((item) => item.id)).toEqual([b, everywhere, a]);
 	});
 
 	it("carries the pane a report belongs to, and the lifetime either way", () => {

@@ -142,24 +142,20 @@ describe("openTerminal", () => {
 		expect(document.activeElement).toBe(other);
 	});
 
-	it("replaces a repeated failed start and lets it fade without dismissing other errors", async () => {
+	it("shows a failed start that repeats once, beside other errors", async () => {
 		const { api } = mounted();
-		vi.useFakeTimers();
 		vi.spyOn(console, "error").mockImplementation(() => {});
 		let items: readonly ToastItem[] = [];
 		const stop = subscribeToast((next) => { items = next; });
 		try {
-			const other = showErrorToast("Keep this");
+			showErrorToast("Keep this");
 			mocks.standalone.mockRejectedValue(new Error("Could not start"));
 			await openTerminal(api, { kind: "local" });
 			await openTerminal(api, { kind: "local" });
 			expect(items.map((item) => item.text)).toEqual(["Keep this", t("terminal.failure.create", { detail: "Could not start" })]);
-			vi.advanceTimersByTime(15_000);
-			expect(items.map((item) => item.id)).toEqual([other]);
 		} finally {
 			stop();
 			for (const item of items) dismissToast(item.id);
-			vi.useRealTimers();
 		}
 	});
 
