@@ -1041,6 +1041,8 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 error: None,
             }),
             paid_usage: true,
+            reset_group_windows: Vec::new(),
+            stale_unknown_groups: Vec::new(),
         }),
         organization: Some(ProviderOrganizationV1 {
             id: "org-work".into(),
