@@ -14,7 +14,7 @@ use tauri_plugin_opener::OpenerExt;
 use zeroize::{Zeroize, Zeroizing};
 
 mod reads;
-pub(super) use reads::{get_thread, search_threads, Thread};
+pub(super) use reads::{get_thread, search_threads, Message, Thread};
 
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const MAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.messages.readonly";
@@ -27,6 +27,7 @@ pub(super) enum Error {
     SignIn,
     WrongAccount,
     Reconnect,
+    TooLong,
     Unavailable,
 }
 
@@ -240,7 +241,7 @@ fn bounded(body: impl Read, limit: u64) -> Result<Zeroizing<Vec<u8>>, Error> {
         .read_to_end(&mut bytes)
         .map_err(|_| Error::Unavailable)?;
     if bytes.len() as u64 > limit {
-        return Err(Error::Unavailable);
+        return Err(Error::TooLong);
     }
     Ok(bytes)
 }
@@ -251,7 +252,7 @@ fn response<T: DeserializeOwned>(request: RequestBuilder, limit: u64) -> Result<
 
 fn json_response<T: DeserializeOwned>(reply: Response, limit: u64) -> Result<T, Error> {
     let status = reply.status();
-    let bytes = bounded(reply, limit)?;
+    let bytes = bounded(reply, limit).map_err(|_| Error::Unavailable)?;
     if !status.is_success() {
         if status == 401
             || (status == 400
@@ -300,8 +301,10 @@ impl Service<'_> {
         // A retry can arrive after a successful revoke and a failed local write.
         if reply.status() == 200
             || (reply.status() == 400
-                && serde_json::from_slice::<serde_json::Value>(&bounded(reply, 8192)?)
-                    .is_ok_and(|v| v["error"] == "invalid_token"))
+                && serde_json::from_slice::<serde_json::Value>(
+                    &bounded(reply, 8192).map_err(|_| Error::Unavailable)?,
+                )
+                .is_ok_and(|v| v["error"] == "invalid_token"))
         {
             Ok(())
         } else {
@@ -341,6 +344,7 @@ impl Service<'_> {
             .refresh_token
             .filter(|s| !s.0.is_empty())
             .ok_or(Error::SignIn)?;
+        self.check_mail(&tokens.access_token.0)?;
         let saved = Saved {
             client,
             account: identity,

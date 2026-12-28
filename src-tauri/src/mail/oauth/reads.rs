@@ -1,13 +1,14 @@
 //! A closed set of read operations. No upstream tool definitions, links,
 //! attachments or approval requests are forwarded. Text is untrusted data.
 
-use super::{json_response, Error, Saved, Service};
+use super::{bounded, json_response, Error, Saved, Service};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-pub(in crate::mail) use dure_app::app_sign_in::relay::Thread;
+use dure_app::app_sign_in::relay::{messages_fit, MAX_HEADER_BYTES, MAX_THREADS};
+pub(in crate::mail) use dure_app::app_sign_in::relay::{Message, Thread};
 
-pub(in crate::mail) fn get_thread(saved: &[u8], thread_id: &str) -> Result<String, Error> {
+pub(in crate::mail) fn get_thread(saved: &[u8], thread_id: &str) -> Result<Vec<Message>, Error> {
     Service::open()?.get_thread(saved, thread_id)
 }
 
@@ -20,14 +21,25 @@ fn valid_id(id: &str) -> bool {
 }
 
 #[derive(Deserialize)]
+struct Page {
+    #[serde(default)]
+    threads: Vec<MailThread>,
+}
+
+#[derive(Deserialize)]
 struct MailThread {
     id: String,
-    messages: Vec<Message>,
+    #[serde(default)]
+    messages: Vec<MailMessage>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Message {
+struct MailMessage {
+    #[serde(default)]
+    sender: String,
+    #[serde(default)]
+    date: String,
     #[serde(default)]
     subject: String,
     #[serde(default)]
@@ -35,7 +47,22 @@ struct Message {
 }
 
 impl Service<'_> {
-    pub(super) fn get_thread(&self, saved: &[u8], thread_id: &str) -> Result<String, Error> {
+    // Check the service is enabled before saving a grant, without fetching any mail content.
+    pub(super) fn check_mail(&self, access_token: &str) -> Result<(), Error> {
+        let page: Page = self.call(
+            access_token,
+            json!({
+                "name":"search_threads",
+                "arguments":{"query":"in:inbox","pageSize":1,"view":"THREAD_VIEW_IDS_ONLY"}
+            }),
+        )?;
+        if page.threads.len() > 1 || page.threads.iter().any(|thread| !valid_id(&thread.id)) {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
+    pub(super) fn get_thread(&self, saved: &[u8], thread_id: &str) -> Result<Vec<Message>, Error> {
         if !valid_id(thread_id) {
             return Err(Error::Unavailable);
         }
@@ -49,24 +76,28 @@ impl Service<'_> {
         if thread.id != thread_id || thread.messages.is_empty() {
             return Err(Error::Unavailable);
         }
-        let text = thread
+        let messages: Vec<_> = thread
             .messages
             .into_iter()
-            .map(|message| message.plaintext_body)
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if text.trim().is_empty() || text.len() > 256 * 1024 {
+            .map(|message| Message {
+                sender: message.sender,
+                date: message.date,
+                text: message.plaintext_body,
+            })
+            .collect();
+        if !messages_fit(&messages) {
+            return Err(Error::TooLong);
+        }
+        if messages
+            .iter()
+            .all(|message| message.text.trim().is_empty())
+        {
             return Err(Error::Unavailable);
         }
-        Ok(text)
+        Ok(messages)
     }
 
     pub(super) fn search_threads(&self, saved: &[u8], query: &str) -> Result<Vec<Thread>, Error> {
-        #[derive(Deserialize)]
-        struct Page {
-            #[serde(default)]
-            threads: Vec<MailThread>,
-        }
         if query.len() > 1024 || query.contains(char::is_control) {
             return Err(Error::Unavailable);
         }
@@ -74,27 +105,37 @@ impl Service<'_> {
             saved,
             json!({
                 "name":"search_threads",
-                "arguments":{"query":query,"pageSize":20,"view":"THREAD_VIEW_SUMMARY"}
+                "arguments":{"query":query,"pageSize":MAX_THREADS,"view":"THREAD_VIEW_SUMMARY"}
             }),
         )?;
-        if page.threads.len() > 20 {
+        if page.threads.len() > MAX_THREADS {
             return Err(Error::Unavailable);
         }
         page.threads
             .into_iter()
             .map(|thread| {
-                let subject = thread
+                let MailMessage {
+                    subject,
+                    sender,
+                    date,
+                    ..
+                } = thread
                     .messages
                     .into_iter()
                     .next()
-                    .ok_or(Error::Unavailable)?
-                    .subject;
-                if !valid_id(&thread.id) || subject.len() > 4096 {
+                    .ok_or(Error::Unavailable)?;
+                if !valid_id(&thread.id)
+                    || [&subject, &sender, &date]
+                        .iter()
+                        .any(|header| header.len() > MAX_HEADER_BYTES)
+                {
                     return Err(Error::Unavailable);
                 }
                 Ok(Thread {
                     id: thread.id,
                     subject,
+                    sender,
+                    date,
                 })
             })
             .collect()
@@ -114,15 +155,26 @@ impl Service<'_> {
                 ("refresh_token", &saved.refresh_token.0),
             ],
         )?;
+        self.call(&tokens.access_token.0, params)
+    }
+
+    fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        access_token: &str,
+        params: Value,
+    ) -> Result<T, Error> {
         let reply = self
             .http
             .post(self.mail)
-            .bearer_auth(&tokens.access_token.0)
+            .bearer_auth(access_token)
             .header("Accept", "application/json, text/event-stream")
             .json(&json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":params}))
             .send()
             .map_err(|_| Error::Unavailable)?;
-        let mut rpc = mail_response(reply)?;
+        let mut rpc = mail_response(reply).map_err(|error| match error {
+            Error::TooLong if params["name"] != "get_thread" => Error::Unavailable,
+            _ => error,
+        })?;
         if rpc["jsonrpc"] != "2.0" || rpc["id"] != 1 || rpc.get("error").is_some() {
             return Err(Error::Unavailable);
         }
@@ -150,16 +202,19 @@ impl Service<'_> {
 
 fn mail_response(reply: reqwest::blocking::Response) -> Result<Value, Error> {
     const LIMIT: u64 = 2 * 1024 * 1024;
+    if !reply.status().is_success() {
+        return json_response(reply, LIMIT);
+    }
     let streamed = reply
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|header| header.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"));
-    if streamed && reply.status().is_success() {
+    if streamed {
         first_message(reply, LIMIT)
     } else {
-        json_response(reply, LIMIT)
+        serde_json::from_slice(&bounded(reply, LIMIT)?).map_err(|_| Error::Unavailable)
     }
 }
 
@@ -177,6 +232,9 @@ fn first_message(body: impl std::io::Read, limit: u64) -> Result<Value, Error> {
         reader
             .read_line(&mut line)
             .map_err(|_| Error::Unavailable)?;
+        if !line.ends_with('\n') && reader.get_ref().limit() == 0 {
+            return Err(Error::TooLong);
+        }
         let field = line.strip_suffix('\n').ok_or(Error::Unavailable)?;
         let field = field.strip_suffix('\r').unwrap_or(field);
         if field.is_empty() {
@@ -207,7 +265,7 @@ fn the_stream_limit_includes_comments_and_the_terminator() {
     );
     assert_eq!(
         first_message(event.as_slice(), limit - 1),
-        Err(Error::Unavailable)
+        Err(Error::TooLong)
     );
     for invalid in [b"data: {}".as_slice(), b"event: error\ndata: {}\n\n"] {
         assert_eq!(first_message(invalid, 64), Err(Error::Unavailable));

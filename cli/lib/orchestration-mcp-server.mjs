@@ -8,6 +8,7 @@ import {
   requestOrchestration,
 } from "./orchestration-client.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { selectedProfile } from "./orchestration-backend-transport.mjs";
 import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 import { deferredWake, inboxReadWakeNotice } from "./deferred-wake.mjs";
@@ -307,6 +308,8 @@ const appsTool = {
 const connectionId = (id) => typeof id === "string" && /^[0-9a-f]{32}$/u.test(id);
 const threadId = (id) => typeof id === "string" && /^[a-zA-Z0-9]{1,128}$/u.test(id);
 const mailAccount = (row) => connectionId(row?.connectionId) && boundedText(row.account, 512, { rejectC1: true });
+const mailHeader = (value) => typeof value === "string" && Buffer.byteLength(value) <= 4096;
+const mailHeaders = (row) => mailHeader(row?.sender) && mailHeader(row.date);
 const mailGuidance = "In Apps, connect or reconnect mail and choose this project. Use a private terminal agent on this computer.";
 
 function mailArguments(input) {
@@ -336,13 +339,22 @@ function mailResult(action, args, result) {
   if (action === "search") {
     const rows = result.threads;
     if (!Array.isArray(rows) || rows.length > 20 || !rows.every((row) =>
-      threadId(row?.id) && typeof row.subject === "string" && Buffer.byteLength(row.subject) <= 4096)) return;
-    const threads = rows.map(({ id, subject }) => ({ id, subject }));
+      threadId(row?.id) && mailHeader(row.subject) && mailHeaders(row))) return;
+    const threads = rows.map(({ id, subject, sender, date }) => ({ id, subject, sender, date }));
     return toolResult({ ...account, untrustedData: { threads } });
   }
-  if (result.threadId === args.threadId && typeof result.text === "string" && Buffer.byteLength(result.text) <= 256 * 1024) {
-    return toolResult({ ...account, threadId: args.threadId, untrustedData: { text: result.text } });
+  const rows = result.messages;
+  if (result.threadId !== args.threadId || !Array.isArray(rows) || !rows.length || rows.length > 100) return;
+  const messages = [];
+  let bytes = 0;
+  for (const row of rows) {
+    if (!mailHeaders(row) || typeof row.text !== "string") return;
+    const { sender, date, text } = row;
+    bytes += Buffer.byteLength(sender) + Buffer.byteLength(date) + Buffer.byteLength(text);
+    if (bytes > 256 * 1024) return;
+    messages.push({ sender, date, text });
   }
+  return toolResult({ ...account, threadId: args.threadId, untrustedData: { messages } });
 }
 
 async function callApps(endpoint, input, environment) {
@@ -361,10 +373,14 @@ async function callApps(endpoint, input, environment) {
       const reply = mailResult(input.action, args, result);
       if (reply) return reply;
     }
-  } catch {
-    // A refusal or service diagnostic must not enter the conversation.
+  } catch (error) {
+    // Only translate known refusals. Upstream diagnostics can contain private data.
+    switch (backendRefusalCode(error)) {
+      case "apps_read_unavailable": throw new Error(`Mail is unavailable. ${mailGuidance}`);
+      case "apps_thread_too_long": throw new Error("This mail thread is too long to read.");
+    }
   }
-  throw new Error(`Mail is unavailable. ${mailGuidance}`);
+  throw new Error("Mail is unavailable. Try again.");
 }
 
 async function withBackendRejectionDetails(action) {
