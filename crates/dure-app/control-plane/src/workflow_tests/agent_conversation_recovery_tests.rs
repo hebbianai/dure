@@ -2106,7 +2106,7 @@ async fn sender_deletes(state: &ServiceState, binding: &AgentInteractionBindingV
         interaction_id: format!("message.{message}"),
         input_id: message.into(),
     };
-    let taken_back = crate::agent_inbox::withdraw_all(state, &binding.agent_id, &ids);
+    let taken_back = crate::agent_inbox::withdraw_all(state, &binding.agent_id, &ids, true);
     taken_back.await.unwrap();
 }
 
