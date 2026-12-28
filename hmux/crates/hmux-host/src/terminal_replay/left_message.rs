@@ -364,10 +364,16 @@ impl SentMessage {
 
 impl TerminalReplay {
     pub(super) fn paste_editor(&self) -> Option<PasteEditor> {
+        let current = self.current_agent_provider();
         if let Some(identity) = &self.provider_conversation_identity {
-            return PasteEditor::for_provider(AgentProvider::from_id(&identity.provider_id)?);
+            let editor = PasteEditor::for_provider(AgentProvider::from_id(&identity.provider_id)?)?;
+            // A sender's editor belongs to the running program. Its old
+            // conversation can stay attached after a return to the shell.
+            if current.is_none() || editor.sender_editor().is_none() {
+                return Some(editor);
+            }
         }
-        if let Some(provider) = self.current_agent_provider() {
+        if let Some(provider) = current {
             return PasteEditor::for_provider(provider);
         }
         let launch = PasteEditor::for_provider(self.launch_provider?)?;

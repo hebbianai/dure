@@ -334,7 +334,11 @@ pub(super) fn cline_edge_matches(text: &str, width: usize, lines: &[Vec<RowCell>
 // Ink parks the terminal cursor below a variable amount of status text.
 // Take the nearest frame only. A second cursor, selection or partial box
 // below it makes an older frame unsafe to use.
-fn ink_bottom(replay: &TerminalReplay, cursor: u16) -> Option<(u16, Vec<RowCell>)> {
+fn ink_bottom(
+    replay: &TerminalReplay,
+    cursor: u16,
+    editor: CliEditor,
+) -> Option<(u16, Vec<RowCell>)> {
     for row in (1..cursor).rev() {
         let (line, inverse) = painted(replay, row)?;
         if inverse.is_some() {
@@ -344,17 +348,22 @@ fn ink_bottom(replay: &TerminalReplay, cursor: u16) -> Option<(u16, Vec<RowCell>
         {
             return Some((row, line));
         }
-        let text = text_of(&line);
-        let text = text.trim_start();
-        // Continue and Command Code put navigation under file choices.
-        // Command Code's slash choices pair a command and a description.
+        let raw = text_of(&line);
+        let text = raw.trim_start();
+        // Command Code indents CommandMenu by one cell and its status
+        // line by two. A directory and a right-aligned item can otherwise
+        // look just like a command and its description.
+        let slash_choice = if editor == CliEditor::CommandCode {
+            raw.starts_with(" /")
+        } else {
+            text.strip_prefix('/')
+                .and_then(|choice| choice.split_once("  "))
+                .is_some_and(|(command, _)| !command.contains('/'))
+        };
         if text.starts_with(['❯', '│', '╭', '▋'])
             || text.starts_with("↑/↓")
             || text.starts_with("↑↓")
-            || text
-                .strip_prefix('/')
-                .and_then(|choice| choice.split_once("  "))
-                .is_some_and(|(command, _)| !command.contains('/'))
+            || slash_choice
         {
             return None;
         }
@@ -365,7 +374,7 @@ fn ink_bottom(replay: &TerminalReplay, cursor: u16) -> Option<(u16, Vec<RowCell>
 // Only the local chat bullet qualifies. Shell and remote modes have
 // different markers.
 fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
-    let (bottom, edge) = ink_bottom(replay, cursor)?;
+    let (bottom, edge) = ink_bottom(replay, cursor, CliEditor::Continue)?;
     let border = "─".repeat(width.checked_sub(2)?);
     if text_of(&edge) != format!("╰{border}╯") {
         return None;
@@ -476,7 +485,7 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
 }
 
 fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
-    let (bottom, bar) = ink_bottom(replay, cursor)?;
+    let (bottom, bar) = ink_bottom(replay, cursor, CliEditor::CommandCode)?;
     if !rule(&bar) || bar.len() != width {
         return None;
     }

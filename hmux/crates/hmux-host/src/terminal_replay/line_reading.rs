@@ -1280,10 +1280,13 @@ impl super::TerminalReplay {
         self.sender_editor().is_some() && !self.deferred_paste_ready()
     }
 
-    // Prefer a launch that requires a specific editor even before the
-    // process is identified. Another provider's frame cannot admit it.
+    // Until the process is identified, another provider's frame cannot
+    // admit a message intended for the launch editor.
     fn required_sender_editor(&self) -> Option<(PasteEditor, SenderEditor)> {
-        let launched = self.launch_provider.and_then(PasteEditor::for_provider);
+        let launched = self
+            .launch_provider
+            .filter(|_| self.current_agent_provider().is_none())
+            .and_then(PasteEditor::for_provider);
         [launched, self.paste_editor()]
             .into_iter()
             .flatten()
