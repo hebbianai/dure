@@ -356,6 +356,7 @@ impl Download {
         active.activate_when_ready = false;
         active.stop.stop();
         active.cancel_notify.notify_waiters();
+        state.cancelled = true;
         true
     }
 }
@@ -568,11 +569,7 @@ fn snapshot_models(shelf: &Shelf, download: &Download, busy: bool) -> DictationM
     let (active_model, downloading_model, failure, received_bytes) = {
         let download_state = lock(&download.state);
         let active_model = shelf.active_model();
-        let downloading_model = download_state
-            .active
-            .as_ref()
-            .filter(|entry| !entry.stop.stopped())
-            .map(|entry| entry.model);
+        let downloading_model = download_state.active.as_ref().map(|entry| entry.model);
         let failure = download_state.failure;
         let received_bytes = download.received.load(Ordering::Relaxed);
         (active_model, downloading_model, failure, received_bytes)
@@ -926,7 +923,10 @@ pub(crate) async fn dictation_model_download<R: Runtime>(
                                 download_state.cancelled = true;
                             }
                         }
-                        Err(DictationError::ModelDownloadCancelled) => {
+                        Err(error)
+                            if cancelled_by_user
+                                || matches!(error, DictationError::ModelDownloadCancelled) =>
+                        {
                             download_state.cancelled = true;
                         }
                         Err(error) => {
@@ -1438,6 +1438,35 @@ mod tests {
         let after_cancel = composer_model_status(&shelf, &download).unwrap();
         assert_eq!(after_cancel.model, "ready");
         assert_eq!(after_cancel.download_failure, None);
+
+        // Fresh install: cancelling while no model is installed immediately
+        // reports `model_download_cancelled` (never a bogus failure) while
+        // `snapshot_models` keeps `downloading: true` until the worker clears `active`.
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh_shelf = Shelf::in_directory(fresh_dir.path());
+        let fresh_download = Download::default();
+        lock(&fresh_download.state).active = Some(ActiveDownload {
+            model: WhisperModel::LargeV3TurboQ5,
+            activate_when_ready: true,
+            stop: Arc::new(Stop::default()),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
+        });
+        assert!(fresh_download.cancel_active());
+        let fresh_composer = composer_model_status(&fresh_shelf, &fresh_download).unwrap();
+        assert_eq!(fresh_composer.model, "missing");
+        assert_eq!(
+            fresh_composer.download_failure,
+            Some(DictationError::ModelDownloadCancelled.code())
+        );
+        let fresh_settings = snapshot_models(&fresh_shelf, &fresh_download, false);
+        assert!(
+            fresh_settings
+                .models
+                .iter()
+                .find(|entry| entry.id == WhisperModel::LargeV3TurboQ5.id())
+                .unwrap()
+                .downloading
+        );
     }
 
     #[test]
