@@ -1105,8 +1105,7 @@ async fn a_message_left_unconfirmed_that_its_provider_names_reads_as_delivered_a
     let binding = interaction_binding();
     let first = id("client-message-1");
     let mut connection = store.pool.acquire().await.unwrap();
-    let again =
-        crate::agent_timeline::leave_unconfirmed_on(&mut *connection, &binding, &first, 210);
+    let again = crate::agent_timeline::leave_unconfirmed_on(&mut connection, &binding, &first, 210);
     assert!(!again.await.unwrap());
     drop(connection);
     provider_names(&store, 3, "client-message-1").await;
