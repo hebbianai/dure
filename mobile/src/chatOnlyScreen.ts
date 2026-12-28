@@ -89,7 +89,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const cloud = asks && createTalkCloud({
     agent: () => talkAgentRow(asks.listing(), talk.key),
     read: ipc.hubAgentChatTimeline,
-    approvalGate: deps.approvalGate,
+    post: (body, clientId) => view.post(body, clientId),
     changed: () => view.asked(),
     storage: localStorage,
   });

@@ -72,6 +72,9 @@ export interface TalkController {
 	asked(): void;
 	/** Whether its agent works now, as home's row for it says. */
 	agentWorks(works: boolean | LiveTurn): void;
+	/** Posts `body` as the person's message, named `clientId`, and leaves the
+	 * box as it is. Why it didn't go, or none: `unsure`, it may have. */
+	post(body: string, clientId: string): Promise<{ readonly why: string; readonly unsure: boolean } | undefined>;
 	/** Settles once the answers on their way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
 	dispose(): void;
@@ -837,6 +840,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			}
 			questions.recheck();
 			readMore();
+		},
+		async post(body, clientId) {
+			const outcome = await told({ do: "post", conversation: row.conversation, body, clientId });
+			if (outcome === "done" && !disposed) {
+				posted = [...posted, named(clientId, { text: body, items: [] })];
+				frame.pin();
+				paint();
+			}
+			if (!disposed) void refresh();
+			if (outcome === "done") return undefined;
+			return {
+				why: refusedWords(REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other"),
+				unsure: UNSURE.has(outcome.refused),
+			};
 		},
 		agentWorks(now) {
 			if (works === now) return;

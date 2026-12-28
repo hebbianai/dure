@@ -640,10 +640,9 @@ const cloud = createTalkCloud({
 		items: [{ kind: "cloud_changes", sequence: 1, place: "waiting", branch: "codex/fix-login-test-4k2", seen_by: (query.get("seen") ?? "private") as "private" }],
 		history_complete: true, latest: 1, pending: [], queued: [],
 	} }),
-	approvalGate: () => createApprovalGate({ enabled: () => false, confirm: async () => "passed", refused: () => {} }),
+	post: (body, clientId) => view.post(body, clientId),
 	changed: () => view.asked(),
 	storage: { getItem: () => null, setItem: () => {} },
-	act: async () => ({ state: "refused", code: "unavailable" }),
 });
 const asks =
 	asking &&

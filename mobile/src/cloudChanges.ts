@@ -31,7 +31,7 @@ export interface CloudAnswers {
 	 * own while nobody knows whether that one arrived, so none goes twice. */
 	press(changes: CloudChanges, newId: () => string): string;
 	/** The computer's answer to that message, or none. */
-	settle(changes: CloudChanges, answer: AgentChatActionAnswer | undefined): void;
+	settle(changes: CloudChanges, answer: Pick<AgentChatActionAnswer, "state" | "code"> | undefined): void;
 }
 
 /** `unsure`: one press got no answer, so the message may have arrived. */

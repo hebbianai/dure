@@ -4,7 +4,7 @@ import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import { cloudAnswers } from "./cloudChanges";
 import { t } from "./i18n";
-import type { AgentChatActionAnswer, AgentChatTimelineAnswer } from "./ipc";
+import type { AgentChatTimelineAnswer } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { createTalkCloud, type TalkCloud, type TalkCloudPort } from "./talkCloud";
 
@@ -24,7 +24,7 @@ let cloud: TalkCloud | undefined;
 function open(over: Partial<TalkCloudPort> = {}) {
 	let row = { provider: "codex", displayState: "waiting", activityAt: 1, reachable: true };
 	const read = vi.fn(async () => said([WAITING]));
-	const act = vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done", delivery: "started" }));
+	const post = vi.fn<TalkCloudPort["post"]>(async () => undefined);
 	const changed = vi.fn();
 	const port = {
 		agent: () => ({
@@ -35,9 +35,8 @@ function open(over: Partial<TalkCloudPort> = {}) {
 			} },
 		}),
 		read,
-		act,
+		post,
 		changed,
-		approvalGate: () => { throw new Error("a message needs no approval"); },
 		storage: localStorage,
 		...over,
 	} as unknown as TalkCloudPort;
@@ -56,7 +55,7 @@ function open(over: Partial<TalkCloudPort> = {}) {
 		[...document.querySelectorAll("button")].find((each) => each.textContent === t(key))?.click();
 		await vi.advanceTimersByTimeAsync(0);
 	};
-	return { act, changed, follow, opened, press, read };
+	return { changed, follow, opened, post, press, read };
 }
 
 beforeEach(() => {
@@ -92,34 +91,36 @@ describe("the question about a cloud agent's changes in its conversation (#4429)
 		expect(read).not.toHaveBeenCalled();
 	});
 
-	it("sends one message for a yes, and the agent's own chat counts it", async () => {
-		const { act, follow, opened, press } = open();
+	it("posts one message into the conversation for a yes, and the agent's own chat counts it", async () => {
+		const { follow, opened, post, press } = open();
 		await follow();
 		await press("chat.cloudChanges.bring");
-		expect(act).toHaveBeenCalledTimes(1);
-		expect(act.mock.calls[0]).toEqual([
-			expect.anything(),
-			{ hubId: "hub", target: { boxId: "box", agentId }, terminalEpoch: "epoch" },
-			expect.objectContaining({ kind: "send", text: t("chat.cloudChanges.message", { branch: "codex/dure-1" }) }),
+		expect(post.mock.calls).toEqual([
+			[t("chat.cloudChanges.message", { branch: "codex/dure-1" }), expect.any(String)],
 		]);
 		expect(opened.card()).toBeUndefined();
 		expect(cloudAnswers(localStorage, { hubId: "hub", agentId }).has(WAITING as never)).toBe(true);
 	});
 
 	it("goes with Not now", async () => {
-		const { act, follow, opened, press } = open();
+		const { follow, opened, post, press } = open();
 		await follow();
 		await press("chat.cloudChanges.notNow");
-		expect(act).not.toHaveBeenCalled();
+		expect(post).not.toHaveBeenCalled();
 		expect(opened.card()).toBeUndefined();
 	});
 
-	it("stands again with the reason where the message did not go", async () => {
-		const act = vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "refused", code: "unavailable" }));
-		const { follow, opened, press } = open({ act });
+	it("stands again with the reason where the message did not go, and a lost answer keeps the press's name", async () => {
+		const post = vi.fn<TalkCloudPort["post"]>()
+			.mockResolvedValueOnce({ why: "Not confirmed", unsure: true })
+			.mockResolvedValueOnce(undefined);
+		const { follow, opened, press } = open({ post });
 		await follow();
 		await press("chat.cloudChanges.bring");
-		expect(opened.card()?.querySelector("[role=alert]")?.textContent).toBe(t("agentChat.refused.unavailable"));
+		expect(opened.card()?.querySelector("[role=alert]")?.textContent).toBe("Not confirmed");
+		await press("chat.cloudChanges.bring");
+		expect(opened.card()).toBeUndefined();
+		expect(post.mock.calls[1][1]).toBe(post.mock.calls[0][1]);
 	});
 
 	it("reads again after a read that failed, with the next list", async () => {

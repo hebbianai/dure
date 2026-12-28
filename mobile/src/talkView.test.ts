@@ -94,6 +94,23 @@ describe("talkView", () => {
 		await settle();
 	};
 
+	it("posts a message the person didn't type, and leaves the box as it is (#4429)", async () => {
+		query.mockResolvedValue(page([message(1, "Fixed.")]));
+		command.mockResolvedValue(DONE);
+		open();
+		await settle();
+		input().value = "Half a thought";
+		input().dispatchEvent(new Event("input"));
+		expect(await view?.post("Push your changes.", "press-1")).toBeUndefined();
+		await settle();
+		expect(sent("post")).toEqual([{ do: "post", conversation: "cnv-1", body: "Push your changes.", clientId: "press-1" }]);
+		expect(host.textContent).toContain("Push your changes.");
+		expect(input().value).toBe("Half a thought");
+		command.mockRejectedValueOnce(new Error("gone"));
+		expect(await view?.post("Push your changes.", "press-2")).toMatchObject({ why: expect.any(String) });
+		expect(input().value).toBe("Half a thought");
+	});
+
 	it("leaves the agent's line about its changes to the card that asks about them, while it stands (#4429)", async () => {
 		const body = "Fixed.\n\nChanges not pushed.";
 		query.mockResolvedValue(page([message(1, body), message(2, body)]));
