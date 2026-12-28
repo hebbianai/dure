@@ -353,7 +353,7 @@ describe("beforeSignalEnds and owned child process groups", () => {
         '#!/bin/sh\nexec "$TEST_NODE" "$TEST_HMUX_SCRIPT" "$@"\n',
         { mode: 0o755 },
       );
-      const dure = spawn(process.execPath, [cliPath, "ls", "--deadline-ms", "15000"], {
+      const dure = spawn(process.execPath, [cliPath, "ls", "--deadline-ms", "10000"], {
         env: scriptTestEnvironment({
           HOME: home,
           DURE_HOME: home,
