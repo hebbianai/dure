@@ -509,9 +509,10 @@ impl QueueError {
             DomainStoreErrorV1::IdempotencyConflict { .. } => Self::IdempotencyConflict,
             DomainStoreErrorV1::NotFound { .. } => Self::NotFound,
             DomainStoreErrorV1::InvalidRecord { reason, .. } => Self::Invalid(Some(reason)),
-            DomainStoreErrorV1::Storage { code, detail } if code == "agent_start_queue_full" => {
-                Self::QueueFull(detail)
-            }
+            DomainStoreErrorV1::Storage {
+                code: "agent_start_queue_full",
+                detail,
+            } => Self::QueueFull(detail),
             _ => Self::StoreFailed,
         }
     }

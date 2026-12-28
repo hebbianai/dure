@@ -201,7 +201,7 @@ impl QueuedStartHost for QueueHost<'_> {
     type Error = BackendDispatchError;
 
     fn store(&self) -> &Self::Store {
-        &self.state.store
+        self.state.store.as_ref()
     }
     fn tracker(&self) -> &Arc<da::StartQueueTracker> {
         &self.state.start_queue.tracker
@@ -261,7 +261,7 @@ impl QueuedStartHost for QueueHost<'_> {
         Box::pin(async move {
             let (load, mem) = self.state.start_queue.read_room_signals();
             da::build_computer_room(
-                &self.state.store,
+                self.state.store.as_ref(),
                 &self.state.start_queue.tracker,
                 load.logical_cores,
                 physical_memory_bytes(),
@@ -344,7 +344,7 @@ impl QueuedStartHost for QueueHost<'_> {
             };
             let title = agent_start::preview_title(core.name.as_deref(), &core.note);
             da::build_prepared_queued_start(
-                &self.state.store,
+                self.state.store.as_ref(),
                 incoming,
                 core,
                 title,
@@ -446,7 +446,7 @@ async fn check_eligibility(
         .clone()
         .unwrap_or(da::AgentExecutionProfileV1::ProviderDefault);
     da::check_queued_stored_prerequisites(
-        &state.store,
+        state.store.as_ref(),
         &core.provider_id,
         &profile,
         item.request.permission_inherited,

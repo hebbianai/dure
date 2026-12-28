@@ -307,7 +307,6 @@ impl ComputerRoomV1 {
     }
 }
 
-#[must_use]
 pub fn queue_id_for_key(
     backend_id: &str,
     idempotency_key: &str,
