@@ -96,7 +96,8 @@ async fn ask(
     if !backend.is_this_computer() {
         return backend.ask_server(app, operation, body).await;
     }
-    if !body.is_object() {
+    // What names a kept value is this app's native side's to say (`kept_values`).
+    if !body.is_object() || body.get("kept").is_some() || body.get("endKept").is_some() {
         return Err(TeamError::not_allowed());
     }
     let hub = BackendHub::local(app).map_err(|_| TeamError::unreachable())?;
@@ -129,14 +130,14 @@ fn place(backend: &Backend, operation: PersonalOperation, body: &Value) -> Optio
 }
 
 /// Only these facts are needed after handing the body to the transport.
-struct Failure {
+pub(super) struct Failure {
     secret: bool,
     giving: bool,
     turning_off: bool,
 }
 
 impl Failure {
-    fn for_request(operation: PersonalOperation, body: &Value) -> Self {
+    pub(super) fn for_request(operation: PersonalOperation, body: &Value) -> Self {
         let secret = operation == PersonalOperation::Secret;
         Self {
             secret,
@@ -145,7 +146,7 @@ impl Failure {
         }
     }
 
-    fn of(&self, code: &str) -> TeamError {
+    pub(super) fn of(&self, code: &str) -> TeamError {
         match code {
             "backend_transport_peer_untrusted" if self.giving => {
                 TeamError::hosting("secret_not_sent")

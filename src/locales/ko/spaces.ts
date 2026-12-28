@@ -67,6 +67,8 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.removeFailed": "프로젝트 제거 실패",
 	"spaces.locations.add": "프로젝트 추가",
 	"spaces.locations.removeKeepsDisk": "프로젝트 폴더와 워크트리는 디스크에서 삭제하지 않습니다.",
+	"spaces.locations.removeForgetsKept": "Dure에서 마지막 로컬 사본을 제거하면 보관한 비밀번호와 키도 함께 지웁니다.",
+	"spaces.locations.removeKeptLeft": "프로젝트는 제거했지만 비밀번호와 키 일부가 이 컴퓨터에 아직 남아 있을 수 있습니다.",
 	"spaces.locations.removeKillFailed": "일부 세션을 종료하지 못해 프로젝트를 유지했습니다.\n{error}",
 	"spaces.locations.noMatches": "일치하는 프로젝트가 없습니다",
 	"spaces.empty.addFolder": "폴더 추가하기",

@@ -56,6 +56,7 @@ import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { supportsAccounts } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
+import { CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
 import { momentLabel } from "@/lib/ui/moment";
 import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -606,7 +607,7 @@ function WorkSignedOutBar({
 					type="button"
 					size="xs"
 					variant="outline"
-					className="shrink-0"
+					className={`${CHAT_QUIET_LABEL} shrink-0`}
 					onClick={chooseAccount}
 				>
 					{t("agents.chat.recovery.chooseAccount")}

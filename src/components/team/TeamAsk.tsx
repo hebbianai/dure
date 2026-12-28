@@ -2,6 +2,7 @@ import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import { SecretLifetime, SecretTime } from "@/components/team/SecretLifetime";
+import { KeptAsker, keptFailed, useKeptChoices } from "@/components/team/KeptValues";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
@@ -356,6 +357,7 @@ export function SecretCard({
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
+	const [kept, readKept] = useKeptChoices(question?.ask.state === "open" ? secrets : undefined, conversation, { seq: message.seq });
 	const { held, sent, stale, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
 	const direct = sent?.history && snapshot.conversations.get(organization)?.find((entry) => entry.key === conversation);
 	const agent = question ? snapshot.directory.get(message.author)?.name || message.author
@@ -365,14 +367,17 @@ export function SecretCard({
 	const view = question ? secretCardView(question.ask, question.settled, held, here, nowMs, secrets?.release)
 		: heldView(held, nowMs, "once") ?? { view: "gone" as const };
 	const off = busy || closed || decline?.off === true;
-	const change = (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
+	const change = async (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
 		if (!secrets) return;
 		setBusy(true);
-		void settle(() => request(secrets)).then((outcome) => {
-			setBusy(false);
-			setNotice(outcome.notice);
-			readAgain();
-		});
+		const outcome = await settle(() => request(secrets));
+		setBusy(false);
+		// The form says what is wrong with a kept value.
+		const failed = keptFailed(outcome);
+		setNotice(failed ? undefined : outcome.notice);
+		if (failed) readKept();
+		readAgain();
+		return outcome;
 	};
 	const label = response?.label ?? sent?.label;
 	const note = view.view in SECRET_NOTE ? SECRET_NOTE[view.view as keyof typeof SECRET_NOTE] : undefined;
@@ -385,10 +390,12 @@ export function SecretCard({
 			</>}
 			{response && <>
 				{view.view === "held" && held && held !== "none" && <SecretSource phone={held.phoneName} />}
+				{view.view === "give" && <KeptAsker agent={agent} choices={kept} />}
 				<WithCode words="team.secret.as" slot="name" code={response.name} />
 				<InsetPanel className="px-2 py-1">
 					<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
 				</InsetPanel>
+				{view.view === "give" && kept && <p className="m-0 text-meta text-muted-foreground">{t("team.secret.canCopy")}</p>}
 				<WithCode words="team.secret.in" slot="folder" code={response.folder} />
 			</>}
 			{view.view === "give" && response && decline && (
@@ -397,9 +404,11 @@ export function SecretCard({
 						ready={ready}
 						label={response.label}
 						off={off}
-						give={(value) => change((secrets) => deadline === undefined
-							? secrets.give(conversation, message.seq, value)
-							: secrets.give(conversation, message.seq, value, deadline))}
+						kept={kept}
+						keepAs={response.label}
+						give={(secret) => change((secrets) => deadline === undefined
+							? secrets.give(conversation, message.seq, secret)
+							: secrets.give(conversation, message.seq, secret, deadline))}
 						cancel={() => decline.send({ kind: "secret", given: false })}
 						cancelText={t("team.secret.decline")}
 					/>}
@@ -419,7 +428,7 @@ export function SecretCard({
 						variant="outline"
 						className="text-[length:inherit] leading-[inherit] font-normal"
 						disabled={busy || closed}
-						onClick={() => change((secrets) => secrets.takeBack(conversation, message.seq))}
+						onClick={() => void change((secrets) => secrets.takeBack(conversation, message.seq))}
 					>
 						{t("team.secret.takeBack")}
 					</Button>

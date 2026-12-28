@@ -4,11 +4,14 @@ mod exact_pin_build;
 #[cfg(feature = "supply-stage")]
 pub mod supply;
 
+#[cfg(feature = "external-proof")]
+mod history_rows;
 #[cfg(any(test, feature = "external-proof"))]
 mod projected_cells;
 
 #[cfg(feature = "external-proof")]
 mod external {
+    use crate::history_rows::{StoredRowStarts, rows_to_skip, wrap_from};
     use crate::projected_cells::{
         ProjectedCell, ProjectedColor, ProjectedRow, ProjectedStyle, ProjectedTables,
         ProjectedTablesBuilder,
@@ -102,6 +105,7 @@ mod external {
         row: u16,
         column: u16,
         width: u8,
+        spacer_head: u8,
         grapheme: *const u8,
         grapheme_len: usize,
         style: NativeCellStyle,
@@ -330,7 +334,7 @@ mod external {
         fn hmux_ghostty_screen_anchor_index_rows(
             anchor: *mut c_void,
             maximum_rows: usize,
-            row_callback: extern "C" fn(*mut c_void, u16, u8, u8) -> i32,
+            row_callback: extern "C" fn(*mut c_void, u16, u8, u8, u8) -> i32,
             userdata: *mut c_void,
             visited_rows: *mut usize,
             has_more_before: *mut u8,
@@ -524,6 +528,8 @@ mod external {
     pub struct IndexedScreenRow {
         pub wraps: bool,
         pub continues: bool,
+        /// The last cell is no part of the line (see `ProjectedRow`).
+        pub spacer_head: bool,
     }
 
     #[derive(Clone, Debug, Eq, PartialEq)]
@@ -634,12 +640,19 @@ mod external {
         builder.rows.push(ProjectedRow {
             wraps: wraps != 0,
             continues: continues != 0,
+            spacer_head: false,
             cells,
         });
         0
     }
 
-    extern "C" fn index_row(userdata: *mut c_void, row: u16, wraps: u8, continues: u8) -> i32 {
+    extern "C" fn index_row(
+        userdata: *mut c_void,
+        row: u16,
+        wraps: u8,
+        continues: u8,
+        spacer_head: u8,
+    ) -> i32 {
         let Some(builder) = (unsafe { (userdata as *mut RowIndexBuilder).as_mut() }) else {
             return -1;
         };
@@ -654,6 +667,7 @@ mod external {
         builder.rows.push(IndexedScreenRow {
             wraps: wraps != 0,
             continues: continues != 0,
+            spacer_head: spacer_head != 0,
         });
         0
     }
@@ -688,6 +702,7 @@ mod external {
         builder.rows.push(ProjectedRow {
             wraps: wraps != 0,
             continues: continues != 0,
+            spacer_head: false,
             cells: Vec::new(),
         });
         builder.archive_anchors.push(NativeHistoryAnchor {
@@ -769,6 +784,7 @@ mod external {
             return -1;
         }
         projected_row.cells.push(projected);
+        projected_row.spacer_head = cell.spacer_head != 0;
         0
     }
 
@@ -943,9 +959,10 @@ mod external {
 
     /// Owns durable Ghostty PAGE records and their anchor index inside the
     /// exact-pinned native engine extension. Rust never decodes or duplicates
-    /// the archived terminal cells.
+    /// the archived terminal cells, only where the stored rows start.
     pub struct NativeHistoryArchive {
         raw: NonNull<c_void>,
+        stored_rows: StoredRowStarts,
     }
 
     impl NativeHistoryArchive {
@@ -977,6 +994,7 @@ mod external {
             result(unsafe { hmux_ghostty_history_archive_new(&mut raw) })?;
             Ok(Self {
                 raw: NonNull::new(raw).ok_or(CoreError(-100))?,
+                stored_rows: StoredRowStarts::default(),
             })
         }
 
@@ -984,9 +1002,12 @@ mod external {
             if bytes.is_empty() {
                 return Err(CoreError(-100));
             }
+            let stored_rows = StoredRowStarts::read(bytes).ok_or(CoreError(-100))?;
             result(unsafe {
                 hmux_ghostty_history_archive_append(self.raw.as_ptr(), bytes.as_ptr(), bytes.len())
-            })
+            })?;
+            self.stored_rows.append(stored_rows);
+            Ok(())
         }
 
         pub fn bounds(&self) -> Result<NativeHistoryArchiveBounds, CoreError> {
@@ -1075,7 +1096,46 @@ mod external {
             })
         }
 
+        /// The rows from `anchor` on, wrapped at `columns`. Every one is whole.
+        ///
+        /// The engine wraps a stored row right only from its start, and may cut
+        /// the last row it returns. So this asks for one row more, and starts
+        /// at the stored row that holds `anchor`: a stored row is always copied
+        /// whole, so that costs no more than the rows it wraps into.
         pub fn project(
+            &self,
+            anchor: NativeHistoryAnchor,
+            columns: u16,
+            maximum_rows: usize,
+        ) -> Result<NativeHistoryProjection, CoreError> {
+            if columns == 0 || maximum_rows == 0 {
+                return Err(CoreError(-100));
+            }
+            let start = self.stored_rows.start_of(anchor);
+            let skipped = anchor.logical_cell_offset - start.logical_cell_offset;
+            let requested = maximum_rows
+                .saturating_add(rows_to_skip(skipped, columns))
+                .saturating_add(1)
+                .min(usize::from(u16::MAX));
+            let mut projection = self.project_stored(start, columns, requested)?;
+            if projection.rows.len() == requested {
+                projection.rows.pop();
+                projection.has_more_after = true;
+            }
+            if skipped > 0 && !wrap_from(&mut projection, anchor) {
+                return Err(CoreError(-4));
+            }
+            if projection.rows.len() > maximum_rows {
+                projection.rows.truncate(maximum_rows);
+                projection.has_more_after = true;
+            }
+            if let Some(first) = projection.rows.first_mut() {
+                first.row.continues = first.anchor.logical_cell_offset > 0;
+            }
+            Ok(projection)
+        }
+
+        fn project_stored(
             &self,
             anchor: NativeHistoryAnchor,
             columns: u16,

@@ -1394,6 +1394,8 @@ fn build_viewport_frame(
 mod large_views;
 #[cfg(test)]
 mod random_output;
+#[cfg(test)]
+mod wide_lines;
 
 #[cfg(test)]
 mod tests {
@@ -1403,6 +1405,7 @@ mod tests {
         terminal_state_record, viewport_intent,
     };
 
+    use super::super::cold_history::ColdMoveStep;
     use super::*;
     use crate::local_discovery::{DiscoveryKey, DiscoveryRoot};
     use crate::local_protocol::SessionFence;
@@ -1600,7 +1603,7 @@ mod tests {
     /// keeps retiring transfers. A commit that never settles stops them,
     /// while a busy runner only slows them, so how fast the machine is
     /// decides nothing.
-    fn wait_for_cold_storage(replay: &mut TerminalReplay) {
+    pub(super) fn wait_for_cold_storage(replay: &mut TerminalReplay) {
         const STALL: std::time::Duration = std::time::Duration::from_secs(10);
         // A hang guard for a change that would slow every transfer without
         // stopping any.
@@ -3057,10 +3060,24 @@ mod tests {
             .source;
         let geometry = viewport_geometry(&source, 8).unwrap();
         let mut one_step = resolve();
-        let stepped = one_step
-            .move_rows_step(-2_048, &geometry)
-            .unwrap_or_else(|_| panic!("complex anchor must move"));
-        assert!((-12..0).contains(&stepped), "{stepped}");
+        let mut steps = 0;
+        loop {
+            // Looking for the rows of the line is split up like the move.
+            let step = one_step
+                .move_rows_step(-2_048, &geometry)
+                .unwrap_or_else(|_| panic!("complex anchor must move"));
+            let work = one_step.take_pending_work();
+            assert!(work.index_nodes_visited <= 256, "{work:?}");
+            assert!(work.chunks_visited <= 32, "{work:?}");
+            assert!(work.cells_visited <= 128 * 1024, "{work:?}");
+            steps += 1;
+            if let ColdMoveStep::Moved(rows) = step {
+                assert!((-2_048..0).contains(&rows), "{rows}");
+                break;
+            }
+            assert_eq!(step, ColdMoveStep::Searched);
+        }
+        assert!(steps > 50, "a line of 1,093 rows was read in {steps} steps");
         let work = one_step
             .project_rows(&geometry)
             .unwrap_or_else(|_| panic!("complex anchor must project"))
@@ -3098,7 +3115,7 @@ mod tests {
         assert!(visited <= 12, "{visited}");
     }
 
-    fn replay_of(rows: u16, columns: u16) -> TerminalReplay {
+    pub(super) fn replay_of(rows: u16, columns: u16) -> TerminalReplay {
         TerminalReplay::new(
             replay().fence().clone(),
             rows,
@@ -3108,7 +3125,7 @@ mod tests {
         .unwrap()
     }
 
-    fn print_lines(replay: &mut TerminalReplay, count: usize, line: &str) {
+    pub(super) fn print_lines(replay: &mut TerminalReplay, count: usize, line: &str) {
         for start in (0..count).step_by(500) {
             let lines = 500.min(count - start);
             replay
@@ -3238,10 +3255,10 @@ mod tests {
         }
     }
 
-    /// A line can be too long to walk up through. A scroll that comes to one
-    /// stops below it, and counts the rows up to there.
+    /// A line can wrap into more rows than one step reads. A scroll goes on
+    /// through it, and counts its rows.
     #[test]
-    fn a_scroll_counts_the_rows_up_to_a_line_that_is_too_long() {
+    fn a_scroll_counts_the_rows_of_a_line_longer_than_one_step_reads() {
         let mut replay = replay_of(8, 80);
         print_lines(&mut replay, 1, &"\u{754c}".repeat(4_000));
         print_lines(&mut replay, 7_000, "h");
@@ -3266,11 +3283,17 @@ mod tests {
 
         let moved = anchor
             .move_rows(-2_048, &geometry)
-            .unwrap_or_else(|_| panic!("the rows below the long line must be reachable"));
+            .unwrap_or_else(|_| panic!("every row above must be reachable"));
 
-        // The long line is line 1.
-        assert_eq!(anchor.logical_anchor().unwrap().logical_line_id, 2);
-        assert_eq!(moved, 2 - 6);
+        // The long line is line 1, of 100 rows.
+        assert_eq!(
+            anchor.logical_anchor(),
+            Some(LogicalCellAnchor {
+                logical_line_id: 1,
+                logical_cell_offset: 0,
+            })
+        );
+        assert_eq!(moved, 2 - 6 - 100);
     }
 
     /// A search can read the cold history just before the first rows go there.
@@ -4175,7 +4198,7 @@ mod tests {
         assert!(frame(&cleared).find.is_none());
     }
 
-    fn apply_find_intent(
+    pub(super) fn apply_find_intent(
         replay: &mut TerminalReplay,
         projection: &mut ViewProjection,
         record_id: u64,
