@@ -35,6 +35,133 @@ async fn place(state: &ServiceState, key: &str, provider: &str, login: &Value) -
     dispatch(state, &wire).await.unwrap()["destination"].clone()
 }
 
+/// The same start is told that Codex Cloud never had its task, while nothing
+/// else was sent to its agent.
+#[tokio::test]
+async fn a_start_that_codex_cloud_refused_may_go_on_here() {
+    for (script, code) in [
+        (
+            "echo 'You hit your usage limit' >&2; exit 1",
+            Some("cloud_usage_limit"),
+        ),
+        ("exit 0", None),
+    ] {
+        let (root, mut state, _, _) = backend().await;
+        let _repository = register_child_project(&state).await;
+        let codex = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo codex-cli 0.179.0; exit; fi\ncat > /dev/null\n{script}\n"
+        );
+        install_codex_chat(&root, &mut state, &codex);
+        let login = json!({ "kind": "provider_default" });
+        let child = apply_registered_child(
+            &state,
+            json!({"worktree": {"kind": "cloud"}, "interactionPreference": null}),
+            Some("First"),
+        )
+        .await;
+        assert_eq!(
+            child.state,
+            dure_app::AgentSpawnJournalStateV1::RetryRequired
+        );
+        let key = child.plan.request.idempotency_key.clone();
+        let answer = place(&state, &key, "codex", &login).await;
+        assert_eq!(
+            answer["kind"], "cloud",
+            "an older client starts it as it was"
+        );
+        let refused = code.map(|code| {
+            json!({ "code": code, "executionProfile": login, "agentId": child.plan.agent_id,
+                "operationId": child.operation_id })
+        });
+        assert_eq!(answer.get("refused"), refused.as_ref());
+
+        // A second message can have brought the task to the cloud.
+        let binding = state
+            .store
+            .agent_interaction_for_agent(&child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let again = dure_app::AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id,
+            runtime: binding.runtime,
+            turn_id: dure_app::AgentTurnIdV1::new("turn-again").unwrap(),
+            client_message_id: dure_app::AgentClientMessageIdV1::new("again").unwrap(),
+            input: "First".into(),
+            requested_at_ms: crate::now_ms().unwrap(),
+        };
+        let _ = state
+            .agent_conversations
+            .start_turn_intent(&again, None)
+            .await;
+        let answer = place(&state, &key, "codex", &login).await;
+        assert_eq!(answer.get("refused"), None);
+    }
+}
+
+/// Ending the agent that never got its task keeps what the start is told, and
+/// the ended start sends nothing any more.
+#[tokio::test]
+async fn a_refused_agent_can_be_ended_before_its_task_goes_on_here() {
+    let (root, mut state, _, _) = backend().await;
+    let _repository = register_child_project(&state).await;
+    let codex = "#!/bin/sh\nif [ \"$1\" = --version ]; then echo codex-cli 0.179.0; exit; fi\ncat > /dev/null\necho sent >> \"$0.sent\"\necho 'You hit your usage limit' >&2; exit 1\n";
+    install_codex_chat(&root, &mut state, codex);
+    let login = json!({ "kind": "provider_default" });
+    let child = apply_registered_child(
+        &state,
+        json!({"worktree": {"kind": "cloud"}, "interactionPreference": null}),
+        Some("First"),
+    )
+    .await;
+    let key = child.plan.request.idempotency_key.clone();
+    let refused = place(&state, &key, "codex", &login).await["refused"].clone();
+    assert_eq!(refused["code"], "cloud_usage_limit");
+
+    let call = async |operation: &str, body: Value| {
+        let mut wire = orchestration_backend_request(&state, operation, "", Value::Null);
+        wire.operation = operation.into();
+        wire.expected.required_capabilities = vec![operation.into()];
+        wire.body = body;
+        dispatch(&state, &wire).await
+    };
+    let planned = call(
+        "dispatch.stop.preview",
+        json!({ "schemaVersion": 1, "spawnOperationId": child.operation_id,
+            "workspaceDisposition": "preserve" }),
+    )
+    .await
+    .unwrap();
+    let ended = call(
+        "dispatch.stop.apply",
+        json!({ "schemaVersion": 1,
+            "operationId": planned["receipt"]["plan"]["operationId"],
+            "planToken": planned["receipt"]["plan"]["planToken"],
+            "expectedJournalRevision": planned["receipt"]["journalRevision"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ended["receipt"]["state"]["status"], "workspace_preserved",
+        "{ended}"
+    );
+    assert_eq!(
+        place(&state, &key, "codex", &login).await["refused"],
+        refused
+    );
+
+    let _ = call(
+        "agent_spawn.apply",
+        json!({ "schemaVersion": 1, "operationId": child.operation_id,
+            "planToken": child.plan.plan_token, "expectedLastSequence": child.last_sequence,
+            "prompt": "First" }),
+    )
+    .await;
+    let sent = fs::read_to_string(root.path().canonicalize().unwrap().join("codex.sent")).unwrap();
+    assert_eq!(sent, "sent\n");
+}
+
 /// A task goes to Codex Cloud once the cloud sees the project as it is here
 /// and an earlier task of the project ran there with the same login.
 #[tokio::test]

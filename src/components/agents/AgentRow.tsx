@@ -1,5 +1,9 @@
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
-import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
+import {
+	ActivityDot,
+	activityLabel,
+	agentTurnStateLabel,
+} from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
@@ -26,7 +30,7 @@ const STATUS_LABEL: Record<
 	approval: () => activityLabel("blocked"),
 	input: () => activityLabel("input"),
 	sign_in: () => activityLabel("signedOut"),
-	error: () => activityLabel("error"),
+	error: () => agentTurnStateLabel("error"),
 	unexpected_exit: () => t("agents.row.unexpectedExit"),
 	sign_in_exit: () => t("agents.row.signInExit"),
 	start_failed: () => t("work.conversations.notStarted"),
@@ -253,10 +257,10 @@ export function AgentRow({
 	  }
 )) {
 	const now = useNowTick();
-	const meta = [
-		// Why the row is listed. A card stands in for a whole pane, so without
-		// a reason it still says what its dot shows, in words. An error a
-		// limit caused says which, and when it resets.
+	// Why the row is listed. A card stands in for a whole pane, so without
+	// a reason it still says what its dot shows, in words. An error a
+	// limit caused says which, and when it resets.
+	const statusWords =
 		row.status &&
 		!(row.status.kind === "error" && row.limitResetsAtMs !== undefined)
 			? row.status.kind === "error" && row.dot.state === "limit"
@@ -264,8 +268,10 @@ export function AgentRow({
 				: agentRowStatusLabel(row.status)
 			: (agentRecoveryText(row, now) ??
 				(variant === "card" && row.dot.state && !row.dot.unnamed
-					? activityLabel(row.dot.state)
-					: undefined)),
+					? agentTurnStateLabel(row.dot.state)
+					: undefined));
+	const meta = [
+		statusWords,
 		row.sinceMs === undefined ? undefined : formatRelativeAge(row.sinceMs, now),
 		...row.context,
 	]
@@ -287,7 +293,7 @@ export function AgentRow({
 		<ActivityDot
 			activity={row.dot.state}
 			unread={row.dot.unread}
-			decorative={row.dot.unnamed}
+			decorative={row.dot.unnamed || Boolean(statusWords)}
 		/>
 	);
 

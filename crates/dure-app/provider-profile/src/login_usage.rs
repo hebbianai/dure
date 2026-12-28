@@ -11,8 +11,10 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
+
+pub use crate::usage_check::SignedOutObservation;
 
 /// The folder in the application home where the Claude statusLine collector
 /// keeps one reading per profile directory, keyed by that directory's name
@@ -148,6 +150,47 @@ pub struct UsageCheckV1 {
     pub error: Option<String>,
 }
 
+/// What this host observed about since when and how a login is signed out.
+/// Facts only — never a guess beyond what Dure saw.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginSignedOutV1 {
+    /// Epoch milliseconds when this signed-out stretch was first observed
+    /// (or when the provider said the sign-in expired). Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    /// The last signed-out fact Dure observed. Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<SignedOutObservation>,
+}
+
+impl LoginSignedOutV1 {
+    /// Whether this carries at least a timestamp or an observed fact.
+    pub fn is_empty(self) -> bool {
+        self.since_ms.is_none() && self.last_seen.is_none()
+    }
+
+    /// Combines two signed-out observations for the same signed-out stretch:
+    /// keeps the earliest known timestamp and the most direct observation.
+    pub fn merge(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        let merged = match (a, b) {
+            (None, None) => return None,
+            (Some(one), None) | (None, Some(one)) => one,
+            (Some(left), Some(right)) => Self {
+                since_ms: match (left.since_ms, right.since_ms) {
+                    (Some(l), Some(r)) => Some(l.min(r)),
+                    (l, r) => l.or(r),
+                },
+                last_seen: match (left.last_seen, right.last_seen) {
+                    (Some(l), Some(r)) => Some(l.prefer(r)),
+                    (l, r) => l.or(r),
+                },
+            },
+        };
+        (!merged.is_empty()).then_some(merged)
+    }
+}
+
 /// The app's latest renewal of the login through the provider's own program,
 /// after a check it could not make until then, and how it went.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -197,6 +240,10 @@ pub struct LoginUsageV1 {
     pub usage_resets_available: Option<u64>,
     pub last_check: Option<UsageCheckV1>,
     pub last_renewal: Option<LoginRenewalV1>,
+    /// When the check saw this login signed out since its last reading, and
+    /// what it saw. Omitted when signed in or unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<LoginSignedOutV1>,
     /// Whether paid usage (Codex credits, Claude extra usage) keeps the
     /// account working past a full window.
     #[serde(skip)]
@@ -218,6 +265,7 @@ impl LoginUsageV1 {
             && self.usage_resets_available.is_none()
             && self.last_check.is_none()
             && self.last_renewal.is_none()
+            && self.signed_out.is_none()
     }
 
     /// The window that limits the login over every model: the fuller of the
@@ -557,23 +605,36 @@ fn claude_status_line(cache: &Value, observed_at_ms: i64) -> Option<LoginUsageV1
 /// check's.
 fn with_newer_status_line(check: LoginUsageV1, line: Option<LoginUsageV1>) -> LoginUsageV1 {
     match line {
-        Some(line) if line.captured_at_ms > check.captured_at_ms => LoginUsageV1 {
-            captured_at_ms: line.captured_at_ms,
-            source: line.source,
-            reset_windows: line
-                .reset_windows
-                .into_iter()
-                .chain(check.reset_windows.into_iter().filter(|reset| {
-                    matches!(
-                        reset.kind,
-                        ResetWindowKindV1::ModelWeekly | ResetWindowKindV1::Other
-                    )
-                }))
-                .collect(),
-            five_hour: line.five_hour,
-            weekly: line.weekly,
-            ..check
-        },
+        Some(line) if line.captured_at_ms > check.captured_at_ms => {
+            let signed_out_at = check
+                .last_check
+                .as_ref()
+                .map(|attempt| attempt.checked_at_ms)
+                .max(check.signed_out.and_then(|detail| detail.since_ms));
+            let signed_out = if line.captured_at_ms > signed_out_at {
+                None
+            } else {
+                check.signed_out
+            };
+            LoginUsageV1 {
+                captured_at_ms: line.captured_at_ms,
+                source: line.source,
+                reset_windows: line
+                    .reset_windows
+                    .into_iter()
+                    .chain(check.reset_windows.into_iter().filter(|reset| {
+                        matches!(
+                            reset.kind,
+                            ResetWindowKindV1::ModelWeekly | ResetWindowKindV1::Other
+                        )
+                    }))
+                    .collect(),
+                five_hour: line.five_hour,
+                weekly: line.weekly,
+                signed_out,
+                ..check
+            }
+        }
         _ => check,
     }
 }
@@ -613,6 +674,41 @@ fn usage_check(attempt: Option<CheckEntry<'_>>) -> Option<UsageCheckV1> {
         checked_at_ms,
         error: text(attempt.get("error")),
     })
+}
+
+/// The signed-out stretch recorded by the periodic check, while no newer
+/// successful reading superseded it. Falls back to `last_check`'s error for
+/// snapshot caches written before `signedOut` was stored.
+fn snapshot_signed_out(
+    snapshot: Option<CheckEntry<'_>>,
+    attempt: Option<CheckEntry<'_>>,
+    observed_at_ms: i64,
+) -> Option<LoginSignedOutV1> {
+    let (attempted_at_ms, entry) = attempt?;
+    if snapshot.is_some_and(|(captured_at_ms, _)| captured_at_ms > attempted_at_ms) {
+        return None;
+    }
+    let from_record = entry.get("signedOut").and_then(|value| {
+        let since_ms = seconds_ms(value.get("since")).filter(|at| *at <= observed_at_ms);
+        let last_seen = value
+            .get("lastSeen")
+            .and_then(|raw| serde_json::from_value::<SignedOutObservation>(raw.clone()).ok())
+            .filter(|obs| *obs != SignedOutObservation::Other);
+        let detail = LoginSignedOutV1 {
+            since_ms,
+            last_seen,
+        };
+        (!detail.is_empty()).then_some(detail)
+    });
+    let from_error = entry
+        .get("error")
+        .and_then(Value::as_str)
+        .and_then(SignedOutObservation::from_check_error)
+        .map(|last_seen| LoginSignedOutV1 {
+            since_ms: Some(attempted_at_ms),
+            last_seen: Some(last_seen),
+        });
+    LoginSignedOutV1::merge(from_record, from_error)
 }
 
 /// The renewal the newest attempt records, `{requestedAt, outcome,
@@ -755,10 +851,12 @@ fn claude_check(
     let (snapshot, attempt) = latest_check(cache, location, observed_at_ms);
     let last_check = usage_check(attempt);
     let last_renewal = login_renewal(attempt);
+    let signed_out = snapshot_signed_out(snapshot, attempt, observed_at_ms);
     let Some((captured_at_ms, snapshot)) = snapshot else {
         return LoginUsageV1 {
             last_check,
             last_renewal,
+            signed_out,
             ..LoginUsageV1::default()
         };
     };
@@ -813,6 +911,7 @@ fn claude_check(
             .collect(),
         last_check,
         last_renewal,
+        signed_out,
         paid_usage: snapshot.get("extraUsage").is_some_and(extra_usage_covers),
         ..LoginUsageV1::default()
     }
@@ -895,6 +994,9 @@ fn codex_check(
             .is_some_and(|error| [CODEX_NOT_SIGNED_IN, CODEX_LOGIN_EXPIRED].contains(&error))
             && snapshot.is_none_or(|(captured_at_ms, _)| attempted_at_ms >= captured_at_ms)
     });
+    let signed_out_detail = signed_out
+        .then(|| snapshot_signed_out(snapshot, attempt, observed_at_ms))
+        .flatten();
     LoginUsageReading {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
@@ -906,6 +1008,7 @@ fn codex_check(
             usage_resets_available: snapshot
                 .and_then(|(_, snapshot)| snapshot.get("rateLimitResetsAvailable")?.as_u64()),
             last_check: usage_check(attempt),
+            signed_out: signed_out_detail,
             paid_usage: credits.is_some_and(|credits| {
                 credits.unlimited || credits.balance.is_some_and(|balance| balance > 0.0)
             }),
@@ -962,6 +1065,9 @@ fn antigravity_check(
                 .collect()
         })
         .unwrap_or_default();
+    let signed_out_detail = signed_out
+        .then(|| snapshot_signed_out(snapshot, attempt, observed_at_ms))
+        .flatten();
     LoginUsageReading {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
@@ -969,6 +1075,7 @@ fn antigravity_check(
             group_windows,
             quota_groups,
             last_check: usage_check(attempt),
+            signed_out: signed_out_detail,
             ..LoginUsageV1::default()
         },
         signed_out,
@@ -1030,6 +1137,12 @@ fn grok_check(
     let unlimited = snapshot.is_some_and(|(_, reading)| {
         reading.get("unlimitedPastPlan").and_then(Value::as_bool) == Some(true)
     });
+    let signed_out = attempt.is_some_and(|(_, attempt)| {
+        attempt.get("error").and_then(Value::as_str) == Some(GROK_NOT_SIGNED_IN)
+    });
+    let signed_out_detail = signed_out
+        .then(|| snapshot_signed_out(snapshot, attempt, observed_at_ms))
+        .flatten();
     LoginUsageReading {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
@@ -1047,12 +1160,11 @@ fn grok_check(
                 balance: None,
             }),
             last_check: usage_check(attempt),
+            signed_out: signed_out_detail,
             paid_usage: unlimited,
             ..LoginUsageV1::default()
         },
-        signed_out: attempt.is_some_and(|(_, attempt)| {
-            attempt.get("error").and_then(Value::as_str) == Some(GROK_NOT_SIGNED_IN)
-        }),
+        signed_out,
     }
 }
 

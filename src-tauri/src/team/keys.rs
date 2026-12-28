@@ -215,7 +215,7 @@ fn public_half(pair: &Ed25519KeyPair) -> Option<PublicKey> {
 
 /// A key of its own for each byte, for the tests of every module.
 #[cfg(test)]
-pub(super) fn test_key(byte: u8) -> PublicKey {
+pub(crate) fn test_key(byte: u8) -> PublicKey {
     let pair = Ed25519KeyPair::from_seed_unchecked(&[byte; 32]).expect("a seed");
     public_half(&pair).expect("a key")
 }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { recoveryText } from "./agentRowText";
 import type { CensusModel } from "./censusView";
-import { homeRows, sessionLimitResetMs } from "./homeProjection";
+import { homeRowDisplayState, homeRows, sessionLimitResetMs } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
 import { renderSessionScreen } from "./sessionScreen";
 
@@ -187,4 +187,43 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 	);
 	const withPast = renderSessionScreen({ ...base, limitResetsAtMs: now - 1_000, now }, actions);
 	expect(withPast.querySelector(".session__detail")?.textContent).toBe("Work · Dure");
+
+	const atLimitDot = renderSessionScreen(
+		{
+			...base,
+			runtime: {
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "error",
+				revision: "1",
+				turnCompletedCount: "1",
+				turnFailure: "usage_limit",
+			},
+			now,
+		},
+		actions,
+	);
+	expect(atLimitDot.querySelector(".session__state")?.getAttribute("data-agent-tone")).toBe("attention");
+});
+
+it("keeps a resting terminal agent stopped at a usage limit on the attention state (#4724)", () => {
+	const restingLimit: HubProbeSession = {
+		...session("one", now, "claude"),
+		lifecycle: "exited",
+		ready: false,
+		presentation: { displayState: "error", atLimit: true, restingSinceMs: now - 60_000 },
+	};
+	const restingError: HubProbeSession = {
+		...session("two", now, "claude"),
+		lifecycle: "exited",
+		ready: false,
+		presentation: { displayState: "error", restingSinceMs: now - 60_000 },
+	};
+	const rows = homeRows({
+		census: [],
+		hubs: [{ hubId: "h1", hubLabel: "Mac", reachable: true, sessions: [restingLimit, restingError] }],
+		layout: { placements: {}, desktop_order: [] },
+	}).rows;
+	expect(homeRowDisplayState(rows.find((row) => row.row.sessionId === "one")!)).toBe("limit");
+	expect(homeRowDisplayState(rows.find((row) => row.row.sessionId === "two")!)).toBe("error");
 });

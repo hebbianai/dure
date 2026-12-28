@@ -7,7 +7,10 @@
 // `elsewhere` is the open card on a server's backend,
 // which names that computer; `unnamed` is it where no name is known, as on
 // this computer's backend from before the card; `declined` is the card the
-// person declined. `?lang=` chooses a desktop language (English by default).
+// person declined. `kept` has the project's only kept value chosen (#4625),
+// `kept-other` one with another name than the request's, `kept-two` two that fit, `kept-type` a value typed to be kept, `kept-locked`
+// a store that can't be read, and `kept-ahead` the composer's dialog. `-ko`
+// shows a scene in Korean, and `?lang=` chooses a desktop language (English by default).
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -15,20 +18,21 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { ensureLangLoaded, langSettingFrom, resolveLang, setLang } from "@/lib/i18n";
+import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/lib/i18n";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
-import type { TeamHeldSecret, TeamSecretActions } from "@/lib/team/teamModel";
+import type { KeptValue, TeamHeldSecret, TeamSecretActions } from "@/lib/team/teamModel";
 import { withAppAgents } from "@/lib/work/directConversationView";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 import "@/index.css";
 
 const params = new URLSearchParams(location.search);
-const scene = params.get("scene") ?? "give";
-const lang = resolveLang(langSettingFrom(params.get("lang")));
+const asked = params.get("scene") ?? "give";
+const scene = asked.replace(/-ko$/, "");
+const lang = resolveLang(asked.endsWith("-ko") ? "ko" : langSettingFrom(params.get("lang")));
 await ensureLangLoaded(lang);
 setLang(lang);
 document.documentElement.lang = lang;
@@ -161,11 +165,20 @@ const HELD: TeamHeldSecret[] =
 		: scene === "used"
 			? [{ seq: 2, givenAtMs: NOW - 4 * MINUTE, untilMs: NOW - 4 * MINUTE + HOUR, state: "used", endedAtMs: NOW - 3 * MINUTE }]
 			: [];
+const KEPT: KeptValue[] = [
+	{ id: "a", label: scene === "kept-two" || scene === "kept-other" ? "Registry, publish only" : LABEL, project: "/Users/dev/atlas/.git", lastGiven: { atMs: NOW - 2 * HOUR, agent: "release-fix" } },
+	{ id: "b", label: "Registry, read only", project: "/Users/dev/atlas/.git" },
+];
 const secrets: TeamSecretActions = {
 	release: "once",
 	give: async () => ({ taken: true }),
 	takeBack: async () => ({ taken: true }),
 	held: async () => HELD,
+	...(scene.startsWith("kept") ? {
+		kept: async () => ({ taken: true as const, project: KEPT[0].project, values: scene === "kept-type" ? [] : scene === "kept-two" ? KEPT : [KEPT[0]] }),
+		offer: async () => ({ taken: true as const, agent: agent.name, clock: { nowMs: NOW, received: NOW }, give: async () => ({ taken: true as const }) }),
+	} : {}),
+	...(scene === "kept-locked" ? { give: async () => ({ taken: false as const, notice: { reason: "hosting.kept_store" } }) } : {}),
 };
 
 const host = createFakeTeamHost([SEEDED]);
@@ -189,6 +202,28 @@ function useTyped(value: string | undefined) {
 	}, [value]);
 }
 
+/** Presses each of `steps` once it is there and can be pressed. */
+function usePresses(steps: readonly string[]) {
+	useEffect(() => {
+		let at = 0;
+		const timer = setInterval(() => {
+			if (at >= steps.length) return clearInterval(timer);
+			const found = document.querySelector<HTMLElement>(steps[at]);
+			if (!found || found.matches(":disabled")) return;
+			found.click();
+			at += 1;
+		}, 60);
+		return () => clearInterval(timer);
+	}, [steps]);
+}
+
+const PRESSES: Record<string, readonly string[]> = {
+	"kept-locked": ['[data-slot="team-ask"] button[type="submit"]'],
+	"kept-type": ['[data-slot="team-ask"] input[type="checkbox"]'],
+	"kept-ahead": [`button[aria-label="${t("team.secret.sendFirst")}"]`, '[role="dialog"] [role="radio"]:last-of-type'],
+};
+const NO_PRESSES: readonly string[] = [];
+
 function WorkSecretFixture() {
 	const state = useSyncExternalStore(
 		(listener) => store.subscribe(listener),
@@ -209,7 +244,8 @@ function WorkSecretFixture() {
 		return { ...read, organizations: read.organizations.map((each) => ({ ...each, server: "build-mac" })) };
 	}, [state, appAgents]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
-	useTyped(scene === "short" ? "abc" : undefined);
+	useTyped(scene === "short" ? "abc" : scene === "kept-type" ? "example-value" : undefined);
+	usePresses(PRESSES[scene] ?? NO_PRESSES);
 	return (
 		<TooltipProvider>
 			<div className="flex h-screen w-screen bg-background p-3">

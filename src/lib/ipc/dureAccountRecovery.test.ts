@@ -564,7 +564,7 @@ it("moves only an offered group on the exact generation that served it", async (
 	await expect(client.move(limitMoves![0]!)).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });
 
-/** #4588: the Chat Agents a usage limit stopped, for the phone's rows alone.
+/** #4588: the Chat Agents a usage limit stopped, with the failure of each.
  * An odd value reads as absent and never costs the lists beside it. */
 it("lists the Chat Agents a limit stopped, apart from the terminal ones", async () => {
 	const limit = {

@@ -1171,6 +1171,15 @@ describe("a row whose agent stopped (#4550)", () => {
     for (const id of ["failed", "unread", "limited"]) expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
   });
 
+  it("says a dialog in the terminal as an older computer sends it, with no limit (#4708)", () => {
+    const row = agent("dialog", "input", 3);
+    const dialog = { ...row, presentation: { ...row.presentation, terminalDialog: true } as HubProbeSession["presentation"] };
+    const screen = draw([dialog], [said("dialog", "Halfway there.", 4)]);
+    expect(words(screen, "dialog")).toContain("Halfway there.");
+    expect(rowOf(screen, "dialog")?.textContent).not.toContain("Limit reached");
+    expect(rowOf(screen, "dialog")?.classList.contains("work-row--waits")).toBe(true);
+  });
+
   it("keeps an open question of the agent's, whose answer moves it on", () => {
     expect(words(draw([failed("asks")], [said("asks", "Which one?", 4, { asking: 1 })]), "asks")).toBe("Which one?");
   });
@@ -1242,6 +1251,30 @@ describe("a row whose agent stopped (#4550)", () => {
     expect(words(screen, "rests")).toContain(t("agents.chat.lifecycle.turn_failed"));
     expect(words(screen, "rests")).not.toContain("The report");
     expect(words(screen, "named")).toBe(t("agents.chat.lifecycle.turn_failed"));
+  });
+
+  it("says Limit reached for an atLimit stop without a reset time, and keeps one reset time when present (#4724)", () => {
+    const ended = { ready: false, lifecycle: "exited" };
+    const screen = draw(
+      [
+        failed("limit-only", { atLimit: true }),
+        failed("limit-past", { atLimit: true, limitResetsAtMs: NOW - MINUTE }),
+        failed("limit-timed", { atLimit: true, limitResetsAtMs: NOW + 60 * MINUTE }),
+        failed("limit-continues", { atLimit: true, continuesAtMs: NOW + 60 * MINUTE }),
+        { ...failed("limit-rests", { atLimit: true, restingSinceMs: NOW - 60 * MINUTE }), ...ended },
+      ],
+      ["limit-only", "limit-past", "limit-timed", "limit-continues", "limit-rests"].map((id) =>
+        said(id, "Halfway there.", 4),
+      ),
+    );
+    expect(words(screen, "limit-only")).toBe(t("agents.status.limitReached"));
+    expect(words(screen, "limit-past")).toBe(t("agents.status.limitReached"));
+    expect(words(screen, "limit-timed")).toMatch(/^Limit reached · resets at /);
+    expect(words(screen, "limit-timed")).not.toContain("Halfway");
+    expect(words(screen, "limit-continues")).toMatch(/^Continues at /);
+    expect(rowOf(screen, "limit-continues")?.classList.contains("work-row--waits")).toBe(false);
+    expect(words(screen, "limit-rests")).toContain(t("agents.status.limitReached"));
+    expect(words(screen, "limit-rests")).not.toContain(t("agents.chat.lifecycle.turn_failed"));
   });
 
   it("clears once the agent works again, and never calls one it can't reach failed", () => {

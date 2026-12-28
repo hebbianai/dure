@@ -201,6 +201,15 @@ test("policy edits require an explicit revision, setting and account pool", () =
 });
 
 const NOW = Date.UTC(2026, 9, 29, 12, 0, 0);
+function signedOutClock(sinceMs, nowMs = NOW) {
+  const at = new Date(sinceMs);
+  const now = new Date(nowMs);
+  const sameDay = at.getFullYear() === now.getFullYear() &&
+    at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  return new Intl.DateTimeFormat("en-US", sameDay
+    ? { hour: "numeric", minute: "2-digit" }
+    : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
+}
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -639,7 +648,21 @@ test("a login an agent found signed out reads as signed out on any backend", asy
   }
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
-  assert.match(human.output.join("\n"), /acc-work-a {2}name unknown {2}signed out · usage unknown/);
+  const signedOutTime = signedOutClock(NOW - HOUR);
+  assert.match(
+    human.output.join("\n"),
+    new RegExp(
+      `acc-work-a {2}name unknown {2}signed out since ${signedOutTime.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n {14}Claude Code refused the sign-in`,
+    ),
+  );
+  const jsonAccount = JSON.parse(
+    (await (async () => {
+      const cmd = accountsCommand({ result, kind: "ssh", home, environment, args: ["--json"] });
+      assert.equal(await cmd.run(), true);
+      return cmd.output[0];
+    })()),
+  ).registeredAccounts[0];
+  assert.deepEqual(jsonAccount.signedOut, { sinceMs: NOW - HOUR, lastSeen: "login_refused" });
 });
 
 test("unreadable or ambiguous markers and malformed observations leave the name or usage unknown", async () => {
@@ -833,13 +856,15 @@ test("codex usage explains a full weekly window that keeps working and a failed 
     assert.equal(await command.run(), true);
     return command.output.join("\n");
   };
-  assert.deepEqual((await run([])).split("\n").slice(1, 9), [
+  assert.deepEqual((await run([])).split("\n").slice(1, 11), [
     "  acc-full        codex-full        weekly 100% (resets in 4d 14h) · credits 40,147.94 · usage resets 2 · observed 3m ago",
     "  acc-fresh       codex-fresh       weekly 1% (resets in 6d 23h) · observed 3m ago",
-    "  acc-signed-out  codex-signed-out  signed out · usage unknown · check failed 2m ago (not signed in)",
+    `  acc-signed-out  codex-signed-out  signed out since ${signedOutClock(NOW - 2 * MINUTE)}`,
+    "                  No sign-in is stored for it",
     "  acc-failing     codex-failing     weekly 0% (resets in 4d) · unlimited credits · usage resets 1 · observed 3d ago · " +
       "check failed 2m ago (codex_usage_unavailable)",
-    "  acc-expired     codex-expired     signed out · usage unknown · observed 9d ago · check failed 6m ago (login expired)",
+    `  acc-expired     codex-expired     signed out since ${signedOutClock(NOW - 6 * MINUTE)} · observed 9d ago`,
+    "                  The sign-in expired",
     "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     "  CODEX_HOME=~/.dure/accounts/codex-signed-out dure accounts login codex",
     "  CODEX_HOME=~/.dure/accounts/codex-expired dure accounts login codex",

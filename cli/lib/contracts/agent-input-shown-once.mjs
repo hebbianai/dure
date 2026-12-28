@@ -5,7 +5,7 @@ import { cutNoticeMessages } from "./prompt-attachments.mjs";
 const SECOND_ID_SUFFIX = "-queued";
 
 /** The first ID of input that waits, or waited, under the second ID `id`. */
-function firstId(id) {
+export function firstId(id) {
 	return id.endsWith(SECOND_ID_SUFFIX)
 		? id.slice(0, -SECOND_ID_SUFFIX.length)
 		: undefined;
