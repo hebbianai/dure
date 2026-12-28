@@ -509,8 +509,11 @@ fn added(replay: &[Value], rows: &[AgentTimelineRowV1]) -> Vec<String> {
 
 fn replayed(replay: &[Value], timeline: &HydratedTimeline) -> Vec<AgentTimelineItemDraftV1> {
     let replay: Vec<Value> = replay.iter().map(|u| update(u)["params"].clone()).collect();
-    let agent = AgentIdV1::new("agent-1").unwrap();
-    history::missing_rows(SESSION, &agent, replay.iter(), timeline, 1).unwrap()
+    history::missing_rows(SESSION, &epoch(1), replay.iter(), timeline, 1).unwrap()
+}
+
+fn epoch(number: usize) -> AgentTimelineEpochV1 {
+    AgentTimelineEpochV1::new(format!("epoch-{number}")).unwrap()
 }
 
 /// Row `sequence` of the timeline, in Chat turn `turn`.
@@ -527,7 +530,7 @@ fn held(sequence: i64, turn: &str, body: AgentTimelineItemBodyV1) -> AgentTimeli
 }
 
 fn row_at(sequence: i64, item: AgentTimelineItemDraftV1) -> AgentTimelineRowV1 {
-    let epoch = AgentTimelineEpochV1::new("epoch-1").unwrap();
+    let epoch = epoch(1);
     AgentTimelineRowV1 {
         cursor: AgentTimelineCursorV1 { epoch, sequence },
         item,
@@ -549,11 +552,12 @@ fn a_chat_turn_without_a_reply_is_known_by_its_prompt() {
         objective: "Ship it".into(),
         goal_revision: 3,
     };
-    let agent = AgentIdV1::new("agent-1").unwrap();
-    let goal_input = crate::agent_goal::continuation_input(&agent, 3, "Ship it");
+    // Recovery sends the text of an earlier revision again.
+    let goal_input = "Dure is continuing the explicit goal for agent a, revision 2. Ship it";
     let replay = [
         prompted("continue"),
-        prompted(&goal_input),
+        failure("step-1", "Busy"),
+        prompted(goal_input),
         failure("step-2", "Busy"),
         prompted("fix X"),
         reply("step-4", "Fixed"),
@@ -582,16 +586,43 @@ fn a_stopped_prompt_stays_apart_from_the_next() {
     assert_eq!(added(&replay, &imported), ["Next", "Done"]);
 }
 
-/// A message the agent never received, sent again in a terminal, ran there.
+/// A message Chat refused or lost, sent again in a terminal, ran there.
 #[test]
-fn a_lost_prompt_hides_no_turn_with_the_same_words() {
-    let lost = AgentTimelineItemBodyV1::Error {
-        code: "provider_error".into(),
-        message: LOST_WORDS.into(),
-    };
-    let rows = [held(1, "lost", sent("Go")), held(2, "lost", lost)];
+fn a_prompt_that_never_ran_hides_no_turn_with_the_same_words() {
+    let rows = [held(1, "refused", sent("Go"))];
     let replay = [prompted("Go"), reply("step-1", "Gone")];
     assert_eq!(added(&replay, &rows), ["Go", "Gone"]);
+}
+
+/// A turn that ended while its runtime was replaced stays before the Chat
+/// turn that failed after it: added now, it would hide that failure.
+#[test]
+fn no_turn_is_added_before_one_the_timeline_holds() {
+    let rows = [held(1, "cut", sent("One")), held(2, "failed", sent("Two"))];
+    let replay = [
+        prompted("One"),
+        reply("step-1", "Done"),
+        prompted("Two"),
+        failure("step-3", "Busy"),
+    ];
+    assert_eq!(added(&replay, &rows), Vec::<String>::new());
+}
+
+/// Back in a conversation after another one, its rows are new ones: the store
+/// takes no ID of an earlier epoch again.
+#[test]
+fn a_conversation_opened_again_has_new_rows() {
+    let replay: Vec<Value> = [prompted("Go"), reply("step-1", "Gone")]
+        .iter()
+        .map(|shown| update(shown)["params"].clone())
+        .collect();
+    let ids = |number| -> std::collections::BTreeSet<_> {
+        let empty = HydratedTimeline::default();
+        let rows = history::missing_rows(SESSION, &epoch(number), replay.iter(), &empty, 1);
+        rows.unwrap().into_iter().map(|row| row.item_id).collect()
+    };
+    assert_eq!(ids(1).len(), 4);
+    assert!(ids(1).is_disjoint(&ids(2)));
 }
 
 /// The next attach goes on with an import that was cut off inside a turn, and

@@ -246,8 +246,13 @@ where
                 event.sequence <= replayed_through && event.method == "session/update"
             });
             let replay = replay.map(|event| &event.params);
-            let rows =
-                history::missing_rows(&session, &binding.agent_id, replay, &existing, now_ms()?)?;
+            let rows = history::missing_rows(
+                &session,
+                &binding.timeline_epoch,
+                replay,
+                &existing,
+                now_ms()?,
+            )?;
             bridge.journal.append_once(rows).await?;
         }
         // Only a turn that reached the agent ran while nobody listened.
@@ -431,13 +436,11 @@ async fn prompt_status(
     })
 }
 
-const LOST_WORDS: &str = "The agent never received this message. Send it again.";
-
 /// How a turn whose prompt never reached the agent ends.
 fn lost() -> JsonRpcSocketClientError {
     JsonRpcSocketClientError {
         code: "prompt_lost".into(),
-        detail: LOST_WORDS.into(),
+        detail: "The agent never received this message. Send it again.".into(),
     }
 }
 

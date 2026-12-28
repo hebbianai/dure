@@ -8,10 +8,10 @@
 //! stopped before it had one, is known by its prompt. Rows take the time of
 //! the attach.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::*;
-use crate::agent_goal::continuation_input;
+use crate::agent_goal::is_continuation_input;
 use crate::provider_timeline_journal::HydratedTimeline;
 use crate::provider_turn_boundary::TurnBoundary;
 
@@ -30,12 +30,12 @@ struct Turn<'a> {
     updates: Vec<&'a Value>,
 }
 
-/// The rows of the turns that `replay` has after those `timeline` holds,
-/// oldest first. All of them: the agent pages no history, so what is left out
-/// here could not be read later.
+/// The rows of the turns that `replay` has after those `timeline` holds in
+/// `epoch`, oldest first. All of them: the agent pages no history, so what is
+/// left out here could not be read later.
 pub(super) fn missing_rows<'a>(
     session: &str,
-    agent: &AgentIdV1,
+    epoch: &AgentTimelineEpochV1,
     replay: impl Iterator<Item = &'a Value>,
     timeline: &HydratedTimeline,
     at: i64,
@@ -48,67 +48,86 @@ pub(super) fn missing_rows<'a>(
     let mut missing = Vec::new();
     let mut held_through = 0;
     for (number, turn) in turns(session, replay).into_iter().enumerate().rev() {
-        let rows = OpenTurn::new(session, number, &turn.prompt)?.rows(&turn.updates, at)?;
-        if let Some(place) = place_of(&rows, &places) {
+        let turn = OpenTurn::new(session, number, &turn.prompt)?.rows(epoch, &turn, at)?;
+        if let Some(place) = turn.place_in(&places) {
             held_through = place;
             break;
         }
-        missing.push((turn.prompt, rows));
+        missing.push(turn);
     }
-    let mut missing = missing.into_iter().rev().peekable();
-    for sent in sent_after(agent, timeline, held_through) {
-        missing.next_if(|(prompt, _)| prompt.trim() == sent.trim());
-    }
-    Ok(missing.flat_map(|(_, rows)| rows).collect())
+    missing.reverse();
+    let held = held_by_prompt(&missing, timeline, held_through);
+    let missing = missing.into_iter().skip(held);
+    Ok(missing.flat_map(|turn| turn.rows).collect())
 }
 
-/// Where the timeline holds the turn of `rows`, if it does. One it holds from
-/// an earlier replay counts only with its end: without it, the import was cut
-/// off and goes on.
-fn place_of(
-    rows: &[AgentTimelineItemDraftV1],
-    places: &BTreeMap<&AgentTimelineItemIdV1, i64>,
-) -> Option<i64> {
-    let place = |row: &AgentTimelineItemDraftV1| places.get(&row.item_id).copied();
-    let (start, end) = (rows.first()?, rows.last()?);
-    if place(start).is_some() {
-        return place(end);
-    }
-    rows.iter().filter_map(place).max()
+/// A replayed turn as the rows an import adds.
+struct ReplayedTurn {
+    prompt: String,
+    rows: Vec<AgentTimelineItemDraftV1>,
+    /// The IDs of the same rows where Chat ran the turn.
+    live: Vec<AgentTimelineItemIdV1>,
 }
 
-/// What Dure sent the agent after `sequence`, oldest first. A prompt that
-/// never reached the agent is in no replay, so it is left out.
-fn sent_after(agent: &AgentIdV1, timeline: &HydratedTimeline, sequence: i64) -> Vec<String> {
+impl ReplayedTurn {
+    /// Where the timeline holds this turn, if it does. One it holds from an
+    /// earlier replay counts only with its end: without it, the import was
+    /// cut off and goes on.
+    fn place_in(&self, places: &BTreeMap<&AgentTimelineItemIdV1, i64>) -> Option<i64> {
+        let (start, end) = (self.rows.first()?, self.rows.last()?);
+        if places.contains_key(&start.item_id) {
+            return places.get(&end.item_id).copied();
+        }
+        let live = self.live.iter();
+        live.filter_map(|id| places.get(id).copied()).max()
+    }
+
+    /// Whether the agent did anything but tell a failure.
+    fn is_answered(&self) -> bool {
+        self.rows.iter().any(|row| match &row.body {
+            AgentTimelineItemBodyV1::Lifecycle { .. } => false,
+            AgentTimelineItemBodyV1::Message { role, markdown } => {
+                *role == AgentTimelineMessageRoleV1::Assistant && !markdown.starts_with("\n⚠ ")
+            }
+            _ => true,
+        })
+    }
+}
+
+/// How many of `missing`, from the oldest, are Chat turns the timeline holds
+/// after `sequence` without a row that names them: they failed or stopped
+/// before the agent did anything, so they are known by what Dure sent. A turn
+/// the agent answered is never one of them, whatever its prompt.
+fn held_by_prompt(missing: &[ReplayedTurn], timeline: &HydratedTimeline, sequence: i64) -> usize {
     let rows = timeline.rows.iter();
     let mut rows: Vec<_> = rows.filter(|row| row.cursor.sequence > sequence).collect();
     // The timeline is read page by page, the newest page first.
     rows.sort_by_key(|row| row.cursor.sequence);
-    let lost: BTreeSet<_> = rows
-        .iter()
-        .filter(|row| {
-            matches!(&row.item.body, AgentTimelineItemBodyV1::Error { message, .. } if message == LOST_WORDS)
-        })
-        .filter_map(|row| row.item.turn_id.as_ref())
-        .collect();
-    rows.iter()
-        .filter(|row| {
-            let turn = row.item.turn_id.as_ref();
-            turn.is_some_and(|turn| !is_replayed(turn) && !lost.contains(turn))
-        })
-        .filter_map(|row| match &row.item.body {
+    let (mut next, mut held) = (0, 0);
+    for row in rows {
+        let Some(turn) = missing.get(next) else {
+            break;
+        };
+        let sent = match &row.item.body {
+            _ if row.item.turn_id.as_ref().is_none_or(is_replayed) => false,
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 markdown,
             }
-            | AgentTimelineItemBodyV1::Notice { markdown, .. } => Some(markdown.clone()),
-            AgentTimelineItemBodyV1::GoalContinuation {
-                objective,
-                goal_revision,
-            } => Some(continuation_input(agent, *goal_revision, objective)),
-            _ => None,
-        })
-        .collect()
+            | AgentTimelineItemBodyV1::Notice { markdown, .. } => {
+                markdown.trim() == turn.prompt.trim()
+            }
+            AgentTimelineItemBodyV1::GoalContinuation { .. } => is_continuation_input(&turn.prompt),
+            _ => false,
+        };
+        if sent {
+            next += 1;
+            if !turn.is_answered() {
+                held = next;
+            }
+        }
+    }
+    held
 }
 
 /// The replay's turns, oldest first. Each prompt is one: agy replays nothing
@@ -192,8 +211,13 @@ impl OpenTurn {
     /// nothing of a failure, whose words stay the agent's last message:
     /// recovery would send a turn again that failed just now, as this one's
     /// time says.
-    fn rows(mut self, updates: &[&Value], at: i64) -> Result<Vec<AgentTimelineItemDraftV1>, Error> {
-        for params in updates {
+    fn rows(
+        mut self,
+        epoch: &AgentTimelineEpochV1,
+        turn: &Turn,
+        at: i64,
+    ) -> Result<ReplayedTurn, Error> {
+        for params in &turn.updates {
             // An update with no row to show for it is left out, as a live one is.
             if let Ok(changes) = self
                 .projection
@@ -219,7 +243,20 @@ impl OpenTurn {
         let completed = row("ended", TurnBoundary::Completed.body())?;
         rows.append(&mut self.rows);
         rows.push(completed);
-        Ok(rows)
+        // A conversation opened again after another one has a new epoch, and
+        // the store takes no ID twice in any.
+        let mut live = Vec::with_capacity(rows.len());
+        for row in &mut rows {
+            let id = digest(&format!("{}:{}", epoch.as_str(), row.item_id.as_str()));
+            let id =
+                AgentTimelineItemIdV1::new(format!("acp-replayed-{id}")).map_err(store_error)?;
+            live.push(std::mem::replace(&mut row.item_id, id));
+        }
+        Ok(ReplayedTurn {
+            prompt: turn.prompt.clone(),
+            rows,
+            live,
+        })
     }
 }
 
