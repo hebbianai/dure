@@ -75,7 +75,7 @@
  */
 import "../src/styles.css";
 import "./device.css";
-import { renderAgentChatScreen } from "../src/agentChatView";
+import { renderAgentChatScreen } from "../src/agentChatScreen";
 import { bytesToBase64, base64ToBytes } from "@/lib/platform/base64";
 import { sha256Hex } from "@/lib/platform/sha256";
 import type { ComposerItem } from "../src/composerPictures";

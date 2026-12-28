@@ -11,7 +11,7 @@
  * - `unread`: the computer could not answer, which offers Try again.
  */
 import "../src/styles.css";
-import { renderAgentChatScreen } from "../src/agentChatView";
+import { renderAgentChatScreen } from "../src/agentChatScreen";
 import { createEndedChatView } from "../src/endedChatView";
 import type { ConversationEntry } from "../src/conversationEntryWire";
 import type { ConversationTranscriptAnswer } from "../src/ipc";

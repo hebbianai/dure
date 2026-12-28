@@ -5,7 +5,7 @@
  * it takes a press but the header it stands under while that attach runs.
  */
 interface Picture {
-	readonly key: string;
+	readonly key: string | undefined;
 	readonly page: HTMLElement;
 	/** The terminal's own header. */
 	readonly header: HTMLElement;
@@ -17,7 +17,7 @@ const headerOf = (page: HTMLElement) => page.querySelector<HTMLElement>(":scope 
 const rowsOf = (page: HTMLElement) => page.querySelector<HTMLElement>(".session__terminal");
 
 export function createTerminalPicture() {
-	let live: { readonly key: string; readonly page: HTMLElement } | undefined;
+	let live: { readonly key: string | undefined; readonly page: HTMLElement } | undefined;
 	let picture: Picture | undefined;
 	/** The rows that lie over a terminal which has drawn none yet. */
 	let laid: { readonly rows: HTMLElement; readonly scroll: Picture["scroll"]; readonly drawn: MutationObserver } | undefined;
@@ -37,7 +37,7 @@ export function createTerminalPicture() {
 
 	return {
 		/** The screen of the terminal `key` was drawn. */
-		drawn(key: string, page: HTMLElement): void {
+		drawn(key: string | undefined, page: HTMLElement): void {
 			live = { key, page };
 			picture = undefined;
 		},
@@ -50,7 +50,7 @@ export function createTerminalPicture() {
 			live = undefined;
 		},
 		/** The picture of `key`, under `header` or its own; one of another is let go. */
-		of(key: string, header?: HTMLElement): HTMLElement | undefined {
+		of(key: string | undefined, header?: HTMLElement): HTMLElement | undefined {
 			if (picture?.key !== key) picture = undefined;
 			if (!picture) return undefined;
 			const { page, header: own } = picture;
@@ -61,9 +61,10 @@ export function createTerminalPicture() {
 			return page;
 		},
 		/** Lays the picture of `key` over `host` in `stage` until rows are drawn there. */
-		cover(key: string, stage: HTMLElement, host: HTMLElement): void {
-			const rows = picture?.key === key ? rowsOf(picture.page) : undefined;
-			if (!picture || !rows) return;
+		cover(key: string | undefined, stage: HTMLElement, host: HTMLElement): void {
+			if (picture?.key !== key || !picture) return;
+			const rows = rowsOf(picture.page);
+			if (!rows) return;
 			lift();
 			rows.classList.add("session__terminal--picture");
 			rows.inert = true;

@@ -7,7 +7,7 @@ import {
 	saveSettingsPreferences,
 } from "../src/settingsPreferences";
 import { createTalkView } from "../src/talkView";
-import { renderAgentChatScreen } from "../src/agentChatView";
+import { renderAgentChatScreen } from "../src/agentChatScreen";
 import type { Launch } from "../src/homeListing";
 import { newFailed, newOffer, newResult, answered } from "./newAgentFixture";
 

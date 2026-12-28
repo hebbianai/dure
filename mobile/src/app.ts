@@ -74,7 +74,8 @@ import {
   renderPaste,
   renderScan,
 } from "./pairingScreens";
-import { type ScanOutcome, type ScannerBridge, scanPairingCode } from "./scanner";
+import { type ScanOutcome, scanPairingCode } from "./scanner";
+import { biometricBridge, cameraBridge } from "./nativeBridges";
 import {
   type DraftFieldError,
   type ServerDraft,
@@ -92,7 +93,6 @@ import { ownerGate } from "./ownerGate";
 import { createHomeAsks } from "./homeAsks";
 import { folderCards, showFolderQuestion } from "./homeFolderQuestion";
 import {
-  type BiometricBridge,
   type BiometryKind,
   confirmOwner,
   probeBiometry,
@@ -140,7 +140,7 @@ import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from ".
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
-import { renderAgentChatScreen } from "./agentChatView";
+import { renderAgentChatScreen } from "./agentChatScreen";
 import { createTerminalPicture } from "./terminalPicture";
 import { behindKey, conversationBehind, createDrawerSlide, createListingRedraw, createWorkspace, mountComposer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
@@ -179,7 +179,7 @@ import {
 import { renderHostKeysScreen } from "./hostKeysView";
 import { renderConfirmDialog } from "./confirmDialog";
 import { asNotice, type Notice, renderToast } from "./toast";
-import { createKeyboardHeightRecorder } from "./keyboardHeight";
+import { createKeyboardHeightRecorder, keyboardCoverage } from "./keyboardHeight";
 import { EMPTY_LEDGER, markEntrances, type MotionLedger } from "./enterMotion";
 import {
   DEFAULT_SETTINGS_PREFERENCES,
@@ -625,42 +625,6 @@ export function watchingBecause(refusal: string | undefined): string | undefined
   return t("읽기 전용 — {reason}", { reason: refusal });
 }
 
-/**
- * 카메라 플러그인은 필요할 때만 불러온다.
- *
- * 정적 import를 하지 않는 이유: 이 플러그인은 Android/iOS 전용이고, 데스크탑
- * 빌드와 jsdom 테스트에서는 존재하지 않는 명령을 가리킨다. 화면을 여는 것만으로
- * 그 모듈이 평가되면, 카메라를 쓰지도 않는 경로가 없는 것 때문에 무너진다.
- */
-async function cameraBridge(): Promise<ScannerBridge> {
-  const plugin = await import("@tauri-apps/plugin-barcode-scanner");
-  return {
-    checkPermissions: () => plugin.checkPermissions(),
-    requestPermissions: () => plugin.requestPermissions(),
-    scan: (options) =>
-      plugin.scan({
-        formats: options.formats as never,
-        windowed: options.windowed,
-      }),
-    cancel: () => plugin.cancel(),
-  };
-}
-
-/** The biometric plugin, loaded only when the screen needs it — same reason as `cameraBridge`. */
-async function biometricBridge(): Promise<BiometricBridge> {
-  const plugin = await import("@tauri-apps/plugin-biometric");
-  return {
-    checkStatus: () => plugin.checkStatus(),
-    authenticate: (reason, options) => plugin.authenticate(reason, options),
-  };
-}
-
-/**
- * Below this, the difference between the two viewports is something other than
- * a keyboard — a browser toolbar sliding, or rounding. Every software keyboard
- * on a phone is far taller.
- */
-const KEYBOARD_MIN_HEIGHT = 120;
 /** How long a plain report stays up: the desktop toast's own clock. */
 const REPORT_MS = 2500;
 /** The least time between two reconnects a lost connection starts on its own (`reconnectLostTerminal`). */
@@ -669,30 +633,6 @@ const AUTOMATIC_RECONNECT_SPACING_MS = 10_000;
 const OFF_THE_LIST: ReadonlySet<string> = new Set<keyof State>(["screen", "panel", "armed", "terminalRuntime", "terminalUnavailable", "banner", "report"]);
 /** The state home's list is read from (`homeListing`). */
 const HOME_LISTING_KEYS = ["reports", "serverListings", "hubSessions", "hubLayouts"] as const satisfies readonly (keyof State)[];
-
-/**
- * How much of the window the OS keyboard is covering, or 0 when it is down.
- *
- * # Why the keyboard is read from the viewport and not from focus
- *
- * Tapping the transcript raises the keyboard too — that field belongs to the
- * terminal, and it is the one somebody uses to answer an agent. Keying the
- * layout off our own input's focus left the message row standing in front of
- * the keys in exactly that case. The layout viewport does not shrink for the
- * keyboard on iOS and the visual one does, so the gap between them is the
- * keyboard, whoever put it there.
- *
- * One reader for two publishers: the viewport listener that raises the flag,
- * and the render that has to reserve room whether or not a keyboard event just
- * fired. Two would drift, and the number is what the terminal is sized from.
- */
-function keyboardCoverage(): number {
-  const viewport = window.visualViewport;
-  if (!viewport) return 0;
-  const covered = window.innerHeight - viewport.height;
-  if ((viewport.scale ?? 1) > 1.01 || covered <= KEYBOARD_MIN_HEIGHT) return 0;
-  return covered;
-}
 
 export function startApp(root: HTMLElement): () => void {
   let disposed = false;
@@ -1253,7 +1193,7 @@ export function startApp(root: HTMLElement): () => void {
         const drawChat = (container: HTMLElement) => mountComposer(container, chat, connecting);
         chatBehind = !connecting && under.chat ? { ...under.chat, returnTo: { kind: "home" } } : undefined;
         page = chatBehind ? chatOnly.render(chatBehind, () => {}, waiting)
-          : under.terminal && terminalPicture.of(terminalKey(under.terminal), connecting ? renderConnectingHeader({ session: under.terminal.session, machineLabel: under.machine, waiting }, back) : undefined);
+          : under.terminal && terminalPicture.of(chatKeyOf(under.terminal), connecting ? renderConnectingHeader({ session: under.terminal.session, machineLabel: under.machine, waiting }, back) : undefined);
         const pictured = page?.querySelector<HTMLElement>(".session__chat");
         if (!chatBehind && pictured) drawChat(pictured);
         page ??= renderAgentChatScreen(model, { back, chat: drawChat });
@@ -1501,7 +1441,7 @@ export function startApp(root: HTMLElement): () => void {
       case "terminal": {
         const { returnTo } = state.screen, page = renderTerminal(state.screen);
         showScreen(page);
-        terminalPicture.drawn(terminalKey(state.screen), page);
+        terminalPicture.drawn(chatKeyOf(state.screen), page);
         opens = swipeToList(returnTo, terminalBack(returnTo));
         swipe = { available: () => state.panel === "none" };
         break;
@@ -3950,7 +3890,6 @@ export function startApp(root: HTMLElement): () => void {
     setState({ screen: { ...state.screen, view: next }, panel: "none", armed: undefined });
   }
 
-  const terminalKey = ({ source, session }: Pick<Extract<Screen, { kind: "terminal" }>, "source" | "session">) => JSON.stringify([source.id, session.session_id]);
   const terminalBack = (to: Screen) => () => leaveForHomeAction(() => setState({ screen: to, panel: "none", armed: undefined }));
 
   /** 그림은 `sessionScreen`이 그리고 여기는 배선만 한다. */
@@ -4159,7 +4098,7 @@ export function startApp(root: HTMLElement): () => void {
     const host = element("div", "terminal session__terminal");
     transcriptNode = host;
     transcriptAttachment = id;
-    if (state.screen.kind === "terminal") terminalPicture.cover(terminalKey(state.screen), stage, host);
+    if (state.screen.kind === "terminal") terminalPicture.cover(chatKeyOf(state.screen), stage, host);
     queueMicrotask(() => mountSession(attached, session, host));
     return host;
   }
