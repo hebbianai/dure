@@ -683,9 +683,9 @@ describe("N4: pre-send missing-CLI setup banner", () => {
 		useWorkNewStore.getState().change({ provider: "codex", hostId: null });
 		const launch = vi.fn<StartNewAgent>();
 		render(<WorkNewComposer launch={launch} />);
-		expect(document.body.textContent).toContain(
-			t("agents.startFailure.notOnWindows", { label: "Codex" }),
-		);
+		expect(
+			screen.getByText(t("agents.startFailure.notOnWindows", { label: "Codex" })).className,
+		).toContain("text-status-warn");
 		expect(
 			document.querySelector('[data-slot="work-new-missing-provider"]'),
 		).toBeNull();

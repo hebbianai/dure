@@ -2,6 +2,7 @@
 
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
+import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
 import {
@@ -50,7 +51,7 @@ export function providerInstallGuidanceForRun(
 	const { provider } = context;
 	const target = context.source === "ssh" ? SSH_HOST_PLATFORM : platform;
 	const command =
-		target === "unknown" ? undefined : providerInstallCommand(provider, target);
+		target === "unknown" ? undefined : startableInstallCommand(provider, target);
 	return command ? { provider, command } : undefined;
 }
 
@@ -208,9 +209,28 @@ export function missingProviderInstallCommands(
 ): ProviderInstallCommand[] {
 	return INSTALLABLE_PROVIDER_IDS.flatMap((provider) => {
 		if (!visible.includes(provider) || installed.includes(provider)) return [];
-		const command = providerInstallCommand(provider, platform);
+		const command = offeredProviderInstallCommand(provider, platform);
 		return command ? [{ provider, command }] : [];
 	});
+}
+
+/** None for what npm installs on Windows: a `.cmd` file, which Dure can't start. */
+function startableInstallCommand(
+	provider: Provider,
+	platform: DesktopPlatform,
+): string | undefined {
+	if (platform === "windows" && providerInstallUsesNpm(provider)) return;
+	return providerInstallCommand(provider, platform);
+}
+
+/** The installer Dure offers for agents on this computer. Codex can't run on
+ * Windows; its cloud needs the program there, which a failed start offers. */
+export function offeredProviderInstallCommand(
+	provider: Provider,
+	platform: DesktopPlatform = detectDesktopPlatform(),
+): string | undefined {
+	if (cannotRunHere(provider, { hostId: null }, platform)) return;
+	return startableInstallCommand(provider, platform);
 }
 
 export function providerInstallUsesNpm(provider: Provider): boolean {
