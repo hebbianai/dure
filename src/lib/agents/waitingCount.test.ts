@@ -155,7 +155,9 @@ describe("waitingCount", () => {
 	});
 
 	it("brings a row that was hidden while its agent was stopped back on Resume, and counts it (#4301)", ({ onTestFinished }) => {
-		onTestFinished(() => useWorkListChoices.setState(noChoices));
+		onTestFinished(() => {
+			useWorkListChoices.setState(noChoices);
+		});
 		mocks.store.setState({ sessionActivity: {}, pinnedPanes: {} });
 		direct.rows = [
 			{
