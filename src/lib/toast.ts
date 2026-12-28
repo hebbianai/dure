@@ -103,8 +103,12 @@ export function showToast(
 }
 
 /** Failure toast — stays until it is dismissed, and the Toaster lets the reader
- *  select and copy it. A failure that vanishes on a timer cannot be read back. */
+ *  select and copy it. A failure that vanishes on a timer cannot be read back.
+ *  The same failure again takes the place of the one still shown. */
 export function showErrorToast(text: string, options?: ToastOptions): number {
+  toasts = toasts.filter(
+    (item) => item.severity !== "error" || item.text !== text || item.paneId !== options?.paneId,
+  );
   return push(text, "error", null, options);
 }
 

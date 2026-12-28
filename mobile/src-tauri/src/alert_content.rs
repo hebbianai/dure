@@ -269,6 +269,7 @@ fn is_trailing_chat_meta(item: &AgentChatItem) -> bool {
         item,
         AgentChatItem::ConversationSummary { .. }
             | AgentChatItem::SkippedHooks { .. }
+            | AgentChatItem::CloudChanges { .. }
             | AgentChatItem::Status {
                 state: AgentChatStatus::SessionExited,
                 ..
@@ -1920,6 +1921,15 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn chat_answer_stands_before_where_a_cloud_agent_left_its_changes() {
+        let mut page = finished("Fixed the login");
+        page["items"].as_array_mut().unwrap().push(
+            json!({"kind": "cloud_changes", "sequence": 9, "place": "waiting", "branch": "a"}),
+        );
+        chat_alert("done", timeline(page), Some("Fixed the login"));
+    }
+
+    #[test]
     fn chat_long_answer_is_clipped_at_the_alert_limit() {
         let page = finished(&"é".repeat(300));
         chat_alert(
@@ -2176,7 +2186,8 @@ pub(super) mod tests {
         items.extend([
             json!({"sequence": 9, "kind": "conversation_summary", "text": "History"}),
             json!({"sequence": 10, "kind": "skipped_hooks", "count": 0}),
-            json!({"sequence": 11, "kind": "status", "state": "session_exited"}),
+            json!({"sequence": 11, "kind": "cloud_changes", "place": "waiting", "branch": "a"}),
+            json!({"sequence": 12, "kind": "status", "state": "session_exited"}),
         ]);
         with_meta["latest_failure"]["sequence"] = 8.into();
         check_chat_failure(

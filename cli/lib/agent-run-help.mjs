@@ -10,10 +10,11 @@ export const SPAWN_USAGE = `Usage: dure spawn preview (--project PROJECT | --pat
 export const RUN_HELP = `dure run — backend-owned Run + optional connected-client pane
 
 Usage:
+  dure run --hand-off [--issue N] [--reporter AGENT ...] (<prompt> | --prompt-file PATH | -)
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --here | --worktree NAME [--base-commit SHA] [--branch REF]]
-           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
+           [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --here | --worktree NAME [--base-commit SHA] [--branch REF] [--setup-command COMMAND]]
+           [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]

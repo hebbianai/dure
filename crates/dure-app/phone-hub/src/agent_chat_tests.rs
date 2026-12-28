@@ -404,7 +404,10 @@ fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest
         |_| route,
         &request,
         &permission,
-        PhoneTakes::default(),
+        PhoneTakes {
+            cloud_changes: true,
+            ..PhoneTakes::default()
+        },
     )
     .expect("a chat request")
     .expect("encodes")
@@ -760,8 +763,10 @@ fn a_queued_remote_message_crosses_with_its_notice() {
 
 #[test]
 fn a_move_to_another_provider_reads_by_its_own_sentence_on_the_phone() {
+    let claude = dure_app::ProviderIdV1::new("claude").unwrap();
     let codex = dure_app::ProviderIdV1::new("codex").unwrap();
     let moved = dure_app::AgentNoticeV1::provider_move(
+        claude,
         codex,
         Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
     );
@@ -2120,6 +2125,72 @@ fn skipped_hooks_cross_as_their_row() {
     );
 }
 
+/// Where a cloud agent's changes are crosses with the branch (#4429), and
+/// neither the commit nor the repository's name does.
+#[test]
+fn a_cloud_agents_changes_cross_as_their_row() {
+    let evidence = |namespace: &str, kind: &str, value: Value| {
+        json!({"type": "provider_evidence", "namespace": namespace, "kind": kind,
+            "value": value})
+    };
+    let result =
+        json!({"branch": "codex/dure-1", "commit": "a".repeat(40), "state": "own_commits"});
+    let long =
+        json!({"branch": "b".repeat(MAX_AGENT_CHAT_LABEL_BYTES + 1), "repository": "private"});
+    let backend = backend_with_prompt_states(vec![
+        row(
+            7,
+            evidence(
+                "dure",
+                "cloud_changes_waiting",
+                json!({"branch": "codex/dure-1", "repository": "public", "name": "owner/name"}),
+            ),
+        ),
+        row(8, evidence("dure", "cloud_result", result.clone())),
+        row(9, evidence("provider.codex", "cloud_result", result)),
+        row(10, evidence("dure", "cloud_changes_waiting", long)),
+    ]);
+    let chats = chats(&backend);
+    let timeline = shown(read(&chats, "agent-1", None, None));
+    let changes = |sequence, place, seen_by| AgentChatItem::CloudChanges {
+        sequence,
+        place,
+        branch: "codex/dure-1".into(),
+        seen_by,
+    };
+    assert_eq!(
+        timeline.items[3..],
+        [
+            changes(
+                7,
+                AgentChatChangesPlace::Waiting,
+                Some(AgentChatBranchSeenBy::Public),
+            ),
+            changes(8, AgentChatChangesPlace::OwnCommits, None),
+        ]
+    );
+
+    // A phone from before the row does not hear of it.
+    let request = HubRequest::AgentChatTimelineV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: None,
+    };
+    let permission = crate::permission::PhonePermission::always();
+    let sent = answer_request(
+        Some(&chats),
+        |_| BoxRoute::Local,
+        &request,
+        &permission,
+        PhoneTakes::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let older = shown(read_timeline(&mut sent.as_slice()).unwrap());
+    assert_eq!(older.items, timeline.items[..3]);
+}
+
 /// What a Codex Chat's runtime runs at (#2718) stays on the desktop: the
 /// hub, this one and one that predates the row, draws nothing for it,
 /// leaves the messages around it whole, and counts it as no activity.
@@ -3146,6 +3217,7 @@ fn file_approval(diff: &'static str, visible: bool, proof: bool) {
             &crate::permission::PhonePermission::always(),
             PhoneTakes {
                 chat_diffs: true,
+                cloud_changes: true,
                 chat_alerts: false,
             },
         )
@@ -3241,8 +3313,8 @@ fn a_separate_request_for_alert_answers() {
             },
             &crate::permission::PhonePermission::always(),
             PhoneTakes {
-                chat_diffs: false,
                 chat_alerts,
+                ..PhoneTakes::default()
             },
         )
         .unwrap()

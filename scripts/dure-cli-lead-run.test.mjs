@@ -293,15 +293,15 @@ describe("dure run --lead", () => {
   });
 
   it.each([
-    [["run", "--merge-policy", "review", "--json", "close the open issues"]],
-    [["run", "--lead", "--merge-policy", "manual", "--json", "close the open issues"]],
-    [["run", "--lead", "--merge-policy", "", "--json", "close the open issues"]],
-    [["run", "--lead", "--json", "--merge-policy"]],
-  ])("refuses a misplaced or unknown --merge-policy before selecting a backend: %j", (args) => {
+    [["run", "--merge-policy", "review", "--json", "close the open issues"], "--merge-policy needs --lead."],
+    [["run", "--lead", "--merge-policy", "manual", "--json", "close the open issues"], "--merge-policy is auto or review."],
+    [["run", "--lead", "--merge-policy", "", "--json", "close the open issues"], "--merge-policy is auto or review."],
+    [["run", "--lead", "--json", "--merge-policy"], "--merge-policy is auto or review."],
+  ])("refuses a misplaced or unknown --merge-policy before selecting a backend: %j", (args, problem) => {
     const result = isolatedCli(args);
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("--merge-policy auto|review");
+    expect(result.stderr).toBe(`${problem}\nThe options: dure run --help\n`);
     expect(existsSync(join(result.env.DURE_HOME, "backend-profiles.json"))).toBe(false);
   });
 
