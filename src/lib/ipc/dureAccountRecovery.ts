@@ -379,9 +379,11 @@ export function createAccountRecoveryClient(
 				!faultsOver
 			)
 				invalid();
-			// It only says when a limit resets, so an odd list costs nothing else.
-			const chatLimitsReached = (parseRecoveryLimitsReached(response.result.chatLimitsReached) ?? [])
-				.filter(({ resetsAtMs }) => resetsAtMs > 0);
+			// They only add to what a card says, so an odd list costs nothing else.
+			const shownLimits = (value: unknown) =>
+				(parseRecoveryLimitsReached(value) ?? []).filter(({ resetsAtMs }) => resetsAtMs > 0);
+			const chatLimitsReached = shownLimits(response.result.chatLimitsReached);
+			const waitedLimits = shownLimits(response.result.waitedLimits);
 			const offers = response.result.limitMoves;
 			const limitMoves = Array.isArray(offers) ? offers.flatMap((raw): LimitMove[] => {
 				const { id, target, name, limit } = asRecord(raw) ?? {};
@@ -400,6 +402,7 @@ export function createAccountRecoveryClient(
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
 				...(chatLimitsReached.length ? { chatLimitsReached } : {}),
+				...(waitedLimits.length ? { waitedLimits } : {}),
 				...(faults.length ? { faults } : {}),
 				...(faultsOver.length ? { faultsOver } : {}),
 				...(Array.isArray(faultProviders) ? { faultProviders: faultProviders.filter(nonEmptyString) } : {}),

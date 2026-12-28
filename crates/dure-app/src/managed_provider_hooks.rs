@@ -33,9 +33,10 @@ pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
 /// Whether a launch of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`, needs
 /// its managed integration: Pi, Gemini and Qwen Code take their launch
 /// settings from it. The others' integrations only report activity, so a
-/// launch without one still starts.
+/// launch without one still starts. On Windows these three do too: their
+/// launchers are shell scripts, which nobody publishes there.
 pub fn managed_hook_integration_required_v1(provider: &str) -> bool {
-    matches!(provider, "pi" | "gemini" | "qwen-code")
+    cfg!(not(windows)) && matches!(provider, "pi" | "gemini" | "qwen-code")
 }
 
 /// Whether a launch of `provider` must go through its managed launcher:
