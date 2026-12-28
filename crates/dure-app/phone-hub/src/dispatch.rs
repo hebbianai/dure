@@ -45,8 +45,7 @@ pub(super) fn serve(
     let AuthenticatedHello {
         device,
         request,
-        shows_chat_diffs,
-        shows_cloud_changes,
+        takes,
     } = hello;
     let may_answer = device.answers_allowed_at_ms.is_some();
     if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
@@ -710,23 +709,21 @@ pub(super) fn serve(
         ),
 
         // A chat-owned agent's conversation lives on this desktop's backend
-        // (`agent_chat.rs`), which owns these four kinds. An answer that never
+        // (`agent_chat.rs`), which owns these kinds. An answer that never
         // arrives would read as "refused" and invite a second send, so every
         // outcome is written.
         request @ (HubRequest::AgentChatTimelineV1 { .. }
         | HubRequest::AgentChatSendV1 { .. }
         | HubRequest::AgentChatInterruptV1 { .. }
-        | HubRequest::AgentChatAnswerV1 { .. }) => {
+        | HubRequest::AgentChatAnswerV1 { .. }
+        | HubRequest::AgentChatAlertAnswerV1 { .. }) => {
             let route = |box_id: &str| hub.box_route(box_id);
             if let Some(framed) = agent_chat::answer_request_for_device(
                 hub.agent_chats,
                 route,
                 &request,
                 &hub.permission,
-                agent_chat::ShownRows {
-                    chat_diffs: shows_chat_diffs,
-                    cloud_changes: shows_cloud_changes,
-                },
+                takes,
                 &device.device_id,
                 hub.notices.map(|notices| notices.as_ref()),
             ) {

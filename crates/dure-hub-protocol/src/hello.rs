@@ -99,6 +99,10 @@ pub struct HubHello {
     /// Sent with a chat timeline request; older hubs ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_cloud_changes: bool,
+    /// This app answers a Chat's request from its alert, so a timeline tells
+    /// it which conversation the request is in. Absent on older phones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_chat_alerts: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -607,6 +611,15 @@ pub enum HubRequest {
         request_id: String,
         answer: crate::agent_chat::AgentChatAnswer,
     },
+    /// A separate request for alert answers.
+    AgentChatAlertAnswerV1 {
+        box_id: String,
+        agent_id: String,
+        action_id: String,
+        interaction_session_id: String,
+        request_id: String,
+        answer: crate::agent_chat::AgentChatAnswer,
+    },
     /// Be told while the chat is open when the agent's conversation changes
     /// (`agent_chat.rs`, "Being told of a change").
     ///
@@ -962,6 +975,7 @@ impl std::fmt::Debug for HubHello {
             .field("tells_held_hosts", &self.tells_held_hosts)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
             .field("shows_cloud_changes", &self.shows_cloud_changes)
+            .field("answers_chat_alerts", &self.answers_chat_alerts)
             .finish()
     }
 }
@@ -1025,8 +1039,8 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 /// removal notice ([`HubHello::removal_notice`]) and says that the app tells
 /// which Hosts it holds ([`HubHello::tells_held_hosts`]) and, for a chat
 /// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`])
-/// and, for a timeline, a cloud agent's changes
-/// ([`HubHello::shows_cloud_changes`]).
+/// and, for a timeline, that it shows a cloud agent's changes
+/// ([`HubHello::shows_cloud_changes`]) and answers alerts ([`HubHello::answers_chat_alerts`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
     encode_greeting(token, request, true)
 }
@@ -1042,9 +1056,13 @@ fn encode_greeting(
             shows_chat_diffs: from_the_phone_app
                 && matches!(
                     request,
-                    HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
+                    HubRequest::AgentChatTimelineV1 { .. }
+                        | HubRequest::AgentChatAnswerV1 { .. }
+                        | HubRequest::AgentChatAlertAnswerV1 { .. }
                 ),
             shows_cloud_changes: from_the_phone_app
+                && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
+            answers_chat_alerts: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             token: token.to_string(),
             request,
@@ -1136,7 +1154,9 @@ mod tests {
         for request in agent_chat_requests() {
             let expected = matches!(
                 request,
-                HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
+                HubRequest::AgentChatTimelineV1 { .. }
+                    | HubRequest::AgentChatAnswerV1 { .. }
+                    | HubRequest::AgentChatAlertAnswerV1 { .. }
             );
             let phone = encode_phone_hello_for("token", request.clone()).unwrap();
             let old = encode_hello_for("token", request).unwrap();
@@ -1164,6 +1184,21 @@ mod tests {
                 assert_eq!(hello.shows_cloud_changes, says);
                 let wire = serde_json::to_value(hello).unwrap();
                 assert_eq!(wire.get("shows_cloud_changes").is_some(), says);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_phones_timeline_greeting_says_it_answers_chat_alerts() {
+        for request in agent_chat_requests() {
+            let reads = matches!(request, HubRequest::AgentChatTimelineV1 { .. });
+            let phone = encode_phone_hello_for("token", request.clone()).unwrap();
+            let old = encode_hello_for("token", request).unwrap();
+            for (frame, enabled) in [(old, false), (phone, reads)] {
+                let hello = read_hello(&mut frame.as_slice()).unwrap();
+                assert_eq!(hello.answers_chat_alerts, enabled);
+                let wire = serde_json::to_value(hello).unwrap();
+                assert_eq!(wire.get("answers_chat_alerts").is_some(), enabled);
             }
         }
     }
@@ -1694,6 +1729,51 @@ mod tests {
         assert_eq!(back, request);
     }
 
+    #[test]
+    fn a_separate_request_for_alert_answers() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum EarlierHubRequest {
+            AgentChatAnswerV1 {
+                box_id: String,
+                agent_id: String,
+                action_id: String,
+                request_id: String,
+                answer: crate::agent_chat::AgentChatAnswer,
+            },
+            #[serde(other)]
+            Unsupported,
+        }
+        #[derive(Deserialize)]
+        struct EarlierHello {
+            request: EarlierHubRequest,
+        }
+        let wire = serde_json::json!({
+            "kind":"agent_chat_alert_answer_v1", "box_id":"b", "agent_id":"a", "action_id":"press",
+            "request_id":"p", "interaction_session_id":"chat-1",
+            "answer":{"kind":"permission","allow":false}
+        });
+        let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        let framed = encode_phone_hello_for("token-1", request).unwrap();
+        let payload = frame::read_bytes(&mut framed.as_slice(), MAX_HELLO_BYTES).unwrap();
+        let earlier: EarlierHello = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(earlier.request, EarlierHubRequest::Unsupported);
+
+        let mut card = wire;
+        card.as_object_mut()
+            .unwrap()
+            .remove("interaction_session_id");
+        assert!(serde_json::from_value::<HubRequest>(card.clone()).is_err());
+        card["kind"] = "agent_chat_answer_v1".into();
+        let request: HubRequest = serde_json::from_value(card.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), card);
+        assert!(matches!(
+            serde_json::from_value::<EarlierHubRequest>(card).unwrap(),
+            EarlierHubRequest::AgentChatAnswerV1 { .. }
+        ));
+    }
+
     fn agent_chat_requests() -> Vec<HubRequest> {
         vec![
             HubRequest::AgentChatTimelineV1 {
@@ -1739,6 +1819,17 @@ mod tests {
                     answers: [("db".to_string(), "SQLite".to_string())].into(),
                 },
             },
+            HubRequest::AgentChatAlertAnswerV1 {
+                box_id: "this-laptop".to_string(),
+                agent_id: "agent-1".to_string(),
+                action_id: "answer-3".to_string(),
+                interaction_session_id: "interaction-1".to_string(),
+                request_id: "request-1".to_string(),
+                answer: crate::agent_chat::AgentChatAnswer::Permission {
+                    allow: false,
+                    shown: None,
+                },
+            },
             HubRequest::AgentChatWatchV1 {
                 box_id: "this-laptop".to_string(),
                 agent_id: "agent-1".to_string(),
@@ -1772,6 +1863,7 @@ mod tests {
                 "agent_chat_interrupt_v1",
                 "agent_chat_answer_v1",
                 "agent_chat_answer_v1",
+                "agent_chat_alert_answer_v1",
                 "agent_chat_watch_v1",
             ]
         );
@@ -2110,6 +2202,7 @@ mod tests {
                 tells_held_hosts: false,
                 shows_chat_diffs: false,
                 shows_cloud_changes: false,
+                answers_chat_alerts: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -2156,6 +2249,7 @@ mod tests {
             tells_held_hosts: true,
             shows_chat_diffs: false,
             shows_cloud_changes: false,
+            answers_chat_alerts: false,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");

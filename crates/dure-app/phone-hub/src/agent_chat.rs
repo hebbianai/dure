@@ -208,6 +208,7 @@ pub enum ChatAction<'a> {
         turn_id: &'a str,
     },
     Answer {
+        expected_interaction_session_id: Option<&'a str>,
         request_id: &'a str,
         answer: &'a AgentChatAnswer,
         shows_chat_diffs: bool,
@@ -258,6 +259,15 @@ fn admitted(
     }
 }
 
+/// What the phone's greeting says it can take. A phone from before a field
+/// says nothing of it and gets the timeline it knows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PhoneTakes {
+    pub chat_diffs: bool,
+    pub cloud_changes: bool,
+    pub chat_alerts: bool,
+}
+
 /// Answer one chat request as its frame, or `None` for any other request.
 ///
 /// Only this desktop's own box serves chat, and only with a sink. `route`
@@ -267,21 +277,9 @@ pub fn answer_request(
     route: impl Fn(&str) -> BoxRoute,
     request: &HubRequest,
     permission: &PhonePermission,
-    shows_chat_diffs: bool,
-    shows_cloud_changes: bool,
+    takes: PhoneTakes,
 ) -> Option<Result<Vec<u8>, FrameError>> {
-    let shows = ShownRows {
-        chat_diffs: shows_chat_diffs,
-        cloud_changes: shows_cloud_changes,
-    };
-    answer_request_for_device(sink, route, request, permission, shows, "", None)
-}
-
-/// What of an agent's chat the phone said it draws.
-#[derive(Clone, Copy)]
-pub(crate) struct ShownRows {
-    pub(crate) chat_diffs: bool,
-    pub(crate) cloud_changes: bool,
+    answer_request_for_device(sink, route, request, permission, takes, "", None)
 }
 
 pub(crate) fn answer_request_for_device(
@@ -289,10 +287,11 @@ pub(crate) fn answer_request_for_device(
     route: impl Fn(&str) -> BoxRoute,
     request: &HubRequest,
     permission: &PhonePermission,
-    shows: ShownRows,
+    takes: PhoneTakes,
     device_id: &str,
     notices: Option<&crate::notice::NoticeStore>,
 ) -> Option<Result<Vec<u8>, FrameError>> {
+    let shows_chat_diffs = takes.chat_diffs;
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
         let is_send = matches!(action, ChatAction::Send { .. });
@@ -324,15 +323,20 @@ pub(crate) fn answer_request_for_device(
             limit,
         } => {
             let mut result = match admit(box_id) {
-                Ok(sink) => sink.timeline(agent_id, *before, *limit, shows.chat_diffs),
+                Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
-            if !shows.cloud_changes
+            if !takes.cloud_changes
                 && let Some(timeline) = &mut result.timeline
             {
                 timeline
                     .items
                     .retain(|item| !matches!(item, AgentChatItem::CloudChanges { .. }));
+            }
+            if !takes.chat_alerts
+                && let Some(timeline) = &mut result.timeline
+            {
+                timeline.interaction_session_id = None;
             }
             if before.is_none()
                 && result.outcome
@@ -384,9 +388,28 @@ pub(crate) fn answer_request_for_device(
             agent_id,
             action_id,
             ChatAction::Answer {
+                expected_interaction_session_id: None,
                 request_id,
                 answer,
-                shows_chat_diffs: shows.chat_diffs,
+                shows_chat_diffs,
+            },
+        ),
+        HubRequest::AgentChatAlertAnswerV1 {
+            box_id,
+            agent_id,
+            action_id,
+            interaction_session_id,
+            request_id,
+            answer,
+        } => act(
+            box_id,
+            agent_id,
+            action_id,
+            ChatAction::Answer {
+                expected_interaction_session_id: Some(interaction_session_id),
+                request_id,
+                answer,
+                shows_chat_diffs,
             },
         ),
         _ => return None,
@@ -916,12 +939,21 @@ impl AgentChatSink for BackendAgentChats {
                     asked.interrupt_turn(&bound, &page, action_id, turn_id)
                 }),
             ChatAction::Answer {
+                expected_interaction_session_id,
                 request_id,
                 answer,
                 shows_chat_diffs,
             } => asked
                 .current(agent_id)
                 .map_or_else(refused, |(bound, page)| {
+                    if expected_interaction_session_id
+                        .is_some_and(|id| id != bound.binding.interaction_session_id.as_str())
+                    {
+                        return HubAgentChatActionResult::refused(
+                            AgentChatRefusal::RequestNotFound,
+                            "The conversation changed",
+                        );
+                    }
                     asked.answer_pending(
                         &bound,
                         &page,
@@ -1308,6 +1340,7 @@ fn project(
             .map(|head| head.text.clone())
     });
     AgentChatTimeline {
+        interaction_session_id: Some(binding.interaction_session_id.as_str().to_owned()),
         provider_id: binding.provider_id.as_str().to_string(),
         items,
         older,
