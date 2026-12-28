@@ -216,7 +216,7 @@ describe("New's shared conversation box", () => {
 		);
 	});
 	it("shows a provider refusal on the chosen server with both codes in details", async () => {
-		fixture.hosts = [{ id: "host-1", name: "Build box" }];
+		fixture.hosts = [{ id: "host-1", name: "Build box", host: "10.0.0.1", port: 22, user: "dev" }];
 		useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, hostId: "host-1" } }));
 		const code = "agent_spawn_provider_unavailable";
 		const reasonCode = "provider_executable_not_executable";
