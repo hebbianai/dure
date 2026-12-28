@@ -122,7 +122,20 @@ async fn caller(
         .workspace(sender.workspace_id.as_ref()?)
         .await
         .ok()??;
-    let id = workspace.project_id;
+    let project = project_of(state, &agent, &workspace).await?;
+    Some(Caller {
+        agent,
+        root,
+        project,
+    })
+}
+
+pub(super) async fn project_of(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    workspace: &dure_app::WorkspaceRecordV1,
+) -> Option<Project> {
+    let id = workspace.project_id.clone();
     let record = state.store.project(&id).await.ok()??;
     let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
     let project = registered(&catalog, &state.scope_id, &id)?;
@@ -130,12 +143,19 @@ async fn caller(
     // A new registration at the same path must not relabel an older Run.
     // Direct desktop launches have no Run receipt. After an explicit move
     // to a different project it is the destination's authority that applies.
-    if let Some(run) = state
+    if let Some(intent) =
+        crate::agent_runtime_projection_context::committed_move(state, agent, workspace)
+            .await
+            .ok()?
+    {
+        crate::agent_runtime_transition_apply::project_move::verify_target_project(state, &intent)
+            .await
+            .ok()?;
+    } else if let Some(run) = state
         .store
-        .agent_spawn_receipt_by_agent_id(&agent)
+        .agent_spawn_receipt_by_agent_id(agent)
         .await
         .ok()?
-        && run.plan.authority.project_id == id
     {
         crate::agent_spawn_apply::validate_project_authority(&run, &authority).ok()?;
     }
@@ -155,11 +175,7 @@ async fn caller(
     {
         return None;
     }
-    Some(Caller {
-        agent,
-        root,
-        project,
-    })
+    Some(project)
 }
 
 fn unavailable() -> BackendDispatchError {
