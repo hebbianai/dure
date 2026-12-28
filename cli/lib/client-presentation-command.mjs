@@ -112,13 +112,25 @@ const SHOW_FILE_ADVICE = Object.freeze({
     "[/path/report.csv](/path/report.csv). In Chat, a click opens it in the app's file viewer, read from this computer.",
 });
 
+/** For a page on the web there is another command; `pane open` says so. */
+const WEBSITE_ADVICE = "For a website: dure browser open-url URL.";
+
 function parsePaneOpenCommand(tail) {
+  const elsewhere = tail.find((word) => word === "--backend" || word === "--host");
+  if (elsewhere) {
+    throw invalidRequest(`pane open takes no ${elsewhere}: it shows what is on this computer. ` +
+      "Link a file on another computer in your answer instead, as [/path/report.csv](/path/report.csv).");
+  }
   const { options, target, targets } = readCommandTail(tail, {
     values: new Map([["--space", "space"], ["--space-id", "spaceId"]]),
     flags: new Map([["--json", "json"], ["--window", "window"]]), optionLabel: "client pane open", maxTargets: 2,
   });
-  if (target !== "mobile" && target !== "file") throw invalidRequest("Supported tools: mobile, file PATH.");
+  if (target !== "mobile" && target !== "file") throw invalidRequest(`pane open takes mobile or file PATH. ${WEBSITE_ADVICE}`);
   if (target === "mobile" && targets.length !== 1) throw invalidRequest("open mobile takes no PATH.");
+  if (target === "file" && targets[1] === undefined) throw invalidRequest("pane open file needs a PATH.");
+  if (target === "file" && /^https?:\/\//i.test(targets[1])) {
+    throw invalidRequest(`pane open file takes a file on this computer, not a URL. ${WEBSITE_ADVICE}`);
+  }
   const path = target === "file" ? localFilePanePath(targets[1]) : undefined;
   if (target === "mobile" && options.space === undefined && options.spaceId === undefined) throw invalidRequest("pane open mobile requires --space or --space-id.");
   if (options.window && target !== "file") throw invalidRequest("--window presents a file: use pane open file PATH --window.");
@@ -219,6 +231,9 @@ function parsePaneCommand(action, tail) {
           ["-y", "yes"],
           ...PANE_CLOSE_SELECTION_FLAGS,
         ]);
+  if (action === "close" && tail.includes("--space")) {
+    throw invalidRequest("pane close takes the Space's ID, not its name: --space-id ID. dure client observe shows it.");
+  }
   const { options, target } = readCommandTail(tail, {
     values,
     flags,
