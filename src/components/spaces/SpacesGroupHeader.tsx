@@ -20,19 +20,18 @@ import {
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { sidebarSectionLabelTone } from "@/components/sidebar/SidebarItems";
-import { DesktopAddMenuButton } from "@/components/spaces/DesktopAddMenuButton";
+import { DesktopAddMenuButton, type SpaceAgentStart } from "@/components/spaces/DesktopAddMenuButton";
 import { useIsActiveDesktop } from "@/components/spaces/useSpacesPaneState";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Titled } from "@/components/ui/tooltip";
 
-export interface SpacesGroupHeaderProps {
+export interface SpacesGroupHeaderProps extends SpaceAgentStart {
   desktop: { readonly id: string; readonly name: string };
   /** 행 드래그가 이 섹션 위에 있을 때 한 단 진한 하이라이트 */
   isDropTarget: boolean;
   onActivate: (desktopId: string) => void;
-  onAddAgent: (desktopId: string) => void;
   onAddTerminal: (desktopId: string) => void;
   /** 마지막 일반 데스크탑은 닫을 수 없다 — 호출자가 판정 */
   canClose: boolean;
@@ -106,6 +105,7 @@ export function SpacesGroupHeader({
   desktop,
   isDropTarget,
   onActivate,
+  sshFolder,
   onAddAgent,
   onAddTerminal,
   canClose,
@@ -160,6 +160,7 @@ export function SpacesGroupHeader({
           </h3>
           <DesktopAddMenuButton
             desktop={desktop}
+            sshFolder={sshFolder}
             onAddAgent={onAddAgent}
             onAddTerminal={onAddTerminal}
           />

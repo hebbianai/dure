@@ -2240,6 +2240,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::EVENTS,
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
+    crate::work_claims::ADD_PROVEN_AGENT,
+    crate::work_claims::ADD_PROOF_UPDATED_AT,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::agent_recovery_pin::CREATE_PINS,
@@ -4412,14 +4414,38 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             118 => {
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("proven_agent_id", crate::work_claims::ADD_PROVEN_AGENT),
+                    (
+                        "proof_updated_at_ms",
+                        crate::work_claims::ADD_PROOF_UPDATED_AT,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "work_claims", column).await? {
+                        statements.push(statement);
+                    }
+                }
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     118,
                     119,
-                    &[crate::pr_review::CREATE_READERS],
+                    &statements,
                     "migrate_v118_to_v119",
+                )
+                .await?;
+            }
+            119 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    119,
+                    120,
+                    &[crate::pr_review::CREATE_READERS],
+                    "migrate_v119_to_v120",
                 )
                 .await?;
             }
