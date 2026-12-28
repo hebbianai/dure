@@ -416,9 +416,7 @@ async fn stands(
 }
 
 fn has_turn_hooks(provider: &str) -> bool {
-    // Cline's launcher checks resume targets without reporting turn events.
-    matches!(provider, "codex" | "claude")
-        || (provider != "cline" && dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider))
+    matches!(provider, "codex" | "claude") || dure_app::managed_hook_reports_activity_v1(provider)
 }
 
 pub(crate) fn terminal_turn(observed: &crate::HmuxSessionInspection) -> Option<Turn> {
@@ -427,7 +425,7 @@ pub(crate) fn terminal_turn(observed: &crate::HmuxSessionInspection) -> Option<T
     // absent, so wait for the provider's own event in that case.
     let provider = observed.provider_id.as_str();
     if !has_turn_hooks(provider)
-        || (dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider)
+        || (dure_app::managed_hook_reports_activity_v1(provider)
             && !dure_app::managed_hook_integration_required_v1(provider)
             && !observed.provider_reported())
     {

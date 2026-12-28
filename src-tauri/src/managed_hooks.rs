@@ -405,10 +405,13 @@ pub(crate) fn inject_provider_settings(
         {
             return wrapped;
         }
-        // The others' integrations only report activity, so an unpublished
-        // one must not stop the provider from starting.
         return Ok(wrapped.unwrap_or_else(|error| {
-            eprintln!("starting {executable} without activity reporting: {error}");
+            let missing = if dure_app::managed_hook_reports_activity_v1(provider_id) {
+                "activity reporting"
+            } else {
+                "the resume check"
+            };
+            eprintln!("starting {executable} without {missing}: {error}");
             command.to_string()
         }));
     }

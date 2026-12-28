@@ -29,6 +29,12 @@ pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 9] = [
     "cline",
 ];
 
+/// Activity is a property of the shipped integration, not the serialized
+/// command wrapper. Cline only checks a resume target before launch.
+pub fn managed_hook_reports_activity_v1(provider: &str) -> bool {
+    MANAGED_HOOK_PROVIDERS_V1.contains(&provider) && provider != "cline"
+}
+
 /// Whether a launch of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`, needs
 /// its managed integration: Pi, Gemini and Qwen Code take their launch
 /// settings from it. Other integrations can be absent on older hosts.
@@ -942,6 +948,14 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_check_does_not_advertise_an_activity_reporter() {
+        assert!(!managed_hook_reports_activity_v1("cline"));
+        assert!(!managed_hook_reports_activity_v1("unknown"));
+        assert!(managed_hook_reports_activity_v1("opencode"));
+        assert!(managed_hook_reports_activity_v1("pi"));
+    }
+
+    #[test]
     fn every_provider_names_its_launcher_last_and_the_runtime_in_its_hook() {
         for provider in MANAGED_HOOK_PROVIDERS_V1 {
             let integration = rendered(provider);
@@ -966,7 +980,7 @@ mod tests {
             let hook = scripts
                 .iter()
                 .find(|script| script.contains("\"/opt/dure/hmux-runtime\""));
-            if provider == "cline" {
+            if !managed_hook_reports_activity_v1(provider) {
                 assert_eq!(scripts.len(), 1);
                 assert!(hook.is_none());
             } else {
