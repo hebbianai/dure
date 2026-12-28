@@ -2,7 +2,11 @@ import { useScheduleAgent } from "@/components/automations/useScheduleAgent";
 import { FilePath } from "@/components/common/FilePath";
 import { Button } from "@/components/ui/button";
 import { accountProviders } from "@/lib/agents/providers";
-import { type AutomationSchedule, automaticPauseText } from "@/lib/automations/scheduleContract";
+import {
+	type AutomationSchedule,
+	automaticPauseText,
+	lastBlocker,
+} from "@/lib/automations/scheduleContract";
 import { automaticPause, type ScheduleNote } from "@/lib/automations/scheduleNotes";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
@@ -33,6 +37,18 @@ export function ScheduleAccounts({
 	);
 }
 
+function PausedByDure({ reason, atMs, row }: { reason: string; atMs: number; row?: boolean }) {
+	const time = formatRelativeAge(atMs);
+	if (!row) return automaticPauseText(reason, time);
+	const last = lastBlocker(reason);
+	return (
+		<>
+			<span className="text-status-warn">{t("automations.autoPause.row", { time })}</span>
+			{last && ` · ${last}`}
+		</>
+	);
+}
+
 /** Whether a schedule runs, waits for the person's answer about a folder, or
  *  is paused, and which agent one that sends its prompt to an agent that
  *  exists sends it to. */
@@ -40,8 +56,11 @@ export function ScheduleStatus({
 	schedule,
 	profileId,
 	note = automaticPause(schedule),
+	row,
 }: {
 	schedule: AutomationSchedule;
+	/** In a list, where an automatic pause takes one line. */
+	row?: boolean;
 	/** The backend that keeps the schedule. */
 	profileId: string;
 	note?: ScheduleNote;
@@ -53,14 +72,7 @@ export function ScheduleStatus({
 	if (note?.kind === "waits" || (!schedule.enabled && note?.kind === "automatic"))
 		return (
 			<span className="wrap-anywhere whitespace-normal">
-				{note.kind === "automatic" && (
-					<>
-						{automaticPauseText(note.reason)}{" "}
-						<span className="whitespace-nowrap">
-							{t("automations.autoPause.when", { time: formatRelativeAge(note.atMs) })}
-						</span>
-					</>
-				)}
+				{note.kind === "automatic" && <PausedByDure {...note} row={row} />}
 				{note.folder && (
 					<span className="block">
 						<span className="text-status-warn">{t("automations.folderWaitsHere")}</span>{" "}

@@ -123,6 +123,16 @@ describe("schedule contracts", () => {
 		expect(read("sign_in", { errorCode: "schedule_runtime_sleeping" })).toBe(t("automations.blocked.signIn"));
 	});
 
+	it("promises no report of a blocked run unless its agent goes on", () => {
+		const blocked = { ...occurrence, blockedReason: "sign_in" };
+		expect(withoutReport(parseOccurrence(blocked))).toBe(t("automations.stoppedBeforeReport"));
+		const runtime = {
+			state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native",
+			conversation: { activity: "working", attention: "none" },
+		};
+		expect(withoutReport(parseOccurrence({ ...blocked, runtime }))).toBe(t("automations.noReport"));
+	});
+
 	it("uses a live sign-in request and stops saying signed out when work resumes", () => {
 		const runtime = {
 			state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native",

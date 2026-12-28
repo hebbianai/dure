@@ -323,9 +323,14 @@ export function saysWhyNotStarted({
 
 /** What a run that has no report shows in its place. One that failed says
  * why in its status. */
-export function withoutReport({ launchState, agentId }: ScheduleOccurrence): string | undefined {
+export function withoutReport(occurrence: ScheduleOccurrence): string | undefined {
+	const { launchState, agentId, blockedReason, run } = occurrence;
 	if (launchState === "failed") return undefined;
-	if (agentId === undefined) return t("automations.noReport");
+	if (agentId === undefined) {
+		const ended =
+			launchState === "started" && blockedReason && !run?.blockedBy && !goesOn(occurrence);
+		return t(ended ? "automations.stoppedBeforeReport" : "automations.noReport");
+	}
 	return t(
 		launchState === "started"
 			? "automations.agentPrompt.answersThere"
@@ -335,17 +340,45 @@ export function withoutReport({ launchState, agentId }: ScheduleOccurrence): str
 
 // The three runs can have different blockers. The pause names the last one.
 const BLOCKED: ReadonlyMap<string, { run: string; last: string }> = new Map([
-	["no_turn", { run: "automations.blocked.noTurn", last: "automations.autoPause.noTurn" }],
-	["sign_in", { run: "automations.blocked.signIn", last: "automations.autoPause.signIn" }],
-	["usage_limit", { run: "work.conversations.failed.usageLimit", last: "automations.autoPause.usageLimit" }],
-	["question", { run: "automations.blocked.question", last: "automations.autoPause.question" }],
-	["folder_trust", { run: "automations.blocked.folderTrust", last: "automations.autoPause.folderTrust" }],
-	["start_failed", { run: "automations.startFailed", last: "automations.autoPause.startFailed" }],
+	["no_turn", { run: "automations.blocked.noTurn", last: "noTurn" }],
+	["sign_in", { run: "automations.blocked.signIn", last: "signIn" }],
+	["usage_limit", { run: "work.conversations.failed.usageLimit", last: "usageLimit" }],
+	["question", { run: "automations.blocked.question", last: "question" }],
+	["folder_trust", { run: "automations.blocked.folderTrust", last: "folderTrust" }],
+	["start_failed", { run: "automations.startFailed", last: "startFailed" }],
 ]);
 
-export function automaticPauseText(reason: string): string {
-	const block = BLOCKED.get(reason);
-	return t("automations.autoPause", { last: block ? t(block.last) : "" }).trimEnd();
+/** Why Dure paused a schedule, in the editor's full sentences. */
+export function automaticPauseText(reason: string, time: string): string {
+	const last = BLOCKED.get(reason)?.last;
+	return t("automations.autoPause", {
+		time,
+		last: last ? t(`automations.autoPause.${last}`) : "",
+	}).trimEnd();
+}
+
+/** The last blocker in a few words, for a schedule's row. */
+export function lastBlocker(reason: string): string | undefined {
+	const last = BLOCKED.get(reason)?.last;
+	return last && t(`automations.autoPause.row.${last}`);
+}
+
+/** What a blocked run's agent does now where that says more than the blocker:
+ * what the person can act on, or work that goes on. */
+function goesOn({ launchState, runtime, blockedReason }: ScheduleOccurrence): string | undefined {
+	if (launchState !== "started") return undefined;
+	switch (scheduleRuntimeStatus(runtime)) {
+		case "signedOut":
+			return t("agents.status.signedOut");
+		case "approvalRequired":
+			return t("agents.status.approvalRequired");
+		case "inputRequired":
+			return blockedReason === "usage_limit" ? undefined : t("agents.update.state.attention");
+		case "providerWorking":
+			return t("automations.providerWorking");
+		default:
+			return undefined;
+	}
 }
 
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
@@ -363,27 +396,18 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	const status = scheduleRuntimeStatus(occurrence.runtime);
 	if (launchState === "pending" && status === "folderWaits") return t("automations.folderWaits");
 	if (blockedReason) {
-		// The blocker says why a turn failed or an agent stopped. Only what the
-		// person can act on, or work that goes on, says more.
-		if (launchState === "started") {
+		const now = goesOn(occurrence);
+		if (now) return now;
+		// The blocker says why a turn failed or an agent stopped. After a folder
+		// hold the run went on, and ended for another reason.
+		if (launchState === "started" && blockedReason === "folder_trust") {
 			switch (status) {
-				case "signedOut":
-					return t("agents.status.signedOut");
-				case "approvalRequired":
-					return t("agents.status.approvalRequired");
-				case "inputRequired":
-					if (blockedReason !== "usage_limit") return t("agents.update.state.attention");
-					break;
-				case "providerWorking":
-					return t("automations.providerWorking");
 				case "asleep":
 				case "stopped":
 				case "exitedWithoutReport":
 				case "turnFailed":
 				case "providerError":
-					// The run went on after its folder hold and ended for another reason.
-					if (blockedReason === "folder_trust") return t(`automations.${status}`);
-					break;
+					return t(`automations.${status}`);
 			}
 		}
 		const reason = t(BLOCKED.get(blockedReason)?.run ?? "automations.blocked.unknown");

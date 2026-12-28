@@ -231,7 +231,7 @@ it("names the last blocker and the age of each automatic pause in its row", asyn
 		["question", "answer"],
 		["folder_trust", "folder"],
 		["start_failed", "start"],
-		["later_reason", "made no progress"],
+		["later_reason", "Paused by Dure"],
 	];
 	const atMs = Date.now() - 300_000;
 	backendWith({
@@ -244,14 +244,13 @@ it("names the last blocker and the age of each automatic pause in its row", asyn
 		})),
 	});
 	render(<AutomationsPane />);
-	await screen.findAllByText(/Dure paused/);
+	await screen.findAllByText("Paused by Dure 5m ago");
 	for (const [i, [reason, words]] of reasons.entries()) {
 		const row = screen.getByRole("button", { name: new RegExp(`Review ${i}`) });
-		expect(row.textContent).toContain("Dure paused");
-		expect(row.textContent).toContain("three");
-		if (reason === "sign_in") expect(row.textContent).toContain("The last one needed a sign-in.");
+		if (reason === "sign_in")
+			expect(row.textContent).toContain("Paused by Dure 5m ago · the last run needed a sign-in");
 		expect(row.textContent).toContain(words);
-		expect(row.textContent).toContain("Paused: 5m ago");
+		expect(row.textContent).toContain("Paused by Dure 5m ago");
 		expect(row.textContent).not.toContain("later_reason");
 	}
 });
