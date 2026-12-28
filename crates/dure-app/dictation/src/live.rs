@@ -81,9 +81,9 @@ impl Live {
         let through = self.pause.boundary(sound);
         let rate = usize::from(sound.channels) * sound.sample_rate as usize;
         if through.is_none() {
-            // The first preview only needs enough speech to pass the
-            // click filter below. Space out subsequent guesses.
-            let delay = self.cadence.unwrap_or_default();
+            // Wait for a word's worth of new sound, including after a
+            // failed phrase. Later guesses also account for reading time.
+            let delay = self.cadence.unwrap_or(crate::audio::SHORTEST_SPEECH);
             // If there is no gap for a whole model window, keep listening
             // and wait for a pause instead of re-reading ever longer guesses.
             if self.pause.quiet()

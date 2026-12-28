@@ -9,7 +9,9 @@ const SILENCE_RMS: f32 = 0.002;
 const FRAMES_PER_SECOND: usize = 50;
 
 /// Shorter than this is a click on the button, not a word.
-const SHORTEST_SPEECH_SAMPLES: usize = SPEECH_RATE as usize * 3 / 10;
+pub(crate) const SHORTEST_SPEECH: std::time::Duration = std::time::Duration::from_millis(300);
+const SHORTEST_SPEECH_SAMPLES: usize =
+    SPEECH_RATE as usize * SHORTEST_SPEECH.as_millis() as usize / 1000;
 
 /// Mono 16 kHz samples in -1..1, the one shape every engine is handed.
 #[derive(Debug, Clone, PartialEq)]
