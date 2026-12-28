@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
-use dure_app::app_sign_in::ConnectionId;
+use dure_app::app_sign_in::ConnectionIdV1;
 use dure_app::{AgentIdV1, AgentSpawnParentV1, DomainStore as _, ProjectIdV1};
 use dure_team::host::{FEATURES, feature::AGENTS};
 use hmux_client::ProcessDescriptor;
@@ -22,7 +22,7 @@ pub(super) const CAPABILITY: &str = "apps.read.v1";
 
 /// A grant change replaces the whole entry. A read still in flight must
 /// find that same entry before returning anything, even after reconnect.
-pub(super) type Connections = RwLock<BTreeMap<ConnectionId, Arc<Connection>>>;
+pub(super) type Connections = RwLock<BTreeMap<ConnectionIdV1, Arc<Connection>>>;
 
 type ReadThread = dyn Fn(&str) -> Option<String> + Send + Sync;
 
@@ -38,7 +38,7 @@ pub(super) struct Connection {
 struct Read {
     schema_version: u16,
     session: AgentSpawnParentV1,
-    connection_id: ConnectionId,
+    connection_id: ConnectionIdV1,
     thread_id: String,
 }
 
@@ -89,7 +89,8 @@ async fn caller(
 }
 
 fn refused() -> BackendDispatchError {
-    BackendDispatchError::terminal("apps_read_unavailable")
+    // Refusal harm (access): distinguishing a missing mailbox from an ungranted one reveals private accounts to other projects.
+    BackendDispatchError::terminal("backend_operation_unavailable")
 }
 
 pub(super) async fn read(

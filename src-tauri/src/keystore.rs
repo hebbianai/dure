@@ -120,7 +120,7 @@ pub(crate) enum Item<'a> {
     /// A value the person keeps for a project, by its entry's random ID.
     Kept(&'a str),
     /// A connected app's sign-in. Only the system store may hold one.
-    Connection(&'a dure_app::app_sign_in::ConnectionId),
+    Connection(&'a dure_app::app_sign_in::ConnectionIdV1),
 }
 
 /// What the running build may use: decided when it was compiled, and by its
