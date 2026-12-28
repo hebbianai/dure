@@ -780,9 +780,26 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
                 effort: None,
                 permission_mode: None,
             };
+            let accounts = root.path().join("accounts");
+            let login = accounts.join("codex-another-account");
+            for folder in [&accounts, &login] {
+                dure_private_files::create_private_directory(folder).unwrap();
+            }
+            let account = state
+                .credential_profiles
+                .register(
+                    provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                        schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                        provider_id: "codex".into(),
+                        reference_id: "another-account".into(),
+                        profile_directory_name: "codex-another-account".into(),
+                    },
+                )
+                .await
+                .unwrap();
             let account = AgentExecutionProfileV1::CredentialReference {
                 reference_id: "another-account".into(),
-                credential_generation: None,
+                credential_generation: Some(account.credential_generation),
             };
             for (name, target, account, model) in [
                 (
@@ -818,7 +835,7 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
                     target_launch_selection: model,
                     target_provider_id: None,
                 };
-                let refused = agent_runtime_transition_apply::apply(&state, name, change)
+                let refused = Box::pin(agent_runtime_transition_apply::apply(&state, name, change))
                     .await
                     .unwrap_err();
                 codes.push(refused.code);
