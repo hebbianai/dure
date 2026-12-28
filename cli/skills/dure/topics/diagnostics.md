@@ -39,6 +39,14 @@ timestamps and recurrence count. Messages and paths are never included. Text
 output shows the last eight rows; `--json` includes up to 64. Run
 `dure runtime get AGENT_ID --json` for the backend's current view of that
 runtime. A row records a failed attempt, not a stopped session.
+`app.dictationDiagnostics` keeps the same kind of bounded evidence for desktop
+dictation faults (`device_not_available`, `sound_timeout`, `xrun`, etc.), with
+first/last timestamps and recurrence count. On macOS, survivable stream reports
+such as `xrun` stay inside the microphone helper without changing its wire
+format, while fatal stream, helper, open, model and engine faults are recorded.
+Sound, transcript text, paths, and OS error messages are never included. Text
+output shows the last eight rows; `--json` includes up to 64. Older apps report
+`unavailable`.
 
 Its `selectedChannel` remains available even when the app descriptor is absent.
 The `recovery` object provides read-only checks and session-preserving steps.

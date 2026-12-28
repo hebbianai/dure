@@ -9,6 +9,7 @@ import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { servedLogin } from "@/test/loginUsageFixture";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
 vi.mock("@/lib/ipc", () => ({
@@ -106,6 +107,28 @@ it("offers the account the agent's backend takes first, and the one with the low
 		);
 	}
 	expect(suggestion).toHaveBeenCalledTimes(3);
+});
+
+it("offers an account whose full window reset since the cached reading", async () => {
+	const now = Math.floor(Date.now() / 1000);
+	const props = input();
+	props.failure.createdAtMs = now * 1000;
+	const id = "just-reset";
+	vi.mocked(usageRecent).mockResolvedValueOnce({
+		...(await usageRecent(5)),
+		codexLogins: [servedLogin(id, {
+			source: "check",
+			capturedAt: now - 60,
+			fiveHour: { usedPercent: 100, resetsAt: now - 10 },
+			weekly: { usedPercent: 27, resetsAt: now + 86400 },
+		})],
+	});
+	const pool = [{ ...props.pool[0]!, id }];
+	const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool }));
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	expect(pane.result.current.view).toMatchObject({
+		decision: { kind: "handoff", targetCredentialId: id, usedPercent: 27 },
+	});
 });
 
 it("doesn't offer an account that is signed out", async () => {

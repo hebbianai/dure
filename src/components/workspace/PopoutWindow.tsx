@@ -34,11 +34,20 @@ import {
   secondaryTitleInset,
   shellChromeClass,
   useWindowShellShape,
+  windowHasNativeCaption,
 } from "@/lib/workspace/window/windowShellShape";
 import { cn } from "@/lib/utils";
 
+/** Request the popout window to close through its single durable close path. */
+function requestPopoutWindowClose() {
+  void getCurrentWindow()
+    .close()
+    .catch((error) => console.error("[popout] close not asked", error));
+}
+
 export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
   const fullscreen = useWindowShellShape();
+  const nativeCaption = windowHasNativeCaption();
   const desktop = useStore((s) => s.spaces.find((d) => d.id === desktopId));
   // Shared secondary-window boot (dark class, language, keyboard focus,
   // store sync, native title following the desktop name).
@@ -82,11 +91,12 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
       console.error("[popout] durable close transaction failed", error),
   });
 
-  // 상단 드래그 스트립 — 신호등(overlay) 자리는 secondaryTitleInset. 드래그는 네이티브
-  // drag-region 속성 + JS startDragging 이중화(속성은 자식 요소엔 적용되지
-  // 않아 JS 폴백이 제목 글자 위 드래그를 받는다). desktop이 사라진 뒤에도
-  // 헤더는 유지 — 창을 옮기고 닫을 수단이 없어지면 안 된다(사용자 피드백).
-  const header = (
+  // On macOS, the frameless overlay window needs this top drag strip for the
+  // traffic lights, title, and Return button (kept even if the desktop goes
+  // away so the window can still be moved and closed). On Windows and Linux
+  // the OS caption already shows the title and window controls, so the strip
+  // is omitted and Return lives in the pane header actions instead.
+  const header = nativeCaption ? null : (
     <header
       data-tauri-drag-region
       className="flex h-9 shrink-0 items-center gap-2 pr-2"
@@ -100,11 +110,7 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
         <button
           type="button"
           className="flex h-6 items-center gap-1 rounded px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() =>
-            void getCurrentWindow()
-              .close()
-              .catch((error) => console.error("[popout] close not asked", error))
-          }
+          onClick={requestPopoutWindowClose}
         >
           <Undo2 className="size-3.5" />
           {t("workspace.popout.returnAction")}
@@ -125,14 +131,24 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
         shellChromeClass(fullscreen),
       )}
     >
-      <PopoutResizeHandles />
+      {/* Native-caption frames already have OS resize borders; keeping the
+          in-content handles without a top strip would cover the pane header. */}
+      {!nativeCaption && <PopoutResizeHandles />}
       {header}
-      {/* Workspace 루트는 absolute inset-0(데스크 전환 설계) — relative 앵커가
-          없으면 뷰포트에 붙어 헤더를 덮고 터미널 fit도 창 전체 기준으로 어긋난다
-          (사용자 실측: pane 상단 바가 창 이동 바를 가림). */}
-      <div className="relative min-h-0 flex-1">
+      {/* Workspace is positioned absolute inset-0, so this relative anchor keeps
+          it below the top strip on macOS. Marking native-caption popouts lets
+          CSS square the outer workspace card without overriding the shared
+          --glass-radius-pane token inherited by floating notices and panes. */}
+      <div
+        className="relative min-h-0 flex-1"
+        data-native-caption={nativeCaption ? "" : undefined}
+      >
         {desktop ? (
-          <Workspace desktopId={desktopId} active />
+          <Workspace
+            desktopId={desktopId}
+            active
+            onReturnPopout={nativeCaption ? requestPopoutWindowClose : undefined}
+          />
         ) : (
           <PanelStatus size="xs">{t("workspace.popout.noDetachedDesktop")}</PanelStatus>
         )}

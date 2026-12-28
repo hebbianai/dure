@@ -627,6 +627,9 @@ fn validate_agent_runtime_state_projection(
     if projection.revision == 0 {
         return Err(out_of_range("agent_runtime_state.revision"));
     }
+    if projection.last_turn_by_person && projection.turn_completed_count == 0 {
+        return Err(inconsistent("agent_runtime_state.last_turn_by_person"));
+    }
 
     match (projection.attention, projection.attention_id.as_deref()) {
         (AgentRuntimeAttention::None, None) => {}
@@ -1421,6 +1424,7 @@ mod tests {
             capability_token: "token".into(),
             authorization_proof_reference: None,
             initial_snapshot_profile: None,
+            input_actor: None,
         };
 
         assert_eq!(
@@ -1428,6 +1432,54 @@ mod tests {
             Err(FrameValidationError::Inconsistent {
                 field: "hello.cursor.terminal_epoch",
             })
+        );
+    }
+
+    #[test]
+    fn hello_input_actor_is_additive_and_roundtrips() {
+        let legacy = Hello {
+            supported_versions: VersionRange {
+                minimum: PROTOCOL_V1,
+                maximum: PROTOCOL_V1,
+            },
+            requested_capabilities: vec![],
+            expected_fence: fence("terminal-current"),
+            requested_mode: AttachMode::Controller,
+            reconnect_cursor: None,
+            capability_token: "token".into(),
+            authorization_proof_reference: None,
+            initial_snapshot_profile: None,
+            input_actor: None,
+        };
+        let encoded_none = serde_json::to_string(&legacy).unwrap();
+        assert!(!encoded_none.contains("input_actor"));
+        let decoded_none: Hello = serde_json::from_str(&encoded_none).unwrap();
+        assert_eq!(decoded_none.input_actor, None);
+
+        for actor in [crate::InputActor::Person, crate::InputActor::Automated] {
+            let hello = Hello {
+                input_actor: Some(actor),
+                ..legacy.clone()
+            };
+            let encoded = serde_json::to_string(&hello).unwrap();
+            let decoded: Hello = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded.input_actor, Some(actor));
+            assert!(
+                frame(FrameBody::Hello(decoded))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
+            );
+        }
+
+        // A future client sending a new InputActor word must still attach cleanly.
+        let mut future_json: serde_json::Value = serde_json::to_value(&legacy).unwrap();
+        future_json["input_actor"] = serde_json::json!("scheduled_agent");
+        let decoded_future: Hello = serde_json::from_value(future_json).unwrap();
+        assert_eq!(decoded_future.input_actor, Some(crate::InputActor::Other));
+        assert!(
+            frame(FrameBody::Hello(decoded_future))
+                .validate(&FrameLimits::default())
+                .is_ok()
         );
     }
 
@@ -2043,6 +2095,7 @@ mod tests {
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -2148,6 +2201,7 @@ mod tests {
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -2244,6 +2298,7 @@ mod tests {
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -2456,6 +2511,7 @@ mod tests {
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 1,
+                last_turn_by_person: false,
                 program_status: None,
                 background_work: false,
                 scheduled_only: false,
@@ -2675,6 +2731,7 @@ mod tests {
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
+            last_turn_by_person: false,
             program_status: None,
             background_work: true,
             scheduled_only: false,
@@ -2917,6 +2974,7 @@ mod tests {
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -3067,6 +3125,7 @@ mod tests {
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -3239,6 +3298,7 @@ mod tests {
             attention_id: Some("attention-3".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 4,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -3359,6 +3419,7 @@ mod tests {
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -3571,6 +3632,7 @@ mod tests {
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -4115,9 +4177,37 @@ mod tests {
         projection.turn_completed_count = 3;
         let serialized = serde_json::to_string(&projection).unwrap();
         assert!(serialized.contains(r#""turn_completed_count":"3""#));
+        assert!(!serialized.contains("last_turn_by_person"));
         assert_eq!(
             serde_json::from_str::<AgentRuntimeStateProjection>(&serialized).unwrap(),
             projection
+        );
+
+        // `last_turn_by_person` is additive in both directions and requires a
+        // completed turn.
+        projection.last_turn_by_person = true;
+        let serialized = serde_json::to_string(&projection).unwrap();
+        assert!(serialized.contains(r#""last_turn_by_person":true"#));
+        assert_eq!(
+            serde_json::from_str::<AgentRuntimeStateProjection>(&serialized).unwrap(),
+            projection
+        );
+        validate_agent_runtime_state_projection(
+            &projection,
+            "terminal-1",
+            10,
+            &FrameLimits::default(),
+        )
+        .unwrap();
+        projection.turn_completed_count = 0;
+        assert!(
+            validate_agent_runtime_state_projection(
+                &projection,
+                "terminal-1",
+                10,
+                &FrameLimits::default()
+            )
+            .is_err()
         );
     }
 

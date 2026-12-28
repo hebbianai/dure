@@ -508,9 +508,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			});
 			return reading;
 		}
+		// A poll can wait for its next tick. Its older page must never stand
+		// in for the latest page requested by a notice or a resend check.
+		if (deliveryWait) return next ?? reading;
 		next ??= reading.then(() => {
 			next = undefined;
-			return refresh(deliveryWait);
+			return refresh();
 		});
 		return next;
 	}

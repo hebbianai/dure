@@ -662,6 +662,29 @@ impl TerminalSurfaceAttachment {
         catalog: &LocalSessionCatalog,
         expected: &SessionFence,
     ) -> Result<Self, ClientError> {
+        Self::connect_local_agent_prompt_with_actor(catalog, expected, None)
+    }
+
+    /// Like [`Self::connect_local_agent_prompt`], declaring that the prompt is
+    /// typed by the person (for example from the phone Chat tab, #3242).
+    #[cfg(feature = "local-runtime")]
+    pub fn connect_local_person_agent_prompt(
+        catalog: &LocalSessionCatalog,
+        expected: &SessionFence,
+    ) -> Result<Self, ClientError> {
+        Self::connect_local_agent_prompt_with_actor(
+            catalog,
+            expected,
+            Some(hmux_session_protocol::InputActor::Person),
+        )
+    }
+
+    #[cfg(feature = "local-runtime")]
+    fn connect_local_agent_prompt_with_actor(
+        catalog: &LocalSessionCatalog,
+        expected: &SessionFence,
+        actor: Option<hmux_session_protocol::InputActor>,
+    ) -> Result<Self, ClientError> {
         let session = open_exact_local_managed(
             catalog,
             expected,
@@ -675,7 +698,8 @@ impl TerminalSurfaceAttachment {
             &session.descriptor().capabilities,
         );
         let proof = session.managed_attach_authorization_proof()?;
-        let mut options = Self::agent_prompt_connection_options(Some(proof));
+        let mut options =
+            Self::agent_prompt_connection_options(Some(proof)).with_input_actor(actor);
         if selected_prompt == Some(AgentPromptCapabilitySelection::LegacyFresh) {
             options = options.with_legacy_agent_prompt_fallback();
         }
@@ -2983,6 +3007,7 @@ mod tests {
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -3079,6 +3104,7 @@ mod tests {
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
