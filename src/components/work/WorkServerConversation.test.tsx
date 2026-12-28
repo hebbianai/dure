@@ -11,13 +11,15 @@ import { t } from "@/lib/i18n";
 import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
+import { carryFirstDraft, draftAt, draftPlace, useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
 import { createDirectConversations, type DirectConversations } from "@/lib/team/direct/directConversations";
-import type { TeamParty } from "@/lib/team/teamModel";
+import { conversationKey, type TeamParty } from "@/lib/team/teamModel";
 import { READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { pastedPicture } from "@/test/webkitPaste";
 
 const held = vi.hoisted(() => ({} as { list: DirectConversations }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({
@@ -146,6 +148,7 @@ function listOf(there: ReturnType<typeof server>, here?: ReturnType<typeof serve
 		onKept: () => () => {},
 		personName: "You",
 		shown: () => {},
+		onConversation: carryFirstDraft,
 		visibility: { visible: () => true, onChange: () => () => {} },
 	});
 	held.list = list;
@@ -228,6 +231,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	useComposerDrafts.setState(useComposerDrafts.getInitialState());
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
@@ -357,6 +361,71 @@ describe("a saved Work conversation outside the first page (#4415)", () => {
 	afterEach(() => {
 		localStorage.clear();
 		useStore.setState({ agents, pinnedPanes });
+	});
+
+	it("keeps unsent words and files in the box when the agent writes first", async () => {
+		const there = server();
+		there.status.mockResolvedValueOnce({ says: "empty" }).mockResolvedValue({ ...OPEN, files: true });
+		useStore.setState({ agents: [{ ...app, provider: "gemini" }] });
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(0);
+		render(<SelectedAgent id={app.id} />);
+		const composer = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Reviewer" }));
+		fireEvent.change(composer(), { target: { value: "Check the examples too" } });
+		fireEvent.paste(composer(), pastedPicture());
+		await pass(0);
+		expect(composer()).toHaveProperty("value", "Check the examples too");
+		expect(screen.getByText("image.png")).toBeTruthy();
+		await pass(10_000);
+		await pass(2_000);
+		expect(messages()[0]).toContain("Deployed the install page.");
+		expect.soft(composer()).toHaveProperty("value", "Check the examples too");
+		expect.soft(screen.queryByText("image.png")).toBeTruthy();
+		expect(there.commands.every((op) => (op as { do: string }).do === "mark_read")).toBe(true);
+		stop();
+	});
+
+	it("keeps a refused or blocked first-message draft visible and never pulls it in later when the conversation draft clears", async () => {
+		const there = server();
+		there.status.mockResolvedValueOnce({ says: "empty" }).mockResolvedValue({ ...OPEN, files: true });
+		useStore.setState({ agents: [{ ...app, provider: "gemini" }] });
+		const from = writeFirstPlace("server-1", app.id);
+		const to = draftPlace(conversationKey("org-server", "cnv-docs"));
+		useComposerDrafts.getState().change(from, () => ({ body: "First box words" }));
+		useComposerDrafts.getState().change(to, () => ({ body: "Already in conversation" }));
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(0);
+		render(<SelectedAgent id={app.id} />);
+		await pass(10_000);
+		await pass(2_000);
+		expect(messages()[0]).toContain("Deployed the install page.");
+		// Neither draft is lost: both boxes stay visible when destination was non-empty.
+		const boxes = screen.getAllByPlaceholderText(t("team.composer.placeholder", { name: "Reviewer" }));
+		expect(boxes.map((el) => (el as HTMLTextAreaElement).value)).toEqual([
+			"First box words",
+			"Already in conversation",
+		]);
+		// Clearing the conversation draft later must not pull the leftover first draft into it.
+		fireEvent.change(boxes[1], { target: { value: "" } });
+		expect(draftAt(useComposerDrafts.getState(), to).body).toBe("");
+		expect(draftAt(useComposerDrafts.getState(), from).body).toBe("First box words");
+		stop();
+	});
+
+	it("carries an unsent first-message draft when the conversation appears even while Work is not mounted", async () => {
+		const there = server();
+		there.status.mockResolvedValueOnce({ says: "empty" }).mockResolvedValue(OPEN);
+		const from = writeFirstPlace("server-1", app.id);
+		const to = draftPlace(conversationKey("org-server", "cnv-docs"));
+		useComposerDrafts.getState().change(from, () => ({ body: "Quick message draft" }));
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(10_000);
+		expect(useComposerDrafts.getState().drafts.has(from)).toBe(false);
+		expect(draftAt(useComposerDrafts.getState(), to).body).toBe("Quick message draft");
+		stop();
 	});
 
 	it("finds an existing pinned conversation on page five only on the selected backend", async () => {

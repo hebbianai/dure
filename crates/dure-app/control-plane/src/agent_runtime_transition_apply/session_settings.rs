@@ -9,6 +9,7 @@
 //! conversation last used. All three record those settings on each turn.
 
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
@@ -85,17 +86,23 @@ pub(super) async fn inherited_launch_selection(
 /// ran on there. A Chat runs what its journal names, unlike a terminal, whose
 /// start reads them itself ([`successor_launch_selection`]), so they are read
 /// as the move is admitted.
-pub(super) async fn with_recorded_chat_selection(
+///
+/// Boxed here, in a frame of its own: an admission polls it deep in the stack,
+/// and a future built there would keep room for a whole intent in its frame.
+#[inline(never)]
+pub(super) fn with_recorded_chat_selection(
     state: &ServiceState,
     intent: AgentRuntimeTransitionIntentV1,
-) -> AgentRuntimeTransitionIntentV1 {
-    if !enters_chat(&intent) || intent.target_launch_selection.is_some() {
-        return intent;
-    }
-    let source = &intent.source;
-    let home = provider_home(state, &source.provider_id, &source.execution_profile).await;
-    let relaunched_at_ms = relaunched_at_ms(state, source).await;
-    recorded_chat_selection(intent, home, relaunched_at_ms).await
+) -> Pin<Box<dyn Future<Output = AgentRuntimeTransitionIntentV1> + Send + '_>> {
+    Box::pin(async move {
+        if !enters_chat(&intent) || intent.target_launch_selection.is_some() {
+            return intent;
+        }
+        let source = &intent.source;
+        let home = provider_home(state, &source.provider_id, &source.execution_profile).await;
+        let relaunched_at_ms = relaunched_at_ms(state, source).await;
+        recorded_chat_selection(intent, home, relaunched_at_ms).await
+    })
 }
 
 async fn recorded_chat_selection(
