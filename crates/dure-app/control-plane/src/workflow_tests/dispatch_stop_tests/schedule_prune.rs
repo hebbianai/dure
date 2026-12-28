@@ -617,6 +617,20 @@ async fn refused_stop(state: &ServiceState, seed: &DispatchStopSeed, body: Value
     assert_eq!(runtime_close_count(state, &seed.agent_id).await, 0);
 }
 
+#[tokio::test]
+async fn an_agent_somebody_keeps_awake_stays_until_that_is_lifted() {
+    for terminal_run in [false, true] {
+        let (_root, state, seed) = personal_run(terminal_run).await;
+        let body = guarded_stop(&state, &seed).await;
+        let keep = async |keep| state.store.keep_agent_awake(&seed.agent_id, keep).await;
+        keep(true).await.unwrap();
+        assert_eq!(cleanup(&state).await["reason"], "awake");
+        refused_stop(&state, &seed, body).await;
+        keep(false).await.unwrap();
+        assert!(cleanup(&state).await["revision"].is_string());
+    }
+}
+
 async fn personal_question(terminal_run: bool) {
     use crate::phone_hub::notices::{self, Notices};
     let (root, mut state, seed) = personal_run(terminal_run).await;

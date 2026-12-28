@@ -94,6 +94,9 @@ async fn check(
     {
         return Err("decision");
     }
+    if store.agent_kept_awake(id).await.map_err(unreadable)? {
+        return Err("awake");
+    }
     let rest = observed.resting_since_ms();
     let (selection, authority) = match &observed {
         AgentRuntimeObservedV1::Stable {

@@ -73,6 +73,7 @@ describe("guarded schedule prune", () => {
     ["rename", "renamed", /renamed/i],
     ["decision", "decision", /decision/i],
     ["open goal", "goal", /open goal/i],
+    ["an agent kept awake", "awake", /kept awake/i],
     ["unread messages", "messages", /unread messages/i],
     ["untracked work", "worktree", /untracked/i],
     ["unmerged commits", "worktree", /commits/i],

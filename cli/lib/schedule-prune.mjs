@@ -27,6 +27,7 @@ const reasons = {
   goal: "has an open goal",
   messages: "has unread messages",
   decision: "waiting for a decision",
+  awake: "kept awake",
   renamed: "renamed",
   history: "restarted, moved or can't be checked",
   worktree: "worktree has uncommitted or untracked changes, commits outside the default branch, or could not be verified",
