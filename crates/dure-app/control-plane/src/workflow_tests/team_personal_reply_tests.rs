@@ -1951,10 +1951,7 @@ async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
     let execution_profile = if provider == "antigravity" {
         let accounts = root.path().join("accounts");
         let directory = accounts.join("antigravity-test");
-        fs::create_dir_all(&directory).unwrap();
-        for folder in [&accounts, &directory] {
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        dure_private_files::create_private_folders(&directory).unwrap();
         let profile = state
             .credential_profiles
             .register(

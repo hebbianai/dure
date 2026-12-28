@@ -934,11 +934,9 @@ async fn credential_transition_restarts_a_stopped_native_source_and_outlives_its
     let (_, close_operation) =
         stop_native_runtime(&state, &agent_id, "native-transition-closed-stop").await;
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile_directory = accounts.join("codex-account-b");
-    fs::create_dir(&profile_directory).unwrap();
-    fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile_directory).unwrap();
     let credential = state
         .credential_profiles
         .register(
@@ -2229,11 +2227,9 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
     )
     .await;
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile_directory = accounts.join("codex-account-b");
-    fs::create_dir(&profile_directory).unwrap();
-    fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile_directory).unwrap();
     let registered = state
         .credential_profiles
         .register(
@@ -3971,12 +3967,10 @@ async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_
     .await;
     make_fixture_mutation_authority(&mut state);
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     for dir in ["claude-account-a", "claude-account-b"] {
         let path = accounts.join(dir);
-        fs::create_dir(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&path).unwrap();
     }
     let account_a = state
         .credential_profiles
@@ -4593,11 +4587,9 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
     .await;
     make_fixture_mutation_authority(&mut state);
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let dir_a = accounts.join("claude-account-a");
-    fs::create_dir(&dir_a).unwrap();
-    fs::set_permissions(&dir_a, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&dir_a).unwrap();
     let account_a = state
         .credential_profiles
         .register(
@@ -4796,8 +4788,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     let fake_provider = root.path().join("claude-fixture");
     write_fixture_executable(&fake_provider, "#!/bin/sh\nexit 0\n");
     let settings_file = root.path().join("managed-claude-settings.json");
-    fs::write(&settings_file, b"{}\n").unwrap();
-    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&settings_file, b"{}\n");
     state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
         "claude",
         fake_provider.to_str().unwrap(),
@@ -4807,12 +4798,10 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
         None,
     ));
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     for dir in ["claude-account-a", "claude-account-b"] {
         let path = accounts.join(dir);
-        fs::create_dir(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&path).unwrap();
     }
     let account_a = state
         .credential_profiles
@@ -5515,8 +5504,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
     let fake_provider = root.path().join("claude-fixture");
     write_fixture_executable(&fake_provider, "#!/bin/sh\nexit 0\n");
     let settings_file = root.path().join("managed-claude-settings.json");
-    fs::write(&settings_file, b"{}\n").unwrap();
-    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&settings_file, b"{}\n");
     state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
         "claude",
         fake_provider.to_str().unwrap(),
@@ -5527,11 +5515,9 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
     ));
     make_fixture_mutation_authority(&mut state);
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let dir_a = accounts.join("claude-account-a");
-    fs::create_dir(&dir_a).unwrap();
-    fs::set_permissions(&dir_a, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&dir_a).unwrap();
     let account_a = state
         .credential_profiles
         .register(

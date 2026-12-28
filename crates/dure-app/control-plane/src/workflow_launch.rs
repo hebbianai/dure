@@ -1113,17 +1113,17 @@ mod permission_tests {
         use hmux_client::{
             MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, ManagedRehostSourceRecipe,
         };
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let control_dir = root.path().join("control");
-        std::fs::create_dir(&control_dir).unwrap();
-        std::fs::set_permissions(&control_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&control_dir).unwrap();
         let managed = control_dir.join("managed-claude-settings.json");
         let hooks = serde_json::json!({"SessionStart": [{"hooks": [
             {"type": "command", "command": "/fixture/managed-hook.sh"},
         ]}]});
-        std::fs::write(&managed, serde_json::json!({ "hooks": hooks }).to_string()).unwrap();
-        std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        crate::fixture_files::write_private(
+            &managed,
+            serde_json::json!({ "hooks": hooks }).to_string(),
+        );
         let registry = crate::provider_extension::test_integrated_provider_registry(
             "claude",
             "/fixture/claude",

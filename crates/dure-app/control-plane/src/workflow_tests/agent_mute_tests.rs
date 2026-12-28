@@ -159,7 +159,7 @@ async fn a_subscriber_hears_of_a_mute_over_its_connection() {
         "body": { "schemaVersion": 1 },
         "connection": { "mode": "persistent_v1" }
     });
-    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let (client, server) = crate::fixture_stream::pair().await;
     let served = tokio::spawn(handle_connection(Arc::clone(&state), server.into()));
     let mut client = BufReader::new(client);
     let source = format!("{request}\n");

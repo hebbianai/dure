@@ -2,6 +2,7 @@ use super::*;
 use std::time::{Duration, Instant};
 
 fn process_is_live(pid: i32) -> bool {
+    // SAFETY: Signal zero probes the recorded PID without delivering a signal.
     if unsafe { libc::kill(pid, 0) } == 0 {
         return true;
     }

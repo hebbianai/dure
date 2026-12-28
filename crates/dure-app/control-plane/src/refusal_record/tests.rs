@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 
 use serde_json::json;
@@ -26,8 +27,7 @@ fn write(root: &Path, at: i64) -> Result<(), ControlPlaneError> {
 
 /// A backend's folder, and its file of refusals.
 fn backend() -> (TempDir, PathBuf) {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let path = root.path().join(LOGS_DIRECTORY).join(FILE);
     (root, path)
 }
@@ -58,8 +58,13 @@ fn a_line_holds_codes_and_a_link_in_the_owners_own_file() {
             "link": "aa9332a108bf4a39354a7b6027154eca",
         })
     );
-    let mode = fs::metadata(&path).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    #[cfg(windows)]
+    dure_private_files::assert_owner_regular_file(&path).unwrap();
 }
 
 #[test]

@@ -748,16 +748,23 @@ pub async fn end_previous_backend(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::fd::OwnedFd;
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
+    #[cfg(unix)]
     use std::process::{Child, Command, Stdio};
+    #[cfg(unix)]
     use std::sync::Arc;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const GENERATION: &str = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    #[cfg(unix)]
     const A_MOMENT: Duration = Duration::from_millis(300);
 
     /// A process that does nothing but keep `input` open.
+    #[cfg(unix)]
     fn idle_process(input: Stdio) -> (Child, HeldLocalProcess) {
         let child = Command::new("/bin/sleep")
             .arg("60")
@@ -768,6 +775,7 @@ mod tests {
         (child, held)
     }
 
+    #[cfg(unix)]
     fn previous(root: &Path, socket_path: PathBuf) -> Previous {
         let descriptor = serde_json::from_value(json!({
             "schemaVersion": 5,
@@ -789,6 +797,7 @@ mod tests {
 
     // Only a backend that took the question and did nothing, or that closed
     // its own socket, counts as hung. One that can't be asked does not.
+    #[cfg(unix)]
     #[tokio::test]
     async fn only_a_backend_that_was_asked_or_listens_no_more_is_silent() {
         let root = tempfile::tempdir().unwrap();
@@ -833,6 +842,7 @@ mod tests {
 
     // One that stops closes its socket first. Asking it takes until it let go
     // of its lock, and only one that never does was silent for all that time.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_backend_that_closed_its_socket_has_the_whole_time_to_stop() {
         let root = tempfile::tempdir().unwrap();
@@ -864,6 +874,7 @@ mod tests {
 
     // While a process ends, the system says nothing of what it has open, and
     // its lock may not be free yet.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_backend_that_is_just_ending_is_never_out_of_reach() {
         let root = tempfile::tempdir().unwrap();

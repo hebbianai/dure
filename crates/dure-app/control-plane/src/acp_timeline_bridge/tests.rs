@@ -1,8 +1,8 @@
 use std::sync::Mutex as StdMutex;
 
+use dure_backend_client::local_stream::LocalListener;
 use futures_util::{SinkExt, StreamExt};
 use tempfile::TempDir;
-use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -138,13 +138,13 @@ struct FakeAcp {
 }
 
 impl FakeAcp {
-    fn start(listener: UnixListener, agent: Agent) -> Self {
+    fn start(listener: LocalListener, agent: Agent) -> Self {
         let agent = Arc::new(StdMutex::new(agent));
         let (to_bridge, mut outgoing) = mpsc::unbounded_channel::<Value>();
         let server = tokio::spawn({
             let agent = Arc::clone(&agent);
             async move {
-                let (stream, _) = listener.accept().await.unwrap();
+                let stream = crate::fixture_stream::accepted(&listener).await;
                 let mut socket = accept_async(stream).await.unwrap();
                 loop {
                     let replies = tokio::select! {
@@ -312,8 +312,8 @@ async fn attach_again(
     agent: Agent,
     settings: ProviderTurnSettings,
 ) -> (FakeAcp, Result<AttachedProviderConnection, Error>) {
-    let endpoint = temporary.path().join(socket);
-    let acp = FakeAcp::start(UnixListener::bind(&endpoint).unwrap(), agent);
+    let endpoint = crate::fixture_stream::endpoint(temporary.path(), socket);
+    let acp = FakeAcp::start(LocalListener::bind(&endpoint).unwrap(), agent);
     let login = AttachLogin::Serves {
         home: None,
         running: false,
