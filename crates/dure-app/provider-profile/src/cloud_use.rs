@@ -35,6 +35,14 @@ impl Grant for CloudUseGrant {
     fn repository(&self) -> &str {
         &self.repository
     }
+
+    /// An answer adds its clouds to those the same answer named before.
+    fn after(mut self, mut before: Self) -> Self {
+        self.clouds.retain(|cloud| !before.clouds.contains(cloud));
+        before.clouds.append(&mut self.clouds);
+        self.clouds = before.clouds;
+        self
+    }
 }
 
 pub fn cloud_use_grants(dure_home: &Path) -> Result<Vec<CloudUseGrant>, String> {
@@ -56,32 +64,28 @@ pub fn cloud_use_allowed(dure_home: &Path, repository: &str) -> Vec<String> {
     clouds_of(cloud_use_grants(dure_home).unwrap_or_default(), repository)
 }
 
-/// The clouds that the person isn't asked about for `repository` again.
-pub fn cloud_use_declined(dure_home: &Path, repository: &str) -> Result<Vec<String>, String> {
-    Ok(clouds_of(DECLINED.read(dure_home)?, repository))
-}
-
-/// Adds the clouds of `answer` to those the same answer already names.
-fn add(answers: &Grants, dure_home: &Path, mut answer: CloudUseGrant) -> Result<(), String> {
-    let mut clouds = clouds_of(answers.read(dure_home)?, &answer.repository);
-    for cloud in answer.clouds {
-        if !clouds.contains(&cloud) {
-            clouds.push(cloud);
-        }
-    }
-    answer.clouds = clouds;
-    answers.give(dure_home, answer)
+/// The clouds that the person answered about for `repository`: yes, or not to
+/// be asked again. An error where either can't be read, so that nobody is asked
+/// what they may have answered.
+pub fn cloud_use_answers(
+    dure_home: &Path,
+    repository: &str,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    Ok((
+        clouds_of(cloud_use_grants(dure_home)?, repository),
+        clouds_of(DECLINED.read(dure_home)?, repository),
+    ))
 }
 
 /// Records the person's yes, for these clouds beside those they said yes to
 /// before.
 pub fn allow_cloud_use(dure_home: &Path, grant: CloudUseGrant) -> Result<(), String> {
-    add(&GRANTS, dure_home, grant)
+    GRANTS.give(dure_home, grant)
 }
 
 /// The person doesn't want to be asked about these clouds.
 pub fn decline_cloud_use(dure_home: &Path, answer: CloudUseGrant) -> Result<(), String> {
-    add(&DECLINED, dure_home, answer)
+    DECLINED.give(dure_home, answer)
 }
 
 /// Turning it off is an answer too, so nothing asks to turn it on again.
@@ -121,7 +125,7 @@ mod tests {
         assert_eq!(clouds("sample/repo"), ["codex", "claude"]);
         // It says nothing about pushes, and a yes to pushes nothing about it.
         assert!(crate::cloud_push_grants(&home).unwrap().is_empty());
-        let declined = |repository| cloud_use_declined(&home, repository).unwrap();
+        let declined = |repository| cloud_use_answers(&home, repository).unwrap().1;
         decline_cloud_use(&home, grant("sample/other", &["claude"])).unwrap();
         decline_cloud_use(&home, grant("sample/other", &["codex"])).unwrap();
         assert_eq!(declined("sample/other"), ["claude", "codex"]);
@@ -135,5 +139,6 @@ mod tests {
         allow_cloud_use(&home, grant("sample/repo", &["codex"])).unwrap();
         std::fs::write(GRANTS.path(&home), "{").unwrap();
         assert!(clouds("sample/repo").is_empty());
+        assert!(cloud_use_answers(&home, "sample/repo").is_err());
     }
 }

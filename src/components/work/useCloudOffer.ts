@@ -9,17 +9,17 @@ import type { StartedNewAgent } from "@/lib/work/newAgentDraft";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { Provider } from "@/types";
 
-export interface CloudOfferQuestion extends CloudOffer {
+interface CloudOfferQuestion extends CloudOffer {
 	provider: Provider;
 	saving: boolean;
 	/** Always, or not asked again; both only for the cloud it names. */
 	answer(always: boolean): void;
 }
 
-/** Asked after a start that stayed here, for as long as New's line about it
- * stands. Only the main window can keep the answer. */
-export function useCloudOffer(started: StartedNewAgent | undefined): CloudOfferQuestion | undefined {
-	const asked = isMainWindow() ? started?.cloudOffer : undefined;
+/** Asked after a start that stayed here, until the person answers or writes to
+ * the agent. Only the main window can keep the answer. */
+export function useCloudOffer(started: StartedNewAgent): CloudOfferQuestion | undefined {
+	const asked = isMainWindow() ? started.cloudOffer : undefined;
 	const [open, setOpen] = useState<{ asked: typeof asked; offer: CloudOffer }>();
 	const [saving, setSaving] = useState(false);
 	useEffect(() => {

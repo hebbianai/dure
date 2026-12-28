@@ -47,7 +47,7 @@ pub(super) async fn chosen_for(
     Ok(repository(state, place).await?.filter(chosen))
 }
 
-pub(super) fn clouds(state: &ServiceState, repository: &str) -> Vec<String> {
+fn clouds(state: &ServiceState, repository: &str) -> Vec<String> {
     dure_provider_profile::cloud_use_allowed(state.credential_profiles.dure_home(), repository)
 }
 

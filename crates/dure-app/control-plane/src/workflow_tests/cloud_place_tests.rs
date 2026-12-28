@@ -292,8 +292,42 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     git(folder, &["reset", "-q", "--soft", "HEAD~1"]);
     // New asks nothing where the answer is yes.
     assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
+    // An agent's own worktree in the project is another checkout: what is only
+    // there keeps its task here, while the project's folder is clean.
+    fs::write(folder.join(".git/info/exclude"), ".worktrees/\n").unwrap();
+    let own = folder.join(".worktrees/own");
+    let own = own.to_str().unwrap();
+    git(folder, &["worktree", "add", "-q", "-b", "own", own]);
+    let from = async |path: &str| {
+        let place = json!({ "kind": "current_directory", "path": path });
+        let more = json!({ "onlyIfChosen": true, "place": place });
+        ask_place(&state, "a", "codex", &login, more).await
+    };
+    assert_eq!(from(own).await["kind"], "cloud");
+    git(
+        Path::new(own),
+        &["commit", "-q", "--allow-empty", "-m", "own"],
+    );
+    let here = |files: usize, commits: usize| {
+        let why = json!({ "reason": "unpublished", "files": files, "commits": commits });
+        json!({ "kind": "here", "why": why })
+    };
+    assert_eq!(from(own).await, here(0, 1));
+    fs::write(Path::new(own).join("changed"), "changed").unwrap();
+    assert_eq!(from(own).await, here(1, 1));
+    assert_eq!(unnamed(&state, "a", &login).await["kind"], "cloud");
+    git(folder, &["worktree", "remove", "--force", own]);
     dure_provider_profile::take_back_cloud_use(&home, "owner/name").unwrap();
     assert_eq!(unnamed(&state, "a", &login).await, why("not_chosen"));
+    // A yes that can't be read is none, and nothing asks for it.
+    let allowed = home.join("cloud-use/allowed.json");
+    let kept = fs::read(&allowed).unwrap();
+    fs::remove_file(home.join("cloud-use/declined.json")).unwrap();
+    fs::write(&allowed, "{").unwrap();
+    assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
+    fs::write(&allowed, kept).unwrap();
+    choose(&["codex"]);
+    dure_provider_profile::take_back_cloud_use(&home, "owner/name").unwrap();
     // It was an answer, so New doesn't ask to turn it on again.
     assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
     let declined = home.join("cloud-use/declined.json");

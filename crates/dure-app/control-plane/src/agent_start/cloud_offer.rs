@@ -35,18 +35,16 @@ async fn offer(
     let Some(repository) = cloud_choice::repository(state, &request.place).await? else {
         return Ok(None);
     };
-    let allowed = cloud_choice::clouds(state, &repository);
+    let home = state.credential_profiles.dure_home();
+    let Ok((allowed, declined)) = dure_provider_profile::cloud_use_answers(home, &repository)
+    else {
+        return Ok(None);
+    };
     let names = |clouds: &[String]| clouds.iter().any(|cloud| cloud == provider.as_str());
     let also = !allowed.is_empty();
     // A yes for another cloud is asked about once, whether busy or not.
-    if names(&allowed) || !(busy || also) {
+    if names(&allowed) || names(&declined) || !(busy || also) {
         return Ok(None);
-    }
-    // An answer that can't be read may be a no.
-    let home = state.credential_profiles.dure_home();
-    match dure_provider_profile::cloud_use_declined(home, &repository) {
-        Ok(declined) if !names(&declined) => {}
-        _ => return Ok(None),
     }
     let Some(resolved) = place::lookup(state, &request.place).await? else {
         return Ok(None);

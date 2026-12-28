@@ -18,18 +18,13 @@ vi.mock("@/lib/ipc", async (original) => ({ ...(await original<object>()), backe
 vi.mock("@/lib/toast", async (original) => ({ ...(await original<object>()), showErrorToast: app.toast }));
 vi.mock("@/lib/workspace/window/windows", async (original) => ({ ...(await original<object>()), isMainWindow: () => app.main }));
 
-import { useCloudOffer } from "./useCloudOffer";
 import { WorkCloudOffer } from "./WorkCloudOffer";
 
 const body = { idempotencyKey: "start" };
 const started = (provider: "codex" | "claude" = "codex") =>
 	({ requestId: "start", cloudOffer: { provider, body } }) as unknown as StartedNewAgent;
-function Line({ of }: { of: StartedNewAgent }) {
-	const offer = useCloudOffer(of);
-	return offer ? <WorkCloudOffer offer={offer} /> : null;
-}
 async function show(of = started()) {
-	const view = render(<Line of={of} />);
+	const view = render(<WorkCloudOffer started={of} />);
 	await act(async () => undefined);
 	return view.container;
 }
