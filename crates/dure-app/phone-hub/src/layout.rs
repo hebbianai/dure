@@ -165,6 +165,9 @@ pub struct ServerBox {
     pub box_id: String,
     /// The profile that reaches its backend.
     pub backend_profile_id: String,
+    /// The display name the desktop app gives this SSH host (#2690).
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 impl SidebarLayout {
@@ -177,7 +180,11 @@ impl SidebarLayout {
             .iter()
             .filter_map(|server| {
                 let account = proved.get(&server.backend_profile_id)?;
-                HubBox::checked(server.box_id.clone(), account.clone())
+                let mut named = HubBox::checked(server.box_id.clone(), account.clone())?;
+                if let Some(name) = server.name.as_deref() {
+                    named = named.with_label(name);
+                }
+                Some(named)
             })
             .take(MOST_BOXES)
             .collect();
@@ -855,6 +862,7 @@ mod tests {
         ServerBox {
             box_id: box_id.into(),
             backend_profile_id: backend_profile_id.into(),
+            name: None,
         }
     }
 
@@ -894,6 +902,18 @@ mod tests {
         proved.remove("build");
         layout.name_boxes(&proved);
         assert_eq!(layout.box_accounts, []);
+
+        // A server's display name crosses onto its HubBox (#2690).
+        let mut named_server = server("box-1", "build");
+        named_server.name = Some("Build Box".into());
+        layout.servers = vec![named_server];
+        layout.name_boxes(&BTreeMap::from([("build".to_string(), machine("me"))]));
+        assert_eq!(
+            layout.box_accounts,
+            [HubBox::checked("box-1".into(), machine("me"))
+                .unwrap()
+                .with_label("Build Box")]
+        );
     }
 
     /// The hub hears the accounts and not the profiles they came from. A screen
