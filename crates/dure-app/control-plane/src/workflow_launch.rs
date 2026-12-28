@@ -1543,6 +1543,21 @@ mod permission_tests {
     }
 
     #[test]
+    fn a_deferred_gemini_brief_waits_for_the_editor() {
+        let registry = crate::provider_extension::test_local_agent_provider_registry();
+        let gemini = dure_app::ProviderIdV1::new("gemini").unwrap();
+        assert_eq!(
+            first_prompt_target(&registry, &gemini),
+            AgentProviderPromptTargetV1::ProviderEvent
+        );
+        let codex = dure_app::ProviderIdV1::new("codex").unwrap();
+        assert_eq!(
+            first_prompt_target(&registry, &codex),
+            AgentProviderPromptTargetV1::LaunchArgument
+        );
+    }
+
+    #[test]
     fn opencode_launch_uses_the_named_prompt_without_replacing_prepared_settings() {
         let mut request = launch_request(None);
         request.provider_id = dure_app::ProviderIdV1::new("opencode").unwrap();
@@ -1783,6 +1798,20 @@ impl WorkflowPromptActivityObserver for HmuxWorkflowPromptActivityObserver {
     }
 }
 
+fn first_prompt_target(
+    agent_providers: &AgentProviderRegistry,
+    provider: &dure_app::ProviderIdV1,
+) -> AgentProviderPromptTargetV1 {
+    // A brief left for the Host can belong to a resume. A provider that
+    // reports its start must settle even if a fresh launch accepts an argument.
+    if dure_provider_hooks::start::provider_reports_start(provider.as_str()) {
+        return AgentProviderPromptTargetV1::ProviderEvent;
+    }
+    agent_providers
+        .prompt_target(provider, None)
+        .unwrap_or_default()
+}
+
 fn deliver_agent_prompt(
     discovery_root: &std::path::Path,
     agent_providers: &AgentProviderRegistry,
@@ -1792,14 +1821,12 @@ fn deliver_agent_prompt(
     let catalog = LocalSessionCatalog::new(discovery_root);
     let mut surface = TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence)
         .map_err(|error| prompt_failure(error.code(), false))?;
+    let brief_target = || first_prompt_target(agent_providers, &request.session.provider_id);
     let delivery = match &request.intent {
         // A brief whose agent is not ready within the wait stays with the
         // Host, which types it once the agent can take it; it is never sent
         // again, so it reads as a write that may have happened.
-        WorkflowPromptDeliveryIntentV1::FreshAgent => match agent_providers
-            .prompt_target(&request.session.provider_id, None)
-            .unwrap_or_default()
-        {
+        WorkflowPromptDeliveryIntentV1::FreshAgent => match brief_target() {
             AgentProviderPromptTargetV1::ProviderEvent => {
                 let delivered = match request.start_wait {
                     Some(start_wait) => surface.send_or_hold_fresh_agent_prompt_within(
