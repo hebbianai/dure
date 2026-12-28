@@ -270,6 +270,8 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     assert_eq!(sent["setFor"], "owner/name");
     assert_eq!(sent["leftPercent"], 60);
     // The choice publishes nothing: a commit that isn't on GitHub stays here.
+    git(folder, &["config", "user.name", "Dure QA"]);
+    git(folder, &["config", "user.email", "qa@example.invalid"]);
     git(folder, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
     let unpushed = json!({ "reason": "unpublished", "files": 0, "commits": 1 });
     assert_eq!(
