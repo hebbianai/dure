@@ -2632,7 +2632,7 @@ mod tests {
                 startup_gate: None,
                 input_reason: None,
                 fresh_prompt: None,
-            limit_menu_since_unix_ms: None,
+                limit_menu_since_unix_ms: None,
             }),
             provider_conversation_identity: None,
             process_load: None,

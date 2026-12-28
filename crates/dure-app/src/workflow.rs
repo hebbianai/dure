@@ -1178,8 +1178,9 @@ pub enum WorkflowLimitMenuDismissOutcomeV1 {
     Unsupported,
 }
 
-pub type WorkflowLimitMenuDismissFutureV1 =
-    Pin<Box<dyn Future<Output = Result<WorkflowLimitMenuDismissOutcomeV1, String>> + Send + 'static>>;
+pub type WorkflowLimitMenuDismissFutureV1 = Pin<
+    Box<dyn Future<Output = Result<WorkflowLimitMenuDismissOutcomeV1, String>> + Send + 'static>,
+>;
 
 pub trait WorkflowPromptDeliverer: Send + Sync {
     fn deliver(&self, request: WorkflowPromptDeliveryRequestV1) -> WorkflowPromptDeliveryFutureV1;

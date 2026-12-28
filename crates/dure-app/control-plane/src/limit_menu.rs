@@ -70,9 +70,7 @@ pub(crate) fn evaluate_reading(
                         max_active_full_reset = max_active_full_reset.max(Some(reset));
                     }
                     Some(reset) => {
-                        if window.captured_at_ms >= menu_opened_at_ms
-                            && reset > menu_opened_at_ms
-                        {
+                        if window.captured_at_ms >= menu_opened_at_ms && reset > menu_opened_at_ms {
                             saw_post_open_expired_full = true;
                         }
                     }
@@ -213,7 +211,15 @@ pub(crate) async fn status_for_session(
     else {
         return LimitMenuResetReading::Unknown;
     };
-    status_for_agent(state, &owner.binding.agent_id, &selection, observed, None, now_ms).await
+    status_for_agent(
+        state,
+        &owner.binding.agent_id,
+        &selection,
+        observed,
+        None,
+        now_ms,
+    )
+    .await
 }
 
 /// When the limit behind an open usage-limit menu resets, if still in the
@@ -248,24 +254,28 @@ async fn recorded_episode_reset(
         return Some(reset);
     }
     let attention_id = observed.attention_id()?;
-    if let Some(reset) = state
-        .native_limits
-        .recorded_reset_for(agent_id, &observed.terminal_epoch, attention_id)
+    if let Some(reset) =
+        state
+            .native_limits
+            .recorded_reset_for(agent_id, &observed.terminal_epoch, attention_id)
     {
         return Some(reset);
     }
     let attempts = state.store.agent_recovery_attempts(agent_id).await.ok()?;
-    attempts.into_iter().rev().find_map(|attempt| match attempt {
-        dure_app::AgentRecoveryAttemptV1::Native(record)
-            if record.native_failure.terminal_epoch == observed.terminal_epoch
-                && record.native_failure.attention_id == attention_id
-                && record.native_failure.reason.account_recovery_cause()
-                    == Some(AccountRecoveryCauseV1::Limit) =>
-        {
-            record.native_failure.limit_resets_at_ms
-        }
-        _ => None,
-    })
+    attempts
+        .into_iter()
+        .rev()
+        .find_map(|attempt| match attempt {
+            dure_app::AgentRecoveryAttemptV1::Native(record)
+                if record.native_failure.terminal_epoch == observed.terminal_epoch
+                    && record.native_failure.attention_id == attention_id
+                    && record.native_failure.reason.account_recovery_cause()
+                        == Some(AccountRecoveryCauseV1::Limit) =>
+            {
+                record.native_failure.limit_resets_at_ms
+            }
+            _ => None,
+        })
 }
 
 #[cfg(test)]
@@ -415,7 +425,13 @@ mod tests {
         );
         // A recorded reset from before this menu opened does not apply.
         assert_eq!(
-            evaluate_reading(None, Some("gemini-neon"), opened, Some(opened - 1), opened + 5_000),
+            evaluate_reading(
+                None,
+                Some("gemini-neon"),
+                opened,
+                Some(opened - 1),
+                opened + 5_000
+            ),
             LimitMenuResetReading::Unknown
         );
     }
@@ -476,14 +492,26 @@ mod tests {
         // Pre-open snapshot with expired 5h window must not prove reset.
         let pre_open = make(opened - 5 * 60_000);
         assert_eq!(
-            evaluate_reading(Some(&pre_open), Some("gemini-neon"), opened, None, reset + 1_000),
+            evaluate_reading(
+                Some(&pre_open),
+                Some("gemini-neon"),
+                opened,
+                None,
+                reset + 1_000
+            ),
             LimitMenuResetReading::Unknown
         );
 
         // Post-open snapshot whose full window reset proves reset.
         let post_open = make(opened + 60_000);
         assert_eq!(
-            evaluate_reading(Some(&post_open), Some("gemini-neon"), opened, None, reset + 1_000),
+            evaluate_reading(
+                Some(&post_open),
+                Some("gemini-neon"),
+                opened,
+                None,
+                reset + 1_000
+            ),
             LimitMenuResetReading::Reset
         );
     }

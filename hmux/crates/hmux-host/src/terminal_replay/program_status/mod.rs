@@ -468,7 +468,12 @@ impl TerminalReplay {
     fn running_provider_id(&self) -> Option<&str> {
         match self.current_agent_provider() {
             Some(agent) => Some(agent.as_str()),
-            None => Some(self.provider_conversation_identity.as_ref()?.provider_id.as_str()),
+            None => Some(
+                self.provider_conversation_identity
+                    .as_ref()?
+                    .provider_id
+                    .as_str(),
+            ),
         }
     }
 

@@ -183,51 +183,50 @@ impl<'a> PreparedInput<'a> {
             host.record_controller_key_input(fence)
                 .map_err(InputTransactionFailure::after_write)?;
         }
-        let runtime_state = if prefix.is_empty()
-            || matches!(self.admission, InputAdmission::DismissLimitMenu)
-        {
-            None
-        } else {
-            match self.effect.draft_fold() {
-                DraftFold::Bytes => fold_written_input_prefix(
-                    host,
-                    fence,
-                    scanner,
-                    WrittenPrefix {
-                        bytes: prefix,
-                        continues_frame: start > 0,
-                        completes_frame: self.written == self.encoded.len(),
-                    },
-                    &self.admission,
-                    self.admission.submit_person_override(self.input_actor),
-                    read,
-                )
-                .map_err(InputTransactionFailure::after_write)?,
-                // One keypress has one effect, however many PTY writes
-                // deliver its bytes.
-                DraftFold::Edit(edit) if start == 0 => host
-                    .record_controller_draft_edit(fence, edit, read)
+        let runtime_state =
+            if prefix.is_empty() || matches!(self.admission, InputAdmission::DismissLimitMenu) {
+                None
+            } else {
+                match self.effect.draft_fold() {
+                    DraftFold::Bytes => fold_written_input_prefix(
+                        host,
+                        fence,
+                        scanner,
+                        WrittenPrefix {
+                            bytes: prefix,
+                            continues_frame: start > 0,
+                            completes_frame: self.written == self.encoded.len(),
+                        },
+                        &self.admission,
+                        self.admission.submit_person_override(self.input_actor),
+                        read,
+                    )
                     .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::InterruptRequest if start == 0 => host
-                    .record_controller_interrupt_request(fence)
-                    .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::NonInsertingKey if start == 0 => host
-                    .record_controller_non_inserting_key(fence)
-                    .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::MayAcceptSuggestion if start == 0 => host
-                    .record_controller_suggestion_key(fence, read)
-                    .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::Edit(_)
-                | DraftFold::InterruptRequest
-                | DraftFold::NonInsertingKey
-                | DraftFold::MayAcceptSuggestion
-                | DraftFold::WriteOnly => {
-                    host.record_controller_write(fence)
-                        .map_err(InputTransactionFailure::after_write)?;
-                    None
+                    // One keypress has one effect, however many PTY writes
+                    // deliver its bytes.
+                    DraftFold::Edit(edit) if start == 0 => host
+                        .record_controller_draft_edit(fence, edit, read)
+                        .map_err(InputTransactionFailure::after_write)?,
+                    DraftFold::InterruptRequest if start == 0 => host
+                        .record_controller_interrupt_request(fence)
+                        .map_err(InputTransactionFailure::after_write)?,
+                    DraftFold::NonInsertingKey if start == 0 => host
+                        .record_controller_non_inserting_key(fence)
+                        .map_err(InputTransactionFailure::after_write)?,
+                    DraftFold::MayAcceptSuggestion if start == 0 => host
+                        .record_controller_suggestion_key(fence, read)
+                        .map_err(InputTransactionFailure::after_write)?,
+                    DraftFold::Edit(_)
+                    | DraftFold::InterruptRequest
+                    | DraftFold::NonInsertingKey
+                    | DraftFold::MayAcceptSuggestion
+                    | DraftFold::WriteOnly => {
+                        host.record_controller_write(fence)
+                            .map_err(InputTransactionFailure::after_write)?;
+                        None
+                    }
                 }
-            }
-        };
+            };
         if progress.pending {
             return Ok(InputStep::Pending(runtime_state));
         }

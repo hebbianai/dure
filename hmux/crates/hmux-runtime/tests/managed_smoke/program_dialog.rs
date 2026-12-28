@@ -482,7 +482,10 @@ try:
 finally:
     termios.tcsetattr(fd, termios.TCSADRAIN, saved)
 "#;
-    format!("exec '{python}' -c '{}' \"$1\"", body.replace('\'', "'\\''"))
+    format!(
+        "exec '{python}' -c '{}' \"$1\"",
+        body.replace('\'', "'\\''")
+    )
 }
 
 /// Real Antigravity 1.6.4 screen test (#5049): `/model` never opens the limit
@@ -593,9 +596,16 @@ fn antigravity_164_limit_menu_closes_with_escape_only_and_never_opens_browser() 
         &["AGENT_PROMPT_CONSUMED:first after reset"],
     );
     let mut after_first = fixture.waiting_report(Some(label));
-    after_first.conversation_identity.as_mut().unwrap().provider_id = "antigravity".into();
+    after_first
+        .conversation_identity
+        .as_mut()
+        .unwrap()
+        .provider_id = "antigravity".into();
     after_first.turn_completed = true;
-    assert_eq!(fixture.report(after_first), AgentStateReportOutcome::Applied);
+    assert_eq!(
+        fixture.report(after_first),
+        AgentStateReportOutcome::Applied
+    );
     send("second after reset").expect("second message goes in after the first");
     wait_for_screen_text(
         fixture.created.session(),

@@ -393,9 +393,7 @@ impl LimitEpisodes {
     ) -> Option<i64> {
         self.limit_menu_resets()
             .get(agent_id)
-            .filter(|entry| {
-                entry.is(terminal_epoch, since_unix_ms) && entry.from_post_open_reading
-            })
+            .filter(|entry| entry.is(terminal_epoch, since_unix_ms) && entry.from_post_open_reading)
             .map(|entry| entry.resets_at_ms)
     }
 

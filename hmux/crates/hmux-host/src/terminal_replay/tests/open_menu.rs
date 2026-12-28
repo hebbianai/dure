@@ -250,11 +250,17 @@ fn only_the_limit_menu_publishes_limit_menu_open_and_admits_escape() {
     // Writing Escape starts a brief cooldown against double-Escape.
     replay.record_limit_menu_dismiss_written_at(now);
     assert_eq!(
-        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now + Duration::from_secs(1)),
+        replay.dismiss_limit_menu_admitted_at(
+            ProgramStatusRead::Settled,
+            now + Duration::from_secs(1)
+        ),
         Err(DismissLimitMenuRefusal::Cooldown)
     );
     assert_eq!(
-        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now + Duration::from_secs(6)),
+        replay.dismiss_limit_menu_admitted_at(
+            ProgramStatusRead::Settled,
+            now + Duration::from_secs(6)
+        ),
         Ok(())
     );
 
@@ -294,7 +300,10 @@ fn typing_into_the_limit_menu_blocks_escape_for_one_minute() {
         .ingest_output(screen("", LIMIT_MENU).as_bytes())
         .unwrap();
     assert_eq!(
-        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, t0 + Duration::from_secs(1)),
+        replay.dismiss_limit_menu_admitted_at(
+            ProgramStatusRead::Settled,
+            t0 + Duration::from_secs(1)
+        ),
         Ok(())
     );
 
@@ -380,7 +389,10 @@ fn synchronized_update_and_open_dialog_block_dismiss_while_person_key_still_reco
         .ingest_output(format!("{}\x1b[?2026l", screen("", LIMIT_MENU)).as_bytes())
         .unwrap();
     assert_eq!(
-        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, t0 + Duration::from_secs(10)),
+        replay.dismiss_limit_menu_admitted_at(
+            ProgramStatusRead::Settled,
+            t0 + Duration::from_secs(10)
+        ),
         Err(DismissLimitMenuRefusal::PersonActive)
     );
 

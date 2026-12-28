@@ -1081,8 +1081,7 @@ async fn antigravity_limit_menu_holds_wakes_until_reset_then_dismisses_and_deliv
             person_active: true,
         });
     let mut attempted = HashMap::new();
-    crate::interaction_wake::retry_queued_wakes(agy.state(), now_ms + 60_000, &mut attempted)
-        .await;
+    crate::interaction_wake::retry_queued_wakes(agy.state(), now_ms + 60_000, &mut attempted).await;
     assert_eq!(agy.prompts.limit_menu_dismiss_requests().len(), 1);
     assert!(
         agy.prompts.requests().is_empty(),
