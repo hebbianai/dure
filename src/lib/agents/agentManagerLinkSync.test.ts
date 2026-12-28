@@ -434,16 +434,30 @@ it("resets the real manager watch before its first batch, once per opening and a
 	}
 });
 
-it("watches configured SSH backends that support manager links before any remote agent is listed (#5008)", async () => {
+it("watches mapped configured SSH backends that support manager links before any remote agent is listed (#5008)", async () => {
 	const before = useStore.getState();
 	const beforeCompat = useBackendCompatibilityStore.getState();
-	useStore.setState({ agents: [chatAgent("lead", "local")] });
+	const buildHost = { id: "host-build", name: "build", host: "build.example.test", port: 22, user: "dure" };
+	const lateHost = { id: "host-late", name: "late", host: "late.example.test", port: 22, user: "dure" };
+	useStore.setState({ agents: [chatAgent("lead", "local")], sshHosts: [buildHost as never] });
 	useBackendCompatibilityStore.setState({
 		profiles: [
 			testDureBackendProfile("local", "local"),
-			testDureBackendProfile("build-box", "ssh"),
-			testDureBackendProfile("old-box", "ssh", { missingCapabilities: ["agent_manager.v1"] }),
+			testDureBackendProfile("build-box", "ssh", {
+				target: { source: "ssh", hostId: "build-box", appHostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dure" } },
+			}),
+			testDureBackendProfile("gone-box", "ssh", {
+				target: { source: "ssh", hostId: "gone-box", appHostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dure" } },
+			}),
+			testDureBackendProfile("unmapped-box", "ssh", {
+				target: { source: "ssh", hostId: "unmapped-box", remote: { host: "unmapped.example.test", port: 22, user: "dure" } },
+			}),
+			testDureBackendProfile("old-box", "ssh", {
+				target: { source: "ssh", hostId: "old-box", appHostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dure" } },
+				missingCapabilities: ["agent_manager.v1"],
+			}),
 		],
+		backends: [{ profileId: "gone-box", remote: { host: "build.example.test", port: 22, user: "dure" }, kind: "gone" }],
 	});
 	const subscribed: string[] = [];
 	const feeds = new Map<string, (event: DureAgentChangeEventV1) => void>();
@@ -470,11 +484,14 @@ it("watches configured SSH backends that support manager links before any remote
 		feeds.get("build-box")?.({ kind: "changed", agentIds: ["remote-child"] });
 		await settle();
 		expect([...children.entries()]).toEqual([["remote-child", { profile: "build-box", lead: "local\nlead" }]]);
-		// A profile added after startup (such as dure backend install) is also watched.
+		// A profile added after startup (such as dure backend install) is watched once its Host is known.
+		useStore.setState({ sshHosts: [buildHost as never, lateHost as never] });
 		useBackendCompatibilityStore.setState({
 			profiles: [
 				...useBackendCompatibilityStore.getState().profiles,
-				testDureBackendProfile("late-box", "ssh"),
+				testDureBackendProfile("late-box", "ssh", {
+					target: { source: "ssh", hostId: "late-box", appHostId: "host-late", remote: { host: "late.example.test", port: 22, user: "dure" } },
+				}),
 			],
 		});
 		await settle();
@@ -487,13 +504,14 @@ it("watches configured SSH backends that support manager links before any remote
 	}
 });
 
-it("keeps a remote child's link when another SSH profile announces the same child ID (#5008)", async () => {
+it("keeps a remote child's link and runtime revival when another SSH profile announces the same child ID (#5008)", async () => {
 	const f = fixture([chatAgent("lead", "local")]);
 	answers(f, {
 		"here: build-b": { "remote-child": { runParent: { agentId: "lead" } } },
 	});
 	const children = vi.fn();
-	const stop = installAgentManagerLinkSync({ ...f.deps, children });
+	let runtime!: (profile: string, ids: readonly string[]) => void;
+	const stop = installAgentManagerLinkSync({ ...f.deps, children, followRuntime: (tell) => { runtime = tell; } });
 	try {
 		await f.announce("build-b", ["remote-child"]);
 		expect(children).toHaveBeenLastCalledWith(
@@ -505,6 +523,14 @@ it("keeps a remote child's link when another SSH profile announces the same chil
 		expect(children).toHaveBeenLastCalledWith(
 			new Map([["remote-child", { profile: "build-b", lead: "local\nlead" }]]),
 		);
+		// Runtime revival on build-b still refreshes build-b even while build-a also holds the ID.
+		f.read.mockClear();
+		runtime("build-b", ["remote-child"]);
+		await settle();
+		expect(f.asked()).toEqual([
+			["build-b", ["remote-child"]],
+			["here: build-b", ["remote-child"]],
+		]);
 	} finally {
 		stop();
 	}

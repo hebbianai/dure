@@ -650,22 +650,26 @@ function publicPane(payload, expected) {
   };
 }
 
-/** Whether a connected app adopts Runs on this backend without showing a pane. */
+/** Whether a connected app adopts local Runs on this backend without showing a pane. */
 export function appAdoptsBackgroundRuns(descriptor, profile) {
-  return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true &&
-    ["local", "ssh"].includes(profile?.transport?.kind);
+  return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true && profile?.transport?.kind === "local";
 }
 
-/** Register a started Run (local or SSH), terminal or chat, so the app lists
- * it without a pane, also when no pane opens for it (#2905, #5008). A terminal
- * Run joins the existing durable Agent recovery lifecycle; a chat Run is
- * presented in the background, which every app that adopts background Runs
- * accepts. The Run has started either way: a registration the app refused
- * is reported, never thrown. */
+/** Register a started Run, terminal or chat, so the app lists it without a
+ * pane, also when no pane opens for it (#2905, #5008). Local Runs always
+ * register; SSH Runs register only when `adoptRemote` is true (headless
+ * `dure run`), avoiding a duplicate SSH round-trip ahead of explicit pane
+ * presentation and leaving conversation resume local-only. A terminal Run
+ * joins the existing durable Agent recovery lifecycle; a chat Run is
+ * presented in the background. The Run has started either way: a registration
+ * the app refused is reported, never thrown. */
 export async function registerAgentRunInBackground({
-  report, profile, projectPath, descriptor, localParent, loadLinks, fetchImpl,
+  report, profile, projectPath, descriptor, adoptRemote = false, localParent, loadLinks, fetchImpl,
 }) {
-  if (!appAdoptsBackgroundRuns(descriptor, profile)) return undefined;
+  const adopts = appAdoptsBackgroundRuns(descriptor, profile) ||
+    (adoptRemote && profile?.transport?.kind === "ssh" &&
+      descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true);
+  if (!adopts) return undefined;
   try {
     const projected = presentableRunPlan(report);
     if (projected.interactionProfile === "structured_protocol") {

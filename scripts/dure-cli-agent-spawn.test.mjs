@@ -460,6 +460,14 @@ describe("agent spawn query contract", () => {
         "registration\tfailed (client_backend_host_unmapped); inspect with dure runs show 01234567 --backend build-box, " +
         "or open with dure runs open 01234567 --backend build-box --space <space-id>",
       );
+      // When pane presentation already failed with its own open command, avoid duplicating it.
+      const failedPaneLines = formatAgentRun(remoteReport, {
+        presentation: { state: "failed", error: { code: "client_space_not_found", message: "Open its pane with dure runs open 01234567 --backend build-box --space s." } },
+        registration: { state: "failed", error: { code: "client_backend_host_unmapped" } },
+      }).split("\n");
+      expect(failedPaneLines).toContain(
+        "registration\tfailed (client_backend_host_unmapped); inspect with dure runs show 01234567 --backend build-box",
+      );
     });
 
     it("names a Session and a parent that have other random parts, short", () => {

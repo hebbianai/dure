@@ -328,7 +328,7 @@ it("does not inspect a remote route for a late local registration", async () => 
 	expect(request).not.toHaveBeenCalled();
 });
 
-it("recovers a late SSH background registration when the profile still points at the same server (#5008)", async () => {
+it("recovers a late SSH background registration without trusting a remote receipt's parent (#5008)", async () => {
 	const sshHost = { id: "host-build", name: "build", host: "backend.example.test", port: 22, user: "dure" } as const;
 	const project = { id: "ssh-project", kind: "ssh", sshHostId: sshHost.id, path: "/srv/repo", name: "repo", isRepo: true } as const;
 	const { deliver, resolveRoute, inspect, request, flush, agentId, sessionId, operationId, generation } = await backgroundRun("build-box", {
@@ -355,7 +355,7 @@ it("recovers a late SSH background registration when the profile still points at
 			schemaVersion: 1, operationId, state: "succeeded",
 			plan: { operationId, agentId, workspaceId: "workspace-late", authority: { projectId: "backend-project", backendId: "remote-backend" },
 				launch: { interactionProfile: "native_cli", sessionId },
-				request: { agentName: "worker", providerId: "codex", worktree: { kind: "project_root" }, parentClient: { clientId: "this-computer", agentId: "lead" } } },
+				request: { agentName: "worker", providerId: "codex", worktree: { kind: "project_root" }, parentAgent: { agentId: "spoofed-local-lead" } } },
 			completed: [
 				{ stage: "worktree", attempt: 1, evidence: { stage: "worktree", workspace_id: "workspace-late", disposition: "adopted_existing" } },
 				{ stage: "runtime_launch", attempt: 1, evidence: { stage: "runtime_launch", session: { sessionId, workspaceId: "workspace-late", providerId: "codex", ...generation } } },
@@ -377,7 +377,23 @@ it("recovers a late SSH background registration when the profile still points at
 		canonicalSpawn: { operationId, backendProfileId: "build-box" },
 		runtimeBinding: { source: "ssh", hostId: sshHost.id, backendProfileId: "build-box" },
 	}]);
+	expect(useStore.getState().agents[0]?.runParent).toBeUndefined();
 	expect(flush).toHaveBeenCalledOnce();
+});
+
+it("preserves typed presentation error codes on background registration refusal (#5008)", async () => {
+	const { deliver } = await backgroundRun("build-box");
+	useStore.setState({ sshHosts: [], agents: [] });
+	mocks.claim.mockResolvedValue(true);
+	await deliver({
+		source: "ssh", hostId: "build-box", remote: { host: "backend.example.test", port: 22, user: "dure" },
+		projectPath: "/srv/repo",
+	});
+	expect(mocks.complete).toHaveBeenCalledWith(
+		"expired",
+		expect.objectContaining({ ok: false, error: expect.objectContaining({ code: "client_backend_host_unmapped" }) }),
+		"agent.run-background",
+	);
 });
 
 it("refuses late SSH recovery when the profile moved to another server (#5008)", async () => {

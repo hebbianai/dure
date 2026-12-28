@@ -83,11 +83,9 @@ export async function resolveAgentRunInteractionPreference(
   requestClient = requestAppControl,
 ) {
   if (!descriptor) return undefined;
-  // Without a pane a local Run starts in a terminal, as it did while the app's
-  // background lifecycle adopted only terminal Runs; remote backends stay
-  // unpinned so chat-capable providers prefer their chat runtime (#411).
-  const background = () => profile?.transport?.kind === "local" && appAdoptsBackgroundRuns(descriptor, profile)
-    ? "native_cli" : undefined;
+  // Without a pane a Run starts in a terminal, as it did while the app's
+  // background lifecycle adopted only terminal Runs; it adopts chat Runs too.
+  const background = () => appAdoptsBackgroundRuns(descriptor, profile) ? "native_cli" : undefined;
   if (!presenting) return background();
   if (
     !Array.isArray(descriptor.capabilities) ||
@@ -548,8 +546,8 @@ export function formatAgentRun(report, { presentation, registration } = {}) {
     presentation && formatRunPresentation(presentation),
     registration?.state === "failed" && agentId && `registration\tfailed (${registration.error.code}); inspect with ` +
       dureCommandLine(["runs", "show", shortId(agentId), ...backendArgs]) +
-      (presentation?.state === "opened"
-        ? ""
-        : `, or open with ${dureCommandLine(["runs", "open", shortId(agentId), ...backendArgs, "--space", "<space-id>"])}`),
+      (!presentation || presentation.state === "headless"
+        ? `, or open with ${dureCommandLine(["runs", "open", shortId(agentId), ...backendArgs, "--space", "<space-id>"])}`
+        : ""),
   ].filter(Boolean).join("\n");
 }

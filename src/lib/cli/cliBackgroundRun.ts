@@ -1,6 +1,6 @@
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
 import { presentManagedRunProjectionInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
 import {
 	type ManagedRunSpawnProjectionInput,
@@ -8,16 +8,7 @@ import {
 } from "@/lib/cli/managedRunPresentationModel";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { readRunLaunch } from "@/lib/ipc/dureRunLaunch";
-import { sameSshAddress } from "@/lib/ssh/sshAddress";
 import { useStore } from "@/store";
-
-function sameRegistrationTarget(
-	hint: ManagedRunSpawnProjectionInput,
-	target: DureBackendRouteAuthorityV1["target"],
-): boolean {
-	if (hint.source === "local") return target.source === "local";
-	return target.source === "ssh" && sameSshAddress(hint.remote, target.remote);
-}
 
 /** The native broker can retire a request before the main window receives
  * its event. Use it only to locate a Run. The backend supplies both the
@@ -28,7 +19,7 @@ async function recoverRegistration(hint: ManagedRunSpawnProjectionInput) {
 		useStore.getState().agents.some((agent) => agent.id === agentId);
 	if (!backendProfileId || listed()) return;
 	const authority = await resolveSelectedDureBackendRouteAuthority(backendProfileId);
-	if (!sameRegistrationTarget(hint, authority.target)) return;
+	if (!sameDureBackendRouteTarget(hint, authority.target)) return;
 	const client = createDureAgentRuntimeClient({ profileId: backendProfileId });
 	const current = await client.inspectExact(agentId, authority);
 	if (
@@ -41,7 +32,7 @@ async function recoverRegistration(hint: ManagedRunSpawnProjectionInput) {
 		return;
 	const read = await readRunLaunch(authority, agentId, operationId);
 	if (read.interactionProfile !== "native_cli") return;
-	const { interactionProfile: _native, hasClientParent: _remoteParent, ...launch } = read;
+	const { interactionProfile: _native, hasClientParent: _remoteParent, parent, ...launch } = read;
 	const { project } = current.projectionContext;
 	if (
 		(current.launchIdempotencyKey !== null &&
@@ -54,12 +45,18 @@ async function recoverRegistration(hint: ManagedRunSpawnProjectionInput) {
 		listed()
 	)
 		return;
+	// A remote server's receipt cannot assert a parent on this computer;
+	// agentManagerLinkSync applies authoritative remote-to-local links via
+	// serverAgentManagerLink.
+	const recoveredParent =
+		authority.target.source === "local" && parent !== undefined ? { parent } : {};
 	return parseManagedRunProjectionInput({
 		schemaVersion: 1,
 		runtime: "hmux_managed_v1",
 		...authority.target,
 		backendProfileId,
 		...launch,
+		...recoveredParent,
 		projectPath: project.rootPath,
 		executionProfile: current.executionProfile,
 		providerConversationRef: current.providerConversationRef,
@@ -98,10 +95,17 @@ export async function dispatchCliBackgroundRun(
 		};
 	} catch (error) {
 		if (!claimed) console.warn("[background Run recovery]", error);
+		const code =
+			error &&
+			typeof error === "object" &&
+			"code" in error &&
+			typeof error.code === "string"
+				? error.code
+				: "run_background_registration_failed";
 		result = {
 			ok: false,
 			error: {
-				code: "run_background_registration_failed",
+				code,
 				message: error instanceof Error ? error.message : String(error),
 			},
 		};

@@ -421,8 +421,9 @@ describe("native Run background registration", () => {
       report: { kind: "dure.agent_spawn.apply", receipt },
       profile: { id: "build-box", transport: { kind: "ssh", host: "build.example.test", port: 22, user: "dev" } },
       projectPath: "/srv/repo",
+      adoptRemote: true,
       localParent: { agentId: "agent-lead-here" },
-      loadLinks: () => new Map([["build-box", { hostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dev" } }]]),
+      loadLinks: () => new Map([["build-box", { profileId: "build-box", hostId: "host-build" }]]),
       descriptor: {
         port: 42,
         token: "fixture",
@@ -460,8 +461,9 @@ describe("native Run background registration", () => {
       report: { kind: "dure.agent_spawn.apply", receipt },
       profile: { id: "build-box", transport: { kind: "ssh", host: "build.example.test", port: 22, user: "dev" } },
       projectPath: "/srv/repo",
+      adoptRemote: true,
       localParent: { agentId: "agent-lead-here" },
-      loadLinks: () => new Map([["build-box", { hostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dev" } }]]),
+      loadLinks: () => new Map([["build-box", { profileId: "build-box", hostId: "host-build" }]]),
       descriptor: {
         port: 42,
         token: "fixture",
@@ -473,10 +475,10 @@ describe("native Run background registration", () => {
     expect(result).toMatchObject({ state: "registered", agentId: receipt.plan.agentId });
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
-  it("keeps headless no-client and unsupported launches independent of background registration", async () => {
+  it("keeps headless no-client and non-adopted remote launches independent of local registration", async () => {
     const fetchImpl=vi.fn();
-    expect(await registerAgentRunInBackground({profile:{transport:{kind:"ssh"}},descriptor:{capabilities:[]},fetchImpl})).toBeUndefined();
-    expect(await registerAgentRunInBackground({profile:{transport:{kind:"unknown"}},descriptor:{capabilities:["agent.run_background_v1"]},fetchImpl})).toBeUndefined();
+    expect(await registerAgentRunInBackground({profile:{transport:{kind:"ssh"}},descriptor:{capabilities:["agent.run_background_v1"]},fetchImpl})).toBeUndefined();
+    expect(await registerAgentRunInBackground({profile:{transport:{kind:"ssh"}},adoptRemote:true,descriptor:{capabilities:[]},fetchImpl})).toBeUndefined();
     expect(await registerAgentRunInBackground({profile:{transport:{kind:"local"}},fetchImpl})).toBeUndefined();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
