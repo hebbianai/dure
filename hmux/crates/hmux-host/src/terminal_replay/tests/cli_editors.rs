@@ -1192,6 +1192,14 @@ fn cline_needs_the_whole_five_row_tail_and_its_end_cursor() {
                 );
             }
             let mut wrong = tail.to_vec();
+            let hint = format!("\x1b[2m{}\x1b[22m", tail[0]);
+            wrong[0] = &hint;
+            draws(&mut replay, &draw(&wrong, col));
+            assert_ne!(
+                replay.deferred_enter(id, Instant::now() + SETTLE),
+                Some(true)
+            );
+            wrong[0] = tail[0];
             let changed = format!("!{}", &tail[2][1..]);
             wrong[2] = &changed;
             draws(&mut replay, &draw(&wrong, col));
