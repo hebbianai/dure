@@ -69,7 +69,7 @@ pub fn resolve(project: &Path, unix_shell: &str) -> Option<Shell> {
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
         let _ = unix_shell;
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = crate::person_launch::search_path().unwrap_or_default();
         let registry = [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
             .into_iter()
             .filter_map(install_path);
