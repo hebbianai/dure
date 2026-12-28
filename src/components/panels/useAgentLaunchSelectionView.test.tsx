@@ -422,6 +422,10 @@ describe("useAgentLaunchSelectionView", () => {
 		const waitingChat = agentFixture({
 			...structured,
 			provider: "codex",
+			interactionProfile: {
+				...structured.interactionProfile!,
+				interactionSessionId: "interaction-waiting-account",
+			},
 			atRest: {
 				changeId: "account-wait-1",
 				choice: { account: { id: "acct-2" } },
@@ -431,10 +435,10 @@ describe("useAgentLaunchSelectionView", () => {
 		mocks.inspect.mockResolvedValue({
 			...running,
 			interactionProfile: "structured_protocol",
-			interactionSessionId: "interaction-1",
+			interactionSessionId: "interaction-waiting-account",
 			binding: {
 				schemaVersion: 1,
-				interactionSessionId: "interaction-1",
+				interactionSessionId: "interaction-waiting-account",
 				agentId: waitingChat.id,
 				providerId: "codex",
 				executionProfile: { kind: "provider_default" as const },
