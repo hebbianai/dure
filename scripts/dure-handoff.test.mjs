@@ -1,3 +1,4 @@
+import { planHandOff } from "../cli/lib/run-hand-off.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempDisposableSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,4 +122,51 @@ describe("dure run --issue", () => {
     expect(requestBackend).not.toHaveBeenCalled();
     expect(await prepareIssue({ ...options, backend })).toBeNull();
   });
+});
+
+describe("dure run --hand-off", () => {
+  const operation = "agent_runtime.hand_off.v1";
+  const local = { profile: { ...backend.profile, expected: { capabilities: [operation] } } };
+  const input = { opts: {}, backend: local, caller: { agentId: "parent" }, brief: "Review the tests\nDetails", retryKey: "key1" };
+
+  it("uses only the caller as parent, without a permission override, and accepts explicit reporters", () => {
+    expect(parseLaunchArgs("run", ["--hand-off", "--reporter", "A", "--reporter", "B", "work"]).opts)
+      .toMatchObject({ handOff: true, reporters: ["A", "B"], rest: ["work"] });
+    for (const flag of ["--no-parent", "--skip-permissions", "--lead", "--cloud"]) {
+      expect(parseLaunchArgs("run", ["--hand-off", flag, "work"]).error).toBeTruthy();
+    }
+    expect(parseLaunchArgs("run", ["--reporter", "A", "work"]).error).toBeTruthy();
+    expect(parseLaunchArgs("spawn", ["--hand-off", "work"]).error).toBeTruthy();
+    expect(parseLaunchArgs("run", ["--", "--hand-off"]).opts.handOff).toBeUndefined();
+  });
+
+  it("does nothing on an old backend, outside an agent or across backends", async () => {
+    const requestBackend = vi.fn();
+    for (const changes of [{ backend }, { caller: undefined }, { backend: { profile: { transport: { kind: "ssh" } } } }]) {
+      await expect(planHandOff({ ...input, requestBackend, ...changes })).rejects.toThrow();
+    }
+    expect(requestBackend).not.toHaveBeenCalled();
+  });
+
+  it("uses one reserved key for the normal Run and its confirmation", async () => {
+    const requestBackend = vi.fn().mockResolvedValueOnce({ result: { state: "start", key: "split-one" } })
+      .mockResolvedValueOnce({ result: { state: "handed", agentId: "child", name: "Reviewer", pending: "another" } });
+    const plan = await planHandOff({ ...input, requestBackend });
+    expect(plan.key).toBe("split-one");
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+    const answer = await plan.finish();
+    expect(answer.message).toContain("unconfirmed for another");
+    expect(requestBackend.mock.calls[1][1]).toMatchObject({ operation, requiredCapabilities: [operation],
+      body: { finish: "split-one", brief: input.brief, caller: input.caller } });
+  });
+
+  it.each(["uncertain", "pending", "unrelated", "claimed", "already", "handed"])(
+    "never falls back to a new worker after a %s response", async (state) => {
+      const requestBackend = vi.fn(async () => ({ result: { state, agentId: "child", name: "Reviewer" } }));
+      const result = await planHandOff({ ...input, requestBackend, chooseOwner: async () => ({ reuse: "child" }) });
+      expect(result.key).toBeUndefined();
+      expect(result.ok).toBe(state === "handed");
+      if (state === "already") expect(result.message).toContain("dure send child");
+      expect(requestBackend).toHaveBeenCalledTimes(1);
+    });
 });

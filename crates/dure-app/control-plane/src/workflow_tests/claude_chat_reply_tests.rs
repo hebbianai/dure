@@ -595,6 +595,31 @@ async fn work_shows_that_claude_read_a_message_and_what_it_found() {
 }
 
 #[tokio::test]
+async fn runs_response_keeps_the_last_finished_answer_during_a_long_chat_turn() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.says("First answer").await;
+    claude.completes(&one).await;
+
+    let two = claude.ask("two").await;
+    for step in 0..dure_app::MAX_AGENT_TIMELINE_PAGE_ITEMS_V1 {
+        claude.says(&format!("Working on step {step}")).await;
+    }
+    let body = json!({ "schemaVersion": 1, "agentId": AGENT_ID });
+    let read = crate::agent_final_response::read(&claude.mentioned.state, &body)
+        .await
+        .unwrap();
+    assert_eq!(read["response"], "First answer");
+
+    claude.says("Second answer").await;
+    claude.completes(&two).await;
+    let read = crate::agent_final_response::read(&claude.mentioned.state, &body)
+        .await
+        .unwrap();
+    assert_eq!(read["response"], "Second answer");
+}
+
+#[tokio::test]
 async fn a_long_turn_of_claude_keeps_its_progress_when_its_start_is_far_back() {
     let mut claude = Claude::start().await;
     let one = claude.ask("one").await;

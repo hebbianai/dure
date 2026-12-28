@@ -32,6 +32,7 @@ export const agents: Record<string, string> = {
 	"agents.compaction.often": "이 에이전트는 최근 3시간 동안 {n}번 압축했습니다.",
 	"agents.compaction.oftenLong": "이 에이전트는 최근 3시간 동안 {n}번, 모두 {duration} 동안 압축했습니다.",
 	"agents.compaction.messages": "이 에이전트는 최근 3시간 동안 메시지 {count}개를 받았습니다.",
+	"agents.compaction.handed": "{name}에게 맡겼습니다: {work}",
 	"agents.compaction.told": "Dure가 일부 작업을 넘기도록 제안했습니다.",
 	"agents.compaction.received": "{sources}",
 	"agents.compaction.receivedOnce": "{sources}",

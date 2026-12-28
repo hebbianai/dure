@@ -1245,6 +1245,13 @@ describe("New's shared start adapter", () => {
 		expect(fixture.open).toHaveBeenCalledExactlyOnceWith("local", "agent-1");
 		expect(fixture.listAgent).not.toHaveBeenCalled();
 	});
+	it("cannot start on an SSH host without a backend and never falls back to local", async () => {
+		fixture.route.mockResolvedValueOnce(undefined);
+		await expect(startNewAgent(request({ hostId: "box-1", folderPath: "/repo" })))
+			.rejects.toThrow(t("work.new.backendRequired"));
+		expect(fixture.route).toHaveBeenCalledExactlyOnceWith({ kind: "ssh", sshHostId: "box-1" });
+		expect(fixture.request).not.toHaveBeenCalled();
+	});
 	it("does not call the local agent lister for remote SSH starts", async () => {
 		const remoteRoute = testDureBackendRouteAuthority(
 			"backend-1",
