@@ -1,6 +1,6 @@
 //! Tauri-independent contracts, concurrency math, and FIFO queue for `dure turn` (#4860).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ pub const HEAVY_TURN_LIST_OPERATION: &str = "heavy_turn.list";
 pub const HEAVY_TURN_CONFIGURE_OPERATION: &str = "heavy_turn.configure";
 pub const HEAVY_TURN_MAX_CONCURRENT_LIMIT: usize = 64;
 pub const HEAVY_TURN_MAX_ACTIVE_TURNS: usize = 128;
+pub const HEAVY_TURN_PROGRAM_MAX_BYTES: usize = 64;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const CORES_PER_TURN: usize = 6;
@@ -90,6 +91,133 @@ pub struct HeavyTurnConfigureBodyV1 {
     pub schema_version: u16,
     #[serde(deserialize_with = "Option::deserialize")]
     pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeavyTurnWaitSummaryV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    pub ahead: u32,
+    pub since_ms: u64,
+}
+
+/// Characters nobody sees or that reorder text — matches
+/// `dure_hub_protocol::notice::is_unseen_character`.
+fn is_unseen_character(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E00FF}'
+            | '\u{E01F0}'..='\u{E0FFF}'
+    )
+}
+
+/// Extracts only the executable's base name from a display command string so
+/// Work, notices, and the phone never display command arguments or secrets.
+#[must_use]
+pub fn heavy_turn_program_name(command: &str) -> Option<String> {
+    let trimmed = command.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let token = if let Some(rest) = trimmed.strip_prefix('\'') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '\'' {
+                if chars.as_str().starts_with("\\''") {
+                    out.push('\'');
+                    let _ = chars.next();
+                    let _ = chars.next();
+                    let _ = chars.next();
+                    continue;
+                }
+                closed = true;
+                break;
+            }
+            out.push(ch);
+        }
+        if !closed
+            || (!chars.as_str().is_empty() && !chars.as_str().starts_with(char::is_whitespace))
+        {
+            return None;
+        }
+        out
+    } else if let Some(rest) = trimmed.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                let mut slashes = 1_usize;
+                while chars.as_str().starts_with('\\') {
+                    let _ = chars.next();
+                    slashes += 1;
+                }
+                if chars.as_str().starts_with('"') {
+                    for _ in 0..(slashes / 2) {
+                        out.push('\\');
+                    }
+                    if slashes % 2 == 1 {
+                        let _ = chars.next();
+                        out.push('"');
+                    }
+                } else {
+                    for _ in 0..slashes {
+                        out.push('\\');
+                    }
+                }
+                continue;
+            }
+            if ch == '"' {
+                closed = true;
+                break;
+            }
+            out.push(ch);
+        }
+        if !closed
+            || (!chars.as_str().is_empty() && !chars.as_str().starts_with(char::is_whitespace))
+        {
+            return None;
+        }
+        out
+    } else {
+        trimmed
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let base = token.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    if base.is_empty()
+        || base == "."
+        || base == ".."
+        || base.len() > HEAVY_TURN_PROGRAM_MAX_BYTES
+        || base.contains('=')
+        || base
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || is_unseen_character(ch))
+    {
+        return None;
+    }
+    Some(base.to_owned())
 }
 
 /// Strips control characters, trims whitespace, and bounds to `max_bytes` on a
@@ -226,6 +354,32 @@ impl<W> HeavyTurnQueue<W> {
             .collect()
     }
 
+    /// Per-agent waiting summaries carrying only the executable basename,
+    /// count ahead, and queue start time — never arguments or paths.
+    #[must_use]
+    pub fn waiting_by_agent(&self) -> HashMap<String, HeavyTurnWaitSummaryV1> {
+        let mut out = HashMap::new();
+        for (index, entry) in self.waiting.iter().enumerate() {
+            let Some(agent_id) = entry.info.agent_id.as_ref() else {
+                continue;
+            };
+            let Ok(since_ms) = u64::try_from(entry.info.enqueued_at_ms) else {
+                continue;
+            };
+            if since_ms == 0 {
+                continue;
+            }
+            let ahead = u32::try_from((self.running.len() + index).max(1)).unwrap_or(u32::MAX);
+            out.entry(agent_id.as_str().to_owned())
+                .or_insert_with(|| HeavyTurnWaitSummaryV1 {
+                    program: heavy_turn_program_name(&entry.info.command),
+                    ahead,
+                    since_ms,
+                });
+        }
+        out
+    }
+
     pub fn promote(&mut self, limit: usize, now: i64, mut wake: impl FnMut(W) -> bool) {
         while self.running.len() < limit {
             let Some(mut next) = self.waiting.pop_front() else {
@@ -306,6 +460,7 @@ impl<W> HeavyTurnQueue<W> {
             "hardware": hardware,
             "running": self.running,
             "waiting": self.waiting_snapshot(),
+            "waitingByAgent": self.waiting_by_agent(),
         })
     }
 
@@ -354,5 +509,139 @@ mod tests {
         assert_eq!(default_heavy_turn_limit(profile(Some(18), None)), 3);
         assert_eq!(default_heavy_turn_limit(profile(None, Some(36))), 3);
         assert_eq!(default_heavy_turn_limit(profile(None, None)), 1);
+    }
+
+    #[test]
+    fn heavy_turn_program_name_keeps_only_safe_basename() {
+        assert_eq!(
+            heavy_turn_program_name("cargo test --token=supersecret"),
+            Some("cargo".into())
+        );
+        assert_eq!(
+            heavy_turn_program_name("/Users/dev/.cargo/bin/cargo build --release"),
+            Some("cargo".into())
+        );
+        assert_eq!(
+            heavy_turn_program_name(r"C:\tools\nodejs\node.exe script.mjs"),
+            Some("node.exe".into())
+        );
+        assert_eq!(
+            heavy_turn_program_name("'/opt/my tools/pytest' -k secret"),
+            Some("pytest".into())
+        );
+        assert_eq!(
+            heavy_turn_program_name(r"'/opt/o'\''clock/cargo' test"),
+            Some("cargo".into())
+        );
+        assert_eq!(
+            heavy_turn_program_name(r#""C:\Program Files\Rust\cargo.exe" test"#),
+            Some("cargo.exe".into())
+        );
+        assert_eq!(heavy_turn_program_name("API_TOKEN=secret cargo test"), None);
+        assert_eq!(
+            heavy_turn_program_name("env API_TOKEN=secret node"),
+            Some("env".into())
+        );
+        assert_eq!(heavy_turn_program_name(".."), None);
+        assert_eq!(heavy_turn_program_name("   "), None);
+        assert_eq!(heavy_turn_program_name("'unterminated"), None);
+        assert_eq!(
+            heavy_turn_program_name(&"a".repeat(HEAVY_TURN_PROGRAM_MAX_BYTES + 1)),
+            None
+        );
+        // Reject bidi overrides, zero-width chars, trailing text after quotes,
+        // and escaped-backslash closing quotes.
+        assert_eq!(heavy_turn_program_name("cargo\u{202E}gpj.exe test"), None);
+        assert_eq!(heavy_turn_program_name("car\u{200B}go test"), None);
+        assert_eq!(heavy_turn_program_name("'API_TOKEN'=secret cargo"), None);
+        assert_eq!(heavy_turn_program_name(r#""C:\dir\\"SECRET"#), None);
+        assert_eq!(heavy_turn_program_name(r#""C:\dir\\" arg"#), None);
+    }
+
+    #[test]
+    fn waiting_by_agent_summarizes_only_waiting_agent_turns_without_args() {
+        let mut queue: HeavyTurnQueue<()> = HeavyTurnQueue::new(Some(1), true);
+        let mk = |agent: Option<&str>, command: &str, at: i64| HeavyTurnInfoV1 {
+            turn_id: String::new(),
+            agent_id: agent.map(|id| AgentIdV1::new(id).unwrap()),
+            holder: None,
+            command: command.into(),
+            cwd: Some("/private/repo".into()),
+            enqueued_at_ms: at,
+            started_at_ms: None,
+            position: None,
+        };
+        let _ = queue.enter(
+            mk(Some("agent-run"), "cargo build --password=abc", 1_000),
+            None,
+            1,
+            |seq| format!("t-{seq}"),
+            |_| true,
+            || (),
+        );
+        let _ = queue.enter(
+            mk(
+                Some("agent-wait-1"),
+                "/usr/bin/pnpm test --secret=xyz",
+                2_000,
+            ),
+            None,
+            1,
+            |seq| format!("t-{seq}"),
+            |_| true,
+            || (),
+        );
+        let _ = queue.enter(
+            mk(None, "pytest -q", 2_500),
+            None,
+            1,
+            |seq| format!("t-{seq}"),
+            |_| true,
+            || (),
+        );
+        let _ = queue.enter(
+            mk(Some("agent-wait-2"), "SECRET=123 cargo test", 3_000),
+            None,
+            1,
+            |seq| format!("t-{seq}"),
+            |_| true,
+            || (),
+        );
+        let waiting = queue.waiting_by_agent();
+        assert!(!waiting.contains_key("agent-run"));
+        assert_eq!(
+            waiting.get("agent-wait-1"),
+            Some(&HeavyTurnWaitSummaryV1 {
+                program: Some("pnpm".into()),
+                ahead: 1,
+                since_ms: 2_000,
+            })
+        );
+        assert_eq!(
+            waiting.get("agent-wait-2"),
+            Some(&HeavyTurnWaitSummaryV1 {
+                program: None,
+                ahead: 3,
+                since_ms: 3_000,
+            })
+        );
+        let snap = queue.snapshot_json(
+            HeavyTurnHardwareProfileV1 {
+                logical_cores: Some(8),
+                physical_memory_bytes: Some(16 * GIB),
+            },
+            1,
+            "normal",
+            false,
+        );
+        let wire = &snap["waitingByAgent"];
+        assert_eq!(wire["agent-wait-1"]["program"], "pnpm");
+        assert_eq!(wire["agent-wait-1"]["ahead"], 1);
+        assert_eq!(wire["agent-wait-1"]["sinceMs"], 2_000);
+        assert!(wire["agent-wait-2"].get("program").is_none());
+        let wire_text = wire.to_string();
+        assert!(!wire_text.contains("xyz"));
+        assert!(!wire_text.contains("123"));
+        assert!(!wire_text.contains("/private/repo"));
     }
 }
