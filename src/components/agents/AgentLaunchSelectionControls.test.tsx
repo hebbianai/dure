@@ -617,6 +617,199 @@ describe("AgentLaunchSelectionControls", () => {
 		}
 	});
 
+	it("keeps a Claude Chat's model and effort unlocked during a turn, says next step, and confirms aliases and ultracode (#2718)", () => {
+		const catalog = [
+			{
+				value: "opus",
+				resolvedModel: "claude-opus-5-6",
+				displayName: "Opus",
+				supportsEffort: true,
+				supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+			},
+			{
+				value: "sonnet",
+				resolvedModel: "claude-sonnet-5-6",
+				displayName: "Sonnet",
+				supportsEffort: true,
+				supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+			},
+		];
+		const launch = launchView({
+			loaded: true,
+			model: "opus",
+			effort: "ultracode",
+			permissionMode: "default",
+			conversationId: "claude-session-1",
+		});
+		const renderClaude = (
+			turnRunning: boolean,
+			turnSettings: Parameters<typeof AgentLaunchSelectionControls>[0]["turnSettings"],
+		) => (
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="claude"
+				catalog={catalog}
+				launch={launch}
+				busy={false}
+				turnRunning={turnRunning}
+				turnSettings={turnSettings}
+			/>
+		);
+
+		// 1. Confirmed alias (`opus` -> `claude-opus-5-6`) and `ultracode` (-> `xhigh`):
+		// no waiting status, and during a turn the menu says "Applies from the next step".
+		const { rerender } = render(
+			renderClaude(true, {
+				model: "claude-opus-5-6",
+				effort: "xhigh",
+				inSession: true,
+			}),
+		);
+		const modelPill = screen.getByRole("combobox", { name: t("agents.chat.modelLabel") });
+		const effortPill = screen.getByRole("combobox", { name: t("agents.chat.effortLabel") });
+		const permissionPill = screen.getByRole("combobox", {
+			name: t("agents.chat.permissionLabel"),
+		});
+		expect([modelPill, effortPill, permissionPill].map((pill) => pill.hasAttribute("disabled")))
+			.toEqual([false, false, true]);
+		expect(screen.queryByRole("status")).toBeNull();
+
+		openSelect(modelPill);
+		const listbox = screen.getByRole("listbox");
+		expect([...listbox.querySelectorAll("p")].map((row) => row.textContent)).toEqual([
+			t("agents.runtime.pickAppliesNextStep"),
+		]);
+		fireEvent.click(screen.getByRole("option", { name: "Sonnet" }));
+		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toEqual({
+			inPlace: true,
+		});
+
+		// 2. Mid-turn unconfirmed pick says "From the next step" when wide and
+		// names the pick ("Opus from the next step") when pills fold in a narrow pane.
+		rerender(
+			renderClaude(true, {
+				model: "claude-sonnet-5-6",
+				effort: "xhigh",
+				inSession: true,
+			}),
+		);
+		const nextStep = t("agents.runtime.fromNextStep");
+		expect(
+			screen.getByRole("combobox", {
+				name: `${t("agents.chat.modelLabel")}: ${nextStep}`,
+			}),
+		).toBeTruthy();
+		const statusSpans = [...screen.getByRole("status").querySelectorAll("span")];
+		expect(statusSpans.map((span) => span.textContent)).toEqual([
+			nextStep,
+			t("agents.runtime.namedFromNextStep", { pick: "Opus" }),
+		]);
+		expect(statusSpans[0]?.className).toContain("@max-sm/chat:hidden");
+		expect(statusSpans[1]?.className).toContain("@max-sm/chat:inline");
+
+		// Effort-only waiting names the effort pick at the effort pill's fold step.
+		rerender(
+			renderClaude(true, {
+				model: "claude-opus-5-6",
+				effort: "low",
+				inSession: true,
+			}),
+		);
+		const effortStatusSpans = [...screen.getByRole("status").querySelectorAll("span")];
+		expect(effortStatusSpans.map((span) => span.textContent)).toEqual([
+			nextStep,
+			t("agents.runtime.namedFromNextStep", { pick: "Ultracode" }),
+		]);
+		expect(effortStatusSpans[0]?.className).toContain("@max-md/chat:hidden");
+		expect(effortStatusSpans[1]?.className).toContain("@max-md/chat:inline");
+
+		// Both model and effort waiting steps from wide -> effort folded -> both folded.
+		rerender(
+			renderClaude(true, {
+				model: "claude-sonnet-5-6",
+				effort: "low",
+				inSession: true,
+			}),
+		);
+		const bothStatusSpans = [...screen.getByRole("status").querySelectorAll("span")];
+		expect(bothStatusSpans.map((span) => span.textContent)).toEqual([
+			nextStep,
+			t("agents.runtime.namedFromNextStep", { pick: "Ultracode" }),
+			t("agents.runtime.namedFromNextStep", { pick: "Opus · Ultracode" }),
+		]);
+		expect(bothStatusSpans[0]?.className).toContain("@max-md/chat:hidden");
+		expect(bothStatusSpans[1]?.className).toContain("@max-md/chat:inline");
+		expect(bothStatusSpans[1]?.className).toContain("@max-sm/chat:hidden");
+		expect(bothStatusSpans[2]?.className).toContain("@max-sm/chat:inline");
+
+		// 3. Once the turn ends without confirming, it falls back to "From the next turn".
+		rerender(
+			renderClaude(false, {
+				model: "claude-sonnet-5-6",
+				effort: "low",
+				inSession: true,
+			}),
+		);
+		expect(screen.getByRole("status").textContent).toBe(
+			t("agents.runtime.fromNextTurn"),
+		);
+	});
+
+	it("uses the session's own catalog over an installed CLI catalog when confirming a Claude pick (#2718)", async () => {
+		const sessionCatalog = [
+			{
+				value: "opus",
+				resolvedModel: "claude-opus-5-5[1m]",
+				displayName: "Pinned Opus",
+				supportsEffort: true,
+				supportedEffortLevels: ["high", "xhigh"],
+			},
+		];
+		const installedCatalog = {
+			models: [
+				{
+					value: "opus",
+					resolvedModel: "claude-opus-5-6",
+					displayName: "Installed Opus",
+					supportsEffort: true,
+					supportedEffortLevels: ["high", "xhigh"],
+				},
+			],
+		};
+		const launch = launchView({
+			loaded: true,
+			model: "opus",
+			effort: "xhigh",
+			permissionMode: "default",
+		});
+		const catalogSource = {
+			key: "claude-local",
+			profileId: "local",
+			load: vi.fn(async () => installedCatalog),
+		};
+		render(
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="claude"
+				catalog={sessionCatalog}
+				catalogSource={catalogSource}
+				launch={launch}
+				busy={false}
+				turnRunning={false}
+				turnSettings={{
+					model: "claude-opus-5-5[1m]",
+					effort: "xhigh",
+					inSession: true,
+				}}
+			/>,
+		);
+		// Open the model menu so `discovered.catalog` loads a different `resolvedModel`.
+		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		await screen.findByRole("option", { name: "Installed Opus" });
+		// Confirmation must still consult the pinned session catalog and stay confirmed.
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
 	it("returns effort to Auto without changing the other source fields", () => {
 		const launch = launchView({
 			loaded: true,

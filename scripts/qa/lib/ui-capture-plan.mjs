@@ -103,6 +103,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["en", "ko", "fr"],
     viewport: { width: 320, height: 680 },
   },
+  mail: {
+    page: "scripts/qa/mail.fixture.html",
+    viewport: { width: 740, height: 600 },
+    scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
+    about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
+  },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
     viewport: { width: 760, height: 760 },
@@ -181,6 +187,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "backend-login-denied": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 560 },
+    scenes: ["login-denied-en", "login-denied-ko"],
+    about: "Settings → Servers with a backend whose server accepted none of this computer's SSH keys",
+  },
   "chat-ended": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 460 },
@@ -245,8 +257,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },
-    scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions"],
-    about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
+    scenes: [
+      "waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions",
+      "claude-menu", "claude-turn-menu", "claude-turn-picked", "claude-confirmed", "claude-narrow",
+    ],
+    about: "A Codex or Claude Chat that takes a pick of its model and effort without a restart: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
   },
   "grok-model-catalog": {
     page: "scripts/qa/grok-model-catalog.fixture.html",
