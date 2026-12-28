@@ -1791,7 +1791,7 @@ async fn steer(
 }
 
 /// Stops turn 1: the messages in it that the agent never read.
-async fn dropped_by_stop(
+async fn cut_off_by_stop(
     binding: &AgentInteractionBindingV1,
     attached: &AttachedProviderConnection,
 ) -> Value {
@@ -1808,11 +1808,11 @@ async fn dropped_by_stop(
     stopped.unwrap()["cancelledClientMessageIds"].clone()
 }
 
-/// A Stop names a message the agent hadn't read. Where agy kept it all the
-/// same, its replay adds no second turn for it, though what the agent said
+/// A Stop names a message the agent hadn't read. agy keeps it for the next
+/// turn, and its replay adds no second turn for it, though what the agent said
 /// before it was finished only after it was sent.
 #[tokio::test]
-async fn a_message_a_stop_dropped_is_named_and_shown_once() {
+async fn a_message_a_stop_cut_off_is_named_and_shown_once() {
     let (temporary, service, binding, acp, attached) =
         attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
     let attached = attached.unwrap();
@@ -1830,7 +1830,7 @@ async fn a_message_a_stop_dropped_is_named_and_shown_once() {
     })
     .await;
     assert_eq!(
-        dropped_by_stop(&binding, &attached).await,
+        cut_off_by_stop(&binding, &attached).await,
         json!(["client-2"])
     );
     acp.end_prompt(json!({"result": {"stopReason": "cancelled"}}))
@@ -1882,7 +1882,7 @@ async fn a_stop_names_no_message_the_agent_read() {
         page.live_text.iter().any(|text| text.text == "Both")
     })
     .await;
-    assert_eq!(dropped_by_stop(&binding, &attached).await, json!([]));
+    assert_eq!(cut_off_by_stop(&binding, &attached).await, json!([]));
 }
 
 /// A message sent while the agent works joins the turn, which its prompt's

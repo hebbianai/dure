@@ -107,8 +107,8 @@ try {
   process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_antigravity_"], { env }));
   console.log(`The model was asked: ${observations.join(", ")}`);
   assert.equal(observations.filter((entry) => entry === "joined").length, 2, "each message that joined a turn is answered once");
-  assert.deepEqual(joinedMessages.at(-1), ["one", "two"], "the conversation holds each message agy took, once");
-  assert.deepEqual([...new Set(joinedMessages.flat())], ["one", "two"], "the model never gets a message agy refused or a Stop dropped");
+  assert.deepEqual(joinedMessages.at(-1), ["one", "two", "three"], "the conversation holds each message agy took, once");
+  assert.deepEqual([...new Set(joinedMessages.slice(0, -1).flat())], ["one", "two"], "a message that a Stop cut off reaches the model with the next turn, not before");
   assert.deepEqual([...callers], ["agent-antigravity-scale-0"], "a command's own shell names the Chat's Agent");
   assert(!fs.existsSync(reported), "Chat's agy runs no hook that a terminal launch selected");
   console.log(`agy ${VERSION} conformance passed`);
