@@ -413,13 +413,13 @@ describe("agent spawn query contract", () => {
           // As the transport keeps a backend's refusal.
           throw new BackendTransportError("backend_transport_remote_error", {
             details: remoteRefusalDetails(profile(), { code, message: `${code}: the account folder has its own ` +
-              "skills and history.jsonl where Dure links the shared ones from the provider's home; move them " +
-              "out of the folder and try again" }),
+              "skills and history.jsonl where Dure links the shared ones from the provider's home; leave them " +
+              "intact; use another account or add a new one" }),
           });
         },
       });
       const said = "The account folder has its own skills and history.jsonl where Dure links the shared ones " +
-        "from the provider's home; move them out of the folder and try again.";
+        "from the provider's home; leave them intact; use another account or add a new one.";
       expect(report.error).toMatchObject({ remoteCode: code, message: said });
       expect(formatAgentSpawnQuery(report)).toBe(`Dure agent spawn unavailable: ${code}\n${said}`);
       // Any other remote text stays private.

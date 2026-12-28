@@ -13,8 +13,15 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	scanReclaimableWorktrees: (path: string) => mocks.scan(path),
 	inspectCheckoutStorage: (path: string) => mocks.inspect(path),
-	reclaimWorktrees: (path: string, instances: unknown[]) =>
-		mocks.reclaim(path, instances),
+	reclaimWorktrees: (
+		path: string,
+		instances: unknown[],
+		_protectedRoots: unknown,
+		includeIgnored?: readonly string[],
+	) =>
+		includeIgnored && includeIgnored.length > 0
+			? mocks.reclaim(path, instances, { includeIgnored })
+			: mocks.reclaim(path, instances),
 }));
 vi.mock("@/lib/settings/settingsBus", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/settings/settingsBus")>()),
@@ -198,6 +205,136 @@ describe("ProjectStorageSection", () => {
 		render(<ProjectStorageSection />);
 		expect(await screen.findByText("No finished worktrees to remove")).toBeTruthy();
 		expect(screen.queryByText(/^Build output \d/u)).toBeNull();
+	});
+
+	it("names ignored files in the confirmation and sends their digests on opt-in removal", async () => {
+		const digest = "a".repeat(64);
+		const ignoredCandidate = {
+			instance: instance("5"),
+			branch: "run-env",
+			hold: "ignored_files" as const,
+			sizeBytes: 250 * MIB,
+			ignoredFiles: { entries: [".env", "output/"], more: 2, digest },
+		};
+		const withIgnored = {
+			...storageOf(SCAN),
+			checkouts: [
+				...storageOf(SCAN).checkouts,
+				{
+					path: ignoredCandidate.instance.canonicalPath,
+					branch: ignoredCandidate.branch,
+					main: false,
+					buildOutputBytes: 0,
+					reclaim: ignoredCandidate,
+					reclaimReason: null,
+				},
+			],
+		};
+		mocks.inspect.mockResolvedValueOnce(withIgnored);
+		mocks.reclaim.mockResolvedValueOnce([{ outcome: "removed", freedBytes: 250 * MIB }]);
+		mocks.inspect.mockResolvedValueOnce(storageOf(SCAN));
+		render(<ProjectStorageSection />);
+
+		expect(
+			await screen.findByText("Ignored files: .env, output/ and 2 more"),
+		).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", { name: "Remove 1 with ignored files · 250MB" }),
+		);
+		const dialog = screen.getByRole("alertdialog");
+		expect(dialog.textContent).toContain(
+			"Remove 1 worktree and its ignored files (250MB)? Its branch is kept; ignored files can't be recovered.",
+		);
+		expect(dialog.textContent).toContain("run-env");
+		expect(dialog.textContent).toContain("Ignored files: .env, output/ and 2 more");
+		fireEvent.click(
+			screen
+				.getAllByRole("button")
+				.find((button) => button.textContent === "Remove") as HTMLButtonElement,
+		);
+		await waitFor(() =>
+			expect(screen.getByText("Removed 1 worktree and freed 250MB.")).toBeTruthy(),
+		);
+		expect(mocks.reclaim).toHaveBeenCalledWith(
+			"/work/app",
+			[ignoredCandidate.instance],
+			{ includeIgnored: [digest] },
+		);
+	});
+
+	it("names the stayed worktree when its ignored files changed after confirmation", async () => {
+		const digest = "a".repeat(64);
+		const ignoredCandidate = {
+			instance: instance("5"),
+			branch: "agent/local-env",
+			hold: "ignored_files" as const,
+			sizeBytes: 250 * MIB,
+			ignoredFiles: { entries: [".env"], more: 0, digest },
+		};
+		const withIgnored = {
+			...storageOf(SCAN),
+			checkouts: [
+				...storageOf(SCAN).checkouts,
+				{
+					path: ignoredCandidate.instance.canonicalPath,
+					branch: ignoredCandidate.branch,
+					main: false,
+					buildOutputBytes: 0,
+					reclaim: ignoredCandidate,
+					reclaimReason: null,
+				},
+			],
+		};
+		const updated = {
+			...storageOf(SCAN),
+			checkouts: [
+				...storageOf(SCAN).checkouts,
+				{
+					path: ignoredCandidate.instance.canonicalPath,
+					branch: ignoredCandidate.branch,
+					main: false,
+					buildOutputBytes: 0,
+					reclaim: {
+						...ignoredCandidate,
+						ignoredFiles: {
+							entries: [".env", ".env.local"],
+							more: 1,
+							digest: "b".repeat(64),
+						},
+					},
+					reclaimReason: null,
+				},
+			],
+		};
+		mocks.inspect.mockResolvedValueOnce(withIgnored);
+		mocks.reclaim.mockResolvedValueOnce([
+			{
+				outcome: "kept",
+				hold: "ignored_files",
+				ignoredFiles: {
+					entries: [".env", ".env.local"],
+					more: 1,
+					digest: "b".repeat(64),
+				},
+			},
+		]);
+		mocks.inspect.mockResolvedValueOnce(updated);
+		render(<ProjectStorageSection />);
+		fireEvent.click(
+			await screen.findByRole("button", {
+				name: "Remove 1 with ignored files · 250MB",
+			}),
+		);
+		fireEvent.click(
+			screen
+				.getAllByRole("button")
+				.find((button) => button.textContent === "Remove") as HTMLButtonElement,
+		);
+		expect(
+			await screen.findByText(
+				"agent/local-env stayed: its ignored files changed after you confirmed.",
+			),
+		).toBeTruthy();
 	});
 
 	it("draws nothing without a local Git project", () => {

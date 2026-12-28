@@ -11,6 +11,7 @@
 import { recentKey } from "@/lib/team/recentConversations";
 import { noChoices, type WorkListChoices } from "@/lib/work/workSections";
 import type { ComposerItem } from "./composerPictures";
+import { placeOf } from "./personalPlaces";
 
 /** An answer as the computer gave it, and when. */
 export interface Kept {
@@ -29,6 +30,8 @@ export interface Answer {
 	readonly clientId: string;
 	/** The files it carries, by what they were sent as (`ComposerItem.id`). */
 	readonly files?: readonly string[];
+	/** The message it replies to, when it targets one (#4837). */
+	readonly replyTo?: number;
 }
 
 /** What the person left in a conversation's field. */
@@ -40,6 +43,8 @@ export interface Draft {
 	readonly items?: readonly ComposerItem[];
 	/** The files it had when the app ended, by their IDs. */
 	readonly filesLost?: readonly string[];
+	/** The message the person chose to reply to (#4837). */
+	readonly replyTo?: number;
 }
 
 /** An answer that was not sent from where it was typed (Rust `UnsentAnswer`). */
@@ -141,7 +146,8 @@ export function keepLists(
 	const listed = talks.filter((talk) => lists.has(talk.hubId));
 	if (listed.length < talks.length) save(storage, TALKS_KEY, listed);
 	const drafts = keptDrafts(storage);
-	const left = drafts.filter((draft) => paired.has(draft.hubId));
+	// A server draft can predate its first list. Its computer holds the pairing.
+	const left = drafts.filter((draft) => paired.has(placeOf(draft.hubId).hubId));
 	if (left.length < drafts.length) saveDrafts(storage, left);
 }
 
@@ -174,15 +180,21 @@ function keptDrafts(storage: Storage): readonly KeptDraft[] {
 	return Array.isArray(drafts) ? drafts.filter(isDraft) : [];
 }
 
+const isSeq = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
 function isDraft(value: unknown): value is KeptDraft {
-	const { text, answer, files } = (value ?? {}) as Partial<KeptDraft>;
+	const { hubId, text, answer, files, replyTo } = (value ?? {}) as Partial<KeptDraft>;
 	return (
+		typeof hubId === "string" &&
 		typeof text === "string" &&
 		(files === undefined || Array.isArray(files)) &&
+		(replyTo === undefined || isSeq(replyTo)) &&
 		(answer === undefined ||
 			(typeof answer?.text === "string" &&
 				typeof answer.clientId === "string" &&
-				(answer.files === undefined || Array.isArray(answer.files))))
+				(answer.files === undefined || Array.isArray(answer.files)) &&
+				(answer.replyTo === undefined || isSeq(answer.replyTo))))
 	);
 }
 
@@ -195,17 +207,28 @@ export function unconfirmedTalks(storage: Storage): ReadonlySet<string> {
 export function keptDraft(storage: Storage, hubId: string, conversation: string): Draft | undefined {
 	const kept = keptDrafts(storage).find((each) => each.hubId === hubId && each.conversation === conversation);
 	if (!kept) return undefined;
-	const { text, answer, files } = kept;
+	const { text, answer, files, replyTo } = kept;
 	const items = leftItems.get(recentKey(hubId, conversation));
-	return { text, ...(answer ? { answer } : {}), ...(items ? { items } : files ? { filesLost: files } : {}) };
+	return {
+		text,
+		...(answer ? { answer } : {}),
+		...(replyTo !== undefined ? { replyTo } : {}),
+		...(items ? { items } : files ? { filesLost: files } : {}),
+	};
 }
 
-/** A paired place can open a conversation before its first list lands.
- * Check again on each write: unpairing can leave a conversation open. */
+/** A paired place can open a conversation before its first list lands, and a
+ * server can be missing from its computer's listing for a while. What is kept
+ * can always be changed, or a sent text would come back as unsent: unpairing
+ * removes it (`keepLists`). Check again on each write: unpairing can leave a
+ * conversation open. */
 export function keepDraft(
 	storage: Storage, hubId: string, conversation: string, draft: Draft, paired?: (id: string) => boolean,
 ): void {
-	if (isKnown(storage, hubId) || paired?.(hubId)) writeDraft(storage, hubId, conversation, draft);
+	if (
+		isKnown(storage, hubId) || paired?.(hubId) || paired?.(placeOf(hubId).hubId) ||
+		keptDraft(storage, hubId, conversation)
+	) writeDraft(storage, hubId, conversation, draft);
 }
 
 function writeDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {
@@ -216,13 +239,14 @@ function writeDraft(storage: Storage, hubId: string, conversation: string, draft
 	const key = recentKey(hubId, conversation);
 	if (items.length > 0) leftItems.set(key, items);
 	else leftItems.delete(key);
-	const empty = draft.text.trim() === "" && items.length === 0;
+	const empty = draft.text.trim() === "" && items.length === 0 && draft.replyTo === undefined && draft.answer === undefined;
 	if (empty && others.length === drafts.length) return;
 	const kept: KeptDraft = {
 		hubId,
 		conversation,
 		text: draft.text,
 		...(draft.answer ? { answer: draft.answer } : {}),
+		...(draft.replyTo !== undefined ? { replyTo: draft.replyTo } : {}),
 		...(files.length > 0 ? { files } : {}),
 	};
 	saveDrafts(storage, empty ? others : [kept, ...others].slice(0, MOST_DRAFTS));

@@ -6064,7 +6064,7 @@ describe("페어링한 컴퓨터", () => {
 
     it("selects the second paired computer even with the same agent ID", async () => {
       const { root } = await waitingTalk("this-laptop", "waiting", "SHA256:studio");
-      pick(root, ".talk .chat__meta button").click();
+      pick(root, ".talk .chat__meta .talk__terminal").click();
       await settle();
       expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args))
         .toEqual([expect.objectContaining({ hubId: "SHA256:studio", session: expect.objectContaining({ session_id: "studio-this-laptop" }) })]);
@@ -6109,9 +6109,9 @@ describe("페어링한 컴퓨터", () => {
       expect(root.querySelector<HTMLTextAreaElement>(".talk textarea")?.value).toBe("Still writing");
       expect(root.querySelector(".talk .chat__scroll")?.scrollTop).toBe(120);
       // The computer may still list a session after the place stopped answering.
-      expect(root.querySelector(".talk .chat__meta button")).not.toBeNull();
+      expect(root.querySelector(".talk .chat__meta .talk__terminal")).not.toBeNull();
       disconnect();
-      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta button")).toBeNull());
+      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta .talk__terminal")).toBeNull());
     });
   });
 
