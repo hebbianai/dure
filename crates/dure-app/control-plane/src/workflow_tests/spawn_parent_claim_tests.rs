@@ -159,6 +159,49 @@ async fn a_claimed_agent_is_recorded_with_the_session_its_binding_names_after_a_
     );
 }
 
+#[tokio::test]
+async fn a_background_start_keeps_the_agent_that_left_its_session() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let _repository = register_preview_project(&state).await;
+    seed_native_owner(&state, LEAD, "previous", LEAD_WORKSPACE).await;
+    rehost(&state, LEAD, "current").await;
+    let claim = json!({"parentClaim":{"session":session("previous")}});
+    assert_eq!(
+        recorded(&state, "background", claim).await,
+        parent_record(Some(session("previous")), Some(LEAD))
+    );
+}
+
+#[tokio::test]
+async fn a_remote_start_can_name_the_one_agent_that_left_its_session() {
+    use super::client_link_tests::link_request;
+
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    seed_native_owner(&state, LEAD, "previous", LEAD_WORKSPACE).await;
+    rehost(&state, LEAD, "current").await;
+    let identify = |session: Value| {
+        link_request(
+            &state,
+            "client_link.client",
+            json!({"schemaVersion":1,"agent":{"session":session}}),
+        )
+    };
+    let client = identify(session("previous")).await.unwrap();
+    assert_eq!(client["agentId"], LEAD);
+    assert!(client["clientId"].is_string());
+    let wrong = json!({"sessionId":"previous","workspaceId":"another"});
+    assert_eq!(
+        identify(wrong).await.unwrap_err().code,
+        "client_link_agent_unknown"
+    );
+    seed_native_owner(&state, "second", "previous", LEAD_WORKSPACE).await;
+    rehost(&state, "second", "elsewhere").await;
+    assert_eq!(
+        identify(session("previous")).await.unwrap_err().code,
+        "client_link_agent_unknown"
+    );
+}
+
 /// A terminal pane names only the Session it runs in. The Run records that
 /// Session and the one Agent bound to it, as a Message records its sender.
 #[tokio::test]

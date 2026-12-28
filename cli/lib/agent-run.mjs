@@ -29,7 +29,7 @@ import { startWaits } from "./run-startup-gate.mjs";
 import { shortId } from "./short-id.mjs";
 import { nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
-import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
+import { introduceCaller, messagesFromBackend, recordRunParent } from "./client-introduction.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
 
 export function defaultAgentRunName(providerId, idempotencyKey) {
@@ -316,6 +316,7 @@ async function startAgentRun({
   json = false,
   introduce = introduceCaller,
   recordRun = recordRunParent,
+  messagesFrom = messagesFromBackend,
   warn = (text) => process.stderr.write(text),
 } = {}) {
   const startedAt = Date.now();
@@ -463,6 +464,7 @@ async function startAgentRun({
   // This computer records the Run before its child can act, so that the
   // child's first result finds it (#1799). Without the record, no result of
   // the Run reaches the agent that starts it.
+  let missingRoute = parentSource === "unlinked_agent" ? "no_parent" : undefined;
   if (validSpawnParentClient(parent)) {
     const { operationId, plan: { agentId } } = previewReport.receipt;
     const recorded = await recordRun({
@@ -470,9 +472,10 @@ async function startAgentRun({
       caller: { agentId: parent.agentId },
       run: { operationId, agentId },
     });
-    if (!recorded) {
-      warn(`This computer's backend did not record the Run, so its results won't reach agent ${parent.agentId}. ` +
-        `Follow it with \`dure wait ${agentId} --backend ${backend.profile.id}\`.\n`);
+    if (recorded?.clientId !== parent.clientId || recorded.agentId !== parent.agentId) {
+      missingRoute = "unrecorded";
+    } else if (backend.profile.transport.kind === "ssh" && await messagesFrom(backend.profile.id) === false) {
+      missingRoute = "messages_off";
     }
   }
 
@@ -484,6 +487,11 @@ async function startAgentRun({
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
   const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
     accountWarning: checkLead ? accountWarning : undefined });
+  if (missingRoute) {
+    const follow = dureCommandLine(["wait", receipt.plan.agentId, "--backend", backend.profile.id]);
+    hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute,
+      message: `Results can't reach you automatically, so follow the worker with \`${follow}\`.` });
+  }
   const place = placeChoice && await import("./run-place.mjs");
   if (accountNotice && !checkLead && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
   if (place) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });

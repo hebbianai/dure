@@ -1,4 +1,5 @@
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { recordedLocalBackend, requestWithin } from "./backend-query-context.mjs";
 import { agentPlacement, backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -15,6 +16,7 @@ import {
 } from "./contracts/spawn-parent.mjs";
 import { callerAsClient, identifyCaller } from "./client-introduction.mjs";
 import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
+import { sessionAgentIds } from "./run-agent-selection.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 class RunParentError extends Error {
@@ -177,6 +179,18 @@ async function wholeParentSession(options, list = (keep) => sessionCensus(keep, 
   return { ...options, selector: pair.sessionId, workspaceId: pair.workspaceId };
 }
 
+// A plain terminal pane has a Session too. An exact local binding tells us
+// to warn an agent, but only client_link.client can supply a return address.
+async function terminalAgent(session, registry, callerBackend, requestBackend) {
+  if (registry?.agents?.some(({ runtimeBinding: binding }) => binding?.source === "local" &&
+      binding.sessionId === session.sessionId && binding.workspaceId === session.workspaceId)) return true;
+  const local = await callerBackend();
+  if (!local) return false;
+  const owners = await sessionAgentIds({ ...session, backend: local,
+    requestBackend: requestWithin({ deadlineMs: 2500 }, requestBackend) }).catch(() => null);
+  return owners?.length === 1;
+}
+
 /**
  * The parent a new Run records, as resolveRunParent decides it, or, for a
  * Run on a remote backend that this computer's agents may reach
@@ -184,10 +198,12 @@ async function wholeParentSession(options, list = (keep) => sessionCensus(keep, 
  * computer's own backend names it (`client_link.client`), which the Run
  * records as `parentClient`. Nothing is recorded here: the agent is
  * introduced to that backend (introduceCaller) only once the backend started
- * the Run. When this computer's backend can't name it, the Run records no
- * parent, as before.
+ * the Run. Keep a known caller distinct from a return address: the former
+ * needs to hear when it has no link, but cannot stand in for the latter.
  */
-export async function resolveRunParentAcrossBackends(options, { identify = identifyCaller, list, requestBackend } = {}) {
+export async function resolveRunParentAcrossBackends(options, {
+  identify = identifyCaller, list, requestBackend, callerBackend = recordedLocalBackend,
+} = {}) {
   const withSession = await wholeParentSession(options, list);
   const registry = withSession.noParent || withSession.backend?.error ||
       withSession.selector === undefined || withSession.workspaceId !== undefined
@@ -199,7 +215,13 @@ export async function resolveRunParentAcrossBackends(options, { identify = ident
       ...(requestBackend ? { requestBackend } : {}),
     });
   const resolved = resolveRunParent({ ...withSession, registry });
-  if (resolved.parent !== undefined || options.noParent || options.selector !== undefined) return resolved;
-  const client = await callerAsClient(options.backend, { environment: options.environment ?? process.env, identify });
-  return client ? { parent: client, source: "caller_client" } : resolved;
+  if (resolved.parent !== undefined || options.backend?.error || options.selector !== undefined) return resolved;
+  const { backend, environment = process.env } = options;
+  const client = !options.noParent && await callerAsClient(backend, { environment, identify });
+  if (client) return { parent: client, source: "caller_client" };
+
+  const caller = callerClaim(environment);
+  const known = caller?.agentId || (caller?.session &&
+    await terminalAgent(caller.session, registry, callerBackend, requestBackend));
+  return known ? { parent: undefined, source: "unlinked_agent" } : resolved;
 }

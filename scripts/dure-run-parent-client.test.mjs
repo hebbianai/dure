@@ -57,6 +57,94 @@ describe("a Run on a remote backend records the agent of this computer that star
       { identify: async () => undefined },
     )).resolves.toEqual({ parent: undefined, source: "none" });
   });
+
+  it("recognizes an unlisted terminal agent on this computer when a server has no outbox", async () => {
+    const local = backend({ kind: "local", capabilities: ["agent_runtime.native_session.resolve.v1"] });
+    const requestBackend = vi.fn(async () => ({ result: {
+      schemaVersion: 1, ...SESSION, complete: true,
+      agents: [{ agentId: CLIENT.agentId, workspaceId: SESSION.workspaceId, bindingGeneration: 1 }],
+    } }));
+    const resolved = await resolveRunParentAcrossBackends(
+      { environment: CALLER_ENV, backend: backend({ capabilities: [] }) },
+      { callerBackend: async () => local, requestBackend },
+    );
+    expect(resolved).toEqual({ parent: undefined, source: "unlinked_agent" });
+    expect(requestBackend).toHaveBeenCalledWith(local.profile, expect.objectContaining({
+      operation: "agent_runtime.native_session.resolve.v1", body: { schemaVersion: 1, ...SESSION },
+    }), expect.anything());
+  });
+});
+
+describe("dure run warns the caller before starting a worker it cannot hear from", () => {
+  const chat = { DURE_AGENT_ID: CLIENT.agentId, ...CALLER_ENV };
+  const terminal = { id: CLIENT.agentId, runtimeBinding: { source: "local", hostId: "local", ...SESSION } };
+
+  async function start({ environment = chat, agents = [], noParent, client = CLIENT, recorded = CLIENT,
+    messages = true, capabilities = [CLIENT_OUTBOX_CAPABILITY] } = {}) {
+    const target = backend({ capabilities: ["agent_spawn.start.v1", ...capabilities] });
+    const identify = vi.fn(async () => client);
+    const { parent, source } = await resolveRunParentAcrossBackends({
+      environment, backend: target, registry: { state: "available", agents }, noParent,
+    }, { identify, callerBackend: async () => null });
+    const order = [];
+    const bodies = [];
+    const requestBackend = async (_profile, { operation, body }) => {
+      expect(operation).toBe("agent_spawn.start");
+      order.push(body.prepareOnly ? "prepare" : "start");
+      bodies.push(body);
+      const receipt = body.prepareOnly ? canonicalNativeReceipt() : succeededNativeReceipt();
+      receipt.plan.request.agentNameSupplied = true;
+      if (body.parentClient) receipt.plan.request.parentClient = body.parentClient;
+      return {
+        backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 },
+          capabilities: target.profile.expected.capabilities, observedAtMs: Date.now() },
+        result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo/dure" },
+          conversation: body.prepareOnly || body.parentClient ? null : { conversation: "personal-start", seq: 1 } },
+      };
+    };
+    const { report } = await collectAgentRun({
+      ...request(), newAgent: true, agentNameSupplied: true, prompt: "never serialize this prompt",
+      backend: target, requestBackend, parent, parentSource: source, warn: (line) => order.push(line),
+      recordRun: async () => recorded, messagesFrom: async () => messages, introduce: async () => CLIENT,
+    });
+    expect(report.receipt?.state, JSON.stringify(report.error)).toBe("succeeded");
+    return { bodies, order, report, identify };
+  }
+
+  it("sends the Chat agent through both starts, ahead of the runtime Session", async () => {
+    const { order, bodies, identify, report } = await start();
+    expect(identify).toHaveBeenCalledWith({ caller: { agentId: CLIENT.agentId } });
+    expect(bodies.map((body) => body.parentClient)).toEqual([CLIENT, CLIENT]);
+    expect(report.receipt.plan.request.parentClient).toEqual(CLIENT);
+    expect(order).toEqual(["prepare", "start"]);
+  });
+
+  it.each([
+    ["messages are off", { messages: false }, CLIENT],
+    ["recording failed", { recorded: null }, CLIENT],
+    ["the client changed", { recorded: { ...CLIENT, clientId: "computer-9876543210" } }, CLIENT],
+    ["the local backend cannot name a Chat agent", { client: null }],
+    ["the terminal agent has no client", { environment: CALLER_ENV, agents: [terminal], client: null }],
+    ["the server has no outbox", { capabilities: [] }],
+    ["the caller chose no parent", { noParent: true }],
+  ])("keeps only a real client and gives a way to follow the worker when %s", async (_why, options, expected) => {
+    const { bodies, order, report } = await start(options);
+    for (const body of bodies) {
+      expect(body.parentClient).toEqual(expected);
+      expect(body.parentAgent ?? body.parentClaim ?? body.parent).toBeUndefined();
+    }
+    const message = `Results can't reach you automatically, so follow the worker with \`dure wait ${report.receipt.plan.agentId} --backend remote-a\`.`;
+    expect(order).toEqual(["prepare", message + "\n", "start"]);
+    expect(report.hostWarnings).toContainEqual(expect.objectContaining({ message }));
+  });
+
+  it("never takes an unattended shell, another workspace or another host for an agent", async () => {
+    for (const options of [{ environment: {} }, { environment: CALLER_ENV },
+      { environment: { ...CALLER_ENV, HMUX_WORKSPACE_ID: "other" }, agents: [terminal] },
+      { environment: CALLER_ENV, agents: [{ ...terminal, runtimeBinding: { ...SESSION, source: "ssh" } }] }]) {
+      expect((await start({ ...options, client: null })).order).toEqual(["prepare", "start"]);
+    }
+  });
 });
 
 describe("dure run introduces the agent only once the backend started the Run", () => {
@@ -141,9 +229,9 @@ describe("dure run records the Run on this computer before it starts", () => {
       recordRun: async () => undefined, warn });
     expect(report.receipt.state).toBe("succeeded");
     expect(warn).toHaveBeenCalledWith(
-      `This computer's backend did not record the Run, so its results won't reach agent ${CLIENT.agentId}. ` +
-      `Follow it with \`dure wait ${report.receipt.plan.agentId} --backend remote-a\`.\n`,
+      `Results can't reach you automatically, so follow the worker with \`dure wait ${report.receipt.plan.agentId} --backend remote-a\`.\n`,
     );
+    expect(report.hostWarnings[0].cause).toBe("unrecorded");
   });
 
   it("records nothing for a Run without a parent on this computer", async () => {

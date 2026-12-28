@@ -849,6 +849,28 @@ fn client_note(key: &str, place: Value) -> Value {
 }
 
 #[tokio::test]
+async fn a_retry_cannot_lose_or_replace_the_remote_caller() {
+    let (root, state, launcher, _) = backend().await;
+    let personal = cli_note("retry", &root);
+    let remote = client_note("retry", personal["place"].clone());
+    let mut prepare = remote.clone();
+    prepare["prepareOnly"] = json!(true);
+    start(&state, prepare).await.unwrap();
+    let mut other = remote.clone();
+    other["parentClient"]["agentId"] = json!("another-agent");
+    for changed in [personal, other] {
+        assert_eq!(
+            start(&state, changed).await.unwrap_err().code,
+            "agent_spawn_idempotency_conflict"
+        );
+    }
+    assert!(launcher.requests().is_empty());
+    let sent = start(&state, remote).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded");
+    assert_eq!(sent["conversation"], Value::Null);
+}
+
+#[tokio::test]
 async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
     let folder = tempfile::tempdir().unwrap();
     for place in [

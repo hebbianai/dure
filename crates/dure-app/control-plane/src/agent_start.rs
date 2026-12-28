@@ -415,7 +415,7 @@ pub(crate) async fn start(
     }
     let request = &receipt.plan.request;
     let kept = kept_note(state, &receipt).await?;
-    let by_agent = started_by_agent(&receipt, source, &incoming.place);
+    let by_agent = started_by_agent(state, &receipt, source, &incoming.place).await?;
     // Kept before the launch, so the Agent has it once it is registered,
     // whoever tries a failed launch again. An agent's handle is all the
     // name it gave.
@@ -559,16 +559,22 @@ pub(crate) fn account_label<'a>(
 ///
 /// The plan doesn't store the original place, so use this request's on replay.
 /// For previously stored notes without that request, see [`order_parent`].
-fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place: &Place) -> bool {
-    if receipt.plan.request.parent_client.is_some() {
-        return true;
+async fn started_by_agent(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    source: Source,
+    place: &Place,
+) -> Result<bool, BackendDispatchError> {
+    let request = &receipt.plan.request;
+    if request.parent_client.is_some() {
+        return Ok(true);
     }
-    receipt.plan.request.parent_agent.is_some()
-        && matches!(source, Source::DesktopOrCli)
+    Ok(matches!(source, Source::DesktopOrCli)
         && matches!(
             place,
             Place::Project { .. } | Place::CurrentDirectory { .. } | Place::RegisteredPath { .. }
         )
+        && crate::agent_spawn_parents::has_local_agent_parent(&state.store, request).await?)
 }
 
 /// Before #4086 even orders had a personal note. A person's New is known by

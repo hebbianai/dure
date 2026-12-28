@@ -1404,7 +1404,7 @@ pub(in crate::workflow_tests) async fn assert_personal_start(state: &ServiceStat
     assert_eq!(kept[1]["body"], "The release notes are ready.");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_person_in_work_keeps_their_note_and_reply_when_they_choose_reports_to() {
     let folder = tempfile::tempdir().unwrap();
     for place in [
@@ -1418,6 +1418,7 @@ async fn a_person_in_work_keeps_their_note_and_reply_when_they_choose_reports_to
         request["name"] = json!("Release notes");
         let sent = start(&state, request).await.unwrap();
         assert_personal_start(&state, &sent).await;
+        assert_eq!(phone_row(&Arc::new(state)).await["unread"], 1);
     }
 }
 
@@ -1527,19 +1528,102 @@ async fn a_child_reports_to_its_parent_without_a_work_message_or_alert() {
 }
 
 #[tokio::test]
-async fn a_child_answers_the_person_only_once_it_takes_their_message() {
-    check_first_message(true).await;
-    check_first_message(false).await;
+async fn a_session_only_order_has_no_personal_note_when_the_session_has_an_agent() {
+    let (root, state, _, _) = backend().await;
+    let _parent = prepare_exact_session_run(&state).await;
+    let mut request = cli_note("session-only", &root);
+    request["parent"] =
+        json!({"sessionId":children::PARENT_SESSION,"workspaceId":children::PARENT_WORKSPACE});
+    let sent = start(&state, request).await.unwrap();
+    let run = recorded(&state, "session-only").await;
+    assert!(run.plan.request.parent.is_some());
+    assert!(run.plan.request.parent_agent.is_none());
+    assert!(!agent_start::note_exists(&state, &run).await.unwrap());
+    assert_eq!(sent["conversation"], Value::Null);
 }
 
-async fn check_first_message(during_first_turn: bool) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_order_stays_out_of_personal_messages_even_while_the_link_is_off() {
+    use crate::child_result_delivery::{self, ChildResultDeliveries};
+    use crate::workflow_tests::client_outbox_tests::{outbox_request, read_body_accepting};
+
+    for linked in [true, false] {
+        let (root, mut state, _, _) = backend().await;
+        state.phone_hub.notices = crate::phone_hub::notices::Notices::new(root.path(), true);
+        let state = Arc::new(state);
+        let (_subscriber, mut alerts) = state.phone_hub.notices.join().unwrap();
+        let read = || {
+            outbox_request(
+                &state,
+                "client_outbox.read",
+                read_body_accepting(0, &["message", "child_result"]),
+            )
+        };
+        if linked {
+            read().await.unwrap();
+        }
+        let request = client_note("remote", cli_note("remote", &root)["place"].clone());
+        let sent = start(&state, request).await.unwrap();
+        let run = recorded(&state, "remote").await;
+        let agent = &run.plan.agent_id;
+        let authority = state
+            .store
+            .agent_checkpoint_binding_authority(agent)
+            .await
+            .unwrap()
+            .unwrap();
+        children::report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+        if linked {
+            let entry = &read().await.unwrap()["entries"][0];
+            assert_eq!(
+                entry["recipient"],
+                json!({"agentId":"agent-on-the-computer"})
+            );
+            assert_eq!(entry["content"]["operationId"], json!(run.operation_id));
+            assert_eq!(entry["content"]["outcome"], "turn_completed");
+        }
+        let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+        assert!(
+            !answer(&state, &opened, &home, agent, &first_turn(&run))
+                .await
+                .unwrap()
+        );
+        assert!(!agent_start::note_exists(&state, &run).await.unwrap());
+        assert_eq!(sent["conversation"], Value::Null);
+        assert!(is_here(&state, &run).await);
+        assert_eq!(kept_notice_tests::recent(&state).await["items"], json!([]));
+        assert_eq!(phone_items(&state).await, json!([]));
+        assert!(matches!(
+            alerts.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_answers_the_person_only_once_it_takes_their_message() {
+    check_first_message(true, false).await;
+    check_first_message(false, false).await;
+    check_first_message(false, true).await;
+}
+
+async fn check_first_message(during_first_turn: bool, remote: bool) {
     use crate::agent_final_response::turn::Input;
     use crate::phone_hub::personal_route::{Route, Runtimes, pass};
     use dure_provider_profile::transcript::{final_turn::InputOrigin, inbox_wake::InboxWake};
     use team_personal_tests::{command, post, request};
 
     let (root, state, _, wakes) = backend().await;
-    start(&state, child_note("during", &root)).await.unwrap();
+    let order = if remote {
+        client_note("during", cli_note("during", &root)["place"].clone())
+    } else {
+        child_note("during", &root)
+    };
+    let state = Arc::new(state);
+    start(&state, order).await.unwrap();
     let run = recorded(&state, "during").await;
     let agent = &run.plan.agent_id;
     let authority = state
@@ -1611,8 +1695,14 @@ async fn check_first_message(during_first_turn: bool) {
     assert!(answer(&state, &opened, &home, agent, &turn).await.unwrap());
     let kept = messages(&state, dm).await;
     assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0]["author"], json!(opened.person));
     assert_eq!(kept[0]["body"], "What changed?");
     assert_eq!(kept[1]["body"], "The release notes are ready.");
+    assert_eq!(
+        kept_notice_tests::recent(&state).await["items"][0]["unread"],
+        1
+    );
+    assert_eq!(phone_row(&state).await["unread"], 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1941,6 +2031,10 @@ async fn a_held_old_order_stays_the_agents_on_desktop_after_rehosting() {
 }
 
 async fn phone_row(state: &Arc<ServiceState>) -> Value {
+    phone_items(state).await[0].clone()
+}
+
+async fn phone_items(state: &Arc<ServiceState>) -> Value {
     use dure_hub_protocol::personal::{PersonalKind, PersonalOutcome, PersonalQuery};
     let phones = crate::phone_hub::test_support::personal_phones(state).await;
     tokio::task::spawn_blocking(move || {
@@ -1954,7 +2048,7 @@ async fn phone_row(state: &Arc<ServiceState>) -> Value {
         else {
             panic!("no phone answer")
         };
-        result["answer"]["with"]["items"][0].clone()
+        result["answer"]["with"]["items"].clone()
     })
     .await
     .unwrap()
