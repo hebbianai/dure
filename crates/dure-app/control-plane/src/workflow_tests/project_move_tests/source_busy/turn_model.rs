@@ -4,6 +4,22 @@ use super::*;
 mod handover;
 mod waiting_messages;
 
+// Each step of a handover waits on the heap: several in one scenario filled
+// the test's 2 MiB stack.
+fn ask<'a>(
+    state: &'a ServiceState,
+    body: &'a Value,
+) -> impl Future<Output = Result<Value, BackendDispatchError>> + 'a {
+    Box::pin(crate::agent_compaction::handover::ask(state, body))
+}
+
+fn advance<'a>(
+    state: &'a ServiceState,
+    id: &'a AgentIdV1,
+) -> impl Future<Output = Result<(), BackendDispatchError>> + 'a {
+    Box::pin(crate::agent_compaction::handover::advance(state, id))
+}
+
 async fn listed(state: &ServiceState, agents: Value) -> Result<Value, BackendDispatchError> {
     let mut request = orchestration_backend_request(state, "turn-models", "", Value::Null);
     request.operation = "agent_runtime.turn_model.list".into();
@@ -240,9 +256,7 @@ async fn agent_load_follows_the_bound_file_and_keeps_the_window_over_local_midni
     // cancel one or delete a kept text.
     let id = AgentIdV1::new("coordinator-1").unwrap();
     let handover = json!({"schemaVersion":1,"agentId":id,"action":"handover"});
-    crate::agent_compaction::handover::ask(&state, &handover)
-        .await
-        .unwrap();
+    ask(&state, &handover).await.unwrap();
     let mut job = state.store.context_action(&id).await.unwrap().unwrap();
     request.body["hideEpisode"] = fact["episode"].clone();
     for step in [
@@ -435,7 +449,6 @@ async fn handover_joins_the_same_pending_request_and_rejects_untrusted_text() {
 
 #[tokio::test]
 async fn handover_never_retypes_an_uncertain_terminal_write_or_takes_an_earlier_answer() {
-    use crate::agent_compaction::handover::{advance, ask};
     use dure_app_sqlite::ContextStep;
     let (root, _destination, mut state) = claude_agent(None).await;
     make_fixture_mutation_authority(&mut state);
@@ -487,7 +500,6 @@ async fn handover_never_retypes_an_uncertain_terminal_write_or_takes_an_earlier_
 
 #[tokio::test]
 async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_first_prompt() {
-    use crate::agent_compaction::handover::advance;
     let (_root, _destination, state, deliverer, id, message) =
         switched_terminal(json!({}), [DeliveryOutcome::Succeed]).await;
     advance(&state, &id).await.unwrap();
@@ -497,18 +509,27 @@ async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_firs
     assert!(state.store.context_action(&id).await.unwrap().is_none());
 }
 
-async fn switched_terminal(
-    target: Value,
-    outcomes: impl IntoIterator<Item = DeliveryOutcome>,
-) -> (
+type SwitchedTerminal = (
     TempDir,
     TempDir,
     ServiceState,
     FakePromptDeliverer,
     AgentIdV1,
     String,
-) {
-    use crate::agent_compaction::handover::{advance, ask, prompt};
+);
+
+fn switched_terminal(
+    target: Value,
+    outcomes: impl IntoIterator<Item = DeliveryOutcome>,
+) -> impl Future<Output = SwitchedTerminal> {
+    Box::pin(switch_terminal(target, outcomes))
+}
+
+async fn switch_terminal(
+    target: Value,
+    outcomes: impl IntoIterator<Item = DeliveryOutcome>,
+) -> SwitchedTerminal {
+    use crate::agent_compaction::handover::prompt;
     use dure_app_sqlite::ContextStep;
     let (root, _destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
@@ -604,7 +625,6 @@ async fn switched_terminal(
 }
 
 async fn missed_handover(target: Value, uncertain: bool, attempts: usize) {
-    use crate::agent_compaction::handover::{advance, ask};
     let (_root, _destination, state, deliverer, id, message) = switched_terminal(
         target,
         vec![DeliveryOutcome::Fail("workflow_prompt_provider_busy", uncertain); 5],
@@ -676,9 +696,7 @@ async fn handover_native_input_operation_keeps_the_persons_message() {
     run["session"]["providerId"] = json!("claude");
     invoke_orchestration(&state, "managed-inbox", "run.create", run).await;
     let body = json!({"schemaVersion":1,"agentId":"coordinator-1","action":"handover"});
-    crate::agent_compaction::handover::ask(&state, &body)
-        .await
-        .unwrap();
+    ask(&state, &body).await.unwrap();
     let mut request = orchestration_backend_request(&state, "hold-input", "", Value::Null);
     request.operation = "agent_runtime.native.input".into();
     request.expected.required_capabilities.clear();
@@ -703,7 +721,7 @@ async fn handover_native_input_operation_keeps_the_persons_message() {
 
 #[tokio::test]
 async fn handover_direct_input_mixed_into_the_turn_keeps_the_source() {
-    use crate::agent_compaction::handover::{advance, ask, prompt};
+    use crate::agent_compaction::handover::prompt;
     use dure_app_sqlite::ContextStep;
     let (root, _destination, mut state) = claude_agent(None).await;
     make_fixture_mutation_authority(&mut state);
@@ -748,7 +766,6 @@ async fn handover_direct_input_mixed_into_the_turn_keeps_the_source() {
 
 #[tokio::test]
 async fn handover_an_unreachable_host_cannot_hold_the_inbox_forever() {
-    use crate::agent_compaction::handover::{advance, ask};
     let (_root, _destination, mut state) = claude_agent(None).await;
     make_fixture_mutation_authority(&mut state);
     let id = AgentIdV1::new("coordinator-1").unwrap();
@@ -782,7 +799,7 @@ async fn handover_terminal_waits_out_background_work() {
 }
 
 async fn wait_for_terminal_rest(activity: Value) {
-    use crate::agent_compaction::handover::{TEST_CLOCK, advance, ask};
+    use crate::agent_compaction::handover::TEST_CLOCK;
     let (_root, _destination, mut state) = claude_agent(None).await;
     make_fixture_mutation_authority(&mut state);
     let id = AgentIdV1::new("coordinator-1").unwrap();
@@ -815,7 +832,7 @@ async fn ready_terminal() -> (TempDir, TempDir, ServiceState, AgentIdV1) {
     let (root, destination, mut state) = claude_agent(None).await;
     make_fixture_mutation_authority(&mut state);
     let id = AgentIdV1::new("coordinator-1").unwrap();
-    crate::agent_compaction::handover::ask(
+    ask(
         &state,
         &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),
     )
@@ -829,7 +846,7 @@ async fn ready_terminal() -> (TempDir, TempDir, ServiceState, AgentIdV1) {
 
 #[tokio::test]
 async fn handover_ready_before_admission_times_out_when_the_selection_cannot_be_read() {
-    use crate::agent_compaction::handover::{TEST_CLOCK, advance};
+    use crate::agent_compaction::handover::TEST_CLOCK;
     let (_root, _destination, state, id) = ready_terminal().await;
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
@@ -873,7 +890,7 @@ async fn handover_admitted_with_live_source_retires_only_after_rest() {
 }
 
 async fn admitted_source(source: Option<Value>) {
-    use crate::agent_compaction::handover::{TEST_CLOCK, advance};
+    use crate::agent_compaction::handover::TEST_CLOCK;
     use dure_app_sqlite::ContextStep;
     let (_root, _destination, mut state, id) = ready_terminal().await;
     advance(&state, &id).await.unwrap();
@@ -927,7 +944,6 @@ async fn admitted_source(source: Option<Value>) {
 
 #[tokio::test]
 async fn handover_an_older_backend_resumed_the_same_terminal_conversation() {
-    use crate::agent_compaction::handover::advance;
     let (_root, _destination, mut state, deliverer, id, _) =
         switched_terminal(json!({}), [DeliveryOutcome::Succeed]).await;
     let job = state.store.context_action(&id).await.unwrap().unwrap();

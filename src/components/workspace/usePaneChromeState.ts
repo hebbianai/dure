@@ -21,6 +21,7 @@ import {
 import { terminalPaneHostId } from "@/lib/terminal/paneHostIdentity";
 import { pinKeyOfPane } from "@/lib/agents/agentPin";
 import type { LocalHmuxPaneParameters } from "@/lib/workspace/pane/paneHmuxRehostAction";
+import { popoutReturnTargetSpace } from "@/lib/workspace/window/popout";
 import { useStore } from "@/store";
 import type { Agent, Space } from "@/types";
 
@@ -43,6 +44,7 @@ export function usePaneChromeState({
 	desktopId,
 	paneRuntimeId,
 	includeSwitchCandidates,
+	includePopoutReturnTarget = false,
 }: {
 	params: PaneParams | undefined;
 	panelId: string;
@@ -50,6 +52,7 @@ export function usePaneChromeState({
 	desktopId: string | undefined;
 	paneRuntimeId: string;
 	includeSwitchCandidates: boolean;
+	includePopoutReturnTarget?: boolean;
 }) {
 	const agentId = agentIdFromPane({ id: panelId, component, params });
 	const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
@@ -78,6 +81,11 @@ export function usePaneChromeState({
 	const desktopKind = useStore((s) =>
 		desktopId
 			? s.spaces.find((desktop) => desktop.id === desktopId)?.kind
+			: undefined,
+	);
+	const popoutReturnSpaceName = useStore((s) =>
+		desktopId && includePopoutReturnTarget
+			? popoutReturnTargetSpace(s.spaces, desktopId)?.name
 			: undefined,
 	);
 	const project = projects.find(
@@ -142,6 +150,7 @@ export function usePaneChromeState({
 		projects,
 		sshHosts,
 		desktopKind,
+		popoutReturnSpaceName,
 		project,
 		liveCwd,
 		terminalTitle,

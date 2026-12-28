@@ -24,9 +24,9 @@ mod whisper;
 
 pub use audio::{SPEECH_RATE, Speech};
 pub use engine::{Engine, Transcriber, Transcript};
-pub use error::DictationError;
+pub use error::{DictationError, DictationFault};
 #[cfg(any(feature = "microphone", all(unix, feature = "helper")))]
-pub use heard::{Format, Listener};
+pub use heard::{FaultSink, Format, Listener};
 #[cfg(feature = "microphone")]
 pub use microphone::Microphone;
 pub use model::{Fetch, ModelDescriptor, ModelStore};

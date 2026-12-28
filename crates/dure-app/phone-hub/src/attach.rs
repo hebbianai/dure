@@ -29,6 +29,7 @@ use std::time::Duration;
 pub(super) fn serve(
     mut tls: TlsConnection,
     hub: &ServedHub<'_>,
+    device_id: &str,
     writable: bool,
     box_id: &str,
     requested: bool,
@@ -39,9 +40,12 @@ pub(super) fn serve(
     }
     let reply = Reply { requested, asked };
     if let Some(gateway) = hub.gateway.filter(|gateway| gateway.box_id == box_id) {
-        let observer = hub
-            .terminal_widths
-            .map(|widths| widths.connect(terminal_width::Route::local()));
+        let phone_terminal = hub
+            .notices
+            .map(|notices| (Arc::clone(notices), device_id.to_string()));
+        let observer = hub.terminal_widths.map(|widths| {
+            widths.connect_with_activity(terminal_width::Route::local(), phone_terminal)
+        });
         serve_gateway(tls, gateway, writable, observer, hub, reply);
     } else if let Some(host) = hub.source.remote_host(box_id) {
         match hub.source.remote_gateway(&host, writable, asked) {
