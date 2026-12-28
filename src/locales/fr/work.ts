@@ -289,6 +289,8 @@ export const work: Record<string, string> = {
 	"work.side.files.links": "Liens",
 	"work.side.files.goToMessage": "Aller au message",
 	"work.side.files.open": "Ouvrir",
+	"work.side.files.openWindow": "Ouvrir dans une fenêtre",
+	"work.side.files.cannotPlay": "Lecture impossible ici.",
 	"work.side.files.previewFailed": "Impossible d’afficher l’aperçu de ce fichier.",
 	"work.side.team.waitsForYou": "Vous attend",
 	"work.side.team.inProgress": "En cours",
