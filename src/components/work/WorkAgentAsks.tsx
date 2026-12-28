@@ -43,7 +43,7 @@ import {
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
-import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import { canResendFailedTurn, unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { type LatestTurnFailure, latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
@@ -246,7 +246,9 @@ function ChatAgentFailedTurn({
 		failure.reason !== "context_window_exceeded" &&
 		failure.itemId !== session.resentFailureItemId &&
 		session.queuedMessages.length === 0;
-	const said = goesOn ? { ...reason, recoveries: [...reason.recoveries, "go_on" as const] } : reason;
+	// An agent that never got the message would go on with older work.
+	const more = reason.unconfirmed ? (["send_again"] as const) : goesOn ? (["go_on"] as const) : [];
+	const said = { ...reason, recoveries: [...reason.recoveries, ...more] };
 	return (
 		<FailedTurnCard
 			said={said}
@@ -257,6 +259,10 @@ function ChatAgentFailedTurn({
 			// Why a send did not go is said under the failure.
 			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
 			goOn={closed ? undefined : goOn}
+			clientMessageId={session.page?.rows.find(({ item }) => item.itemId === failure.itemId)?.item.clientMessageId}
+			sendAgainFor={unconfirmedToSendAgain(session, closed)?.clientMessageId}
+			sentAgain={session.sentAgainMessageId}
+			sendAgain={(id) => void session.sendUnconfirmedAgain(id).catch(() => {})}
 		>
 			{session.actionError && (
 				<ActionErrorText
@@ -319,6 +325,10 @@ function FailedTurnCard({
 	choosesModel,
 	resend,
 	goOn,
+	clientMessageId,
+	sendAgainFor,
+	sentAgain,
+	sendAgain,
 	children,
 }: {
 	said: TurnFailurePresentation;
@@ -330,6 +340,10 @@ function FailedTurnCard({
 	choosesModel: boolean;
 	resend?: () => void;
 	goOn?: ChatGoOn;
+	clientMessageId?: string | null;
+	sendAgainFor?: string;
+	sentAgain?: string;
+	sendAgain?: (clientMessageId: string) => void;
 	children?: ReactNode;
 }) {
 	return (
@@ -339,9 +353,13 @@ function FailedTurnCard({
 			openModelPicker={choosesModel ? recovery.chooseAccount : undefined}
 			resend={resend}
 			goOn={goOn}
+			sendAgainFor={sendAgainFor}
+			sentAgain={sentAgain}
+			sendAgain={sendAgain}
 		>
 			<FailedTurnBar
 				failure={limitedTurnFailure(said, recovery)}
+				clientMessageId={clientMessageId}
 				// One time is enough: when it goes on, else when it stopped.
 				stop={recovery.limit?.resetsAtMs === undefined ? { sinceMs: failedAtMs } : undefined}
 				reported={reported}

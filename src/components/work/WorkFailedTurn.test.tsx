@@ -16,6 +16,7 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
@@ -1661,4 +1662,55 @@ it("keeps an unchanged Chat limit's reference when another agent's changes (#474
 	expect(useAgentAttention.getState().chatLimits).toBe(first);
 	setRecoveryFacts({ ...noFacts, chatLimits: { a: limit("a"), b: limit("b") } });
 	expect(useAgentAttention.getState().chatLimits.a).toBe(first.a);
+});
+
+/** The session of a start its backend closed: one nobody confirmed, or one its
+ * host refused (#4817). */
+function closedStart(unconfirmed: boolean) {
+	const { page } = chatComposerSessionFixture("claude");
+	const row = page?.rows[0];
+	if (!page || !row) throw new Error("the fixture has a row");
+	const at = (sequence: number, body: typeof row.item.body) => ({
+		cursor: { ...row.cursor, sequence },
+		item: { ...row.item, itemId: `start-${sequence}`, clientMessageId: "message-1", body },
+	});
+	return {
+		page: {
+			...page,
+			// Its own time: an earlier test answered the failure of another.
+			latestFailure: { itemId: "start-2", createdAtMs: 15_030, reason: "provider_error" as const, userInput: "Review the login" },
+			rows: [
+				at(0, { type: "message", role: "user", markdown: "Review the login" }),
+				...(unconfirmed ? [at(1, { type: "error", code: "agent_conversation_turn_unconfirmed", message: DELIVERY_UNCONFIRMED_WORDS })] : []),
+				at(2, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
+			],
+		},
+	};
+}
+
+it("says that a message's delivery is not confirmed, without a failure's colour, and sends it again", async () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	failed("provider_error", closedStart(false));
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.providerError"));
+	expect(names()).toContain(t("agents.chat.recovery.goOn"));
+	cleanup();
+	const sendUnconfirmedAgain = vi.fn(async () => {});
+	failed("provider_error", { ...closedStart(true), sendUnconfirmedAgain });
+	expect(screen.getByRole("status").textContent).toContain(t("work.conversations.deliveryUnconfirmed"));
+	expect(screen.getByRole("status").className).not.toContain("text-status-error");
+	expect(document.querySelector('[data-tone="danger"]')).toBeNull();
+	expect(screen.getByText(t("agents.chat.turnFailure.sendAgainIfUnanswered"))).toBeTruthy();
+	expect(names()).toContain(t("team.notDelivered.sendAgain"));
+	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
+	await press(t("team.notDelivered.sendAgain"));
+	expect(sendUnconfirmedAgain).toHaveBeenCalledWith("message-1");
+});
+
+it("says to write such a message again where the page doesn't hold it", () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	const start = closedStart(true);
+	failed("provider_error", { page: { ...start.page, rows: start.page.rows.slice(1) } });
+	expect(screen.getByText(t("agents.chat.turnFailure.writeAgainIfUnanswered"))).toBeTruthy();
+	expect(names()).not.toContain(t("team.notDelivered.sendAgain"));
+	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
 });

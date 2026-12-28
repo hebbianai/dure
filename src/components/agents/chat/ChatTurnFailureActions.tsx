@@ -113,6 +113,8 @@ interface ChatTurnFailureSurface {
 	/** The message whose delivery Dure could not confirm that the session
 	 * can send again now (`unconfirmedToSendAgain`), and the send. */
 	readonly sendAgainFor: string | undefined;
+	/** The message it sent again last (`sentAgainMessageId`). */
+	readonly sentAgain: string | undefined;
 	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
 	readonly goOn: ChatGoOn | undefined;
 	/** Its latest failed turn stands in a box among the messages. */
@@ -151,6 +153,7 @@ export function ChatTurnFailureSurfaceProvider({
 	goOn,
 	boxed = false,
 	sendAgainFor,
+	sentAgain,
 	sendAgain,
 	children,
 }: {
@@ -162,6 +165,7 @@ export function ChatTurnFailureSurfaceProvider({
 	goOn?: ChatGoOn;
 	boxed?: boolean;
 	sendAgainFor?: string;
+	sentAgain?: string;
 	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
 }) {
@@ -169,8 +173,8 @@ export function ChatTurnFailureSurfaceProvider({
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const chooseModel = openModelPicker ?? modelPicker?.open;
 	const value = useMemo(
-		() => ({ recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sendAgain }),
-		[recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sendAgain],
+		() => ({ recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sentAgain, sendAgain }),
+		[recovery, modelPicker, chooseModel, resend, goOn, boxed, sendAgainFor, sentAgain, sendAgain],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -220,11 +224,13 @@ export function useLatestTurnFailure<T extends TurnFailurePresentation>(
 	return failure && limitedTurnFailure(failure, recovery);
 }
 
-/** The latest failed turn as the box of an agent's own Chat holds it, with Go
- * on where there is nothing else to press; none where the surface draws no
- * box. */
+/** A failed turn as the box of an agent's own Chat holds it: the `latest` one
+ * with Go on where there is nothing else to press, an earlier one with its own
+ * recoveries alone; none where the surface draws no box. Never Go on after a
+ * message nobody confirmed: an agent without it would go on with older work. */
 export function useBoxedTurnFailure(
 	failure: (TurnFailurePresentation & { readonly failedAtMs: number }) | undefined,
+	latest: boolean,
 ): (TurnFailurePresentation & { readonly failedAtMs?: number }) | undefined {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	if (!failure || !surface?.boxed) return undefined;
@@ -233,7 +239,7 @@ export function useBoxedTurnFailure(
 		...said,
 		// One time is enough: when it goes on, else when it stopped.
 		...(surface.recovery?.limit?.resetsAtMs === undefined && { failedAtMs }),
-		recoveries: [...said.recoveries, "go_on"],
+		recoveries: latest && !said.unconfirmed ? [...said.recoveries, "go_on"] : said.recoveries,
 	};
 }
 
@@ -261,6 +267,26 @@ export function TurnFailureDetailLine({
 			className={cn("mt-0.5 basis-full break-words", className)}
 		>
 			{resolveText(failure.detail)}
+		</span>
+	) : null;
+}
+
+/** How to decide on a message nobody confirmed, in the box of its turn: the
+ * person alone can see whether the agent answered it. Nothing once it was sent
+ * again, until the new message shows. */
+export function UnconfirmedTurnAdvice({
+	failure,
+	clientMessageId,
+}: {
+	failure: TurnFailurePresentation | undefined;
+	/** The message that began the turn. */
+	clientMessageId?: string | null;
+}) {
+	const sendAgain = useSendUnconfirmedAgain(clientMessageId);
+	const sentAgain = useContext(ChatTurnFailureSurfaceContext)?.sentAgain;
+	return failure?.unconfirmed && !(clientMessageId && sentAgain === clientMessageId) ? (
+		<span className="mt-0.5 basis-full text-pretty text-muted-foreground">
+			{t(sendAgain ? "agents.chat.turnFailure.sendAgainIfUnanswered" : "agents.chat.turnFailure.writeAgainIfUnanswered")}
 		</span>
 	) : null;
 }
@@ -359,16 +385,20 @@ function accountActions(
  * row. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	clientMessageId,
 	onStep,
 	children,
 }: {
 	failure?: Pick<TurnFailurePresentation, "recoveries">;
+	/** The message that began the failed turn. */
+	clientMessageId?: string | null;
 	/** The person goes to do the step that a cloud start waits for. */
 	onStep?: () => void;
 	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
+	const sendAgain = useSendUnconfirmedAgain(clientMessageId);
 	const environments = cloudProvider("codex")?.environments?.setup;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
@@ -383,6 +413,9 @@ export function ChatTurnFailureActions({
 		...(surface?.resend
 			? { retry: { label: t("common.retry"), run: surface.resend } }
 			: {}),
+		...(sendAgain && {
+			send_again: { label: t("team.notDelivered.sendAgain"), run: sendAgain },
+		}),
 		...(environments && {
 			set_up_environment: {
 				label: t("agents.chat.cloudStep.setUp"),
