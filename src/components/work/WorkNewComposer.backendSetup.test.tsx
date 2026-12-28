@@ -356,6 +356,27 @@ it("follows a setup started elsewhere only on its server, and reads it again on 
 	expect(launch).not.toHaveBeenCalled();
 });
 
+it("leaves the keyboard with a person who types elsewhere, or only comes back to New", async () => {
+	const install = deferred<BackendActionOutcome>();
+	setup.mockReturnValue(install.promise);
+	const elsewhere = document.body.appendChild(document.createElement("textarea"));
+	try {
+		await openSetup();
+		fireEvent.click(button("Set up"));
+		elsewhere.focus();
+		read.mockResolvedValue([profile]);
+		await act(async () => install.resolve(done));
+		expect(line()).toBeNull();
+		expect(document.activeElement).toBe(elsewhere);
+		cleanup();
+		await show();
+		expect(line()).toBeNull();
+		expect(document.activeElement).toBe(elsewhere);
+	} finally {
+		elsewhere.remove();
+	}
+});
+
 it("ignores a late lookup after another server was chosen", async () => {
 	const delayed = deferred<(typeof profile)[]>();
 	read.mockReturnValueOnce(delayed.promise);

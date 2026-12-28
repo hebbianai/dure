@@ -239,9 +239,18 @@ function NewComposer({
 	useLayoutEffect(() => {
 		if (autoFocus) input.current?.focus();
 	}, [state.focusRequest, autoFocus]);
+	// A setup takes minutes, and also ends for someone who types elsewhere by
+	// then, or who only comes back to New: neither loses the keyboard to it.
+	const waitedForSetup = useRef(false);
 	useLayoutEffect(() => {
-		if (state.setupFinished) input.current?.focus();
-	}, [state.setupFinished]);
+		if (state.backendSetup) waitedForSetup.current = true;
+		else if (state.setupFinished && waitedForSetup.current) {
+			waitedForSetup.current = false;
+			const active = document.activeElement;
+			if (!active || active === document.body || input.current?.form?.contains(active))
+				input.current?.focus();
+		}
+	}, [state.backendSetup, state.setupFinished]);
 	const historyScopeKey = useMemo(
 		() => recentSessionHistoryScopeKey(state.hosts),
 		[state.hosts],
