@@ -21,10 +21,12 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 		supported: true,
 		onGraphicsChip: true,
 		busy: false,
+		recordingModelId: null,
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
 			{
 				id: "whisper-base-q5_1",
+				fileName: "ggml-base-q5_1.bin",
 				isDefault: false,
 				bytes: 59_707_625,
 				installed: false,
@@ -34,6 +36,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-small-q5_1",
+				fileName: "ggml-small-q5_1.bin",
 				isDefault: false,
 				bytes: 190_085_487,
 				installed: true,
@@ -43,6 +46,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-large-v3-turbo-q5_0",
+				fileName: "ggml-large-v3-turbo-q5_0.bin",
 				isDefault: true,
 				bytes: 574_041_195,
 				installed: true,
@@ -52,6 +56,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-large-v3-q5_0",
+				fileName: "ggml-large-v3-q5_0.bin",
 				isDefault: false,
 				bytes: 1_081_140_203,
 				installed: false,
@@ -65,10 +70,12 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 		supported: true,
 		onGraphicsChip: true,
 		busy: true,
+		recordingModelId: "whisper-large-v3-turbo-q5_0",
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
 			{
 				id: "whisper-base-q5_1",
+				fileName: "ggml-base-q5_1.bin",
 				isDefault: false,
 				bytes: 59_707_625,
 				installed: false,
@@ -78,6 +85,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-small-q5_1",
+				fileName: "ggml-small-q5_1.bin",
 				isDefault: false,
 				bytes: 190_085_487,
 				installed: true,
@@ -87,6 +95,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-large-v3-turbo-q5_0",
+				fileName: "ggml-large-v3-turbo-q5_0.bin",
 				isDefault: true,
 				bytes: 574_041_195,
 				installed: true,
@@ -96,6 +105,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-large-v3-q5_0",
+				fileName: "ggml-large-v3-q5_0.bin",
 				isDefault: false,
 				bytes: 1_081_140_203,
 				installed: false,
@@ -109,10 +119,12 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 		supported: true,
 		onGraphicsChip: true,
 		busy: false,
+		recordingModelId: null,
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
 			{
 				id: "whisper-base-q5_1",
+				fileName: "ggml-base-q5_1.bin",
 				isDefault: false,
 				bytes: 59_707_625,
 				installed: false,
@@ -122,6 +134,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-small-q5_1",
+				fileName: "ggml-small-q5_1.bin",
 				isDefault: false,
 				bytes: 190_085_487,
 				installed: false,
@@ -131,6 +144,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-large-v3-turbo-q5_0",
+				fileName: "ggml-large-v3-turbo-q5_0.bin",
 				isDefault: true,
 				bytes: 574_041_195,
 				installed: true,
@@ -140,6 +154,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-large-v3-q5_0",
+				fileName: "ggml-large-v3-q5_0.bin",
 				isDefault: false,
 				bytes: 1_081_140_203,
 				installed: false,
@@ -153,10 +168,12 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 		supported: true,
 		onGraphicsChip: true,
 		busy: false,
+		recordingModelId: null,
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
 			{
 				id: "whisper-base-q5_1",
+				fileName: "ggml-base-q5_1.bin",
 				isDefault: false,
 				bytes: 59_707_625,
 				installed: false,
@@ -166,6 +183,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-small-q5_1",
+				fileName: "ggml-small-q5_1.bin",
 				isDefault: false,
 				bytes: 190_085_487,
 				installed: false,
@@ -175,6 +193,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-large-v3-turbo-q5_0",
+				fileName: "ggml-large-v3-turbo-q5_0.bin",
 				isDefault: true,
 				bytes: 574_041_195,
 				installed: false,
@@ -184,6 +203,7 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 			},
 			{
 				id: "whisper-large-v3-q5_0",
+				fileName: "ggml-large-v3-q5_0.bin",
 				isDefault: false,
 				bytes: 1_081_140_203,
 				installed: false,

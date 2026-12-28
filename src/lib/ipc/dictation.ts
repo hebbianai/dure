@@ -38,6 +38,7 @@ export interface DictationTranscriptWire {
 
 export interface DictationModelEntryWire {
 	id: string;
+	fileName: string;
 	isDefault: boolean;
 	bytes: number;
 	installed: boolean;
@@ -50,6 +51,7 @@ export interface DictationModelsStateWire {
 	supported: boolean;
 	onGraphicsChip: boolean;
 	busy: boolean;
+	recordingModelId?: string | null;
 	activeModelId: string;
 	models: DictationModelEntryWire[];
 }
@@ -64,6 +66,10 @@ export const dictationModels = () => invoke<DictationModelsStateWire>("dictation
 /** Switches the active speech model to one already installed on this computer. */
 export const dictationModelSelect = (modelId: string) =>
 	invoke<DictationModelsStateWire>("dictation_model_select", { modelId });
+
+/** Removes an installed speech model that is not currently in use or downloading. */
+export const dictationModelRemove = (modelId: string) =>
+	invoke<DictationModelsStateWire>("dictation_model_remove", { modelId });
 
 /** Starts the download and returns at once; `dictationStatus` and
  * `dictationModels` say how far it is. When `modelId` is omitted, fetches the

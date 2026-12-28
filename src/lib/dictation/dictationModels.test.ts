@@ -11,6 +11,7 @@ import type { DictationModelEntryWire, DictationModelsStateWire } from "@/lib/ip
 
 function entry(overrides: Partial<DictationModelEntryWire> & { id: string }): DictationModelEntryWire {
 	return {
+		fileName: `ggml-${overrides.id.replace(/^whisper-/, "")}.bin`,
 		isDefault: false,
 		bytes: 574_041_195,
 		installed: false,
@@ -22,7 +23,11 @@ function entry(overrides: Partial<DictationModelEntryWire> & { id: string }): Di
 }
 
 describe("dictationModels", () => {
-	it("maps every supported Whisper model ID to a display name and tradeoff key", () => {
+	it("maps every supported Whisper model ID to a clean display name without quantization tags", () => {
+		expect(dictationModelMeta("whisper-base-q5_1").name).toBe("Whisper Base");
+		expect(dictationModelMeta("whisper-small-q5_1").name).toBe("Whisper Small");
+		expect(dictationModelMeta("whisper-large-v3-turbo-q5_0").name).toBe("Whisper Large v3 Turbo");
+		expect(dictationModelMeta("whisper-large-v3-q5_0").name).toBe("Whisper Large v3");
 		for (const id of [
 			"whisper-base-q5_1",
 			"whisper-small-q5_1",
@@ -30,13 +35,13 @@ describe("dictationModels", () => {
 			"whisper-large-v3-q5_0",
 		]) {
 			const meta = dictationModelMeta(id);
-			expect(meta.name).toContain("Whisper");
+			expect(meta.name).not.toMatch(/q5_/i);
 			expect(meta.tradeoffKey).toMatch(/^settings\.general\.dictation\.model\./);
 		}
 		expect(dictationModelMeta("future-model").name).toBe("future-model");
 	});
 
-	it("shows active default as ready, installed alternatives as instant Use, and uninstalled choices as Download & use", () => {
+	it("shows active default as ready, installed alternatives as Use + removable, and uninstalled choices as Download and use", () => {
 		const models = [
 			entry({ id: "whisper-small-q5_1", bytes: 190_085_487, installed: true }),
 			entry({ id: "whisper-large-v3-turbo-q5_0", isDefault: true, installed: true }),
@@ -50,6 +55,7 @@ describe("dictationModels", () => {
 			percent: 0,
 			actionKind: "use",
 			actionDisabled: false,
+			canRemove: true,
 			previousModelKept: false,
 		});
 		expect(describeDictationModelRow(models[1], state)).toEqual({
@@ -58,6 +64,7 @@ describe("dictationModels", () => {
 			percent: 0,
 			actionKind: "none",
 			actionDisabled: false,
+			canRemove: false,
 			previousModelKept: false,
 		});
 		expect(describeDictationModelRow(models[2], state)).toEqual({
@@ -66,8 +73,23 @@ describe("dictationModels", () => {
 			percent: 0,
 			actionKind: "download_and_use",
 			actionDisabled: false,
+			canRemove: false,
 			previousModelKept: false,
 		});
+	});
+
+	it("forbids removing a model that is actively recording even after another model is chosen for the next turn", () => {
+		const models = [
+			entry({ id: "whisper-small-q5_1", bytes: 190_085_487, installed: true }),
+			entry({ id: "whisper-large-v3-turbo-q5_0", isDefault: true, installed: true }),
+		];
+		const state = {
+			activeModelId: "whisper-large-v3-turbo-q5_0",
+			recordingModelId: "whisper-small-q5_1",
+			models,
+		};
+		expect(describeDictationModelRow(models[0], state).canRemove).toBe(false);
+		expect(describeDictationModelRow(models[1], state).canRemove).toBe(false);
 	});
 
 	it("keeps installed models switchable while another model downloads, and blocks a second concurrent download", () => {
@@ -149,12 +171,18 @@ describe("dictationModels", () => {
 		});
 	});
 
-	it("uses Settings-specific error text for missing files and save failures", () => {
+	it("uses Settings-specific error text for missing files, save failures, and remove refusals", () => {
 		expect(dictationModelSettingError("model_missing")).toBe(
 			t("settings.general.dictation.error.modelMissing"),
 		);
 		expect(dictationModelSettingError("model_choice_save_failed")).toBe(
 			t("settings.general.dictation.error.saveFailed"),
+		);
+		expect(dictationModelSettingError("model_in_use")).toBe(
+			t("settings.general.dictation.error.modelInUse"),
+		);
+		expect(dictationModelSettingError("model_remove_failed")).toBe(
+			t("settings.general.dictation.error.removeFailed"),
 		);
 		expect(dictationModelSettingError("model_corrupt")).toBe(
 			t("agents.chat.dictation.failure.corrupt"),

@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { TextShimmer } from "@/components/ui/text-shimmer";
+import { Titled } from "@/components/ui/tooltip";
 import {
 	describeDictationModelRow,
 	dictationModelMeta,
@@ -26,8 +27,15 @@ export function DictationModelSection({
 	controller?: DictationModelsController;
 } = {}) {
 	const hook = useDictationModels(!controller);
-	const { state, pendingAction, actionError, selectModel, downloadModel, cancelDownload } =
-		controller ?? hook;
+	const {
+		state,
+		pendingAction,
+		actionError,
+		selectModel,
+		downloadModel,
+		cancelDownload,
+		removeModel,
+	} = controller ?? hook;
 	if (!controller && !nativeDictation.available()) return null;
 	if (controller && !state) return null;
 
@@ -77,12 +85,14 @@ export function DictationModelSection({
 							>
 								<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
 									<div className="flex min-w-0 flex-wrap items-center gap-1.5">
-										<span
-											id={nameId}
-											className="text-sm leading-snug font-medium text-foreground"
-										>
-											{meta.name}
-										</span>
+										<Titled title={entry.fileName}>
+											<span
+												id={nameId}
+												className="text-sm leading-snug font-medium text-foreground"
+											>
+												{meta.name}
+											</span>
+										</Titled>
 										{entry.isDefault && (
 											<Badge variant="secondary" size="sm">
 												{t("settings.general.dictation.badge.default")}
@@ -91,6 +101,20 @@ export function DictationModelSection({
 									</div>
 
 									<div className="flex shrink-0 items-center gap-1.5">
+										{row.canRemove && (
+											<Button
+												type="button"
+												size="xs"
+												variant="ghost"
+												className="text-muted-foreground hover:text-foreground"
+												title={t("settings.general.dictation.action.removeHint", { size })}
+												aria-describedby={nameId}
+												disabled={pendingAction}
+												onClick={() => void removeModel(entry.id)}
+											>
+												{t("settings.general.dictation.action.remove")}
+											</Button>
+										)}
 										{row.actionKind === "none" && (
 											<span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
 												<Check className="size-3.5" aria-hidden="true" />

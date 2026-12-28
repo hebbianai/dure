@@ -2611,6 +2611,7 @@ pub fn run() {
             dictation::dictation_status,
             dictation::dictation_models,
             dictation::dictation_model_select,
+            dictation::dictation_model_remove,
             dictation::dictation_model_download,
             dictation::dictation_model_download_cancel,
             dictation::dictation_start,

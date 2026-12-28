@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DictationModelSection } from "@/components/settings/DictationModelSection";
 import { t } from "@/lib/i18n";
 import type { DictationModelsStateWire } from "@/lib/ipc/dictation";
+import { focusByKeyboard, pressKey } from "@/test/keyboardFocus";
+import { hoverHint } from "@/test/tooltip";
 
 const ipc = vi.hoisted(() => ({
 	state: null as DictationModelsStateWire | null,
@@ -11,6 +13,7 @@ const ipc = vi.hoisted(() => ({
 	listeners: new Set<() => void>(),
 	selectError: null as string | null,
 	downloadError: null as string | null,
+	removeError: null as string | null,
 }));
 
 vi.mock("@/lib/ipc/dictation", async (original) => ({
@@ -24,6 +27,19 @@ vi.mock("@/lib/ipc/dictation", async (original) => ({
 		if (ipc.selectError) throw ipc.selectError;
 		if (ipc.state) {
 			ipc.state = { ...ipc.state, activeModelId: modelId };
+		}
+		return ipc.state;
+	},
+	dictationModelRemove: async (modelId: string) => {
+		ipc.calls.push(`remove:${modelId}`);
+		if (ipc.removeError) throw ipc.removeError;
+		if (ipc.state) {
+			ipc.state = {
+				...ipc.state,
+				models: ipc.state.models.map((model) =>
+					model.id === modelId ? { ...model, installed: false } : model,
+				),
+			};
 		}
 		return ipc.state;
 	},
@@ -63,10 +79,12 @@ function baseState(overrides: Partial<DictationModelsStateWire> = {}): Dictation
 		supported: true,
 		onGraphicsChip: true,
 		busy: false,
+		recordingModelId: null,
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
 			{
 				id: "whisper-base-q5_1",
+				fileName: "ggml-base-q5_1.bin",
 				isDefault: false,
 				bytes: 59_707_625,
 				installed: false,
@@ -76,6 +94,7 @@ function baseState(overrides: Partial<DictationModelsStateWire> = {}): Dictation
 			},
 			{
 				id: "whisper-small-q5_1",
+				fileName: "ggml-small-q5_1.bin",
 				isDefault: false,
 				bytes: 190_085_487,
 				installed: true,
@@ -85,6 +104,7 @@ function baseState(overrides: Partial<DictationModelsStateWire> = {}): Dictation
 			},
 			{
 				id: "whisper-large-v3-turbo-q5_0",
+				fileName: "ggml-large-v3-turbo-q5_0.bin",
 				isDefault: true,
 				bytes: 574_041_195,
 				installed: true,
@@ -94,6 +114,7 @@ function baseState(overrides: Partial<DictationModelsStateWire> = {}): Dictation
 			},
 			{
 				id: "whisper-large-v3-q5_0",
+				fileName: "ggml-large-v3-q5_0.bin",
 				isDefault: false,
 				bytes: 1_081_140_203,
 				installed: false,
@@ -119,12 +140,14 @@ describe("DictationModelSection", () => {
 		ipc.listeners.clear();
 		ipc.selectError = null;
 		ipc.downloadError = null;
+		ipc.removeError = null;
 		ipc.state = baseState();
 		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
 	});
 
 	afterEach(() => {
 		cleanup();
+		pressKey();
 		vi.useRealTimers();
 		Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
 	});
@@ -240,5 +263,59 @@ describe("DictationModelSection", () => {
 		expect(
 			within(smallRow).getByRole("button", { name: t("settings.general.dictation.action.downloadAndUse") }),
 		).toBeTruthy();
+	});
+
+	it("shows quiet Remove only on installed non-active models and removes unused files cleanly", async () => {
+		render(<DictationModelSection />);
+		await flush();
+
+		const baseRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-base-q5_1"]')!;
+		const smallRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-small-q5_1"]')!;
+		const turboRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-large-v3-turbo-q5_0"]')!;
+
+		// Names omit quantization suffixes and carry the exact file name in a tooltip.
+		const turboName = within(turboRow).getByText("Whisper Large v3 Turbo");
+		expect(turboRow.textContent).not.toContain("q5_0");
+		expect(await hoverHint(turboName)).toContain("ggml-large-v3-turbo-q5_0.bin");
+		fireEvent.pointerLeave(turboName, { pointerType: "mouse" });
+		await flush(50);
+
+		expect(
+			within(turboRow).queryByRole("button", { name: t("settings.general.dictation.action.remove") }),
+		).toBeNull();
+		expect(
+			within(baseRow).queryByRole("button", { name: t("settings.general.dictation.action.remove") }),
+		).toBeNull();
+
+		const removeButton = within(smallRow).getByRole("button", {
+			name: t("settings.general.dictation.action.remove"),
+		});
+		focusByKeyboard(removeButton);
+		expect(document.querySelector("[data-slot='tooltip-content']")?.textContent).toContain("181 MB");
+
+		fireEvent.click(removeButton);
+		await flush();
+
+		expect(ipc.calls).toEqual(["models", "remove:whisper-small-q5_1"]);
+		expect(
+			within(smallRow).queryByRole("button", { name: t("settings.general.dictation.action.remove") }),
+		).toBeNull();
+		expect(
+			within(smallRow).getByRole("button", { name: t("settings.general.dictation.action.downloadAndUse") }),
+		).toBeTruthy();
+	});
+
+	it("refreshes rows and shows an error when removing a model in use is refused", async () => {
+		render(<DictationModelSection />);
+		await flush();
+
+		const smallRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-small-q5_1"]')!;
+		ipc.removeError = "model_in_use";
+		fireEvent.click(
+			within(smallRow).getByRole("button", { name: t("settings.general.dictation.action.remove") }),
+		);
+		await flush();
+
+		expect(screen.getByRole("alert").textContent).toBe(t("settings.general.dictation.error.modelInUse"));
 	});
 });

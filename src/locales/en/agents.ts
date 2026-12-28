@@ -669,7 +669,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.dictation.failure.permission": "Allow “Dure Dictation” in System Settings › Privacy & Security › Microphone.",
 	"agents.chat.dictation.failure.permissionWindows": "Let desktop apps use the microphone in Settings › Privacy & security › Microphone.",
 	"agents.chat.dictation.failure.unsupported": "This computer's processor is too old to turn speech into text.",
-	"agents.chat.dictation.failure.download": "The speech model could not be downloaded. Check the connection and try again.",
+	"agents.chat.dictation.failure.download": "The speech model couldn't be downloaded. Check the connection, then try again.",
 	"agents.chat.dictation.failure.downloadInProgress": "Another speech model is already downloading.",
 	"agents.chat.dictation.failure.corrupt": "The downloaded file was not the speech model, so it was removed. Try again.",
 	"agents.chat.dictation.failure.modelGone": "The speech model on this computer was missing or damaged, so what you said couldn't be turned into text. Press the microphone to download it again.",

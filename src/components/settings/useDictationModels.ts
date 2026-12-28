@@ -8,6 +8,7 @@ import {
 	type DictationModelsStateWire,
 	dictationModelDownload,
 	dictationModelDownloadCancel,
+	dictationModelRemove,
 	dictationModelSelect,
 	dictationModels,
 	onDictationModelsChanged,
@@ -23,6 +24,7 @@ export interface DictationModelsController {
 	selectModel(modelId: string): Promise<void>;
 	downloadModel(modelId: string): Promise<void>;
 	cancelDownload(): Promise<void>;
+	removeModel(modelId: string): Promise<void>;
 }
 
 export function useDictationModels(enabled = true): DictationModelsController {
@@ -136,5 +138,38 @@ export function useDictationModels(enabled = true): DictationModelsController {
 		}
 	}, [refresh]);
 
-	return { state, pendingAction, actionError, selectModel, downloadModel, cancelDownload };
+	const removeModel = useCallback(
+		async (modelId: string) => {
+			if (actionBusy.current) return;
+			actionBusy.current = true;
+			setPendingAction(true);
+			setActionError(null);
+			const seq = ++requestSeq.current;
+			try {
+				const next = await dictationModelRemove(modelId);
+				if (mounted.current && seq === requestSeq.current && next && Array.isArray(next.models)) {
+					setState(next);
+				}
+			} catch (error) {
+				if (mounted.current) {
+					setActionError(typeof error === "string" ? error : "model_remove_failed");
+				}
+				await refresh();
+			} finally {
+				actionBusy.current = false;
+				if (mounted.current) setPendingAction(false);
+			}
+		},
+		[refresh],
+	);
+
+	return {
+		state,
+		pendingAction,
+		actionError,
+		selectModel,
+		downloadModel,
+		cancelDownload,
+		removeModel,
+	};
 }

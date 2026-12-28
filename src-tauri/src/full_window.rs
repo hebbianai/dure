@@ -205,6 +205,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "telemetry_set_choice",
     "dictation_models",
     "dictation_model_select",
+    "dictation_model_remove",
     "dictation_model_download_cancel",
     "notification_request_authorization",
     "notification_open_settings",

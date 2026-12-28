@@ -183,6 +183,48 @@ impl ModelStore {
         }
         result.map(|()| path)
     }
+
+    /// Removes one engine's installed model file without touching other
+    /// installed models, partial downloads, or anything behind a symlink.
+    /// Already-absent files succeed idempotently.
+    pub fn remove(&self, engine: &dyn Engine) -> std::io::Result<()> {
+        let path = self.path(engine);
+        let Some(dir) = path.parent() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "model path has no parent directory",
+            ));
+        };
+        for (candidate, label) in [(&self.root, "model store"), (dir, "engine model directory")] {
+            match fs::symlink_metadata(candidate) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{label} is not a real directory"),
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "model path is not a regular file",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 fn fetch_checked(
@@ -470,5 +512,94 @@ mod tests {
         assert_eq!(defaults, 1);
         assert!(WhisperModel::default().is_default());
         assert_eq!(WhisperModel::parse("unknown"), None);
+    }
+
+    #[test]
+    fn removing_a_model_deletes_only_its_file_and_is_idempotent() {
+        const OTHER_BODY: &[u8] = b"second model";
+        const OTHER_MODEL: ModelDescriptor = ModelDescriptor {
+            file_name: "other.bin",
+            url: "https://models.invalid/other.bin",
+            sha256: "bd7a78c523db9d65b1c1dac69e1b42936b96eabb46cb7384d072dba0cf689431",
+            bytes: OTHER_BODY.len() as u64,
+        };
+        struct Other;
+        impl Engine for Other {
+            fn id(&self) -> &'static str {
+                "fake"
+            }
+            fn model(&self) -> &'static ModelDescriptor {
+                &OTHER_MODEL
+            }
+            fn load(&self, _: &[u8]) -> Result<Box<dyn crate::Transcriber>, DictationError> {
+                unreachable!("a store loads nothing")
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path());
+        store
+            .install(&Fake, &Serves(BODY), &Stop::default(), &|_| {})
+            .unwrap();
+        fs::write(store.path(&Other), OTHER_BODY).unwrap();
+        assert!(store.installed(&Fake));
+        assert!(store.installed(&Other));
+
+        store.remove(&Other).unwrap();
+        assert!(!store.installed(&Other));
+        assert!(store.installed(&Fake));
+        assert_eq!(store.read(&Fake).unwrap(), BODY);
+        // Removing an already-absent file succeeds cleanly.
+        store.remove(&Other).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_refuses_symlinks_and_leaves_the_target_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim.bin");
+        fs::write(&victim, BODY).unwrap();
+
+        // Symlinked model file is refused without touching the target.
+        let store = ModelStore::new(root.path().join("store-file"));
+        let model_path = store.path(&Fake);
+        fs::create_dir_all(model_path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&victim, &model_path).unwrap();
+        assert_eq!(
+            store.remove(&Fake).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert!(victim.exists());
+        assert!(fs::symlink_metadata(&model_path).is_ok());
+
+        // Symlinked engine directory is refused without touching its contents.
+        let outside_dir = outside.path().join("dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside_model = outside_dir.join(MODEL.file_name);
+        fs::write(&outside_model, BODY).unwrap();
+        let dir_store = ModelStore::new(root.path().join("store-dir"));
+        fs::create_dir_all(root.path().join("store-dir")).unwrap();
+        std::os::unix::fs::symlink(&outside_dir, root.path().join("store-dir").join("fake"))
+            .unwrap();
+        assert_eq!(
+            dir_store.remove(&Fake).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert!(outside_model.exists());
+
+        // Symlinked store root is refused without touching its contents.
+        let root_target = outside.path().join("root-target");
+        fs::create_dir_all(root_target.join("fake")).unwrap();
+        let root_victim = root_target.join("fake").join(MODEL.file_name);
+        fs::write(&root_victim, BODY).unwrap();
+        let linked_root = root.path().join("linked-root");
+        std::os::unix::fs::symlink(&root_target, &linked_root).unwrap();
+        let root_store = ModelStore::new(&linked_root);
+        assert_eq!(
+            root_store.remove(&Fake).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert!(root_victim.exists());
     }
 }
