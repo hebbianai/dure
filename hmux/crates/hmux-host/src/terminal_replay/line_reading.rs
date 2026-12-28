@@ -538,12 +538,6 @@ impl LineView {
         self.gemini_start.seen_for(empty, LINE_SETTLE, now)
     }
 
-    pub(super) fn gemini_editor_settled(&self, now: Instant) -> bool {
-        self.gemini_start
-            .since
-            .is_some_and(|since| now.saturating_duration_since(since) >= LINE_SETTLE)
-    }
-
     /// The line left an empty prompt at `anchor`, or where the Host cannot
     /// tell (a dialog takes the keys, or nothing marks the line's start).
     pub(super) fn start(&mut self, anchor: Option<LineAnchor>) {
@@ -861,7 +855,11 @@ pub(super) enum DraftLayout {
 }
 
 impl Editor {
-    pub(super) fn line(&self, expected: Option<&ExpectedPaste>) -> MessageLine {
+    pub(super) fn line(
+        &self,
+        expected: Option<&ExpectedPaste>,
+        allow_partial: bool,
+    ) -> MessageLine {
         let matches = match (self, expected) {
             (Self::Empty, _) => return MessageLine::Empty,
             (
@@ -879,7 +877,8 @@ impl Editor {
                     },
                 ),
             ) => {
-                lines.first().is_some_and(|row| row.len() == *cursor)
+                allow_partial
+                    && lines.first().is_some_and(|row| row.len() == *cursor)
                     && scrolled_rows_match(text, *width, lines)
             }
             (
@@ -894,7 +893,8 @@ impl Editor {
                     layout.label_matches(label, *width, lines)
                 } else {
                     layout.rows_match(text, *width, lines)
-                        || (layout.clamped
+                        || (allow_partial
+                            && layout.clamped
                             && hermes_clamped_rows_match(text, *width, lines, layout.cursor))
                 }
             }
@@ -907,7 +907,8 @@ impl Editor {
                 Some(ExpectedPaste::Exact(text)),
             ) => {
                 editor_rows_match(text, *width, lines)
-                    || (matches!(layout, DraftLayout::FullViewport)
+                    || (allow_partial
+                        && matches!(layout, DraftLayout::FullViewport)
                         && scrolled_rows_match(text, *width, lines))
             }
             (
@@ -1620,7 +1621,7 @@ impl super::TerminalReplay {
 // After CSI O, Ink leaves the cursor below the footer. Only the box
 // immediately above that footer can then be the editor.
 impl super::TerminalReplay {
-    /// A different UI disables the Host's Enter. It says nothing about a
+    /// An unknown frame cannot authorize Enter. It says nothing about a
     /// person's input. Only a draft, a queued message or a question holds it.
     pub(super) fn editor_holds_input(&self) -> bool {
         let Some(provider) = self.paste_editor() else {

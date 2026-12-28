@@ -1199,9 +1199,9 @@ impl TerminalReplay {
         let now = Instant::now();
         match scope {
             // --ignore-draft may join a draft only where the same write's
-            // Enter submits both. Gemini and OpenClaude need an empty line
-            // for recovery. Hermes needs its paste token and Goose needs
-            // a live readline prompt. Qwen accepts short messages, while a collapsed
+            // Enter submits both. Gemini and OpenClaude need the paste alone
+            // for recovery. Hermes needs its paste token and Goose needs a
+            // live readline prompt. Qwen accepts short messages, while a collapsed
             // paste still requires its own empty editor before the first byte.
             DraftGuardScope::OverDraft
                 if matches!(self.paste_editor(), None | Some(PasteEditor::Qwen)) =>
@@ -1874,6 +1874,14 @@ impl TerminalReplay {
     }
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
+        // A program status change or a return to the same empty prompt
+        // cannot account for an unseen paste. A report settling its own
+        // submit can, even after the sender hold expired.
+        if acknowledgement == InputAcknowledgement::ProviderReport
+            && self.pending_controller_input.unacknowledged_submit() == Some(SubmittedInput::Prompt)
+        {
+            self.unseen_paste.take_if(|paste| paste.submitted);
+        }
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
         self.forget_taken_message(Instant::now());
         self.turn_origin_acknowledge(acknowledgement);
@@ -1955,14 +1963,12 @@ impl TerminalReplay {
     /// appears. Require that editor again when the writer takes the keys.
     pub(super) fn startup_editor_pending(&self) -> bool {
         if self.is_gemini() {
-            // Even after Ready the next frame may be opening a dialog
-            // between admission and the writer checking again.
-            return self.synchronized_update.is_open()
-                || self.line_view.gemini_brief_pending
-                || (self.provider_start != ProviderStart::Ready
-                    && (self.gemini_resume.is_some()
-                        || !self.line_view.gemini_editor_settled(Instant::now())
-                        || self.editor_holds_input()));
+            // Only follow_startup_editor may finish the settle interval.
+            // Admitting a brief a tick earlier would let finish_provider_start
+            // acknowledge it as startup input before its first redraw.
+            return self.provider_start != ProviderStart::Ready
+                || self.synchronized_update.is_open()
+                || self.line_view.gemini_brief_pending;
         }
         if self.sender_editor_pending() {
             return true;

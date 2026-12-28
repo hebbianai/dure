@@ -176,8 +176,8 @@ fn only_the_complete_message_gets_one_early_enter() {
         let mut replay = sent(text);
         let start = Instant::now();
         replay.ingest_output_at(&screen, start).unwrap();
-        assert!(!replay.claim_resubmit(start + Duration::from_millis(149)));
-        let due = start + Duration::from_millis(150);
+        assert!(!replay.claim_resubmit(start + Duration::from_millis(399)));
+        let due = start + Duration::from_millis(400);
         assert!(replay.claim_resubmit(due), "{text}");
         assert!(!replay.claim_resubmit(due));
         assert!(replay.resubmit_admitted());
@@ -330,8 +330,8 @@ fn a_full_gemini_editor_can_show_only_the_end_of_the_owned_paste() {
         let now = Instant::now();
         replay.ingest_output_at(&frame, now).unwrap();
         assert!(replay.editor_holds_input());
-        assert!(!replay.claim_resubmit(now + Duration::from_millis(149)));
-        assert!(replay.claim_resubmit(now + Duration::from_millis(150)));
+        assert!(!replay.claim_resubmit(now + Duration::from_millis(399)));
+        assert!(replay.claim_resubmit(now + Duration::from_millis(400)));
         assert!(replay.resubmit_admitted());
         replay
             .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
@@ -343,6 +343,105 @@ fn a_full_gemini_editor_can_show_only_the_end_of_the_owned_paste() {
         replay.record_controller_key_input();
         assert!(!replay.claim_resubmit(Instant::now() + LATER));
     }
+}
+
+fn claim_next_tall_paste(replay: &mut TerminalReplay) -> bool {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    submit(replay, SubmitWrite::Admitted, &text);
+    draws(replay, &narrow_editor(&rows, 0, false));
+    replay.claim_resubmit(Instant::now() + LATER)
+}
+
+#[test]
+fn a_queued_prompt_does_not_block_the_next_scrolled_gemini_paste() {
+    let mut replay = ready_in_pane("gemini", 40, 15);
+    let source = AgentRuntimeStateSource::ProviderEvent;
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(source))
+        .unwrap();
+    draws(&mut replay, b"\x1b]7501;state=working\x07");
+    draws(&mut replay, &narrow_editor(&[HINT], 0, false));
+    submit(&mut replay, SubmitWrite::Queueable, ONE);
+    assert_eq!(
+        replay.pending_controller_input.unacknowledged_submit(),
+        Some(SubmittedInput::QueuedPrompt)
+    );
+    draws(&mut replay, b"\x1b]7501;state=idle\x07");
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(source))
+        .unwrap();
+    assert!(
+        replay
+            .pending_controller_input
+            .unacknowledged_submit()
+            .is_none()
+    );
+    assert!(claim_next_tall_paste(&mut replay));
+}
+
+#[test]
+fn only_an_acknowledged_submit_accounts_for_a_gemini_paste_that_never_drew() {
+    for late in [false, true] {
+        for acknowledged in [false, true] {
+            let mut replay = ready_in_pane("gemini", 40, 15);
+            let empty = narrow_editor(&[HINT], 0, false);
+            replay
+                .ingest_output_at(&empty, Instant::now() - LATER)
+                .unwrap();
+            replay.follow_startup_editor(Instant::now());
+            submit(&mut replay, SubmitWrite::Admitted, ONE);
+            if late {
+                replay.settle_sent_message(Instant::now() + LATER);
+            }
+            if acknowledged {
+                replay
+                    .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                        AgentRuntimeStateSource::ProviderEvent,
+                    ))
+                    .unwrap();
+            } else {
+                // Even a busy report followed by the same empty editor
+                // does not acknowledge this particular submit.
+                draws(&mut replay, b"\x1b]7501;state=working\x07");
+                draws(&mut replay, &empty);
+            }
+            assert_eq!(
+                replay
+                    .pending_controller_input
+                    .unacknowledged_submit()
+                    .is_none(),
+                acknowledged
+            );
+            assert_eq!(claim_next_tall_paste(&mut replay), acknowledged);
+        }
+    }
+}
+
+#[test]
+fn a_scrolled_gemini_paste_cannot_hide_two_keys_typed_during_a_gap() {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    let frame = narrow_editor(&rows, 0, true);
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &frame);
+    draws(&mut replay, b"\x1b[H\x1b[2J");
+    for key in ["a", "b"] {
+        replay.record_controller_key_input();
+        super::line_steps::types(&mut replay, key);
+    }
+    draws(&mut replay, &frame);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+
+    // The writer also checks the live draft after a successful claim.
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &frame);
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+    super::line_steps::types(&mut replay, "ab");
+    assert!(!replay.resubmit_admitted());
 }
 
 #[test]
@@ -433,8 +532,8 @@ fn a_different_draft_permanently_spends_the_enter() {
     let later = start + LATER;
     replay.ingest_output_at(&single_row(), later).unwrap();
     replay.ingest_output_at(&left(""), later).unwrap();
-    assert!(!replay.claim_resubmit(later + Duration::from_millis(149)));
-    assert!(!replay.claim_resubmit(later + Duration::from_millis(150)));
+    assert!(!replay.claim_resubmit(later + Duration::from_millis(399)));
+    assert!(!replay.claim_resubmit(later + Duration::from_millis(400)));
 }
 
 const SIX: &str = "One\nTwo\nThree\nFour\nFive\nSix";
@@ -471,7 +570,7 @@ fn a_focus_report_leaves_the_editor_above_the_footer() {
         submit(&mut replay, SubmitWrite::Admitted, text);
         draws(&mut replay, &away(&[(row, padding), ("", 97)]));
         assert!(
-            replay.claim_resubmit(Instant::now() + Duration::from_millis(150)),
+            replay.claim_resubmit(Instant::now() + Duration::from_millis(400)),
             "{text}"
         );
         assert!(replay.resubmit_admitted());
@@ -577,7 +676,7 @@ fn alternate_prompts() -> [(&'static str, Vec<u8>); 4] {
 }
 
 #[test]
-fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
+fn an_unknown_editor_holds_nobody_and_needs_an_exact_redraw_to_earn_enter() {
     let voice = format!(
         "{}\x1b[38;2;95;95;95m{}\x1b[39m\r\n\
         \x1b[48;2;95;95;95m \x1b[38;2;215;175;255m🎤\x1b[39m\x1b[38;2;215;175;255m > \
@@ -617,9 +716,56 @@ fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
         );
         submit(&mut replay, SubmitWrite::Admitted, ONE);
         assert!(!replay.sent_message_untaken(Instant::now()), "{name}");
+        assert!(!replay.claim_resubmit(Instant::now()), "{name}");
         draws(&mut replay, &left(""));
-        assert!(!replay.claim_resubmit(Instant::now() + LATER), "{name}");
+        assert!(replay.claim_resubmit(Instant::now() + LATER), "{name}");
     }
+}
+
+#[test]
+fn a_write_between_the_transcript_and_editor_follows_the_single_paste_label() {
+    let label = editor("", &[(SIX_LABEL, 75), (CURSOR, 96)], 4);
+    for write in [SubmitWrite::Admitted, SubmitWrite::Brief] {
+        let mut replay = ready("gemini");
+        draws(&mut replay, sent_box().as_bytes());
+        submit(&mut replay, write, SIX);
+        let now = Instant::now();
+        replay.settle_sent_message(now);
+        draws(&mut replay, &empty());
+        let (partial, end) = label.split_at(label.len() - b"\x1b[?2026l".len());
+        replay.ingest_output_at(partial, now).unwrap();
+        let shown = now + Duration::from_secs(1);
+        assert!(!replay.claim_resubmit(shown));
+        replay.ingest_output_at(end, shown).unwrap();
+        assert!(replay.sent_message_untaken(shown));
+        assert!(!replay.claim_resubmit(shown + Duration::from_millis(399)));
+        assert!(replay.claim_resubmit(shown + Duration::from_millis(400)));
+        assert!(replay.resubmit_admitted());
+        submit(&mut replay, SubmitWrite::Resubmit, "");
+        draws(&mut replay, &label);
+        assert!(!replay.claim_resubmit(shown + LATER));
+    }
+}
+
+#[test]
+fn a_brief_waits_for_the_poll_that_finishes_startup() {
+    let mut replay = silent_launch();
+    report_resume(&mut replay);
+    // The writer's clock has crossed the settle boundary since the last
+    // poll. Finishing startup would acknowledge input written in this gap.
+    let start = Instant::now() - Duration::from_secs(2);
+    replay.ingest_output_at(&empty(), start).unwrap();
+    let target = fresh_agent_prompt_target();
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.expire_agent_runtime_state(Instant::now()).unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    submit(&mut replay, SubmitWrite::Brief, SIX);
+    replay.expire_agent_runtime_state(Instant::now()).unwrap();
+    draws(
+        &mut replay,
+        &editor("", &[(SIX_LABEL, 75), (CURSOR, 96)], 4),
+    );
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
 }
 
 #[test]
@@ -639,8 +785,8 @@ fn a_completed_frame_without_the_editor_pauses_the_messages_hold() {
         assert!(!replay.claim_resubmit(later));
         replay.ingest_output_at(&label, later).unwrap();
         assert!(!replay.resubmit_admitted());
-        assert!(!replay.claim_resubmit(later + Duration::from_millis(149)));
-        assert!(replay.claim_resubmit(later + Duration::from_millis(150)));
+        assert!(!replay.claim_resubmit(later + Duration::from_millis(399)));
+        assert!(replay.claim_resubmit(later + Duration::from_millis(400)));
         submit(&mut replay, SubmitWrite::Resubmit, "");
         draws(&mut replay, &label);
         assert!(!replay.claim_resubmit(later + LATER));
@@ -655,7 +801,7 @@ fn an_approval_can_hide_the_first_draw_too() {
     replay.settle_sent_message(later);
     assert!(!replay.claim_resubmit(later));
     replay.ingest_output_at(&left(WORKING), later).unwrap();
-    assert!(replay.claim_resubmit(later + Duration::from_millis(150)));
+    assert!(replay.claim_resubmit(later + Duration::from_millis(400)));
 }
 
 #[test]
@@ -668,8 +814,8 @@ fn a_key_during_a_gap_does_not_edit_the_hidden_message() {
         assert!(!replay.claim_resubmit(Instant::now() + LATER));
         let back = Instant::now();
         replay.ingest_output_at(&left(WORKING), back).unwrap();
-        assert!(!replay.claim_resubmit(back + Duration::from_millis(149)));
-        assert!(replay.claim_resubmit(back + Duration::from_millis(150)));
+        assert!(!replay.claim_resubmit(back + Duration::from_millis(399)));
+        assert!(replay.claim_resubmit(back + Duration::from_millis(400)));
     }
 }
 
@@ -690,8 +836,8 @@ fn answering_an_approval_with_enter_does_not_spend_the_messages_enter() {
             .unwrap();
         let back = Instant::now();
         replay.ingest_output_at(&left(WORKING), back).unwrap();
-        assert!(!replay.claim_resubmit(back + Duration::from_millis(149)));
-        assert!(replay.claim_resubmit(back + Duration::from_millis(150)));
+        assert!(!replay.claim_resubmit(back + Duration::from_millis(399)));
+        assert!(replay.claim_resubmit(back + Duration::from_millis(400)));
         submit(&mut replay, SubmitWrite::Resubmit, "");
         assert!(!replay.claim_resubmit(back + LATER));
     }
@@ -703,7 +849,7 @@ fn a_spent_enter_cannot_let_the_next_message_join_an_unsent_one() {
         let mut replay = sent(ONE);
         draws(&mut replay, &left(""));
         if resubmit {
-            assert!(replay.claim_resubmit(Instant::now() + Duration::from_millis(150)));
+            assert!(replay.claim_resubmit(Instant::now() + Duration::from_millis(400)));
             submit(&mut replay, SubmitWrite::Resubmit, "");
         } else {
             replay.record_controller_key_input();
