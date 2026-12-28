@@ -150,6 +150,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.messages.link.linking": "Conectando con ese backend.",
 	"settings.backends.messages.link.why.other": "falló",
 	"settings.backends.messages.link.parked": "Sin conexión: {why}. Lo vuelve a intentar en unos minutos o cuando cambie un consentimiento.",
+	"settings.backends.messages.link.loginDenied": "Sin conexión: ese servidor no aceptó ninguna de las claves SSH de este ordenador. Lo vuelve a intentar antes de una hora, o en cuanto cambie una clave o este host.",
 	"settings.backends.messages.link.notYet": "Aún sin conexión.",
 	"settings.backends.messages.link.reading": "{delivered} entregados · {notDelivered} no entregados · {held} en espera",
 	"settings.backends.messages.link.notLinked": "Sin conexión ahora: {why}. Vuelve a intentarlo por sí solo.",

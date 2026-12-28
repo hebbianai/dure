@@ -115,9 +115,9 @@ describe("dure profiles messages", () => {
     await parked.result;
     expect(parked.output.join("")).toMatch(/Not linked: that backend didn't match its profile; if it was updated since the profile was added, add the profile again\. It tries again in a few minutes, or when a consent changes\./);
     const denied = run(["build-box"], { consents: [{ consent, holds: true,
-      link: { phase: "parked", lastFailure: "unreachable", failuresInARow: 9, delivered: 0, notDelivered: 0, held: 0 } }] });
+      link: { phase: "parked", lastFailure: "unreachable", loginDenied: true, failuresInARow: 9, delivered: 0, notDelivered: 0, held: 0 } }] });
     await denied.result;
-    expect(denied.output.join("")).toContain("Not linked: that backend couldn't be reached. It tries again by itself.");
+    expect(denied.output.join("")).toContain("Not linked: that server accepted none of this computer's SSH keys. It tries again within an hour, or at once when a key or this Host changes.");
     expect(denied.output.join("")).not.toContain("in a few minutes");
     const retrying = run(["build-box"], { consents: [{ consent, holds: true,
       link: { phase: "retrying", lastFailure: "unreachable", failuresInARow: 3, delivered: 0, notDelivered: 0, held: 0 } }] });

@@ -123,7 +123,8 @@ pub(crate) enum LinkFailure {
     /// The backend answered the read with a refusal of its own, whatever it
     /// said.
     Refused,
-    /// SSH refused our credentials. Keep the transport failure on the wire.
+    /// The server was reached, and its SSH accepted none of our keys. An app
+    /// that takes no other word for it reads this one; see [`said`].
     #[serde(rename = "unreachable")]
     LoginDenied,
     /// It couldn't be reached, or the connection broke.
@@ -250,7 +251,25 @@ pub(crate) struct LinkState {
     /// computer only, never to the backend that sent them.
     pub(crate) waiting: Vec<WaitingFor>,
     pub(crate) failures_in_a_row: u32,
+    #[serde(flatten, serialize_with = "said")]
     pub(crate) last_failure: Option<LinkFailure>,
+}
+
+/// Released apps refuse the whole answer over a failure they don't know, so
+/// a refused login goes out as `unreachable` with `loginDenied` beside it.
+fn said<S: serde::Serializer>(failure: &Option<LinkFailure>, to: S) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Said {
+        last_failure: Option<LinkFailure>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        login_denied: bool,
+    }
+    Said {
+        last_failure: *failure,
+        login_denied: *failure == Some(LinkFailure::LoginDenied),
+    }
+    .serialize(to)
 }
 
 /// A relay and an outbox make separate SSH connections with the same login.
@@ -492,7 +511,7 @@ impl Links {
     }
 
     /// An agent can unlock, or the server accept a key, with no observable
-    /// local change. Retry after one sweep, then two, up to six hours.
+    /// local change. Retry after one sweep, then two, at most an hour apart.
     pub(super) fn login_denied(&self, home: &Path, id: &str) {
         let inputs = login_inputs(home, id);
         let mut states = self.states();
@@ -512,7 +531,7 @@ impl Links {
             .timing
             .sweep
             .saturating_mul(2_u32.saturating_pow(refusals))
-            .min(Duration::from_secs(6 * 60 * 60));
+            .min(Duration::from_secs(60 * 60));
         link.failures_in_a_row = link.failures_in_a_row.saturating_add(1);
         profile.denied = Some(LoginPause {
             inputs,

@@ -502,7 +502,7 @@ describe("BackendMessages", () => {
 		).toBeTruthy();
 	});
 
-	it("describes a parked unreachable link without promising a short wait", () => {
+	it("says that the server refused the keys, not that it can't be reached", () => {
 		show(
 			consents("presence", [
 				{
@@ -511,14 +511,14 @@ describe("BackendMessages", () => {
 						...given.link,
 						phase: "parked",
 						lastFailure: "unreachable",
+						loginDenied: true,
 						failuresInARow: 9,
 					},
 				},
 			]),
 		);
-		const why = t("settings.backends.messages.link.why.unreachable");
 		expect(
-			screen.getByText(t("settings.backends.messages.link.notLinked", { why })),
+			screen.getByText(t("settings.backends.messages.link.loginDenied")),
 		).toBeTruthy();
 	});
 

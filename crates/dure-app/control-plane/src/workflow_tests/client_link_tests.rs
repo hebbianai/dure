@@ -1821,6 +1821,7 @@ async fn an_unreachable_backend_is_tried_less_often_then_left() {
     stays_parked(&state, &log).await;
     let kept = serde_json::to_value(state.client_links.state("remote-a").unwrap()).unwrap();
     assert_eq!(kept["lastFailure"], "unreachable");
+    assert!(kept.get("loginDenied").is_none(), "{kept}");
     assert!(!kept.to_string().contains("bastion-2"), "{kept}");
     // Its next tries are the eight of a consent change.
     state.client_links.consents_changed();
@@ -1937,6 +1938,7 @@ fn a_refused_login_parks_immediately_but_a_connection_failure_retries() {
     assert!(!failure(None).parks());
     let denied = failure(Some(json!({"login":"denied"})));
     assert!(denied.parks());
+    // The word released apps know, for a state that says more beside it.
     assert_eq!(json!(denied), "unreachable");
 }
 
@@ -1978,19 +1980,16 @@ fn auto_parks_only_without_an_agent_and_default_keys() {
 }
 
 /// A key added to the same agent or accepted on the server leaves no
-/// local trace. Retry after 5, 10, 20, ... minutes, at most six hours apart.
+/// local trace. Retry after 5, 10, 20, ... minutes, at most an hour apart.
 #[tokio::test]
-async fn a_refused_login_retries_less_often_up_to_six_hours() {
+async fn a_refused_login_retries_less_often_up_to_an_hour() {
     let timing = crate::client_link::LinkTiming {
         sweep: crate::client_link::LinkTiming::STANDARD.sweep,
         ..FAST
     };
     let (_root, state, log) = linked_with(Remote::LoginDenied, true, timing).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    for (i, minutes) in [5, 10, 20, 40, 80, 160, 320, 360, 360]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, minutes) in [5, 10, 20, 40, 60, 60].into_iter().enumerate() {
         let opens = i + 1;
         assert_eq!(
             parked_after(&state, &log, i).await,
@@ -2005,7 +2004,7 @@ async fn a_refused_login_retries_less_often_up_to_six_hours() {
         );
         clock_advances(Duration::from_secs(60)).await;
     }
-    assert_eq!(parked_after(&state, &log, 9).await, (10, 10));
+    assert_eq!(parked_after(&state, &log, 6).await, (7, 7));
     keeper.abort();
 }
 
@@ -2029,6 +2028,9 @@ async fn a_refused_login_after_an_outage_is_retried_after_one_sweep() {
     assert_eq!(log.lock().unwrap().opens.len(), 9);
     clock_advances(Duration::from_secs(60)).await;
     assert_eq!(parked_after(&state, &log, 9).await, (10, 10));
+    let link = json!(state.client_links.state("remote-a").unwrap());
+    assert_eq!(link["lastFailure"], "unreachable");
+    assert_eq!(link["loginDenied"], true);
     keeper.abort();
 }
 

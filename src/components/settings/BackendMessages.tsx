@@ -93,13 +93,16 @@ export function useClientLinkConsents(): {
 /** What a consent's link is doing, as `dure profiles messages` says it. */
 function linkText(link: ClientLinkStateV1 | undefined): string {
 	if (!link) return t("settings.backends.messages.link.notYet");
+	if (link.phase === "parked" && link.loginDenied) {
+		return t("settings.backends.messages.link.loginDenied");
+	}
 	const why = t(
 		`settings.backends.messages.link.why.${link.lastFailure ?? "other"}`,
 	);
-	if (link.phase === "parked" && link.lastFailure !== "unreachable") {
+	if (link.phase === "parked") {
 		return t("settings.backends.messages.link.parked", { why });
 	}
-	if (link.phase === "retrying" || link.phase === "parked") {
+	if (link.phase === "retrying") {
 		return t("settings.backends.messages.link.notLinked", { why });
 	}
 	if (link.phase !== "reading" || link.lastReadAtMs === null) {
