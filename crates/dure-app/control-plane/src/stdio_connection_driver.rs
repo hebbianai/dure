@@ -54,8 +54,8 @@ pub(crate) trait Relay {
 
 /// Runs `[--account <PROVIDER>] [--secret <VARIABLE>] [--agent <AGENT_ID>]
 /// --endpoint <PATH> -- <AGENT> [ARGS...]` until the agent exits. With
-/// `--account`, an agent launched on one of `PROVIDER`'s Dure accounts runs on it, as every process
-/// Dure starts on the account does
+/// `--account`, an agent launched on one of `PROVIDER`'s Dure accounts runs on
+/// it, as every process Dure starts on the account does
 /// (`provider_account_process::apply_account_invocation`). With `--secret`,
 /// the agent finds a random secret of this run in `VARIABLE`, such as the
 /// password of a server it opens for itself. With `--agent`, the `dure` of the
