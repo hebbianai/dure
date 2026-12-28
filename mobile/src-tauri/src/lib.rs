@@ -28,6 +28,7 @@ pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
 mod held_hosts;
+mod hub_agent_context;
 mod hub_agent_spawn;
 pub mod hub_client;
 pub mod hub_conversation;
@@ -3737,6 +3738,7 @@ pub fn run() {
             hub_conversation::hub_conversation_image,
             hub_conversation::hub_agent_chat_timeline,
             hub_conversation::hub_agent_chat_action,
+            hub_agent_context::hub_agent_context,
             hub_watch::hub_agent_chat_watch,
             hub_watch::hub_conversation_watch,
             hub_watch::hub_personal_watch,
