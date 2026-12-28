@@ -124,6 +124,46 @@ it("reads which accounts keep conversations of their own still", async () => {
 	}
 });
 
+it("reads blockedProfiles for occupied account folders, and null from an older backend (#3530)", async () => {
+	const blocked = {
+		...profile,
+		check: "credential_overlay_wrong_type",
+		entries: ["sessions"],
+	};
+	const answers = [
+		{ blockedProfiles: [blocked, { ...blocked, check: "credential_overlay_wrong_target", more: 2 }] },
+		{},
+		{ blockedProfiles: [{ ...blocked, providerId: "claude" }] },
+		{ blockedProfiles: [{ ...blocked, check: "credential_overlay_io" }] },
+		{ blockedProfiles: [{ ...blocked, entries: [] }] },
+		{ blockedProfiles: [{ ...blocked, entries: ["../skills"] }] },
+		{ blockedProfiles: [{ ...blocked, entries: ["a b"] }] },
+		{ blockedProfiles: [{ ...blocked, more: -1 }] },
+	];
+	const invoke = vi.fn();
+	for (const answer of answers) {
+		invoke.mockResolvedValueOnce(
+			envelope({ policy: null, profiles: [profile], ...answer }),
+		);
+	}
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.get("codex")).resolves.toMatchObject({
+		blockedProfiles: [
+			{ profile, check: "credential_overlay_wrong_type", entries: ["sessions"], more: 0 },
+			{ profile, check: "credential_overlay_wrong_target", entries: ["sessions"], more: 2 },
+		],
+	});
+	// Older backends omit blockedProfiles; treated as unknown, never blocking.
+	await expect(client.get("codex")).resolves.toMatchObject({
+		blockedProfiles: null,
+	});
+	for (const _ of answers.slice(2)) {
+		await expect(client.get("codex")).rejects.toMatchObject({
+			code: "provider_recovery_response_invalid",
+		});
+	}
+});
+
 it("reads the names a backend keeps for its logins, and none from an older backend (#2659)", async () => {
 	const invoke = vi
 		.fn()
@@ -599,25 +639,26 @@ it("moves only an offered group on the exact generation that served it", async (
 	await expect(client.move(limitMoves![0]!)).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });
 
-/** #4588: the Chat Agents a usage limit stopped, with the failure of each.
+/** #4588: the Chat Agents a usage limit stopped, with the failure of each, and
+ * #4621: the stop each waiting terminal Agent waits after.
  * An odd value reads as absent and never costs the lists beside it. */
-it("lists the Chat Agents a limit stopped, apart from the terminal ones", async () => {
+it.each(["chatLimitsReached", "waitedLimits"])("lists limits apart from `limitsReached`: %s", async (list) => {
 	const limit = {
 		agentId: "chat-1",
 		terminalEpoch: "interaction-1:timeline-1",
 		attentionId: "failed-1",
 		resetsAtMs: 1_800_000_000_000,
 	};
-	const answers = async (chatLimitsReached: unknown) => {
+	const answers = async (value: unknown) => {
 		const invoke = vi
 			.fn()
-			.mockResolvedValueOnce(envelope({ waits: [], signedOutSwitches: [], chatLimitsReached }));
+			.mockResolvedValueOnce(envelope({ waits: [], signedOutSwitches: [], [list]: value }));
 		return createAccountRecoveryClient("team", invoke).waits();
 	};
 	const none = { waits: [], signedOutSwitches: [], held: [] };
 	await expect(
 		answers([limit, ...["soon", 0, -1, 1.5, null].map((resetsAtMs) => ({ ...limit, resetsAtMs }))]),
-	).resolves.toEqual({ ...none, chatLimitsReached: [limit] });
+	).resolves.toEqual({ ...none, [list]: [limit] });
 	for (const odd of [undefined, null, {}, "soon", []])
 		await expect(answers(odd)).resolves.toEqual(none);
 });

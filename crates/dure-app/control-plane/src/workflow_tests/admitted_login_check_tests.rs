@@ -12,11 +12,9 @@ async fn a_replayed_admitted_switch_names_the_check_it_waits_on() {
     fs::create_dir_all(&canonical_standalone).unwrap();
     fs::write(canonical_standalone.join("codex"), b"fixture codex").unwrap();
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile_directory = accounts.join("codex-account-b");
-    fs::create_dir(&profile_directory).unwrap();
-    fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile_directory).unwrap();
     let registered = state
         .credential_profiles
         .register(

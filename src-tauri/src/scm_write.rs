@@ -553,6 +553,9 @@ mod tests {
         git(p, &["init", "-b", "main"]);
         // Git for Windows can be set to change line ends.
         git(p, &["config", "core.autocrlf", "false"]);
+        // `commit` asks Git for the author, and a computer may have none.
+        git(p, &["config", "user.name", "Source control fixture"]);
+        git(p, &["config", "user.email", "scm@example.invalid"]);
         fs::write(p.join("a.txt"), "one\n").unwrap();
         git(p, &["add", "."]);
         git(p, &["commit", "-m", "base"]);

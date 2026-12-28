@@ -170,11 +170,11 @@ describe("dure notify", () => {
     expect(requests).toEqual([]);
   });
 
-  it("gives the command reminder once in each source of notice guidance", async () => {
+  it("gives the command reminder once in the help and once on the guide's page about the person", async () => {
     const { run } = await fixture();
     const help = await run(["--help"]);
-    const skill = (file) => readFileSync(new URL(`../cli/skills/dure/${file}.md`, import.meta.url), "utf8");
-    for (const text of [help.stdout, skill("SKILL"), skill("GUIDE")]) {
+    const topic = readFileSync(new URL("../cli/skills/dure/topics/person.md", import.meta.url), "utf8");
+    for (const text of [help.stdout, topic]) {
       const words = text.replace(/\s+/g, " ");
       expect(words.split("Give a command the person should run in a fenced code block of its own: "
         + "the exact text to paste, without `$`. Say why first.")).toHaveLength(2);
@@ -893,6 +893,22 @@ describe("dure notify asks the person (#2843)", () => {
     const older = withBackend({ answer: answers({}) });
     expect(await older.run(["--withdraw", "9"], agent)).toBe(1);
     expect(older.output.stderr).toContain("Questions are kept only by this host's Dure backend");
+  });
+
+  it("refuses to send a plain permission question as quiet progress", async () => {
+    const text = "May I publish the release notes?";
+    const quiet = withBackend({
+      answer: () => ({ result: {
+        schemaVersion: 1, status: "kept", alerted: false, progress: true, agent: builder, shown: text,
+        kept: { organizationId: "org-1", conversation: "cnv-1", throughSeq: 4 },
+        desktop: notSent("quiet_progress"), phone: notSent("quiet_progress"),
+      } }),
+      app: APP,
+    });
+    expect(await quiet.run(["--progress", "--permission", text], agent)).toBe(2);
+    expect(quiet.output.stderr).toContain("--progress cannot be combined");
+    expect(quiet.backendRequests).toEqual([]);
+    expect(quiet.appRequests).toEqual([]);
   });
 
   it("sends quiet interim progress through the backend without falling back to desktop popups and refuses decisions", async () => {

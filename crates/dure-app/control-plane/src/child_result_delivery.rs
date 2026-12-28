@@ -1689,9 +1689,8 @@ async fn observe_child(
     }))
 }
 
-/// A chat child's newest outcome. Its conversation is read only when it
-/// changed since the last reading, or while background work holds back the
-/// turn it finished.
+/// A chat child's newest outcome. A finished turn that has yet to reach
+/// the parent may still be held back by background work.
 async fn observe_chat_child(
     state: &ServiceState,
     child: &mut LinkedChild,
@@ -1701,7 +1700,15 @@ async fn observe_chat_child(
     if let Some(reading) = &child.conversation
         && reading.interaction_session_id == binding.interaction_session_id
     {
-        return Ok(reading.observation.clone());
+        // Under attention-only notifications we skip the provider check below.
+        // Enabling turn notices need not change the conversation.
+        let check_work = turns_reported
+            && matches!(&reading.observation, Observation::Outcome(current)
+                if current.outcome == ChildOutcomeV1::TurnCompleted
+                    && child.delivered.as_ref() != Some(&current.marker));
+        if !check_work {
+            return Ok(reading.observation.clone());
+        }
     }
     if binding.provider_id.as_str() == "claude" {
         state.compactions.observed(
@@ -1810,7 +1817,7 @@ async fn read_chat(
         || (reading.activity.quiescent
             && reading.activity.attention == ConversationAttention::None);
     if reading.turn_completed.is_none() && settles_on_turn {
-        reading.turn_completed = completed_turn_behind(&state.store, binding)
+        reading.turn_completed = completed_turn_behind(&state.store, binding, OUTCOME_TAIL_ROWS)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
     }
@@ -2305,7 +2312,7 @@ impl StartWait {
                 "is asking once whether to turn on Code Mode, and only a person decides that"
             }
             Self::Unnamed => {
-                "has not said that it started: something in its terminal waits for a person"
+                "has not reported a start. Even after folder trust, a new account may still ask the user to choose a theme and review the security notes"
             }
         }
     }
@@ -3450,7 +3457,7 @@ mod tests {
         assert_eq!(title, "fix-12 has not started");
         assert_eq!(
             body,
-            "Your child Run **fix-12** has not said that it started: something in its terminal waits for a person.\n\
+            "Your child Run **fix-12** has not reported a start. Even after folder trust, a new account may still ask the user to choose a theme and review the security notes.\n\
              \nRead what it shows with `dure read fix-12`, and ask the user to answer it in its terminal. `dure runs open agent-1 --space SPACE` shows them that terminal in the app. It does no work until then.\n\
              Agent `agent-1` · Run `operation-1` · outcome `input_required`.\n"
         );

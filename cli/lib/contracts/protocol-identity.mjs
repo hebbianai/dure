@@ -3,6 +3,8 @@ const PROVIDER_CONVERSATION_REF = /^[A-Za-z0-9._:/-]{1,160}$/;
 const WIRE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/;
 // Lower-case names people choose: agent, worktree and project names.
 const SLUG = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+/** That grammar in words, for a refusal or a help text to end a sentence with. */
+export const DURE_SLUG_RULE = "1 to 64 lowercase letters, digits, dots, underscores or hyphens, beginning and ending with a letter or digit";
 // Backend profile IDs use the slug grammar today but are their own identity.
 const BACKEND_PROFILE_ID = SLUG;
 // An SSH Host ID as the app makes them (src-tauri ssh/accepted.rs

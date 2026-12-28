@@ -20,6 +20,14 @@ ${LONGER_TEXT}
 --issue N checks a local Git project's claims when the backend supports them.
 It names other live owners and still starts the Run. A fresh terminal start
 with an automatic retry key also claims it. Numbers in the prompt have no effect.
+--hand-off gives one independent task to a child on this backend.
+The first line appears in your conversation and goes to the direct reports you
+name with --reporter. Repeat --reporter for each one that sends you reports on
+this task. Only the worker gets the rest of the brief. Never include secrets.
+With --issue, a single idle direct report with that claim gets the work. Otherwise
+a new child asks for its own approvals. A busy owner keeps the task.
+During a load episode one handoff can start one child. Repeat the same command
+after a lost answer. An uncertain terminal write is never repeated for you.
 --lead starts a lead Run: the prompt is the goal, and the CLI prepends the bundled lead
 brief, which sends the agent to dure skills get dure-lead — split the goal into tracked
 issues, start one worker Run per item in its own worktree, watch them, merge what passes

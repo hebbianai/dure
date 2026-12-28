@@ -11,6 +11,8 @@ const TOPIC = "dev.hebbian.ide.mobile";
  * registered other actions.
  */
 const APPROVAL_CATEGORY = "dure.request";
+// Older phones cannot answer a Chat permission, even with Deny.
+const CHAT_APPROVAL_CATEGORY = "dure.chat.request";
 const REPLY_CATEGORY = "dure.reply";
 const BODY = {
   approval: "notifications.push.approvalBody",
@@ -144,9 +146,10 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
       // text. Any other alert without an agent leaves the phone nothing to
       // read, and goes as the text only.
       const approval = event.approval && event.sessionId ? event.approval : undefined;
+      const chatApproval = event.sessionId && event.kind === "approval" ? event.chatApproval : undefined;
       const reply = event.reply && event.sessionId ? event.reply : undefined;
       const notice = event.kind === "message" ? event.notice : undefined;
-      const category = approval ? APPROVAL_CATEGORY : reply ? REPLY_CATEGORY : undefined;
+      const category = approval ? APPROVAL_CATEGORY : chatApproval ? CHAT_APPROVAL_CATEGORY : reply ? REPLY_CATEGORY : undefined;
       const readable = Boolean(event.sessionId || notice);
       const body = JSON.stringify({
         aps: {
@@ -163,6 +166,7 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
           kind: event.kind,
           hub: sender.replace(/=+$/, ""),
           ...(approval ? { approval } : {}),
+          ...(chatApproval ? { chatApproval } : {}),
           ...(reply ? { reply } : {}),
           ...(notice ? { notice } : {}),
         } } : {}),

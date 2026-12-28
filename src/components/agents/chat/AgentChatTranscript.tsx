@@ -17,6 +17,7 @@ import {
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
 } from "@/components/agents/chat/ChatTurnFailureActions";
+import { ChatLoginContext } from "@/components/agents/chat/ChatGoOnByItself";
 import { ChatAttachmentTargetContext } from "@/components/agents/chat/ChatAttachmentTargetContext";
 import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import {
@@ -195,6 +196,12 @@ export function AgentChatTranscript({
 		composerClosed || session.liveText.read().length > 0,
 	);
 	const cloudStepOwner = useCloudStepOwner(session.draftIdentity);
+	const { backendProfileId } = session.draftIdentity;
+	const binding = storePage?.binding;
+	const chatLogin = useMemo(
+		() => binding && { backendProfileId, binding },
+		[backendProfileId, binding],
+	);
 	const canResend = canResendFailedTurn(
 		session,
 		composerClosed || session.liveText.read().length > 0,
@@ -306,6 +313,7 @@ export function AgentChatTranscript({
 						<ChatCloudStepOwner.Provider value={conversationRef ? null : cloudStepOwner}>
 						<ChatCloudStepCheck.Provider value={conversationRef ? undefined : cloudStepCheck}>
 						<ChatCloudQuestionContext.Provider value={cloudQuestion}>
+						<ChatLoginContext.Provider value={chatLogin}>
 							<LiveTranscript
 								visible={visible}
 								page={page}
@@ -324,6 +332,7 @@ export function AgentChatTranscript({
 								}
 								renderPending={renderPending}
 							/>
+						</ChatLoginContext.Provider>
 						</ChatCloudQuestionContext.Provider>
 						</ChatCloudStepCheck.Provider>
 						</ChatCloudStepOwner.Provider>

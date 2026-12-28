@@ -50,6 +50,12 @@ describe("messageQuote", () => {
 describe("newestToAnswer", () => {
 	it("is the newest message that is still there", () => {
 		expect(newestToAnswer([message(1), message(2), message(3, { body: "", deletedAtMs: 5 })])).toBe(2);
+		expect(
+			newestToAnswer([
+				message(1),
+				message(2, { ask: { state: "open", response: { kind: "secretElsewhere" } } }),
+			]),
+		).toBe(1);
 		expect(newestToAnswer([])).toBeUndefined();
 		expect(newestToAnswer(undefined)).toBeUndefined();
 	});

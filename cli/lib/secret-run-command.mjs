@@ -111,7 +111,8 @@ export async function runSecretCommand(args, {
   stderr = (text) => process.stderr.write(text),
   pause,
 } = {}) {
-  if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") {
+  const asksHelp = (word) => word === "--help" || word === "-h";
+  if (asksHelp(args[0]) || args[0] === "help" || (args[0] === "run" && asksHelp(args[1]))) {
     stdout(`${SECRET_HELP}\n`);
     return 0;
   }

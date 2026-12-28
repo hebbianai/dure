@@ -55,6 +55,7 @@ mod agent_spawn_preview;
 mod agent_spawn_worktree;
 mod agent_start;
 mod agent_turn_model;
+mod apps;
 mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
@@ -101,6 +102,10 @@ mod exact_path;
 mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
+#[cfg(test)]
+mod fixture_files;
+#[cfg(test)]
+mod fixture_stream;
 mod folder_questions;
 mod gateway;
 mod generation_lock;
@@ -208,7 +213,6 @@ mod start_attendance;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
-mod storage_pressure;
 mod storage_warning;
 mod store_upkeep;
 mod structured_provider_composition;
@@ -875,6 +879,7 @@ struct ServiceState {
     scope_id: String,
     account_usage: account_usage::AccountUsage,
     browser: browser_service::BrowserService,
+    mail: apps::Connections,
     phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
@@ -4705,6 +4710,9 @@ async fn dispatch_authorized(
         agent_start::CLOUD_CHOICE => {
             boxed_operation(|| agent_start::cloud_choice(state, &request.body)).await
         }
+        agent_start::CLOUD_OFFER => {
+            boxed_operation(|| agent_start::cloud_offer(state, &request.body)).await
+        }
         agent_start::CHOOSE_PLACE => {
             boxed_operation(|| agent_start::choose_place(state, &request.body)).await
         }
@@ -4899,6 +4907,7 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_compaction::hand_off::OPERATION
         | agent_compaction::OPERATION
         | agent_compaction::handover::OPERATION
         | agent_turn_model::OPERATION
@@ -5397,15 +5406,14 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // when it goes, however the request ends (#2843). It is served once
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        if persistent && !secret {
+        let mail = request.operation == apps::OPERATION;
+        if persistent && !secret && !mail {
             received.0.clear();
         }
         drop(received);
         let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
-        let serve_secret = secret
-            && phone_hub::personal_secret::served()
-            && !persistent
-            && !requests_persistent_connection(&request);
+        let alone = !persistent && !requests_persistent_connection(&request);
+        let serve_secret = secret && phone_hub::personal_secret::served() && alone;
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }
@@ -5471,7 +5479,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
                         let peer = peer.clone().filter(|peer| {
-                            serve_secret
+                            (serve_secret || (mail && alone))
                                 && phone_hub::personal_secret::peer_of(reader.get_ref()).as_ref()
                                     == Some(peer)
                         });
@@ -5479,6 +5487,10 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
                                 // caller's process is known.
+                                if mail {
+                                    return apps::read(&dispatch_state, peer.as_ref(), &request)
+                                        .await;
+                                }
                                 if let Some(body) = secret_body {
                                     if !serve_secret {
                                         return Err("backend_operation_unsupported".into());
@@ -5517,7 +5529,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let mut answered = response;
         let mut guarded;
         let mut ordinary;
-        let response = if secret {
+        let response = if secret || mail {
             let answer = Wiped::new(std::mem::take(&mut answered));
             guarded = WipedBytes::encode(&answer.0, dure_backend_client::MAX_RESPONSE_BYTES)?;
             &mut guarded.0

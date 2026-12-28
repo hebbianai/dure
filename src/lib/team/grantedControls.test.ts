@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	canCopyMessage,
 	composerControls,
 	messageControls,
 	NO_MESSAGE_CONTROLS,
@@ -60,6 +61,13 @@ describe("messageControls", () => {
 		// Files alone.
 		expect(copies({ body: " " })).toBe(false);
 		expect(copies({ deletedAtMs: 1, body: "" })).toBe(false);
+		expect(copies({ shownAs: "removed" })).toBe(false);
+		// Secret cards and unedited sent secrets never offer Copy (#4837).
+		const secret = { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" } as const;
+		expect(copies({ ask: { state: "open", response: secret } })).toBe(false);
+		expect(copies({ ask: { state: "answered", response: { kind: "secretElsewhere" } } })).toBe(false);
+		expect(copies({ clientId: `offer-${"a".repeat(32)}` })).toBe(false);
+		expect(canCopyMessage(message({ clientId: `offer-${"a".repeat(32)}`, editedAtMs: 10 }))).toBe(true);
 	});
 
 	it("keeps a question and a chosen answer as they were sent, and an answer in words editable", () => {
@@ -81,6 +89,12 @@ describe("messageControls", () => {
 		expect(answers({ ...DIRECT, closed: true })).toBe(false);
 		expect(answers(DIRECT, { deletedAtMs: 1, body: "" })).toBe(false);
 		expect(answers(DIRECT, {}, ["reaction.add"])).toBe(false);
+		// A card asking for a password, key or code never offers Reply, whatever its state (#4837).
+		const secret = { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" } as const;
+		for (const state of ["open", "answered", "withdrawn", "passed", "unknown"] as const) {
+			expect(answers(DIRECT, { ask: { state, response: secret } })).toBe(false);
+			expect(answers(DIRECT, { ask: { state, response: { kind: "secretElsewhere" } } })).toBe(false);
+		}
 	});
 
 	it("shows nothing the host did not grant", () => {

@@ -120,6 +120,7 @@ kinds! {
     AgentChatSendV1 => Write,
     AgentChatInterruptV1 => Write,
     AgentChatAnswerV1 => Answer,
+    AgentChatAlertAnswerV1 => Answer,
     AgentChatWatchV1 => Read,
     PersonalQueryV1 => Read,
     PersonalCommandV1 => Write,
@@ -620,6 +621,17 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::AgentChatAlertAnswerV1 {
+                box_id: BOX_ID.into(),
+                agent_id: id("agent"),
+                action_id: id("press-4"),
+                interaction_session_id: id("interaction"),
+                request_id: id("request"),
+                answer: AgentChatAnswer::Permission { allow: false, shown: None },
+            },
+            &[],
+        ),
+        with(
             HubRequest::AgentApprovalAnswerV1 {
                 box_id: BOX_ID.into(),
                 workspace_id: id("workspace"),
@@ -807,8 +819,10 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             attachments: Vec::new(),
             answers: Some(PersonalAnswers {
                 seq: 1,
-                value: serde_json::from_value(json!({ "kind": "select", "optionIds": ["yes"] }))
-                    .unwrap(),
+                value: Some(
+                    serde_json::from_value(json!({ "kind": "select", "optionIds": ["yes"] }))
+                        .unwrap(),
+                ),
             }),
         };
         let asked = HubRequest::PersonalCommandV1 {
@@ -836,6 +850,29 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         assert!(!answer.contains("this one"), "{answer}");
     }
     assert!(ask_as(&other.token, question()).is_empty());
+    // A targeted reply in words can also settle an open/passed question in the
+    // backend, so it stays behind the same answer permission gate (#4837).
+    let word_reply = || {
+        (
+            HubRequest::PersonalCommandV1 {
+                box_id: BOX_ID.into(),
+            },
+            encode_command(&PersonalCommand::Post {
+                conversation: "conversation".into(),
+                body: "Yes, that one.".into(),
+                client_id: "reply-1".into(),
+                read_through: None,
+                attachments: Vec::new(),
+                answers: Some(PersonalAnswers {
+                    seq: 1,
+                    value: None,
+                }),
+            })
+            .unwrap(),
+        )
+    };
+    assert!(ask_as(&other.token, word_reply()).is_empty());
+    assert_eq!(ask(word_reply()).len(), 1);
     // Each refusal says why, so the phone sends the person to the app.
     let (request, body) = question();
     let mut phone = hub.ask_as(&other.token, request);
@@ -845,7 +882,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
     let refused = examples(home.path()).into_iter();
     let refused = refused.filter_map(|(request, _)| crate::may_answer::refusal(&request));
     told.extend(refused.map(|(frame, _)| frame.unwrap()));
-    assert_eq!(told.len(), 6);
+    assert_eq!(told.len(), 7);
     for frame in told {
         let told = String::from_utf8_lossy(&frame);
         assert!(told.contains("phone_not_allowed"), "{told}");
