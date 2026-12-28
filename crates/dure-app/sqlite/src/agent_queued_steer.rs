@@ -449,7 +449,38 @@ const NOTICE_TURN_ROWS: i64 = 256;
 /// that its first message is gone. So is one whose turn the newest rows no
 /// longer show as the notice has it, or that cannot be read. True when a
 /// notice changed.
+///
+/// This is a step of the write it is part of, which it must not undo: what
+/// fails in it is taken back to where it began, and the notices stay as
+/// they are.
 async fn leave_out_of_notices_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    deleted: Option<&AgentClientMessageIdV1>,
+    at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let failed = |error| map_sqlx("leave_out_of_waiting_notice", error);
+    sqlx::query("SAVEPOINT waiting_notices")
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+    let changed = put_together_again_on(connection, binding, deleted, at_ms).await;
+    if let Err(error) = &changed {
+        log::warn!("Left the notices of cut turns that wait as they are: {error:?}");
+        sqlx::query("ROLLBACK TO waiting_notices")
+            .execute(&mut *connection)
+            .await
+            .map_err(failed)?;
+    }
+    sqlx::query("RELEASE waiting_notices")
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+    Ok(changed.unwrap_or(false))
+}
+
+/// What [`leave_out_of_notices_on`] does, as writes of the caller's own.
+async fn put_together_again_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     deleted: Option<&AgentClientMessageIdV1>,
@@ -465,8 +496,7 @@ async fn leave_out_of_notices_on(
     .fetch_all(&mut *connection)
     .await
     .map_err(failed)?;
-    // What cannot be read stays as it is: this is the write that leaves the
-    // message withdrawn, which a notice must not undo.
+    // One that cannot be read stays as it is, and the others go on.
     let mut notices = Vec::new();
     for source in waiting {
         let Ok(kept) = serde_json::from_str::<AgentQueuedTurnRecordV1>(&source) else {
@@ -526,6 +556,12 @@ async fn leave_out_of_notices_on(
         else {
             continue;
         };
+        // What stands ahead of the notice's first message left the notice
+        // before it took that message's second ID.
+        let turn: Vec<_> = turn
+            .into_iter()
+            .skip_while(|(id, _)| id.as_str() != first)
+            .collect();
         // The notice holds messages of that turn, in the turn's order.
         let held = dure_app::cut_notice_messages(&kept.intent.input);
         let mut sent = turn.iter();
@@ -565,9 +601,6 @@ async fn leave_out_of_notices_on(
         };
         let texts: Vec<&str> = left.iter().map(|(_, text)| *text).collect();
         let input = dure_app::cut_notice_with_messages(&texts);
-        if input.len() > dure_app::MAX_AGENT_TIMELINE_TEXT_BYTES_V1 {
-            continue;
-        }
         if next.as_str() == first {
             // The same input says less: no row of the conversation changes.
             let record = AgentQueuedTurnRecordV1 {
@@ -820,6 +853,18 @@ pub(crate) async fn requeue_refused_on(
     if kept.is_some() && !first_gone {
         return Ok(());
     }
+    if first_gone {
+        // That record never waited: the notice takes a place of its own.
+        sqlx::query(
+            "DELETE FROM agent_queued_turns \
+             WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+        )
+        .bind(session.as_str())
+        .bind(queued.client_message_id.as_str())
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("requeue_refused_notice", error))?;
+    }
     record_state_on(
         connection,
         binding,
@@ -1042,8 +1087,14 @@ async fn unread_on(
     for message in dure_app::cut_turn_unread_messages(&rows, &cut.failure) {
         let Some((queued, place)) = again_on(connection, session, message).await? else {
             // What followed a message is not given without it, unless its
-            // sender withdrew it.
-            if unread.is_empty() && !withdrawn_on(connection, session, message).await? {
+            // sender withdrew it. The notice of a cut turn that gives several
+            // messages again is not withdrawn with its first message: its
+            // own second ID then says only that this message is gone
+            // ([`leave_out_of_notices_on`]).
+            let notice = turn_effect_on(connection, session, message)
+                .await?
+                .is_some_and(|effect| gives_several_again(&effect.intent));
+            if unread.is_empty() && (notice || !withdrawn_on(connection, session, message).await?) {
                 break;
             }
             continue;
