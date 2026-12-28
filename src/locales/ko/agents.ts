@@ -806,7 +806,7 @@ export const agents: Record<string, string> = {
 		"에이전트가 실행되는 곳에서 ‘{account}’ 계정이 로그아웃되어 있어 아무것도 바뀌지 않았습니다.",
 	"agents.accountSwitch.targetOtherFolder":
 		"에이전트가 실행되는 곳에서 Codex가 ‘{account}’ 계정의 폴더를 쓰지 않아 아무것도 바뀌지 않았습니다.",
-	"agents.move.unsentText": "{name}의 터미널에 보내지 않은 텍스트가 있습니다. 보내거나 지운 뒤 {to}로 이어 가세요.",
+	"agents.move.unsentText": "{name}의 터미널에 보내지 않은 텍스트가 있습니다. 보내거나 지운 뒤 {to}로 이어가세요.",
 	"agents.move.conversationUnread": "Dure가 이 에이전트의 {from} 대화를 읽을 수 없어, {to}는 그 대화 없이 시작하게 됩니다.",
 	"agents.move.stays": "{name} 에이전트는 {from}에 남아 있습니다.",
 	"agents.move.staysUntilReset": "{name} 에이전트는 {from}에 남아 있으며, {time}에 한도가 초기화되면 이어서 진행합니다.",
