@@ -176,6 +176,9 @@ fn local_edges(metadata: &Metadata) -> BTreeSet<LocalEdge> {
 fn target_edges() -> BTreeSet<LocalEdge> {
     [
         edge("hmux-cli", "hmux-client"),
+        // The processor load, by one rule for the CLI's status and Dure's own
+        // question; the other Hmux crates take this leaf the same way.
+        edge("hmux-cli", "hmux-local-platform"),
         edge("hmux-cli", "hmux-ssh-transport"),
         // The phone gateway answers a conversation with the phone's own hub
         // document, so the phone keeps one reader for it. The crate is taken

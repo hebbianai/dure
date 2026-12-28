@@ -97,6 +97,17 @@ const refusal = (code, reasonCode) => () => {
 const CARD = { conversation: "dm-1", seq: 7 };
 
 describe("dure secret run (#2843)", () => {
+  it("prints its help for --help, also after run, and asks nobody", async () => {
+    for (const args of [["--help"], ["run", "--help"], ["run", "-h"]]) {
+      const { call, requests, runs, output } = secretRun({ answer: () => ({ result: { asked: CARD } }) });
+      expect(await call(args)).toBe(0);
+      expect(output.stdout).toContain("dure secret run NAME=LABEL");
+      expect(output.stderr).toBe("");
+      expect(requests).toEqual([]);
+      expect(runs).toEqual([]);
+    }
+  });
+
   it("asks for the value and ends at once, naming the command as a shell reads it", async () => {
     const { call, requests, output } = secretRun({ answer: () => ({ result: { asked: CARD } }) });
     const exit = await call(["run", "PGPASSWORD=staging password", "--", "psql", "-c", "select 'a'"]);
