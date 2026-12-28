@@ -503,7 +503,10 @@ async fn a_deleted_message_leaves_the_queue_under_every_id() {
     let taken = store.agent_input_effect(session, &first).await;
     let taken = taken.unwrap().unwrap().intent;
     let edit = format!("{}1", dure_app::edited_input_prefix(first.as_str()));
-    for again in [dure_app::refused_steer_queue_id(first.as_str()), edit] {
+    let copy = dure_app::refused_steer_queue_id(first.as_str());
+    // A copy that a turn took and gave back waits under one more second ID.
+    let its_copy = dure_app::refused_steer_queue_id(&copy);
+    for again in [copy, its_copy, edit] {
         let again = AgentStartTurnIntentV1 {
             client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
             turn_id: AgentTurnIdV1::new(&again).unwrap(),
@@ -513,7 +516,7 @@ async fn a_deleted_message_leaves_the_queue_under_every_id() {
     }
     chat.provider.lacks_steering.store(true, Ordering::SeqCst);
     listed.write("another").await;
-    assert_eq!(chat.queue().await.len(), 3);
+    assert_eq!(chat.queue().await.len(), 4);
 
     listed.delete(gone).await;
     let left = chat.queue().await;

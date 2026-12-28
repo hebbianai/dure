@@ -523,8 +523,9 @@ pub(crate) async fn withdraw(
 ///
 /// What a turn took is past taking back too, but a turn that ends without
 /// reading it, or whose provider refuses it, gives it back. It is left
-/// withdrawn where it would wait then (#4937), before the queue is read, so
-/// that nothing given back meanwhile is missed.
+/// withdrawn where it would wait then (#4937): before the queue is read, so
+/// that nothing given back meanwhile is missed, and once more after, for
+/// what a turn took from the queue meanwhile.
 pub(crate) async fn withdraw_all(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -539,24 +540,30 @@ pub(crate) async fn withdraw_all(
     };
     let (store, session) = (&state.store, binding.interaction_session_id);
     let (original, mut after) = (ids.input_id.as_str(), Some(0));
-    let mut done = match AgentClientMessageIdV1::new(original) {
+    let held = async || match AgentClientMessageIdV1::new(original) {
         Ok(held) => store
             .withdraw_held_agent_input(&session, &held)
             .await
             .map_err(|_| BackendDispatchError::from("agent_queue_store_failed")),
         Err(_) => Ok(()),
     };
+    let mut done = held().await;
     while let Some(sequence) = after {
         let page = store.read_queued_agent_turns(&session, sequence);
         let page = page.await.map_err(|_| "agent_queue_store_failed")?;
         after = page.next_after;
         for input in page.inputs {
             let id = input.client_message_id.as_str();
-            let again = dure_app::refused_steer_original_id(id);
-            if again.unwrap_or(id) != original && !dure_app::is_edited_input_of(id, original) {
+            // A copy that a turn took and gave back waits under a second ID
+            // of its own.
+            let mut first = id;
+            while let Some(of) = dure_app::refused_steer_original_id(first) {
+                first = of;
+            }
+            if first != original && !dure_app::is_edited_input_of(first, original) {
                 continue;
             }
-            if again.is_some() {
+            if first != id {
                 let kept = store.inspect_agent_input(&session, &input.client_message_id);
                 let kept = kept.await.map_err(|_| "agent_queue_store_failed")?;
                 let alone = kept.is_some_and(|kept| {
@@ -578,7 +585,8 @@ pub(crate) async fn withdraw_all(
             }
         }
     }
-    done
+    let held = held().await;
+    done.and(held)
 }
 
 /// Inspect a queued input even if its sender is still waiting for fresh evidence.

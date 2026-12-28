@@ -1,7 +1,8 @@
 //! The text an agent is given when Dure gives it again the messages of a turn
 //! its runtime's replacement cut off (#3633): Dure's words, with each message
 //! whole between them. The control plane's `continuation/cut_turn.rs` gives
-//! it, under the second ID of the message that began the turn.
+//! it, under the second ID of the first message it holds: the one that began
+//! the turn, unless its sender deleted that one meanwhile.
 //!
 //! The words are for the agent, so nothing shows them to a person: there the
 //! message stands alone, as its person wrote it, and the messages of a turn

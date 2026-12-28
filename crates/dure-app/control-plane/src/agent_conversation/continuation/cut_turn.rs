@@ -97,7 +97,7 @@ pub(crate) struct Cut {
 
 /// The messages of a cut turn which held nothing else, oldest first and each
 /// with its ID, and the second ID they are given again under: that of the
-/// first, which began the turn.
+/// first, which began the turn unless its sender deleted that one.
 #[derive(Debug, Eq, PartialEq)]
 struct GivenAgain {
     again: String,
@@ -494,15 +494,37 @@ fn untold_cut(
     }
     // Its replacement gave the message that began it again, under its second
     // ID (#3633): the agent hears that message, or nothing once its sender
-    // withdrew it, and not that the turn was cut.
-    let again = dure_app::refused_steer_queue_id(message);
+    // withdrew it, and not that the turn was cut. Where that message was
+    // deleted while the turn held it, one that joined the turn was given
+    // again in its place (#4937), by the replacement or in this notice.
+    let held = |first: &str| {
+        first == message
+            || rows[..end]
+                .iter()
+                .rev()
+                .take_while(|row| !turn_boundary(&row.item.body))
+                .any(|row| {
+                    matches!(
+                        row.item.body,
+                        AgentTimelineItemBodyV1::Message {
+                            role: AgentTimelineMessageRoleV1::User,
+                            ..
+                        } | AgentTimelineItemBodyV1::Notice { .. }
+                    ) && row
+                        .item
+                        .client_message_id
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == first)
+                })
+    };
     if rows[end + 1..].iter().any(|row| {
         matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
             && row
                 .item
                 .client_message_id
                 .as_ref()
-                .is_some_and(|id| id.as_str() == again)
+                .and_then(|id| dure_app::refused_steer_original_id(id.as_str()))
+                .is_some_and(held)
     }) {
         return None;
     }
@@ -1185,12 +1207,21 @@ mod tests {
         rows.push(row(10, Some("message-1-queued"), queued(withdrawn)));
         assert_eq!(untold_cut(&rows, &[], &session(), NOW), None);
 
+        // Where the message that began the turn was deleted while the turn
+        // held it, the next one was given again in its place (#4937).
+        let mut rows = cut_turn_of_messages(&["and the linter"]);
+        rows.push(row(9, Some("message-2-queued"), queued(waiting)));
+        rows.push(row(10, Some("message-2-queued"), queued(withdrawn)));
+        assert_eq!(untold_cut(&rows, &[], &session(), NOW), None);
+
         // Other input that was queued and withdrawn since leaves the cut to
-        // tell.
-        let mut rows = cut_turn("message-1", Vec::new());
-        rows.push(row(9, Some("message-2"), queued(waiting)));
-        rows.push(row(10, Some("message-2"), queued(withdrawn)));
-        assert!(untold_cut(&rows, &[], &session(), NOW).is_some());
+        // tell, also as the copy that waited after a cloud thread was busy.
+        for other in ["message-2", "message-2-queued"] {
+            let mut rows = cut_turn("message-1", Vec::new());
+            rows.push(row(9, Some(other), queued(waiting)));
+            rows.push(row(10, Some(other), queued(withdrawn)));
+            assert!(untold_cut(&rows, &[], &session(), NOW).is_some());
+        }
     }
 
     #[test]

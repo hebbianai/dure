@@ -572,13 +572,31 @@ async fn schema_one_hundred_and_one_gains_the_sent_inputs() {
 /// its second ID: a steer from the queue that the provider refuses, and a
 /// start that a cloud thread refuses as busy. Not so once its message was
 /// deleted while the provider held it (#4937): the delete left it withdrawn
-/// there.
+/// there. The same holds for a copy of the message that waited under a
+/// second ID and is refused as a steer: it would wait under one more.
 #[tokio::test]
 async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_deleted() {
-    for (busy, deleted) in [(false, false), (false, true), (true, false), (true, true)] {
+    for (busy, copy, deleted) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (true, false, true),
+        (false, true, false),
+        (false, true, true),
+    ] {
         let root = TempDir::new().unwrap();
         let store = provision(&root.path().join("refused-deleted.sqlite")).await;
-        let input = queued_input(1);
+        let message = queued_input(1);
+        let input = if copy {
+            let again = dure_app::refused_steer_queue_id(message.client_message_id.as_str());
+            AgentStartTurnIntentV1 {
+                turn_id: AgentTurnIdV1::new(&again).unwrap(),
+                client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
+                ..message.clone()
+            }
+        } else {
+            message.clone()
+        };
         let session = &input.interaction_session_id;
         if !busy {
             store
@@ -599,7 +617,7 @@ async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_dele
         held.unwrap().expect("the provider is given the input");
         if deleted {
             store
-                .withdraw_held_agent_input(session, &input.client_message_id)
+                .withdraw_held_agent_input(session, &message.client_message_id)
                 .await
                 .unwrap();
         }
@@ -629,11 +647,8 @@ async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_dele
             .into_iter()
             .map(|input| input.client_message_id.to_string())
             .collect();
-        let again: &[&str] = if deleted {
-            &[]
-        } else {
-            &["queued-input-1-queued"]
-        };
-        assert_eq!(waits, again, "busy {busy}, deleted {deleted}");
+        let again = dure_app::refused_steer_queue_id(input.client_message_id.as_str());
+        let again = if deleted { vec![] } else { vec![again] };
+        assert_eq!(waits, again, "busy {busy}, copy {copy}, deleted {deleted}");
     }
 }

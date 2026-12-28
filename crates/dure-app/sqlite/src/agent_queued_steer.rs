@@ -330,12 +330,12 @@ fn requeued(intent: &AgentStartTurnIntentV1) -> Result<AgentStartTurnIntentV1, D
 
 impl crate::SqliteDomainStore {
     /// Withdraws what turns hold of `original`, a message its sender deleted
-    /// (#4937): the message itself and its edits. Nothing takes input back
-    /// from a turn, but a turn gives it back: it waits again under its second
-    /// ID when its provider refuses it, or ends without reading it. So each
-    /// is left withdrawn under that second ID, and every give-back leaves
-    /// such input alone ([`again_on`], [`requeue_refused_on`],
-    /// [`requeue_busy_on`]).
+    /// (#4937): the message itself, its edits, and a copy of either that a
+    /// turn took from the queue. Nothing takes input back from a turn, but a
+    /// turn gives it back: it waits again under its second ID when its
+    /// provider refuses it, or ends without reading it. So each is left
+    /// withdrawn under that second ID, and every give-back leaves such input
+    /// alone ([`again_on`], [`requeue_refused_on`], [`requeue_busy_on`]).
     ///
     /// The record is the queue's alone. The input never waited there, and a
     /// reader of the timeline takes a queue row under a second ID for a
@@ -357,10 +357,15 @@ impl crate::SqliteDomainStore {
         // Domain IDs cannot contain GLOB metacharacters.
         let held: Vec<String> = sqlx::query_scalar(
             "SELECT client_message_id FROM agent_turn_effects WHERE interaction_session_id = ?1 \
-             AND (client_message_id = ?2 OR client_message_id GLOB ?3)",
+             AND (client_message_id = ?2 OR client_message_id GLOB ?3 \
+               OR client_message_id GLOB ?4)",
         )
         .bind(session.as_str())
         .bind(original.as_str())
+        .bind(format!(
+            "{}*",
+            dure_app::refused_steer_queue_id(original.as_str())
+        ))
         .bind(format!(
             "{}*",
             dure_app::edited_input_prefix(original.as_str())
@@ -369,10 +374,6 @@ impl crate::SqliteDomainStore {
         .await
         .map_err(failed)?;
         for id in held {
-            // An edit's second ID is never given again ([`again_on`]).
-            if dure_app::refused_steer_original_id(&id).is_some() {
-                continue;
-            }
             let id = AgentClientMessageIdV1::new(id)
                 .map_err(|error| corrupt_identifier("held client_message_id", error))?;
             let Some(effect) = turn_effect_on(&mut tx, session, &id).await? else {
