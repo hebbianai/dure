@@ -629,12 +629,28 @@ async fn hand_off_can_correct_an_unstarted_or_definitively_failed_run() {
             "idempotencyKey":plan["key"],"permissionOverride":"require_approvals"
         })
     };
-    let failed =
+    let retryable =
         apply_registered_child(&state, fields(&corrected, "blocked"), Some("Try this")).await;
-    assert_eq!(failed.state, dure_app::AgentSpawnJournalStateV1::Failed);
+    assert_eq!(
+        retryable.state,
+        dure_app::AgentSpawnJournalStateV1::RetryRequired
+    );
     assert!(facts(&state, &body).await["handOff"].is_null());
     request["brief"] = json!("Check the release tests");
     request["retryKey"] = json!("retry");
+    // A rejected launch can still be retried. Only its terminal journal
+    // entry permits the corrected command to start a different Run.
+    let pending = prepare(&state, &request).await.unwrap();
+    assert_eq!(pending["state"], "pending");
+    assert_eq!(pending["key"], first["key"]);
+    let failed = crate::agent_spawn_discard::end(
+        &state.store,
+        retryable,
+        crate::agent_spawn_discard::DISCARDED,
+    )
+    .await
+    .unwrap();
+    assert_eq!(failed.state, dure_app::AgentSpawnJournalStateV1::Failed);
     let retry = prepare(&state, &request).await.unwrap();
     assert_eq!(retry["state"], "start");
     assert_ne!(retry["key"], first["key"]);
