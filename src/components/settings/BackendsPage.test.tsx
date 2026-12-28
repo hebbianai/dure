@@ -1429,8 +1429,23 @@ describe("BackendsPage with SSH Hosts", () => {
 			expect(shown.result.current).toBe(false);
 		});
 
+		const address = ({ host, port, user }: SshHostConfig) => ({ host, port, user });
+		async function reassignToGpu(kind: "current" | "gone") {
+			const remote = address(gpu);
+			catalog.read.mockResolvedValue([
+				testDureBackendProfile("build", "ssh", {
+					target: { source: "ssh", hostId: "build", appHostId: gpu.id, remote },
+				}),
+			]);
+			await act(async () => {
+				useBackendCompatibilityStore.setState({
+					backends: [kind === "current" ? { ...linked, remote } : { profileId: "build", kind, remote }],
+				});
+			});
+		}
+
 		it("shows the new server when a profile is reassigned during removal", async () => {
-			await showRead([pinned()], [{ ...linked, remote: build }], [build, gpu]);
+			await showRead([pinned()], [{ ...linked, remote: address(build) }], [build, gpu]);
 			const { end } = await removeIt();
 			await end({
 				kind: "done",
@@ -1439,18 +1454,26 @@ describe("BackendsPage with SSH Hosts", () => {
 				stays: NOTHING_STAYS,
 				profilesLeft: ["build"],
 			});
-			catalog.read.mockResolvedValue([
-				testDureBackendProfile("build", "ssh", {
-					target: { source: "ssh", hostId: "build", appHostId: gpu.id, remote: gpu },
-				}),
-			]);
-			await act(async () => {
-				useBackendCompatibilityStore.setState({ backends: [{ ...linked, remote: gpu }] });
-			});
+			await reassignToGpu("current");
 			const said = row("build")?.textContent;
 			expect(said).toContain("GPU");
 			expect(said).not.toContain("The backend is removed");
+			expect(said).not.toContain("still has the backend profile");
 			expect(said).toContain("Up to date");
+			const actions = within(row("build")!);
+			expect(actions.queryByRole("button", { name: "Forget it on this computer…" })).toBeNull();
+			expect(actions.getByRole("button", { name: "Remove backend…" })).toBeTruthy();
+			expect(hostRow("ssh-build")?.textContent).toContain("The backend is removed");
+		});
+
+		it("does not offer to continue another server's removal on the new Host's row", async () => {
+			await showRead([pinned()], [{ ...linked, remote: address(build) }], [build, gpu]);
+			const { end } = await removeIt();
+			await end(failed({ step: "files", reason: "backend_remove_files_left" }));
+			await reassignToGpu("gone");
+			const actions = within(hostRow("ssh-gpu")!);
+			expect(actions.queryByRole("button", { name: "Continue removing…" })).toBeNull();
+			expect(actions.getByRole("button", { name: "Set up…" })).toBeTruthy();
 		});
 
 		it("offers to forget a profile that its removal couldn't take out, and says when that fails too", async () => {

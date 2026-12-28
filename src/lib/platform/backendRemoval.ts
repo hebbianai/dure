@@ -23,7 +23,7 @@ import {
 	useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
-import { sameSshAddress } from "@/lib/ssh/sshAddress";
+import { sameSshAddress, type SshAddress } from "@/lib/ssh/sshAddress";
 
 /** Why a backend can't be removed as things stand. */
 export type BackendRemovalRefusal =
@@ -130,6 +130,7 @@ const NOT_BEGUN: Readonly<Record<string, RemovalNotBegun>> = {
 /** What the person was shown and confirmed, for when the server's own answer
  * never comes. */
 interface ConfirmedRemoval {
+	readonly remote?: SshAddress;
 	readonly hostId: string | undefined;
 	readonly keptPath: string | null;
 	readonly phones: readonly string[];
@@ -140,13 +141,14 @@ interface ConfirmedRemoval {
 export type BackendRemovalRun =
 	| {
 			readonly phase: "running";
+			readonly remote?: SshAddress;
 			readonly stage: BackendRemovalStage | null;
 			/** What an earlier try that stopped had taken from it already. */
 			readonly lost: readonly RemovalLoss[];
 	  }
 	| ({
 			readonly phase: "done";
-			readonly remote?: BackendStatus["remote"];
+			readonly remote?: SshAddress;
 			/** The registered Host it was the backend of, whose row says it once its
 			 * own is gone. */
 			readonly hostId: string | undefined;
@@ -158,6 +160,7 @@ export type BackendRemovalRun =
 	 * done; with none, nobody can say how far it got. */
 	| {
 			readonly phase: "stopped";
+			readonly remote?: SshAddress;
 			readonly stage: BackendRemovalStage | null;
 			/** The server never said why, so it may have gone on by itself: a backend
 			 * that turns out to be gone since then says that it finished. Never when
@@ -168,15 +171,19 @@ export type BackendRemovalRun =
 			readonly confirmed: ConfirmedRemoval;
 	  }
 	/** It stopped, and the backend goes on: what it still lacks. */
-	| { readonly phase: "kept"; readonly lost: readonly RemovalLoss[] };
+	| {
+			readonly phase: "kept";
+			readonly remote?: SshAddress;
+			readonly lost: readonly RemovalLoss[];
+	  };
 
 /** The profile ID can be reused while the old server is being removed. */
 export function shownBackendRemoval(
-	{ remote }: BackendStatus,
+	backend: BackendStatus | undefined,
 	run: BackendRemovalRun | undefined,
 ): BackendRemovalRun | undefined {
-	if (run?.phase === "done" && run.remote && remote && !sameSshAddress(run.remote, remote))
-		return undefined;
+	const remote = backend?.remote;
+	if (run?.remote && remote && !sameSshAddress(run.remote, remote)) return undefined;
 	return run;
 }
 
@@ -269,8 +276,12 @@ const runOf = (profileId: string) =>
 
 /** The backend of a removal that stopped goes on: only what it lost is still
  * to be said. */
-function keep(profileId: string, lost: readonly RemovalLoss[]) {
-	put("runs", profileId, lost.length > 0 ? { phase: "kept", lost } : null);
+function keep(profileId: string, run: HalfwayRun, lost = run.lost) {
+	put(
+		"runs",
+		profileId,
+		lost.length > 0 ? { phase: "kept", remote: run.remote, lost } : null,
+	);
 }
 
 const withoutService = (lost: readonly RemovalLoss[]) =>
@@ -285,11 +296,10 @@ const IS_THERE: ReadonlySet<BackendStatus["kind"]> = new Set([
 	"replaced",
 ]);
 
-const kindIn = (
-	backends: readonly BackendStatus[],
+const backendOf = (
 	profileId: string,
-): BackendStatus["kind"] | undefined =>
-	backends.find((backend) => backend.profileId === profileId)?.kind;
+	backends = useBackendCompatibilityStore.getState().backends,
+) => backends.find((backend) => backend.profileId === profileId);
 
 /** Whether the server may still be deleting the last files by itself: nobody
  * has seen this removal stop. */
@@ -301,9 +311,10 @@ function finishedByItself(
 	profileId: string,
 	{ confirmed }: Extract<BackendRemovalRun, { phase: "stopped" }>,
 ) {
-	const { hostId, keptPath, phones, stays } = confirmed;
+	const { hostId, remote, keptPath, phones, stays } = confirmed;
 	put("runs", profileId, {
 		phase: "done",
+		remote,
 		hostId,
 		keptPath,
 		untoldPhones: [],
@@ -315,17 +326,19 @@ function finishedByItself(
 
 useBackendCompatibilityStore.subscribe(({ backends }, previous) => {
 	if (backends === previous.backends) return;
-	for (const { profileId, kind } of backends) {
-		const run = runOf(profileId);
+	for (const backend of backends) {
+		const { profileId, kind } = backend;
+		const run = shownBackendRemoval(backend, runOf(profileId));
 		if (!run || run.phase === "running") continue;
-		const was = kindIn(previous.backends, profileId);
+		const prior = backendOf(profileId, previous.backends);
+		const was = shownBackendRemoval(prior, run) ? prior?.kind : undefined;
 		if (IS_THERE.has(kind) && !(was && IS_THERE.has(was))) {
 			// It was set up again, or started, or the way to it is back. Another
 			// backend in its place never had what this one lost.
 			if (run.phase === "done" || kind === "replaced")
 				put("runs", profileId, null);
 			else
-				keep(profileId, was === "gone" ? withoutService(run.lost) : run.lost);
+				keep(profileId, run, was === "gone" ? withoutService(run.lost) : run.lost);
 		} else if (kind === "gone" && run.phase === "stopped" && run.goesOn) {
 			finishedByItself(profileId, run);
 		}
@@ -338,16 +351,16 @@ useBackendActionStore.subscribe(({ runs }, previous) => {
 	for (const [profileId, action] of Object.entries(runs)) {
 		const was = previous.runs[profileId];
 		if (action === was) continue;
-		const run = runOf(profileId);
+		const run = shownBackendRemoval(backendOf(profileId), runOf(profileId));
 		if (action.phase === "running" && was?.phase !== "running") {
 			put("notBegun", profileId, null);
-			if (run?.phase === "stopped") keep(profileId, run.lost);
+			if (run?.phase === "stopped") keep(profileId, run);
 		} else if (
 			action.phase === "done" &&
 			action.action === "update" &&
 			run?.phase === "kept"
 		) {
-			keep(profileId, withoutService(run.lost));
+			keep(profileId, run, withoutService(run.lost));
 		}
 	}
 });
@@ -390,9 +403,13 @@ async function remove(
 ): Promise<void> {
 	const before = runOf(profileId);
 	if (plan.token === null || before?.phase === "running") return;
-	const halfway = before?.phase === "done" ? undefined : before;
+	const backend = backendOf(profileId);
+	const matching = shownBackendRemoval(backend, before);
+	const halfway = isHalfway(matching) ? matching : undefined;
 	const lostBefore = halfway?.lost ?? [];
+	const remote = backend?.remote ?? halfway?.remote;
 	const confirmed: ConfirmedRemoval = {
+		remote,
 		hostId,
 		keptPath: plan.keeps.data?.path ?? null,
 		phones: plan.stops.phones ?? [],
@@ -407,11 +424,8 @@ async function remove(
 	let ended = false;
 	let heard: BackendRemovalStage | null = null;
 	const at = (stage: BackendRemovalStage | null) =>
-		put("runs", profileId, { phase: "running", stage, lost: lostBefore });
+		put("runs", profileId, { phase: "running", remote, stage, lost: lostBefore });
 	put("notBegun", profileId, null);
-	const backend = useBackendCompatibilityStore.getState().backends.find(
-		(candidate) => candidate.profileId === profileId,
-	);
 	const wasGone = backend?.kind === "gone";
 	at(null);
 	const outcome = await removeDureBackend(profileId, plan.token, (stage) => {
@@ -424,7 +438,7 @@ async function remove(
 		const { kind: _done, ...kept } = outcome;
 		put("runs", profileId, {
 			phase: "done",
-			...(backend?.remote && { remote: backend.remote }),
+			remote,
 			hostId,
 			maybeUntoldPhones: [],
 			...kept,
@@ -433,6 +447,7 @@ async function remove(
 		const stage = outcome.step ?? heard;
 		put("runs", profileId, {
 			phase: "stopped",
+			remote,
 			stage,
 			goesOn: outcome.reason === null && !wasGone,
 			// From that step on there is no backend left to keep.

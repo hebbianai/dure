@@ -707,7 +707,7 @@ function HostRow({
 	);
 	// Its command is gone from the server, and more of it isn't yet.
 	const halfway = useBackendRemovalStore((state) =>
-		backend ? state.runs[backend.profileId] : undefined,
+		backend ? shownBackendRemoval(backend, state.runs[backend.profileId]) : undefined,
 	);
 	const stopped = halfway?.phase === "stopped" ? halfway : undefined;
 	const removal = stopped ?? (halfway?.phase === "running" ? halfway : removed);
