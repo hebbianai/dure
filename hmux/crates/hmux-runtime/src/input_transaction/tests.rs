@@ -159,6 +159,99 @@ fn admission(input: &InputIntent) -> InputAdmission {
 }
 
 #[test]
+fn launcher_observations_never_replace_a_hook_report() {
+    use hmux_host::local_protocol::ScreenSnapshotProfile;
+    use hmux_runtime_contract::windows_launch::windows_managed_launch_prefix;
+    for id in ["claude", "codex"] {
+        let mut command = windows_managed_launch_prefix("dure-control-plane", "stable", None);
+        command.push(format!("{id}.exe"));
+        let launch = crate::direct_launch::windows_program(
+            id,
+            std::path::Path::new(&command[0]),
+            &command[1..],
+        );
+        let mut host = host(false);
+        host.apply_agent_state_report(
+            &fence(),
+            waiting_report(AgentRuntimeAttention::ApprovalRequired, false),
+        )
+        .unwrap();
+        let state = |host: &SessionHost| {
+            host.current_snapshot(ScreenSnapshotProfile::ViewportOnly)
+                .unwrap()
+                .agent_runtime_state
+                .unwrap()
+        };
+        let reported = state(&host);
+        assert_eq!(reported.source, AgentRuntimeStateSource::ProviderEvent);
+        launch.observe_agent(&mut host, &fence()).unwrap();
+        assert_eq!(state(&host), reported);
+    }
+}
+
+#[test]
+fn a_windows_launcher_waits_for_the_editor_and_rechecks_it_at_the_write() {
+    use hmux_host::terminal_replay::AgentPromptAdmission;
+    use hmux_runtime_contract::windows_launch::windows_managed_launch_prefix;
+    let mut host = host(false);
+    let mut command = windows_managed_launch_prefix("dure-control-plane.exe", "stable", None);
+    command.push("qwen.exe".into());
+    let launch = crate::direct_launch::windows_program(
+        "qwen-code",
+        std::path::Path::new(&command[0]),
+        &command[1..],
+    );
+    host.observe_direct_agent_launch(&fence()).unwrap();
+    launch.observe_agent(&mut host, &fence()).unwrap();
+    let input = process_observed_fresh_prompt(b"second message");
+    let admission = InputAdmission::from_validated_structured(
+        input.intent.as_ref().unwrap(),
+        Some(AgentPromptCapabilitySelection::Targeted),
+        true,
+        false,
+        "qwen-code",
+        FencedInputGrants::default(),
+    )
+    .unwrap();
+    let (target, _) = admission.agent_prompt().unwrap();
+    let readiness = |host: &SessionHost| host.agent_prompt_admission(&fence(), target).unwrap();
+    assert_eq!(readiness(&host), AgentPromptAdmission::Pending);
+
+    let rule = "─".repeat(80);
+    let editor =
+        format!("\x1b[H\x1b[2JFirst answer\r\n{rule}\r\n>   Message\r\n{rule}\x1b[3;3H\x1b[?25h");
+    host.ingest_output(&fence(), editor.as_bytes()).unwrap();
+    assert_eq!(readiness(&host), AgentPromptAdmission::Eligible);
+
+    let write = |host: &mut SessionHost, writes: &mut Vec<Vec<u8>>| {
+        apply_recorded(
+            host,
+            &mut SubmitScanner::default(),
+            PtyInput::Structured(&input),
+            admission.clone(),
+            writes,
+        )
+    };
+    let mut writes = Vec::new();
+    for question in ["Trust this folder?", "Sign in", "Update now?"] {
+        let screen = format!("\x1b[H\x1b[2J{question}\r\n>  Yes\r\n   No\x1b[2;3H");
+        host.ingest_output(&fence(), screen.as_bytes()).unwrap();
+        assert_eq!(readiness(&host), AgentPromptAdmission::Pending);
+        assert_eq!(
+            write(&mut host, &mut writes),
+            InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+        );
+        assert!(writes.is_empty());
+    }
+    host.ingest_output(&fence(), editor.as_bytes()).unwrap();
+    assert_eq!(
+        write(&mut host, &mut writes),
+        InputTransactionOutcome::Written
+    );
+    assert_eq!(writes, [b"second message\r".to_vec()]);
+}
+
+#[test]
 fn process_observed_target_binds_the_host_launch_provider() {
     let input = process_observed_fresh_prompt(b"ship it");
     let parsed = InputAdmission::from_validated_structured(

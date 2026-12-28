@@ -42,9 +42,241 @@ pub(crate) fn managed_shell_agent(provider_id: &str, program: &Path) -> Option<A
     }
 }
 
+/// What runs in the console. Only the spawn itself uses the outer command.
+#[cfg(any(windows, test))]
+pub(crate) struct WindowsProgram<'a> {
+    pub(crate) program: &'a Path,
+    pub(crate) arguments: &'a [String],
+    pub(crate) agent: Option<AgentProvider>,
+    through_launcher: bool,
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn windows_program<'a>(
+    provider_id: &str,
+    program: &'a Path,
+    arguments: &'a [String],
+) -> WindowsProgram<'a> {
+    use hmux_runtime_contract::windows_launch::WindowsLaunch;
+
+    let Some(launch) = program
+        .to_str()
+        .and_then(|name| WindowsLaunch::from_command(name, arguments))
+    else {
+        return WindowsProgram {
+            program,
+            arguments,
+            agent: direct_launch_agent(provider_id, program),
+            through_launcher: false,
+        };
+    };
+    WindowsProgram {
+        program: Path::new(launch.program),
+        arguments: launch.arguments,
+        agent: AgentProvider::from_id(provider_id)
+            .filter(|&agent| launches_agent(agent, launch.program, launch.arguments)),
+        through_launcher: true,
+    }
+}
+
+#[cfg(any(windows, test))]
+impl WindowsProgram<'_> {
+    /// A launch can seed the Host before the first hook. Its lifecycle
+    /// observation never supersedes a controller's input or a provider report.
+    pub(crate) fn observe_agent(
+        &self,
+        host: &mut hmux_host::session_host::SessionHost,
+        fence: &hmux_host::local_protocol::SessionFence,
+    ) -> Result<(), hmux_host::session_host::SessionHostError> {
+        use hmux_host::local_protocol::AgentRuntimeStateSource;
+        use hmux_host::terminal_replay::{AgentIdentityObservation, AgentRuntimeObservation};
+
+        if let Some(agent) = self.agent {
+            let identity = if self.through_launcher {
+                AgentIdentityObservation::managed_launch(agent)
+            } else {
+                AgentIdentityObservation::process_inspection(Some(agent))
+            };
+            host.observe_agent_identity(fence, identity)?;
+            host.observe_agent_runtime_state(
+                fence,
+                AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProcessLifecycle),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// ConPTY only forwards cursor positions while the cursor is visible.
+    pub(crate) fn cursor_environment(&self) -> Option<(&'static str, &'static str)> {
+        (self.through_launcher && self.agent == Some(AgentProvider::Pi))
+            .then_some(("PI_HARDWARE_CURSOR", "1"))
+    }
+}
+
+/// The desktop wraps custom commands too. The provider id tells us which
+/// program to check for, never that an arbitrary program or script is it.
+#[cfg(any(windows, test))]
+fn launches_agent(agent: AgentProvider, program: &str, arguments: &[String]) -> bool {
+    let name = hmux_runtime_contract::windows_launch::windows_executable_name(program);
+    let executable = match agent {
+        AgentProvider::QwenCode => "qwen",
+        _ => agent.as_str(),
+    };
+    if name.eq_ignore_ascii_case(executable) {
+        return agent.opens_conversation(arguments);
+    }
+
+    // The launcher can receive the package entry itself and select Node,
+    // or receive Node with the entry as its first argument. Never search
+    // further into argv: Node options and shell commands can contain paths.
+    let (script, arguments) = if name.eq_ignore_ascii_case("node") {
+        let Some((script, rest)) = arguments.split_first() else {
+            return false;
+        };
+        (script.as_str(), rest)
+    } else {
+        (program, arguments)
+    };
+    if script.starts_with('-') {
+        return false;
+    }
+    let path = script.replace('\\', "/").to_ascii_lowercase();
+    let Some((_, entry)) = path.rsplit_once("/node_modules/") else {
+        return false;
+    };
+    matches!(
+        (agent, entry),
+        (AgentProvider::Claude, "@anthropic-ai/claude-code/cli.js")
+            | (AgentProvider::Codex, "@openai/codex/bin/codex.js")
+            | (
+                AgentProvider::Gemini,
+                "@google/gemini-cli/bundle/gemini.js" | "@google/gemini-cli/dist/index.js"
+            )
+            | (
+                AgentProvider::QwenCode,
+                "@qwen-code/qwen-code/cli-entry.js" | "@qwen-code/qwen-code/cli.js"
+            )
+            | (
+                AgentProvider::Pi,
+                "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+                    | "@earendil-works/pi-coding-agent/dist/cli.js"
+                    | "@mariozechner/pi-coding-agent/dist/cli.js"
+            )
+            | (
+                AgentProvider::Opencode,
+                "opencode-ai/bin/opencode" | "opencode-ai/bin/opencode.js"
+            )
+    ) && agent.opens_conversation(arguments)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmux_runtime_contract::windows_launch::windows_managed_launch_prefix;
+
+    #[test]
+    fn the_windows_launcher_names_one_provider_program() {
+        use AgentProvider::*;
+        for (agent, name, entry) in [
+            (Claude, "claude", "@anthropic-ai/claude-code/cli.js"),
+            (Codex, "codex", "@openai/codex/bin/codex.js"),
+            (Gemini, "gemini", "@google/gemini-cli/bundle/gemini.js"),
+            (QwenCode, "qwen", "@qwen-code/qwen-code/cli-entry.js"),
+            (
+                Pi,
+                "pi",
+                "@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+            ),
+            (Opencode, "opencode", "opencode-ai/bin/opencode"),
+        ] {
+            let script = format!("C:/Program Files/npm/node_modules/{entry}").replace('/', "\\");
+            let exe = format!(r"C:\tools\{name}.EXE");
+            for launcher in [r"C:\Dure\dure-control-plane.exe", "DURE-CONTROL-PLANE"] {
+                for dir in [None, Some(r"C:\Dure Tools\commands")] {
+                    for command in [
+                        vec![exe.as_str()],
+                        vec![r"C:\Node\node.exe", &script],
+                        vec![&script],
+                    ] {
+                        let mut argv = windows_managed_launch_prefix(launcher, "stable", dir);
+                        let first_argument = argv.len() + 1;
+                        argv.extend(command.iter().map(|s| s.to_string()));
+                        argv.extend(["--".into(), "a & b".into()]);
+                        let launch =
+                            windows_program(agent.as_str(), Path::new(launcher), &argv[1..]);
+                        assert_eq!(launch.agent, Some(agent), "{argv:?}");
+                        assert_eq!(
+                            launch.cursor_environment(),
+                            (agent == Pi).then_some(("PI_HARDWARE_CURSOR", "1"))
+                        );
+                        assert_eq!(launch.program, Path::new(command[0]));
+                        assert_eq!(launch.arguments, &argv[first_argument..]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neither_the_provider_id_nor_a_script_alone_proves_an_agent() {
+        let launcher = "dure-control-plane.exe";
+        let prefix = windows_managed_launch_prefix(launcher, "stable", None);
+        for command in [
+            &["tool.exe", "pi.exe"][..],
+            &["gemini.exe"],
+            &["pi.cmd"],
+            &["node.exe"],
+            &["node.exe", "mine.js"],
+            &[
+                "node.exe",
+                "--require=C:/npm/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+            ],
+            &["node.exe", "-e", "pi()"],
+            &[
+                "node.exe",
+                "C:/npm/node_modules/@earendil-works/pi-coding-agent/test.js",
+            ],
+            &[
+                "node.exe",
+                "C:/npm/node_modules/@google/gemini-cli/bundle/gemini.js",
+            ],
+            &["C:/npm/node_modules/@earendil-works/pi-coding-agent/../mine.js"],
+            &[
+                "dure-control-plane.exe",
+                &prefix[1],
+                "stable",
+                "--",
+                "pi.exe",
+            ],
+        ] {
+            let mut argv = prefix.clone();
+            argv.extend(command.iter().map(|s| s.to_string()));
+            assert_eq!(
+                windows_program("pi", Path::new(launcher), &argv[1..]).agent,
+                None,
+                "{argv:?}"
+            );
+        }
+        let mut argv = prefix.clone();
+        argv.extend(["pwsh.exe".into(), "-c".into(), "pi".into()]);
+        let shell = windows_program("pi", Path::new(launcher), &argv[1..]);
+        assert_eq!(shell.agent, None);
+        assert_eq!(
+            managed_shell_agent("pi", shell.program),
+            Some(AgentProvider::Pi)
+        );
+
+        let mut argv = prefix;
+        argv.push("pi.exe".into());
+        for (id, name) in [("local-shell", launcher), ("pi", "other.exe")] {
+            assert_eq!(windows_program(id, Path::new(name), &argv[1..]).agent, None);
+        }
+        argv.remove(argv.len() - 2);
+        assert_eq!(
+            windows_program("pi", Path::new(launcher), &argv[1..]).agent,
+            None
+        );
+    }
 
     #[test]
     fn only_a_known_provider_through_a_shell_gets_the_first_probe() {

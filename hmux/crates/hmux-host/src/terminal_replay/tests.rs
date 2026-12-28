@@ -1947,6 +1947,192 @@ fn a_session_start_before_the_editor_waits_for_its_visible_input_cursor() {
 }
 
 #[test]
+fn a_report_before_the_launched_editor_does_not_admit_the_process_prompt() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let agent = AgentProvider::QwenCode;
+    let target = process_observed_fresh_agent_prompt_target(agent.as_str());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(agent))
+        .unwrap();
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            agent.as_str(),
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .ingest_output(b"Trust this folder?\r\n>  Allow?\x1b[3G")
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    replay
+        .ingest_output(format!("{}\x1b[?25h", hidden_framed_editor()).as_bytes())
+        .unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+}
+
+#[test]
+fn a_launcher_does_not_give_a_menu_the_keys_at_a_framed_prompt() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(AgentProvider::Pi))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    let target = process_observed_fresh_agent_prompt_target("pi");
+    let rule = "─".repeat(20);
+    let menu = format!(
+        "Trust this folder?\r\n{rule}\r\n\r\n{rule}\x1b[3;1H\x1b]7501;state=blocked:kind=auth\x07"
+    );
+    replay.ingest_output(menu.as_bytes()).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    replay
+        .ingest_output(b"\x1b]7501;state=working\x07")
+        .unwrap();
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+    replay.ingest_output(b"\x1b]7501;state=idle\x07").unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    replay.record_controller_input();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Refused
+    );
+}
+
+#[test]
+fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
+    use AgentProvider::*;
+    let rule = "─".repeat(20);
+    for (agent, line, column) in [
+        (QwenCode, ">   Message", 3),
+        (Gemini, " *   Message", 4),
+        (Pi, "", 1),
+        (Pi, "", 2),
+        (Opencode, "┃  Ask anything", 4),
+        (Claude, "❯ ", 3),
+        (Codex, "› \x1b[2mAsk anything\x1b[0m", 3),
+    ] {
+        for resumed in [false, true] {
+            let mut replay = replay_with_limits(TerminalReplayLimits::default());
+            replay.observe_direct_agent_launch();
+            replay
+                .observe_agent_identity(AgentIdentityObservation::managed_launch(agent))
+                .unwrap();
+            replay
+                .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                    AgentRuntimeStateSource::ProcessLifecycle,
+                ))
+                .unwrap();
+            if resumed {
+                replay
+                    .observe_provider_conversation_identity(
+                        ProviderConversationIdentityObservation::new(
+                            agent.as_str(),
+                            "conversation-1",
+                            ProviderConversationIdentitySource::LaunchRequest,
+                        ),
+                    )
+                    .unwrap();
+            }
+            let target = process_observed_fresh_agent_prompt_target(agent.as_str());
+            let (above, below) = match agent {
+                Opencode => ("┃".to_owned(), "┃".to_owned()),
+                Gemini => ("▄".repeat(20), "▀".repeat(20)),
+                _ => (rule.clone(), rule.clone()),
+            };
+            let screen = format!("\x1b[?25l\x1b[H{above}\r\n{line}\r\n{below}\x1b[2;{column}H");
+            replay.ingest_output(screen.as_bytes()).unwrap();
+            // Gemini CLI draws its own cursor and leaves this one hidden.
+            assert_eq!(
+                replay.agent_prompt_admission(&target),
+                if agent == Gemini {
+                    AgentPromptAdmission::Eligible
+                } else {
+                    AgentPromptAdmission::Pending
+                },
+                "{agent:?}"
+            );
+            let shown = if agent == Gemini { "" } else { "\x1b[?25h" };
+            replay
+                .ingest_output(format!("\x1b[?2026h{shown}").as_bytes())
+                .unwrap();
+            assert_eq!(replay.prepare_agent_prompt(&target), None);
+            replay.ingest_output(b"\x1b[?2026l").unwrap();
+            assert_eq!(
+                replay.agent_prompt_admission(&target),
+                AgentPromptAdmission::Eligible,
+                "{agent:?} resumed={resumed}"
+            );
+            replay
+                .ingest_output(b"\x1b[H\x1b[2JSign in\r\n>  Allow?\x1b[2;3H")
+                .unwrap();
+            assert_eq!(replay.prepare_agent_prompt(&target), None);
+        }
+    }
+}
+
+/// Gemini CLI 0.74.1 draws a sent message between the same half blocks, and
+/// its cursor is hidden everywhere.
+#[test]
+fn only_geminis_empty_editor_takes_the_first_message() {
+    let (above, below) = ("▄".repeat(60), "▀".repeat(60));
+    let rule = "─".repeat(60);
+    for (above, line, below, column, takes_it) in [
+        (&above, " >   Type your message", &below, 4, true),
+        (&above, " *   Type your message", &below, 4, true),
+        (&above, " > hello", &below, 9, false),
+        (&above, " > hello", &below, 4, false),
+        (&above, " >   Type your message", &below, 1, false),
+        (&above, " !   Type your command", &below, 4, false),
+        (&rule, " >   Type your message", &rule, 4, false),
+        (&above, " >   Type your message", &rule, 4, false),
+        (&above, ">   Type your message", &below, 3, false),
+    ] {
+        let mut replay =
+            TerminalReplay::new(fence(), 4, 60, TerminalReplayLimits::default()).unwrap();
+        replay.observe_direct_agent_launch();
+        replay
+            .observe_agent_identity(AgentIdentityObservation::managed_launch(
+                AgentProvider::Gemini,
+            ))
+            .unwrap();
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProcessLifecycle,
+            ))
+            .unwrap();
+        let screen =
+            format!("\x1b[?25l\x1b[H{above}\x1b[2;1H{line}\x1b[3;1H{below}\x1b[2;{column}H");
+        replay.ingest_output(screen.as_bytes()).unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&process_observed_fresh_agent_prompt_target("gemini")),
+            if takes_it {
+                AgentPromptAdmission::Eligible
+            } else {
+                AgentPromptAdmission::Pending
+            },
+            "{above} / {line} / {below} at {column}"
+        );
+    }
+}
+
+#[test]
 fn identityless_fresh_prompt_bootstraps_from_the_host_observed_agent_process() {
     let mut runtime_without_agent = replay_with_limits(TerminalReplayLimits::default());
     runtime_without_agent
