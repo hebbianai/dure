@@ -811,7 +811,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.move.unsentText": "You have unsent text in {name}'s terminal. Send or clear it, then go on with {to}.",
 	"agents.move.conversationUnread": "Dure can't read this agent's {from} conversation, so {to} would start without it.",
 	"agents.move.stays": "{name} stays on {from}.",
-	"agents.move.staysUntilReset": "{name} stays on {from} and goes on when the limit resets at {time}.",
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
 	"agents.accountSwitch.accountFolder":
 		"That account's folder already has its own {entries} where Dure shares the provider's.",

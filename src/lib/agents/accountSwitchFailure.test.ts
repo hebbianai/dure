@@ -32,7 +32,6 @@ import {
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
-import { momentLabel } from "@/lib/ui/moment";
 import { formatBytes } from "@/lib/usage/systemResources";
 import type { Project } from "@/types";
 
@@ -505,14 +504,13 @@ describe("why a terminal agent didn't go on with Codex (#2857)", () => {
 		}
 	});
 
-	it("says that the conversation can't be read, then where the agent stays and until when", () => {
+	it("says that the conversation can't be read, and that the agent stays where no other line does", () => {
 		const unread = refused("agent_runtime_provider_conversation_unavailable");
 		const said = () => credentialSwitchFailureDescription(terminalMoveFailure(claude, "codex", unread)?.message);
 		const why = t("agents.move.conversationUnread", words);
 		expect(said()).toBe(`${why} ${t("agents.move.stays", words)}`);
-		const atMs = Date.now() + 60_000;
-		useAgentAttention.setState({ recoveryWaits: { "agent-claude": atMs } });
-		expect(said()).toBe(`${why} ${t("agents.move.staysUntilReset", { ...words, time: momentLabel(atMs, Date.now()) })}`);
+		useAgentAttention.setState({ recoveryWaits: { "agent-claude": Date.now() + 60_000 } });
+		expect(said()).toBe(why);
 		useAgentAttention.setState({ recoveryWaits: {} });
 		expect(switchMayWorkAgain(terminalMoveFailure(claude, "codex", unread))).toBe(false);
 	});

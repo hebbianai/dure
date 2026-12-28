@@ -809,7 +809,6 @@ export const agents: Record<string, string> = {
 	"agents.move.unsentText": "Há texto não enviado no terminal de {name}. Envie ou apague o texto e depois continue com {to}.",
 	"agents.move.conversationUnread": "O Dure não consegue ler a conversa do {from} deste agente, então o {to} começaria sem ela.",
 	"agents.move.stays": "{name} continua no {from}.",
-	"agents.move.staysUntilReset": "{name} continua no {from} e prossegue quando o limite for redefinido ({time}).",
 	"agents.accountSwitch.stateUnknown": "O Dure ainda não sabe se o agente está ocioso, porque ele não informou nada desde que iniciou. Envie uma mensagem e troque de conta quando ele responder.",
 	"agents.accountSwitch.accountFolder":
 		"A pasta dessa conta já tem seus próprios {entries} onde o Dure compartilha os do provedor.",

@@ -809,7 +809,6 @@ export const agents: Record<string, string> = {
 	"agents.move.unsentText": "{name}의 터미널에 보내지 않은 텍스트가 있습니다. 보내거나 지운 뒤 {to}로 이어가세요.",
 	"agents.move.conversationUnread": "Dure가 이 에이전트의 {from} 대화를 읽을 수 없어, {to}는 그 대화 없이 시작하게 됩니다.",
 	"agents.move.stays": "{name} 에이전트는 {from}에 남아 있습니다.",
-	"agents.move.staysUntilReset": "{name} 에이전트는 {from}에 남아 있으며, {time}에 한도가 초기화되면 이어서 진행합니다.",
 	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
 	"agents.accountSwitch.accountFolder":
 		"해당 계정 폴더에 Dure가 프로바이더 파일을 공유하는 자리에 자체 {entries} 항목이 이미 있습니다.",

@@ -29,7 +29,6 @@ import {
 	DureBackendRequestError,
 	dureBackendRefusedForGood,
 } from "@/lib/ipc/dureBackend";
-import { momentLabel } from "@/lib/ui/moment";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { useStore } from "@/store";
@@ -522,14 +521,13 @@ export function terminalMoveFailure(
 	if (refusal.details?.reasonCode === "controller_input_pending")
 		return new AccountSwitchFailure("account_move_unsent_text", t("agents.move.unsentText", words), refusal);
 	if (refusal.code !== "agent_runtime_provider_conversation_unavailable") return undefined;
-	const resumesAtMs = useAgentAttention.getState().recoveryWaits[agent.id];
+	// An agent that waits for its limit's reset has a line that says when it
+	// goes on, and with it that it stays.
+	const waits = useAgentAttention.getState().recoveryWaits[agent.id] !== undefined;
+	const why = t("agents.move.conversationUnread", words);
 	return new AccountSwitchFailure(
 		"account_move_conversation_unread",
-		`${t("agents.move.conversationUnread", words)} ${
-			resumesAtMs === undefined
-				? t("agents.move.stays", words)
-				: t("agents.move.staysUntilReset", { ...words, time: momentLabel(resumesAtMs, Date.now()) })
-		}`,
+		waits ? why : `${why} ${t("agents.move.stays", words)}`,
 		refusal,
 	);
 }

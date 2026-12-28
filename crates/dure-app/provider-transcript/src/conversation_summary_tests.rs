@@ -74,6 +74,18 @@ fn claude_compaction(trigger: &str, command_args: Option<&str>) -> Vec<Value> {
     records
 }
 
+/// The note above a typed `/compact` speaks of that command alone: the
+/// person's own command after it asks the agent for something.
+#[test]
+fn a_command_after_a_typed_compaction_still_asks() {
+    let mut records = claude_compaction("manual", Some(""));
+    records.push(json!({"type": "user", "message": {"content": "/review 123"}}));
+    let entries = read("claude", &records).entries;
+    let asked = entries.last().unwrap();
+    assert_eq!(asked.text, "/review 123");
+    assert!(!asked.asks_nothing);
+}
+
 /// A compaction in the middle of a turn: the summary stands in its place as
 /// no one's message, so the turn goes on around it.
 #[test]

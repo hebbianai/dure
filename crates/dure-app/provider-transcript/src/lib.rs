@@ -1057,6 +1057,9 @@ fn read_window(
         let mut entry = None;
         let mut taken = false;
         if let Some((role, text)) = parse(&value) {
+            // The note speaks of the next record alone, also where that one
+            // joins the summary before it.
+            let noted = role == ConversationTurnRole::User && std::mem::take(&mut asks_nothing);
             if role == ConversationTurnRole::User {
                 let before = records.back_mut().and_then(|record| record.entry.as_mut());
                 taken = before.is_some_and(|entry| take_command(entry, &text));
@@ -1078,9 +1081,7 @@ fn read_window(
                 let mut made = ProviderTranscriptEntry::new(role, text, attachments);
                 made.attached_files = attached_files;
                 made.reports_error = provider == "claude" && claude_main_thread_error(&value);
-                made.asks_nothing = role == ConversationTurnRole::User
-                    && std::mem::take(&mut asks_nothing)
-                    && made.text.starts_with('/');
+                made.asks_nothing = noted && made.text.starts_with('/');
                 made.ends_turn = ends_turn && role == ConversationTurnRole::Agent;
                 entry = Some(made);
             }

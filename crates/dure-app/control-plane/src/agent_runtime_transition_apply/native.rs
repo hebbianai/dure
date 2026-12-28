@@ -112,7 +112,9 @@ pub(super) async fn stop_source(
                     if transition.intent.moves_provider() {
                         // Nothing fences this stop to an empty prompt or to
                         // the limit, so the last thing before it is another
-                        // look.
+                        // look, after what takes time to read.
+                        let ends_anyway =
+                            !requires_idle || stop_reads_limit(state, transition).await;
                         let SourceObservation::Inspected(now) =
                             observe_source(state, &transition.intent.source, authority).await?
                         else {
@@ -121,8 +123,7 @@ pub(super) async fn stop_source(
                         admit_stop(transition, &now)?;
                         let as_seen = now.is_exited_exact()
                             || now.controller_input_pending == Some(false)
-                                && (!requires_idle
-                                    || stops_at_limit(state, transition, &now).await);
+                                && (ends_anyway || types_limit(transition, &now));
                         if !as_seen {
                             return Err(kept_busy(AgentBusyReason::StateUnavailable));
                         }
@@ -415,13 +416,20 @@ async fn stops_at_limit(
     let waits_on_its_account = transition.never_ends_work() && !transition.intent.moves_account();
     transition.intent.workspace_move.is_none()
         && !waits_on_its_account
-        && (limit_change_goes_over(
-            &transition.intent.source_stop_policy,
-            transition.deferred_target.is_none(),
-            inspection,
-        )
-        .is_some()
-            || stop_reads_limit(state, transition).await)
+        && (types_limit(transition, inspection) || stop_reads_limit(state, transition).await)
+}
+
+/// Whether the Host itself says that the limit stopped the source.
+fn types_limit(
+    transition: &AgentRuntimeTransitionRecordV1,
+    inspection: &HmuxSessionInspection,
+) -> bool {
+    limit_change_goes_over(
+        &transition.intent.source_stop_policy,
+        transition.deferred_target.is_none(),
+        inspection,
+    )
+    .is_some()
 }
 
 /// Whether the stop of a change that continues a turn its admission let go

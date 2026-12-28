@@ -57,9 +57,10 @@ pub fn transcript_bodies(activity: ProviderConversationActivity) -> Vec<AgentTim
         .iter()
         .rposition(|entry| entry.ends_turn)
         .is_some_and(|answer| {
-            entries[answer + 1..]
-                .iter()
-                .all(|entry| entry.origin.is_some() || entry.asks_nothing)
+            answer >= turn
+                && entries[answer + 1..]
+                    .iter()
+                    .all(|entry| entry.origin.is_some() || entry.asks_nothing)
                 && activity
                     .tools
                     .iter()
@@ -768,6 +769,11 @@ mod tests {
         assert!(went_on.contains(" and stopped before it finished:"));
         assert!(went_on.contains("Its last words to the person: \"Fixed.\""));
         assert!(went_on.ends_with("Go on from where the last turn stopped."));
+        // So did a message that waited for the agent.
+        let woken = told(&read(
+            answered.clone() + &user(dure_provider_transcript::inbox_wake::InboxWake::RESUME),
+        ));
+        assert!(woken.ends_with("Go on from where the last turn stopped."));
         let finished = told(&read(answered.clone()));
         assert_eq!(told(&read(answered + &command)), finished);
         assert!(finished.contains("Its last words to the person: \"Fixed.\""));
