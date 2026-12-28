@@ -3,7 +3,7 @@
 // agent wasn't told once it had changed.
 import { create } from "zustand";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import type { HubGoOnUntold, HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
+import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 
 type ModelOffer =
 	| {
@@ -35,12 +35,12 @@ export function pressModelOffer(agentId: string, seen: Pick<HubModelOffer, "stop
 	offered.run();
 }
 
-/** Agent ID → that it runs another model now and the message to go on didn't
- * reach it. Its offer is gone by then: it stands at no limit any more. */
-export const useUntoldAgents = create<Readonly<Record<string, HubGoOnUntold | undefined>>>(() => ({}));
+/** Agent ID → whether its model changed and the message to go on didn't reach
+ * it. Its offer is gone by then: it stands at no limit any more. */
+export const useUntoldAgents = create<Readonly<Record<string, boolean | undefined>>>(() => ({}));
 
-export function noteUntold(agentId: string, name: string): void {
-	useUntoldAgents.setState({ [agentId]: { name } });
+export function noteUntold(agentId: string): void {
+	useUntoldAgents.setState({ [agentId]: true });
 }
 
 /** An agent that works was told since, by whoever wrote to it. */

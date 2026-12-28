@@ -575,7 +575,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(modelOffer ? { goOnWithModel: modelOffer } : {}),
 		...(modelWait ? { modelChangeWaits: modelWait } : {}),
-		...(scene === "go-on-untold" ? { goOnUntold: { name: query.get("name") ?? "Gemini 4 Neon" } } : {}),
+		...(scene === "go-on-untold" ? { goOnUntold: true as const } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",

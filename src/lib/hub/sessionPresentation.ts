@@ -7,7 +7,6 @@ import { type AgentHostWait, waitsInTerminal } from "@/lib/agents/inputReason";
 import {
 	HUB_AGENT_SETTING_KINDS,
 	type HubAgentSettingKind,
-	type HubGoOnUntold,
 	type HubModelChangeWait,
 	type HubModelOffer,
 } from "@/lib/hub/agentSettingWire";
@@ -122,7 +121,7 @@ export interface SessionPresentation
 	readonly modelChangeWaits?: HubModelChangeWait;
 	/** The Agent changed to such a model and the message to go on didn't reach
 	 * it, until it works again (#4621). */
-	readonly goOnUntold?: HubGoOnUntold;
+	readonly goOnUntold?: true;
 	/** Since when the Agent rests (`agent_runtime.resting.list`, #3928): its
 	 * backend stopped it while it was idle, and a message wakes it. Its
 	 * `displayState` still says what its session does. Absent for one that
@@ -227,7 +226,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly limitResetsAtMs?: number;
 	readonly goOnWithModel?: HubModelOffer;
 	readonly modelChangeWaits?: HubModelChangeWait;
-	readonly goOnUntold?: HubGoOnUntold;
+	readonly goOnUntold?: boolean;
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: number;
 	readonly stoppedAtMs?: number;
@@ -307,7 +306,7 @@ export function sessionPresentation(
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
 		...(row.goOnWithModel ? { goOnWithModel: row.goOnWithModel } : {}),
 		...(row.modelChangeWaits ? { modelChangeWaits: row.modelChangeWaits } : {}),
-		...(row.goOnUntold ? { goOnUntold: row.goOnUntold } : {}),
+		...(row.goOnUntold ? { goOnUntold: true as const } : {}),
 		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
 		...(row.stoppedAtMs === undefined ? {} : { stoppedAtMs: row.stoppedAtMs }),
 		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),

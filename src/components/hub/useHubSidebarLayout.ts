@@ -295,7 +295,8 @@ export function useHubSidebarLayoutForSpaces(
 					(failed ? chatLimits[agent.id]?.resetsAtMs : undefined),
 				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
 				modelChangeWaits: failed ? modelOffers[agent.id]?.waits : undefined,
-				goOnUntold: untoldAgents[agent.id],
+				// One that ended is told nothing any more; one that rests wakes.
+				goOnUntold: untoldAgents[agent.id] && (displayState !== "exited" || restingSince[agent.id] !== undefined),
 				restingSinceMs: restingSince[agent.id],
 				waitsForLead: waitsForLead[agent.id],
 				switchingAccount: switchingAccount[agent.id],

@@ -218,7 +218,7 @@ function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | u
  * go on (#4621): the box below it is where the person tells it. */
 function renderUntold({ view }: WorkItem): HTMLElement | undefined {
 	if (!view?.goOnUntold) return undefined;
-	const line = element("p", undefined, t("agents.chat.recovery.goOnWithModelUntold", { model: view.goOnUntold.name }));
+	const line = element("p", undefined, t("talk.goOnUntold"));
 	line.setAttribute("role", "status");
 	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
 	item.append(line);

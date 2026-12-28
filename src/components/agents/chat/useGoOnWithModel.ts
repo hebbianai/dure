@@ -3,6 +3,7 @@ import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnF
 import type { GoOn } from "@/components/agents/chat/useGoOn";
 import { useWaitReason } from "@/components/agents/chat/useWaitReason";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import { type ModelWaitAfter, modelWaitAfter, modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
@@ -161,8 +162,9 @@ export function useGoOnWithModel({
 		if (shown.current && standing.current === pressed.stop) setFailed({ ...pressed, why: notice });
 		else {
 			showErrorToast(untoldText(model.label, notice, false));
-			// Whoever pressed on the phone reads it on the agent's row there.
-			noteUntold(agent.id, model.label);
+			// Whoever pressed on the phone reads it on the agent's row there. One
+			// that works already was told by someone.
+			if (useAgentAttention.getState().displayStates[agent.id] !== "working") noteUntold(agent.id);
 		}
 	};
 	return {

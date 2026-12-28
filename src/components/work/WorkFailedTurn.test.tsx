@@ -1029,11 +1029,27 @@ it("says on the desktop and on the phone's row that a restarted terminal agent w
 	expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" })));
 	// The phone's row says it too, until the agent works again.
 	const untold = () => useUntoldAgents.getState().chatty;
-	expect(untold()).toEqual({ name: "Gemini 4 Neon" });
+	expect(untold()).toBe(true);
 	act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" } }));
 	expect(untold()).toBeDefined();
 	act(() => useAgentAttention.setState({ displayStates: { chatty: "working" } }));
 	expect(untold()).toBeUndefined();
+});
+
+it("keeps nothing for the phone where the agent works by the time its message is refused (#4621)", async () => {
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	groupLimit(2);
+	const card = stoppedAtGroup(14_038);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+	// Someone told it in its terminal meanwhile.
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "working" } }));
+	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
+	expect(calls.toast).toHaveBeenCalled();
+	expect(useUntoldAgents.getState().chatty).toBeUndefined();
 });
 
 it("offers a phone no model, and a desktop no press, while the agent's account changes (#4621)", async () => {

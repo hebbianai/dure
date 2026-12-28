@@ -917,8 +917,14 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnUntold;
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "waiting" } }));
 		expect(sent()).toBeUndefined();
-		act(() => noteUntold(agent.id, "Gemini 4 Neon"));
-		expect(sent()).toEqual({ name: "Gemini 4 Neon" });
+		act(() => noteUntold(agent.id));
+		expect(sent()).toBe(true);
+		// One that ended is told nothing any more; one that rests wakes.
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "exited" } }));
+		expect(sent()).toBeUndefined();
+		act(() => useAgentAttention.setState({ restingSince: { [agent.id]: 5 } }));
+		expect(sent()).toBe(true);
+		act(() => useAgentAttention.setState({ restingSince: {} }));
 		act(() => forgetToldAgents({ [agent.id]: "working" }));
 		expect(sent()).toBeUndefined();
 	});

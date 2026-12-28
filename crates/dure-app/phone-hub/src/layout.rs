@@ -794,7 +794,7 @@ mod tests {
                 "heldPrompts": 2,
                 "goOnWithModel": { "group": "Claude", "stop": "turn-4", "model": "neon", "name": "Neon" },
                 "modelChangeWaits": { "group": "Claude", "name": "Neon", "after": "work", "told": true },
-                "goOnUntold": { "name": "Neon" },
+                "goOnUntold": true,
             }))
             .expect("every field reads");
         let shown = serde_json::to_value(&live).unwrap();

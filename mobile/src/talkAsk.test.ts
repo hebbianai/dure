@@ -168,8 +168,8 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 	};
 
 	it("says that an agent with another model wasn't told to go on, and nothing beside another card (#4621)", () => {
-		const goOnUntold = { name: "Gemini 4 Neon" };
-		const words = t("agents.chat.recovery.goOnWithModelUntold", { model: goOnUntold.name });
+		const goOnUntold = true;
+		const words = t("talk.goOnUntold");
 		const line = card("waiting", { goOnUntold });
 		expect(line?.querySelector("[role=status]")?.textContent).toBe(words);
 		expect(line?.querySelector("button")).toBeNull();

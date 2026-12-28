@@ -227,10 +227,17 @@ pub(crate) fn known_unix_ms<'de, D: serde::Deserializer<'de>>(
         .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)))
 }
 
-/// A value this build can't read is none, and costs the phone nothing else.
-fn readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+/// An offer this build can't read is none, and costs the phone nothing else.
+fn known_model_offer<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<T>, D::Error> {
+) -> Result<Option<ModelOffer>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
+/// A wait this build can't read is none, and costs the phone nothing else.
+fn known_model_wait<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ModelChangeWait>, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
@@ -273,14 +280,6 @@ pub struct ModelChangeWait {
     /// it, the person does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told: bool,
-}
-
-/// A model change after which the agent wasn't told to go on
-/// (`SessionPresentation::go_on_untold`).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GoOnUntold {
-    /// What the provider calls the model the agent runs now.
-    pub name: String,
 }
 
 /// Desktop-owned display observations. Kept out of the persisted placement
@@ -439,7 +438,7 @@ pub struct SessionPresentation {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "readable"
+        deserialize_with = "known_model_offer"
     )]
     pub go_on_with_model: Option<ModelOffer>,
     /// Instead of `go_on_with_model`: the Agent's change to such a model waits,
@@ -449,18 +448,18 @@ pub struct SessionPresentation {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "readable"
+        deserialize_with = "known_model_wait"
     )]
     pub model_change_waits: Option<ModelChangeWait>,
-    /// The Agent changed to such a model and the message to go on didn't
-    /// reach it (#4621), until it works again. Absent otherwise and from
-    /// older desktops; an older phone ignores it.
+    /// `true` once the Agent changed to such a model and the message to go on
+    /// didn't reach it (#4621), until it works again. Absent otherwise and
+    /// from older desktops; an older phone ignores it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "readable"
+        deserialize_with = "told_true"
     )]
-    pub go_on_untold: Option<GoOnUntold>,
+    pub go_on_untold: Option<bool>,
     /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
     /// stopped it while it was idle and kept its conversation, and a message
     /// wakes it. Its state then says `exited`. Absent for one that ended or
@@ -1563,20 +1562,17 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_that_was_not_told_is_optional_and_an_unreadable_one_leaves_the_row_readable() {
+    fn an_agent_that_was_not_told_to_go_on_says_so_or_nothing() {
         let read = |untold: serde_json::Value| {
-            serde_json::from_value::<SessionPresentation>(serde_json::json!({
-                "displayState": "waiting", "goOnUntold": untold,
-            }))
-            .expect("the row reads")
+            let row = serde_json::json!({ "displayState": "waiting", "goOnUntold": untold });
+            let read: SessionPresentation = serde_json::from_value(row).expect("the row reads");
+            serde_json::to_value(read).unwrap()
         };
-        let untold = serde_json::json!({ "name": "Gemini 4 Neon" });
-        let row = serde_json::to_value(read(untold.clone())).unwrap();
-        assert_eq!(row["goOnUntold"], untold);
-        for odd in [serde_json::Value::Null, 7.into(), serde_json::json!({})] {
+        assert_eq!(read(true.into())["goOnUntold"], true);
+        for odd in [serde_json::Value::Null, false.into(), 7.into()] {
             let row = read(odd);
-            assert_eq!(row.go_on_untold, None);
-            assert_eq!(row.display_state.as_deref(), Some("waiting"));
+            assert_eq!(row.get("goOnUntold"), None);
+            assert_eq!(row["displayState"], "waiting");
         }
     }
 
