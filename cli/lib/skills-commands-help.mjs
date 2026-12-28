@@ -8,8 +8,8 @@ export const SKILLS_COMMANDS = Object.freeze({
   rows: [
     {
       name: "get",
-      usage: ["dure skills get <name> [--json]"],
-      summary: ["Read the guide bundled with this CLI; no running app required"],
+      usage: ["dure skills get <name> [topic] [--json]"],
+      summary: ["Read the guide bundled with this CLI, or one topic of it; no running app required"],
     },
     {
       name: "list",
@@ -57,7 +57,8 @@ export const SKILLS_COMMANDS = Object.freeze({
     {
       about: ["get"],
       text: `get prints the guide of the CLI you run, also when an installed copy is older.
---json adds that CLI's version and build.`,
+A guide names its topics; with one, get prints that page instead, and an unknown
+topic is answered with the ones there are. --json adds that CLI's version and build.`,
     },
     {
       about: ["status", "update"],
