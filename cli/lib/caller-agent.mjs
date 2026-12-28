@@ -1,7 +1,7 @@
 // The Agent this process runs for, and the name it goes by: the one answer
 // behind `dure whoami` and the sender a `dure send` header names.
 import { appBackendContext, recordedLocalBackend } from "./backend-query-context.mjs";
-import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
 import { identifyCaller } from "./client-introduction.mjs";
 import { agentsInSession } from "./client-registry.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -12,8 +12,7 @@ import { callerRun, sessionAgentIds } from "./run-agent-selection.mjs";
 /** One budget for identifying the caller, including any fallback reads. */
 const LOOKUP_DEADLINE_MS = 2500;
 
-function callerBudget(deadlineMs = LOOKUP_DEADLINE_MS) {
-  const until = Date.now() + Math.min(LOOKUP_DEADLINE_MS, deadlineMs);
+function callerBudget(until) {
   return async (read) => {
     const remaining = until - Date.now();
     const timeout = () => new BackendTransportError("backend_transport_timeout");
@@ -31,10 +30,15 @@ function callerBudget(deadlineMs = LOOKUP_DEADLINE_MS) {
 
 // A null client is a refusal. An unavailable read says nothing about the
 // claim. A remote outbox can use the same answer as the sender or Run.
+// Without that address a server's answers reach nobody (`asClient`), so it
+// may wait for this computer's backend to start. A name isn't worth that.
 async function lookupCaller(claim, { callerBackend, requestBackend = performBackendProfileRequest, deadlineMs, identify, asClient }) {
-  const within = callerBudget(deadlineMs);
-  const request = (profile, body, options) => within((remaining) =>
+  const commandEnds = Date.now() + (deadlineMs ?? Infinity);
+  const budget = (limit) => callerBudget(Math.min(commandEnds, Date.now() + limit));
+  const requestWith = (within) => (profile, body, options) => within((remaining) =>
     requestBackend(profile, body, { ...options, deadlineMs: remaining }));
+  const within = budget(asClient ? BACKEND_WORKFLOW_DEADLINE_MS : LOOKUP_DEADLINE_MS);
+  const request = requestWith(within);
   const local = callerBackend ?? (claim && asClient && !identify ? appBackendContext : recordedLocalBackend);
   const backend = await within(() => local()).catch(() => null);
   let client;
@@ -43,7 +47,7 @@ async function lookupCaller(claim, { callerBackend, requestBackend = performBack
     client = await identifyCaller({ caller: claim }, { backend: async () => backend, request });
   }
   if (client && claim.agentId && client.agentId !== claim.agentId) client = null;
-  return { backend, request, client };
+  return { backend, request: asClient ? requestWith(budget(LOOKUP_DEADLINE_MS)) : request, client };
 }
 
 /** The Agents of the app's list this process may run for: the one a Chat

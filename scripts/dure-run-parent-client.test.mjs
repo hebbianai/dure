@@ -153,6 +153,28 @@ describe("dure run warns the caller before starting a worker it cannot hear from
     }
   });
 
+  it.each([[undefined, true], [5000, false]])(
+    "waits for a slow backend of this computer to name the return address on a server, within deadline %s",
+    async (deadlineMs, named) => {
+      const local = backend({ kind: "local", capabilities: [CLIENT_LINK_CAPABILITY, "agent_spawn.list"] });
+      vi.useFakeTimers();
+      try {
+        const started = Date.now();
+        const slow = (answer) => new Promise((resolve) => setTimeout(() => resolve(answer), 10_000));
+        const callerBackend = () => slow(local);
+        const requestBackend = vi.fn(async () => ({ result: CLIENT }));
+        const start = resolveRunParentAcrossBackends({ environment: chat, backend: backend({ capabilities: [
+          origin, CLIENT_OUTBOX_CAPABILITY] }), deadlineMs }, { callerBackend, requestBackend })
+          .then((answer) => ({ answer, took: Date.now() - started }));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await start).toEqual(named
+          ? { took: 10_000, answer: { parent: CLIENT, source: "caller_client", startedByAgent: true } }
+          : { took: 5000, answer: { parent: undefined, source: "none" } });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
   it("spends only the remaining command budget checking the local Chat Run after a store error", async () => {
     const local = backend({ kind: "local", capabilities: [origin, "agent_spawn.parent_claim.v1",
       CLIENT_LINK_CAPABILITY, "agent_spawn.list"] });
