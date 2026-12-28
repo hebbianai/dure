@@ -59,11 +59,11 @@ export function removalToken(plan, now = Date.now()) {
 
 /** Throws unless `token` still holds, and spends it: a second use finds its
  * file there. The files of tokens that don't hold any more go. */
-function spend(token, environment, now) {
+function spend(token, { profileId, environment, now }) {
   const [, until, sum] = TOKEN.exec(token ?? "") ?? [];
-  if (until === undefined) throw new BackendRemoveError("backend_remove_token_invalid");
+  if (until === undefined) throw new BackendRemoveError("backend_remove_token_invalid", { profileId });
   const expires = Number.parseInt(until, 36);
-  if (!(expires > now && expires <= now + TOKEN_HOLDS_MS)) throw new BackendRemoveError("backend_remove_token_expired");
+  if (!(expires > now && expires <= now + TOKEN_HOLDS_MS)) throw new BackendRemoveError("backend_remove_token_expired", { profileId });
   const folder = join(appHome(environment), SPENT);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   for (const name of readdirSync(folder)) {
@@ -73,7 +73,7 @@ function spend(token, environment, now) {
   try {
     writeFileSync(join(folder, token), "", { flag: "wx", mode: 0o600 });
   } catch (error) {
-    if (error?.code === "EEXIST") throw new BackendRemoveError("backend_remove_token_spent");
+    if (error?.code === "EEXIST") throw new BackendRemoveError("backend_remove_token_spent", { profileId });
     throw error;
   }
   return { until, sum };
@@ -191,7 +191,7 @@ export async function removeBackend(
   { profileId, token },
   { environment = process.env, now = Date.now(), onStep = () => {}, ...given } = {},
 ) {
-  const { until, sum } = spend(token, environment, now);
+  const { until, sum } = spend(token, { profileId, environment, now });
   const plan = await planBackendRemoval({ profileId }, { environment, ...given });
   if (plan.refusal !== null) return plan;
   if (digest(plan, until) !== sum) throw new BackendRemoveError("backend_remove_plan_changed");

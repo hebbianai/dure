@@ -152,6 +152,9 @@ export function appAccountChoices(
 	const choices: AccountChoice[] = own.map((account) => {
 		const reading = readings?.get(account.id);
 		const conflict = blocked?.get(account.id);
+		// The account itself when nothing is added: views compare the current
+		// account by identity.
+		if (!reading && !conflict) return account;
 		return {
 			...account,
 			...(reading ? { reading } : {}),
