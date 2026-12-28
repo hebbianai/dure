@@ -282,6 +282,15 @@ dure wait --children any --json                 # first child settled
 dure wait --children next --after CURSOR --json # next child to settle anew
 ```
 
+The launch receipt stays as it was at send time. For a held first prompt,
+`dure runs list` and `dure wait --children` add `firstPrompt` to the child.
+A child that needs a person, even for sign-in at startup, asks for attention.
+A lost prompt counts as `launch_failed` while the agent is waiting for work.
+The parent hears about the loss once. After a second send the wait follows
+the work until a turn finishes, a question opens or the agent ends.
+The answer still names the lost prompt. If someone typed first, the turn
+may belong to what they typed.
+
 Do independent work first unless it would slow the work in progress.
 Set a time to expect news. If it passes, check the cause once and clear it
 or name the decision needed and who can make it.
@@ -702,8 +711,10 @@ The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account an agent runs on (`provider_default` for the provider's default
 login), or `unknown`.
-Automatic account recovery moves an agent only within its account's organization,
-between personal plans, or within a recovery group (`dure recovery --help`). Add
+Automatic account recovery treats a recovery group as a closed boundary first:
+an account named in any group shares agents only with accounts it stands in a
+group with (`dure recovery --help`). Accounts in no group move only within
+their own organization or between personal plans. Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
 stays there. `dure runs recovery NAME on|off` changes either later. While
@@ -1757,6 +1768,13 @@ they trust the folder, and the task ends as `start_failed` if they don't;
 `dure wait --task …` covers both. There is no need to send the task again. If you
 do, use the printed `--idempotency-key`, or a second worker starts.
 
+For a held first prompt, check the printed `dure workflow show` or
+`dure wait --task` command. The worker keeps its session. A confirmed loss
+can appear under `promptDelivery.errorCode` while the task is active.
+A second send lets that worker finish the task with `dure workflow done`.
+If a turn ends without `dure workflow done`, `dure wait --task` reports
+`wait_task_incomplete` and the task stays active.
+
 After a timeout or a `workflow_delegate_start_uncertain` failure, run the same
 command again with the printed `--idempotency-key`. With that key, the backend
 returns the original task instead of starting another worker. Without it, a
@@ -1809,7 +1827,17 @@ dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, 
 dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
 
-A plain send's receipt proves only the write to the terminal. An agent stopped
+A waking agent without an inbox can have its first message held. Follow the
+printed `dure wait SESSION --workspace ID --first-prompt EPOCH` command
+(`diagnostic.follow`) or use `--track` to wait in the send itself. There is
+no inbox tracking file in this case. In JSON, `firstPrompt.state` is `held`
+while the Host waits, `written` once it types the message, or `let_go` with
+a reason if it was lost. Unknown means nobody can say whether it arrived.
+An older Host or backend may give no answer. If a wait times out, check
+again with the same command. Dure keeps no copy. If the prompt was lost,
+the answer says how to send it again.
+
+An ordinary terminal write proves only that the text reached the terminal. An agent stopped
 at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.

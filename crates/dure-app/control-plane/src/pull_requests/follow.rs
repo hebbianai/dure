@@ -574,6 +574,7 @@ impl Failures {
                             message,
                             false,
                             Some(agent_inbox::Typing::PullRequest(f)),
+                            None,
                         )
                         .await
                         .map(|_| Handed::Taken)

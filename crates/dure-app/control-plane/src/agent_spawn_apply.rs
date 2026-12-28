@@ -40,7 +40,6 @@ use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::owner_write_access::SystemAccounts;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
-use crate::run_links::{ChildRuntime, child_runtime};
 use crate::workflow_launch::{
     CredentialAwareWorkflowSessionLauncher, LaunchPromptObservation, LaunchPromptWatch,
     WORKFLOW_PROMPT_HELD_FOR_START,
@@ -1848,29 +1847,7 @@ pub(crate) fn session_holding_prompt(
     held.then(|| runtime_session(receipt).ok()).flatten()
 }
 
-/// What became of the prompt this start's Host held, whatever the receipt
-/// says for good.
-pub(crate) async fn first_prompt(
-    state: &ServiceState,
-    receipt: &AgentSpawnJournalReceiptV1,
-) -> FirstPrompt {
-    if session_holding_prompt(receipt).is_none() {
-        return FirstPrompt::NotSaid;
-    }
-    match child_runtime(state, &receipt.plan.agent_id).await {
-        Ok(ChildRuntime::Terminal(selection, authority)) => {
-            let host = inspect_terminal(state, &selection, &authority).await;
-            let host = host.ok().flatten();
-            first_prompt_on(state, receipt, &selection, &authority, host.as_ref()).await
-        }
-        Ok(ChildRuntime::Stopped { .. }) => first_prompt_of_stopped(state, receipt).await,
-        _ => FirstPrompt::NotSaid,
-    }
-}
-
-/// [`first_prompt`] of an agent that was stopped, and its Host with it: what
-/// the terminal it was stopped in left behind. Nobody can say more of it than
-/// that the agent may not have received it.
+/// What the terminal of a stopped agent left behind.
 pub(crate) async fn first_prompt_of_stopped(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
@@ -1900,7 +1877,7 @@ pub(crate) async fn first_prompt_of_stopped(
     }
 }
 
-/// [`first_prompt`] of an agent whose terminal is `authority`'s now, by what
+/// The first prompt of an agent whose terminal is `authority`'s now, by what
 /// that terminal's `host` says. The agent's own conversation proves that it
 /// got the prompt where no Host can say, as an older one never does.
 pub(crate) async fn first_prompt_on(

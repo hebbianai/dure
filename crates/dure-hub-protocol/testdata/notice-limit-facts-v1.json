@@ -1,0 +1,476 @@
+{
+	"read": [
+		{
+			"hub_notice_version": 1,
+			"limit_facts": {
+				"account": "Work",
+				"window": "weekly",
+				"scope": {
+					"name": "Fable"
+				},
+				"resets_at_ms": 1800000000000,
+				"waiting": 0
+			},
+			"status": "found",
+			"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+			"key": "agent-1"
+		},
+		{
+			"hub_notice_version": 1,
+			"limit_count": 2,
+			"limit_facts": {
+				"account": "Work",
+				"window": "5h",
+				"resets_at_ms": 1800000000000,
+				"waiting": 2
+			},
+			"status": "found",
+			"text": "2 agents stopped. Work is at its 5-hour limit. It resets in 3 hours. They go on when it resets.",
+			"key": "agent-1"
+		},
+		{
+			"hub_notice_version": 1,
+			"limit_count": 2,
+			"limit_facts": {
+				"account": "Work",
+				"window": "5h",
+				"resets_at_ms": 1800000000000,
+				"waiting": 2
+			},
+			"status": "found",
+			"text": "2 agents stopped. Work is at its 5-hour limit. It resets in 3 hours. They go on when it resets.",
+			"server": "Build box",
+			"key": "agent-1"
+		},
+		{
+			"hub_notice_version": 1,
+			"limit_facts": {
+				"window": "usage"
+			},
+			"status": "found",
+			"text": "It stopped. This account is at its usage limit.",
+			"key": "agent-1"
+		},
+		{
+			"hub_notice_version": 1,
+			"limit_count": 2,
+			"limit_facts": {
+				"window": "usage"
+			},
+			"status": "found",
+			"text": "2 agents stopped. This account is at its usage limit.",
+			"key": "agent-1"
+		},
+		{
+			"hub_notice_version": 1,
+			"limit_facts": {
+				"window": "weekly",
+				"scope": {},
+				"resets_at_ms": 1800000000000
+			},
+			"status": "found",
+			"text": "It stopped. This account is at its weekly limit for this model. It resets in 1 hour.",
+			"key": "agent-1"
+		},
+		{
+			"hub_notice_version": 1,
+			"limit_facts": {
+				"account": "Work",
+				"window": "usage",
+				"resets_at_ms": 1800000000000
+			},
+			"status": "found",
+			"text": "It stopped. Work is at its usage limit. It resets in 1 hour.",
+			"key": "agent-1"
+		}
+	],
+	"text_only": [
+		[
+			"an older computer sends no field",
+			{
+				"hub_notice_version": 1,
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"an older computer sends a group's count alone",
+			{
+				"hub_notice_version": 1,
+				"limit_count": 2,
+				"status": "found",
+				"text": "2 agents stopped. Work is at its 5-hour limit. It resets in 3 hours. They go on when it resets.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"an unknown kind of limit",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "monthly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"another type",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": "weekly",
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a null",
+			{
+				"hub_notice_version": 1,
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1",
+				"limit_facts": null
+			}
+		],
+		[
+			"no kind of limit",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a fact this build doesn't know",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0,
+					"plan": "max"
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a fact about the model this build doesn't know",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable",
+						"kind": "model"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a reset that is no number",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": "soon",
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a reset past any date",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 8640000000000001,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a reset before any limit",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 0,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"an account's name of two lines",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Wo\nrk",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"an account's name that reorders text",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Wo‮rk",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"an account's name past 64 code points",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"an empty account's name",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a model's name nobody sees",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "​"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"more agents that go on than stopped",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 2
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a week with no reset",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly"
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"agents that go on with no reset",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "usage",
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"one agent's facts beside a group's text",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "2 agents stopped. Work is at its 5-hour limit. It resets in 3 hours. They go on when it resets.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a group's facts beside one agent's text",
+			{
+				"hub_notice_version": 1,
+				"limit_count": 2,
+				"limit_facts": {
+					"account": "Work",
+					"window": "5h",
+					"resets_at_ms": 1800000000000,
+					"waiting": 2
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a group's facts beside another count's text",
+			{
+				"hub_notice_version": 1,
+				"limit_count": 3,
+				"limit_facts": {
+					"account": "Work",
+					"window": "5h",
+					"resets_at_ms": 1800000000000,
+					"waiting": 2
+				},
+				"status": "found",
+				"text": "2 agents stopped. Work is at its 5-hour limit. It resets in 3 hours. They go on when it resets.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"facts beside other words",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "Tests pass.",
+				"key": "agent-1"
+			}
+		],
+		[
+			"a command's words, which name no agent",
+			{
+				"hub_notice_version": 1,
+				"limit_facts": {
+					"account": "Work",
+					"window": "weekly",
+					"scope": {
+						"name": "Fable"
+					},
+					"resets_at_ms": 1800000000000,
+					"waiting": 0
+				},
+				"status": "found",
+				"text": "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.",
+				"server": "Build box"
+			}
+		]
+	]
+}
