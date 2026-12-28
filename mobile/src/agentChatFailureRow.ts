@@ -57,8 +57,9 @@ export function failedTurnRow(
   presses: RequestPresses,
   recover: (recovery: AgentChatRecovery) => void,
   onRemove?: () => void,
+  deliveryLine?: (line: HTMLElement) => HTMLElement,
 ): HTMLElement {
-  return look.goesOn ? goesOnRow(look.goesOn, presses) : failureRow(look, recover, onRemove);
+  return look.goesOn ? goesOnRow(look.goesOn, presses) : failureRow(look, recover, onRemove, deliveryLine);
 }
 
 /**
@@ -70,10 +71,12 @@ function failureRow(
   { failure, resets, past }: FailureLook,
   recover: (recovery: AgentChatRecovery) => void,
   onRemove?: () => void,
+  deliveryLine?: (line: HTMLElement) => HTMLElement,
 ): HTMLElement {
   const look = past ? " agent-chat__failure--quiet" : failure.unconfirmed ? " agent-chat__failure--unconfirmed" : failure.atLimit ? " agent-chat__failure--limit" : "";
   const block = element("div", `agent-chat__failure${look}`);
-  block.append(element("p", "agent-chat__failure-sentence", t(past ? failure.copy : standingFailureCopy(failure))));
+  const sentence = element(failure.unconfirmed ? "span" : "p", "agent-chat__failure-sentence", t(past ? failure.copy : standingFailureCopy(failure)));
+  block.append(failure.unconfirmed && deliveryLine ? deliveryLine(sentence) : sentence);
   // In place of the provider's words, as on the desktop: they may name another time.
   if (resets) {
     block.append(element("p", "agent-chat__failure-detail", resets));

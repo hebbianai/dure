@@ -586,6 +586,12 @@ h2.chat__heading {
   padding-left: 20px;
 }
 
+.chat__notice .talk__missed {
+  justify-content: flex-start;
+  padding-top: 6px;
+  text-align: left;
+}
+
 .chat__notice .chat__meta-text {
   align-items: flex-start;
   text-align: left;
@@ -664,6 +670,41 @@ h2.chat__heading {
   background: var(--glass-chip);
   color: var(--foreground);
   font: 500 calc(12 * var(--type))/1.3334 var(--font-ui);
+}
+
+/* Why an agent never got a message, then Send again: beside it where it fits,
+   else under it, and what became of the last press under both. */
+.talk__missed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  padding-bottom: 6px;
+}
+
+/* A chip as low as the other actions under a message. Its target reaches past
+   it to 44px, over the room above and below. */
+.talk__again {
+  position: relative;
+}
+
+.talk__again::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+
+.talk__again:disabled {
+  opacity: 0.5;
+}
+
+.talk__again-note {
+  flex: 1 0 100%;
+}
+
+.talk__again-note:empty {
+  display: none;
 }
 
 .chat__meta-action--destructive {

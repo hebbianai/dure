@@ -3,7 +3,8 @@
 // line over the message box. `?scene=` picks the state: `lost` (the default),
 // `overloaded` and `server` by cause; `unknown` without one; `unreached` while
 // nothing answers at the provider; `gave-up` once Dure stopped trying; `many`
-// with every state in the list; `narrow` in a narrow column.
+// with every state in the list; `narrow` in a narrow column; `unheard`
+// restarted after its limit while the message to go on didn't reach it (#4621).
 //
 // And a Claude agent at its limit that Codex can go on with (#2857): `limit`;
 // `unsent` and `unread` once a press was refused for unsent text in its
@@ -109,6 +110,7 @@ const REFUSALS: Record<string, { code: string; details: Record<string, unknown> 
 const refusal = REFUSALS[shown];
 const held = shown === "held";
 const limited = shown === "limit" || held || refusal !== undefined;
+const unheard = shown === "unheard";
 const moved = shown === "moved" || shown === "allowed";
 const onCodex = shown === "untold" || moved;
 const rule = shown.startsWith("rule-") ? shown.slice(5) : undefined;
@@ -116,7 +118,7 @@ const states = TALKS.map((_, at) => (at === 0 ? STATES[shown] : scene.startsWith
 const agents = TALKS.map(({ name }) =>
 	managedAgentFixture({
 		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: onCodex ? "codex" : "claude", sessionId: `session-${name}`,
-		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...((limited || onCodex) && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
+		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...((limited || onCodex || unheard) && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
 		...(limited && { credentialId: "claude-work" }),
 	}),
 );
@@ -127,11 +129,15 @@ useStore.setState({
 	agents,
 	sessionAgentRuntimeState: Object.fromEntries(agents.map(({ sessionId }, at) => [sessionId, {
 		terminalEpoch: "terminal-1", revision: "3", observedThroughOutputSeq: "9", lifecycle: "running", activity: "waiting",
-		source: "provider_event", turnCompletedCount: "1",
+		source: "provider_event", turnCompletedCount: unheard && at === 0 ? "0" : "1",
 		...(states[at]
 			? { attention: "error", attentionId: "cut-1", attentionSinceUnixMs: NOW - 60_000, turnFailure: "provider_error" }
 			: { attention: "none" }),
 	} as const])),
+	sessionScheduleNotices: unheard ? { [agents[0].sessionId]: { local: {
+		state: "failed", revision: 2, turn: true, selectionRevision: 2,
+		ownerKey: agentRuntimePresentationOwnerKey(agents[0]), routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
+	} } } : {},
 	sessionAgentRuntimeObservers: Object.fromEntries(agents.map(({ sessionId }) => [sessionId, { stream: "terminal-1" }])),
 });
 useAgentAttention.setState({

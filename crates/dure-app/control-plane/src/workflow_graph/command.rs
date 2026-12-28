@@ -22,15 +22,7 @@ fn shell_command(
     script: &str,
 ) -> Result<tokio::process::Command, ActionFailure> {
     let shell = shell.ok_or(failure("command_git_for_windows_missing", false))?;
-    let mut command = tokio::process::Command::new(&shell.program);
-    command.args(shell.args(script));
-    if let Some(path) = shell.search_path {
-        command
-            .env_remove("BASH_ENV")
-            .env_remove("ENV")
-            .env("PATH", path);
-    }
-    Ok(command)
+    Ok(shell.command(script).into())
 }
 
 pub(super) async fn execute(

@@ -70,10 +70,9 @@ export interface AgentChatSessionSnapshot {
 	 * A read from before that send still names the failure, and must not
 	 * invite a second one. */
 	resentFailureItemId?: string;
-	/** The message (`clientMessageId`) whose delivery could not be confirmed
-	 * and that was sent again as a new one. A read from before that send
-	 * still shows it as the newest, and must not invite a second one. */
-	sentAgainMessageId?: string;
+	/** Only definite provider refusals consume a resend ID without taking
+	 * the message. A lost answer must never advance this count. */
+	refusedResends?: ReadonlyMap<string, number>;
 	/** The changes left in the cloud (`openCloudQuestion`) that the person
 	 * answered for: a yes that was sent, or Not now. */
 	answeredCloudQuestion?: string;
@@ -212,8 +211,8 @@ interface AgentChatSessionActions {
 	 * tells the agent to go on (`canGoOnFromFailedTurn`). */
 	resendFailedTurn(goOn?: string): Promise<void>;
 	/** Sends the message `clientMessageId` again as a new one, after Dure
-	 * could not confirm its delivery: only while it is the one the session
-	 * can send again, and at most once (`unconfirmedToSendAgain`). */
+	 * could not confirm its delivery: only while the session
+	 * can send it again, and at most once (`unconfirmedToSendAgain`). */
 	sendUnconfirmedAgain(clientMessageId: string): Promise<void>;
 	queueMessage?(input: string): Promise<void>;
 	/** Answers whether to bring a turn's changes from the cloud, while

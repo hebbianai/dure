@@ -56,6 +56,8 @@ export interface StructuredRuntimeTransitionProjectionV1
 export interface ScheduleNotice {
 	readonly state: "failed" | "uncertain";
 	readonly revision: number;
+	/** The word to continue a stopped turn was missed, and no schedule (#4621). */
+	readonly turn?: true;
 	/** What it wasn't told is the conversation it goes on with, on another
 	 * provider (#2857). */
 	readonly handover?: true;
@@ -67,6 +69,7 @@ export interface ProviderMoveNotice {
 	readonly state: "moved";
 	/** There is nothing to tell again. */
 	readonly revision: 0;
+	readonly turn?: never;
 	readonly from: Provider;
 	readonly to: Provider;
 	/** Why the turn it goes on with had stopped. */

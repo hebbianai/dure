@@ -171,6 +171,11 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     transition_lineage: Option<AgentRuntimeTransitionLineageV1>,
     #[serde(skip_serializing_if = "Option::is_none")]
     schedule_notice: Option<schedule_notice::ScheduleNotice>,
+    /// The same for the word to continue a stopped turn, where no schedule
+    /// went with it (#4621). A field of its own, as an app from before it says
+    /// of the other that schedules may not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_notice: Option<schedule_notice::ScheduleNotice>,
     /// What the previous provider had scheduled to run later when this
     /// transition ended it (`pending_scheduled_prompts`), so a client can say
     /// so where the target was not told.
@@ -550,7 +555,13 @@ async fn committed_receipt(
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
     let mut receipt = runtime_receipt(selection, authority, Some(transition))?;
-    receipt.schedule_notice = schedule_notice::pending(state, transition, authority).await?;
+    let missed = schedule_notice::pending(state, transition, authority).await?;
+    let intent = &transition.intent;
+    if intent.pending_scheduled_prompts.is_some() || intent.moves_provider() {
+        receipt.schedule_notice = missed;
+    } else {
+        receipt.turn_notice = missed;
+    }
     Ok(receipt)
 }
 
@@ -618,6 +629,7 @@ fn runtime_receipt(
             predecessor_operation_id: record.predecessor_operation_id.clone(),
         }),
         schedule_notice: None,
+        turn_notice: None,
         scheduled_before_restart: transition
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
         continues_turn_stopped_by: transition
