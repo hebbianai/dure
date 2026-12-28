@@ -447,7 +447,7 @@ async fn chat_failure_dismissal_subscription_and_validation_work_end_to_end() {
     ] {
         assert_eq!(
             refused(request(&state, op, body).await),
-            "agent_unfinished_request_invalid",
+            "backend_request_invalid",
             "expected invalid for {op}"
         );
     }

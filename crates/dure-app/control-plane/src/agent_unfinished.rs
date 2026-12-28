@@ -392,11 +392,11 @@ struct DismissBodyV1 {
 }
 
 fn unavailable() -> BackendDispatchError {
-    BackendDispatchError::from("agent_unfinished_unavailable")
+    BackendDispatchError::from("agent_activity_unavailable")
 }
 
 fn request_invalid() -> BackendDispatchError {
-    BackendDispatchError::terminal("agent_unfinished_request_invalid")
+    BackendDispatchError::terminal("backend_request_invalid")
 }
 
 pub(crate) async fn list(
