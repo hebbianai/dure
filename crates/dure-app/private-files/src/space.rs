@@ -13,10 +13,17 @@ use std::path::Path;
 pub const FREE_SPACE_FLOOR: u64 = 512 * 1024 * 1024;
 
 /// Whether `announced` more bytes leave [`FREE_SPACE_FLOOR`] of a disk's
-/// `free` space, when it is known. A disk that does not say is not refused.
+/// `free` space. Windows requires a measurement. Unix keeps accepting a
+/// message where the disk does not report its free space.
 #[must_use]
 pub fn leaves_the_floor(announced: u64, free: Option<u64>) -> bool {
-    free.is_none_or(|free| announced.saturating_add(FREE_SPACE_FLOOR) <= free)
+    room_for(announced, free, cfg!(windows))
+}
+
+fn room_for(announced: u64, free: Option<u64>, require_measurement: bool) -> bool {
+    free.map_or(!require_measurement, |free| {
+        announced.saturating_add(FREE_SPACE_FLOOR) <= free
+    })
 }
 
 /// The free space where `root` is, or would be created.
@@ -40,8 +47,16 @@ mod tests {
     fn the_floor_stays_free() {
         assert!(!leaves_the_floor(10, Some(FREE_SPACE_FLOOR + 9)));
         assert!(leaves_the_floor(10, Some(FREE_SPACE_FLOOR + 10)));
-        assert!(leaves_the_floor(u64::MAX, None));
+        assert_eq!(leaves_the_floor(u64::MAX, None), !cfg!(windows));
         assert!(!leaves_the_floor(u64::MAX, Some(FREE_SPACE_FLOOR)));
+    }
+
+    #[test]
+    fn a_required_measurement_must_leave_the_floor() {
+        assert!(!room_for(1, None, true));
+        assert!(room_for(1, None, false));
+        assert!(!room_for(1, Some(FREE_SPACE_FLOOR), true));
+        assert!(room_for(1, Some(FREE_SPACE_FLOOR + 1), true));
     }
 
     #[test]

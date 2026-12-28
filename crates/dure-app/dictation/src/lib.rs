@@ -31,7 +31,7 @@ pub use heard::{FaultSink, Format, Listener};
 pub use live::LiveText;
 #[cfg(feature = "microphone")]
 pub use microphone::Microphone;
-pub use model::{Fetch, ModelDescriptor, ModelStore};
+pub use model::{Fetch, ModelDescriptor, ModelStore, WhisperModel};
 pub use session::Dictation;
 pub use source::{AudioSource, Captured, Ended, Meter, Recording, Stop};
 #[cfg(feature = "whisper")]

@@ -2121,16 +2121,35 @@ mod tests {
         let phone = registry.register("Phone".into()).unwrap();
         let path = root.path().join("hub-devices.json");
         let before = std::fs::read(&path).unwrap();
-        let mut reader = std::fs::File::open(&path).unwrap();
+        let reader = std::fs::File::open(&path).unwrap();
+        let original = dure_private_files::Entry::of(&reader).unwrap().id();
+        let read_snapshot = move || {
+            let mut reader = reader;
+            let mut observed = Vec::new();
+            reader.read_to_end(&mut observed).unwrap();
+            observed
+        };
+        // On Windows the rename can wait for a reader to close. Let it
+        // finish independently, within replace_file's bounded retry.
+        #[cfg(windows)]
+        let read_snapshot = {
+            let reading = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                read_snapshot()
+            });
+            move || reading.join().unwrap()
+        };
         registry
             .set_push(&phone.token, Some(subscription("aaaa")))
             .unwrap();
-        let mut observed = Vec::new();
-        reader.read_to_end(&mut observed).unwrap();
+        let observed = read_snapshot();
         assert_eq!(
             observed, before,
             "a reader must not observe an in-place rewrite"
         );
+        let replacement = dure_private_files::Entry::at(&path).unwrap();
+        assert_ne!(replacement.id(), original);
+        assert!(replacement.owner_only());
         assert!(registry.load().unwrap()[0].push.is_some());
     }
 

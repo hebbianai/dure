@@ -14,6 +14,7 @@ import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions"
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { useGoOn } from "@/components/agents/chat/useGoOn";
+import { useProviderMoveLogins } from "@/components/agents/chat/useProviderMove";
 import { useGoOnWithModel } from "@/components/agents/chat/useGoOnWithModel";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
 import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
@@ -80,8 +81,7 @@ import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
 import { latestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
-import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
-import { providerMoveTarget } from "@/lib/agents/providerMove";
+import { providerMoveFailureReason } from "@/lib/agents/providerMove";
 import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
@@ -317,22 +317,18 @@ export function StructuredAgentPanel({
 		false,
 	);
 	const accountPool = accountChoices.choices;
-	// Where every account of its own is at the limit, a Chat agent can go on
-	// with another provider's login as the same agent (#2857); never while its
-	// own logins are unread, which would read as none with room.
-	const ownLoginsRead =
-		!accountChoices.backend?.loading && !accountChoices.backend?.failed;
-	const moveTarget =
-		launchSelection.loaded && ownLoginsRead
-			? providerMoveTarget(agent.provider, launchSelection.permissionMode)
-			: undefined;
-	const moveChoices = useAgentAccountChoices(
-		agent,
-		{ accounts, project, provider: moveTarget },
-		false,
-	);
 	const credentialReferenceId = agentCredentialReferenceId(agent);
 	const currentAccount = accountChoices.current(credentialReferenceId);
+	// Where every account of its own is at the limit, the agent can go on with
+	// another provider's login.
+	const moveLogins = useProviderMoveLogins(agent, {
+		accounts,
+		project,
+		own: accountChoices,
+		currentCredentialId: currentAccount?.id,
+		permissionMode: launchSelection.loaded ? launchSelection.permissionMode : undefined,
+	});
+	const moveTarget = moveLogins.provider;
 	const remoteHost =
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
@@ -368,7 +364,7 @@ export function StructuredAgentPanel({
 		targetProviderId?: Provider,
 	): Promise<AgentCredentialTransitionResult> => {
 		const targetAccount = (
-			targetProviderId ? moveChoices : accountChoices
+			targetProviderId ? moveLogins : accountChoices
 		).choiceOf(accountId);
 		if ((accountId || targetProviderId) && !targetAccount) {
 			return Promise.reject(new Error("credential_reference_unavailable"));
@@ -492,12 +488,6 @@ export function StructuredAgentPanel({
 			account.id === currentAccount?.id ||
 			accountChoices.recoveryGroupAllows(currentAccount?.id, account.id),
 	);
-	const moveTargetPool =
-		moveTarget && !accountChoices.inRecoveryGroup(currentAccount?.id)
-			? moveChoices.choices.filter(
-					(account) => !moveChoices.inRecoveryGroup(account.id),
-				)
-			: [];
 	const goOnWithModel = useGoOnWithModel({
 		agent,
 		limit,
@@ -526,10 +516,10 @@ export function StructuredAgentPanel({
 		failure: failedTurn,
 		performAccountSwitch,
 		...(moveTarget &&
-			moveTargetPool.length > 0 && {
+			moveLogins.pool.length > 0 && {
 				moveTo: {
 					provider: moveTarget,
-					pool: moveTargetPool,
+					pool: moveLogins.pool,
 					perform: (credentialId: string) =>
 						performAccountSwitch(credentialId, moveTarget),
 				},
@@ -677,11 +667,7 @@ export function StructuredAgentPanel({
 						moveFailure: providerMoveFailure
 							? {
 									provider: providerMoveFailure.provider,
-									reason: (
-										credentialSwitchFailureDescription(
-											providerMoveFailure.error,
-										) || t("agents.account.switchFailed")
-									).slice(0, 4_096),
+									reason: providerMoveFailureReason(providerMoveFailure.error).slice(0, 4_096),
 									failed: providerMoveFailure.failed,
 								}
 							: null,
