@@ -582,8 +582,14 @@ describe("WorkSideFiles", () => {
 		const video = await screen.findByLabelText<HTMLVideoElement>(clip.name);
 		expect(video.controls).toBe(true);
 		expect(video.autoplay).toBe(false);
+		Object.defineProperty(video, "duration", { value: 8 });
 		fireEvent.loadedMetadata(video);
+		expect(video.currentTime).toBe(0.001);
+		expect(video.paused).toBe(true);
 		expect(video.muted).toBe(false);
+		video.currentTime = 5;
+		fireEvent.loadedMetadata(video);
+		expect(video.currentTime).toBe(5);
 		video.muted = true;
 		fireEvent.play(video);
 		expect(video.muted).toBe(true);
