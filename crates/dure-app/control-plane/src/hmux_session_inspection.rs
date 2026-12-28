@@ -335,9 +335,21 @@ impl HmuxSessionInspection {
     }
 
     pub(crate) fn program_prevents_stop(&self) -> bool {
-        self.agent_runtime_state
+        let Some(status) = self
+            .agent_runtime_state
             .as_ref()
-            .is_some_and(|state| state.program_prevents_stop(Some(&self.provider_id)))
+            .and_then(|state| state.program_status.as_deref())
+        else {
+            return false;
+        };
+        status.state == hmux_session_protocol::ProgramStatusState::Working
+            && status
+                .app
+                .as_deref()
+                .and_then(|app| {
+                    dure_provider_hooks::program_status::controller_turn(app, status.state)
+                })
+                .is_some_and(|(provider, _)| provider.as_str() == self.provider_id)
     }
 
     fn supports(&self, capability: &str) -> bool {
@@ -569,8 +581,10 @@ impl HmuxSessionInspection {
         if !self.supports(hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY) {
             return Err("hmux_scheduled_work_stop_unavailable");
         }
-        self.managed_stop_fence(AgentRuntimeState::is_settled_with_scheduled_work)
-            .map(ManagedStopQuiescenceFence::ending_scheduled_work)
+        self.managed_stop_fence(|state| {
+            !self.program_prevents_stop() && state.is_settled_with_scheduled_work()
+        })
+        .map(ManagedStopQuiescenceFence::ending_scheduled_work)
     }
 
     fn managed_stop_fence(
@@ -754,33 +768,6 @@ fn readable_projection<'de, D: serde::Deserializer<'de>, T: serde::de::Deseriali
 }
 
 impl AgentRuntimeState {
-    /// A program can finish an answer while its commands still run. Keep
-    /// that answer visible to its parent, but out of stop and recovery
-    /// admission. A cleared record does not upgrade an earlier completion.
-    /// Standalone observations lack the provider ID and can only defer
-    /// an action. Admission checks the same app against the exact provider.
-    fn program_prevents_stop(&self, provider_id: Option<&str>) -> bool {
-        let without_hooks = matches!(
-            self.source.as_deref(),
-            Some("controller_input" | "process_lifecycle")
-        );
-        if without_hooks
-            && (self.turn_completed_count != "0" || self.attention == AgentRuntimeAttention::Error)
-        {
-            return true;
-        }
-        let Some(status) = self.program_status.as_ref() else {
-            return false;
-        };
-        let Some((provider, _)) = status.app.as_deref().and_then(|app| {
-            dure_provider_hooks::program_status::controller_turn(app, status.state)
-        }) else {
-            return false;
-        };
-        provider_id.is_none_or(|id| id == provider.as_str())
-            && (without_hooks || status.state == hmux_session_protocol::ProgramStatusState::Working)
-    }
-
     /// Whether this state is one the Host of `terminal_epoch` may publish:
     /// its own generation, canonical counts, and an attention ID exactly
     /// while attention is open.
@@ -845,7 +832,6 @@ impl AgentRuntimeState {
             AgentRuntimeAttention::None | AgentRuntimeAttention::Error
         );
         self.is_well_formed(terminal_epoch)
-            && !self.program_prevents_stop(None)
             && self.lifecycle == AgentRuntimeLifecycle::Running
             && self.compacting_since_unix_ms.is_none()
             && ((self.activity == AgentRuntimeActivity::Waiting
@@ -939,7 +925,7 @@ impl AgentRuntimeState {
     }
 
     fn is_untyped_error(&self) -> bool {
-        !self.program_prevents_stop(None) && self.turn_failure().is_none()
+        self.turn_failure().is_none()
     }
 
     /// Why the provider's last turn failed, when its reporter named a reason

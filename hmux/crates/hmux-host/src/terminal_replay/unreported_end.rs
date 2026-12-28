@@ -13,7 +13,8 @@
 //! provider reported none. The time a turn may work for is not shortened.
 //!
 //! Without hooks a matching program can report a turn, even on launch or
-//! when it takes a queued message. Its answer can finish while commands
+//! when it takes a queued message. Only a known prompt owns an answer.
+//! Its answer can finish while commands
 //! still run, so it cannot attest to a safe stop or change the source.
 //! Its error may still be a retry, so allow a fresh retry interval even
 //! after a long command. Neither failure nor cancellation counts as done.
@@ -54,8 +55,8 @@ impl TerminalReplay {
             .controller_rest(self.current_agent_provider()?, now)
     }
 
-    /// The program took a message without another Host submit. Fold only
-    /// activity, leaving the origin and any pending input alone.
+    /// Work can begin without a fresh submit. Only a queued message, a
+    /// retry or a known launch brief can own that answer.
     pub(super) fn follow_program_work(
         &mut self,
         now: Instant,
@@ -71,11 +72,16 @@ impl TerminalReplay {
         {
             return Ok(None);
         }
+        let successor = state.source == AgentRuntimeStateSource::ControllerInput
+            && state.attention == AgentRuntimeAttention::None;
         let work = AgentRuntimeObservation::working(state.source);
         let published = self.fold_agent_runtime_observation(work, false, false, now)?;
+        if successor {
+            self.turn_origin.start_queued_prompt();
+        }
         self.working_deadline = self.default_working_deadline(now);
         self.rest_beside_turn = None;
-        self.may_have_left_work = true;
+        self.may_have_left_work |= self.turn_origin.owns_message(self.current_agent_provider());
         Ok(published)
     }
 
@@ -138,10 +144,10 @@ impl TerminalReplay {
             if failed {
                 end.attention = AgentRuntimeAttention::Error;
             }
-            let published = self.fold_agent_runtime_observation(end, done, false, now)?;
-            // Controller input is not a foreground hook observation. On
-            // cancellation no completion took the origin of that input.
-            if !done {
+            let completed = done && self.turn_origin.owns_message(self.current_agent_provider());
+            let published = self.fold_agent_runtime_observation(end, completed, false, now)?;
+            // Keep the prompt through a retry, but never through cancellation.
+            if !done && !failed {
                 self.turn_origin.clear_current();
             }
             self.working_deadline = None;
@@ -161,7 +167,9 @@ impl TerminalReplay {
         self.rest_beside_turn = None;
         // The Escape that may have cancelled the turn has done so.
         self.interrupt_requested = false;
-        self.may_have_left_work = controller_rest.is_some() || !done;
+        if controller_rest.is_none() {
+            self.may_have_left_work = !done;
+        }
         Ok(published)
     }
 }

@@ -95,6 +95,45 @@ fn turn_status(app: &str) -> Option<&'static TurnStatus> {
         .find(|entry| entry.app == app)
 }
 
+/// Recognize the prompt slots emitted by the native launch adapter. A
+/// conversation ID or Goose's empty interactive placeholder carries no input.
+/// Never parse shell text, and keep the message itself out of replay.
+#[must_use]
+pub fn launch_brief(
+    provider_id: &str,
+    args: &[String],
+    private_input: bool,
+) -> Option<AgentProvider> {
+    use AgentProvider::{Copilot, Goose, Hermes, OhMyPi};
+    let provider = AgentProvider::from_id(provider_id)?;
+    let named = |flag: &str| {
+        // The launch adapter joins a leading dash to the flag with '='.
+        matches!(args, [.., key, text] if key == flag && !text.starts_with('-') && !text.trim().is_empty())
+            || args.last().is_some_and(|last| {
+                last.strip_prefix(flag)
+                    .and_then(|arg| arg.strip_prefix('='))
+                    .is_some_and(|text| !text.trim().is_empty())
+            })
+    };
+    let carries = match provider {
+        Goose => args.windows(3).any(|slot| {
+            slot[0] == "run"
+                && slot[1] == "--interactive"
+                && ((private_input && slot[2] == "--instructions")
+                    || slot[2]
+                        .strip_prefix("--text=")
+                        .is_some_and(|text| !text.trim().is_empty()))
+        }),
+        Hermes => named("-q"),
+        OhMyPi => {
+            matches!(args, [.., separator, text] if separator == "--" && !text.trim().is_empty())
+        }
+        Copilot => named("--interactive"),
+        _ => false,
+    };
+    carries.then_some(provider)
+}
+
 /// The provider and minimum continuous rest for a controller-submitted turn.
 #[must_use]
 pub fn controller_turn(app: &str, state: ProgramStatusState) -> Option<(AgentProvider, Duration)> {
@@ -251,6 +290,48 @@ mod tests {
             assert_eq!(
                 open("antigravity", "Quota limit reached", &menu),
                 Some(OpenMenu::Other)
+            );
+        }
+    }
+
+    #[test]
+    fn a_launch_has_to_carry_a_message_to_own_an_answer() {
+        use AgentProvider::{Copilot, Goose, Hermes, Kimi, OhMyPi};
+
+        let empty = ["run", "--interactive", "--text="];
+        let resume = [
+            "run",
+            "--interactive",
+            "--text=",
+            "--resume",
+            "--session-id",
+            "id",
+        ];
+        let text = ["run", "--interactive", "--text=brief", "--model", "model"];
+        let instructions = ["run", "--interactive", "--instructions", "/dev/fd/3"];
+        for (provider, args, private, carries) in [
+            (Goose, &empty[..], false, false),
+            (Goose, &resume, false, false),
+            (Goose, &empty, true, false),
+            (Goose, &text, false, true),
+            (Goose, &instructions, true, true),
+            (Goose, &instructions, false, false),
+            (Hermes, &["chat", "--tui", "--resume", "id"], false, false),
+            (Hermes, &["chat", "--tui", "-q", "brief"], false, true),
+            (Hermes, &["chat", "--tui", "-q=-literal"], false, true),
+            (Kimi, &["-S", "id"], false, false),
+            (OhMyPi, &["--resume", "id"], false, false),
+            (OhMyPi, &["--resume", "id", "--", "brief"], false, true),
+            (Copilot, &["--resume=id"], false, false),
+            (Copilot, &["--interactive", "brief"], false, true),
+            (Copilot, &["--interactive="], false, false),
+            (Copilot, &["--interactive", "--resume=id"], false, false),
+        ] {
+            let arguments = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            assert_eq!(
+                launch_brief(provider.as_str(), &arguments, private),
+                carries.then_some(provider),
+                "{provider:?} {args:?}"
             );
         }
     }

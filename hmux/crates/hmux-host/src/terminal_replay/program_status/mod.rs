@@ -578,11 +578,20 @@ impl TerminalReplay {
         // Date a controller turn's rest at the PTY read, not the next
         // periodic tick. A change of outcome starts its own grace.
         if self.controller_rest(now).is_some() {
-            self.may_have_left_work = true;
+            self.may_have_left_work |= self.turn_origin.owns_message(self.current_agent_provider());
             let previous = self
                 .running_agent()
-                .and_then(|state| state.program_status.as_ref());
-            let same = previous.map(|root| root.state) == self.program_state();
+                .and_then(|state| state.program_status.as_ref())
+                .map(|root| root.state);
+            // A queued message taken up before done settles shares this answer.
+            if previous == Some(ProgramStatusState::Done)
+                && self
+                    .rest_beside_turn
+                    .is_some_and(|rest| rest.busy_reports != self.program_status.busy_reports())
+            {
+                self.turn_origin.merge_queued_prompt();
+            }
+            let same = previous == self.program_state();
             let before = self.rest_beside_turn.filter(|_| same);
             self.rest_beside_turn = self
                 .program_rests()
