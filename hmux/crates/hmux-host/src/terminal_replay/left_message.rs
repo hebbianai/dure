@@ -571,6 +571,7 @@ impl TerminalReplay {
             if let Some(label) = label {
                 sent.expected = Some(ExpectedPaste::Exact(label));
             }
+            let first_editor = sent.awaiting_editor && line.is_some();
             sent.awaiting_editor &= line.is_none();
             sent.paused = provider.is_some() && line.is_none() && !sent.awaiting_editor;
             // A PTY read can end midway through a redraw, even after a
@@ -581,7 +582,9 @@ impl TerminalReplay {
             // redraws but revoke a claim until that same label settles.
             let deferred = matches!(sent.enter, HostEnter::Deferred { .. });
             let occupied = line == Some(MessageLine::Different) && !deferred;
-            let replaced = occupied && provider != Some(PasteEditor::OpenClaude);
+            // Nobody saw the line empty before a paste that awaited its
+            // editor. Other text in the first one stood there before it.
+            let replaced = occupied && (first_editor || provider != Some(PasteEditor::OpenClaude));
             if provider.is_some() && (sent.line != line || reading) {
                 sent.stands_since = None;
                 if replaced || (line == Some(MessageLine::Empty) && (sent.shown || reading)) {
