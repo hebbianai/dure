@@ -261,9 +261,9 @@ const KILO_LAUNCH: InlineConfigurationLaunch = InlineConfigurationLaunch {
     launcher: "managed-kilo-launch.sh",
 };
 
-/// The variables with which a terminal launch selects its reporter and its
-/// orchestration integration. Whatever Dure starts takes only what its own
-/// launch sets, never what it inherited from a terminal around it.
+/// The variables with which these launches select their reporter and their
+/// orchestration integration. A launch takes only the ones it sets itself,
+/// never what it inherited from a terminal around Dure.
 pub fn managed_launch_selections_v1() -> impl Iterator<Item = &'static str> {
     EXTENSION_LAUNCHES.iter().flat_map(|launch| {
         let beside = launch.beside.iter();
