@@ -63,6 +63,10 @@
   color: var(--muted-foreground);
 }
 
+.agent-chat__failure .talk__missed {
+  justify-content: center;
+}
+
 .agent-chat__failure-problem {
   margin: 0;
   color: var(--error);

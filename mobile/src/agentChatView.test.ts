@@ -2042,7 +2042,7 @@ describe("the chat of a chat-owned agent", () => {
   it("pages back to older messages and keeps them across a refresh", async () => {
     const fetch = vi.fn(async (before?: number) =>
       before === undefined
-        ? answer(timeline({ items: [{ kind: "message", sequence: 5, role: "agent", text: "Newest" }], older: 5, history_complete: false }))
+        ? answer(timeline({ items: [{ kind: "message", sequence: 5, role: "agent", text: "Newest" }], older: 5 }))
         : answer(timeline({ items: [{ kind: "message", sequence: 2, role: "user", text: "Oldest" }], older: null })),
     );
     const { container } = open({ fetch });
@@ -2316,7 +2316,7 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
 
   it.each(["en", "ko"] as const)("stands where it is, as quiet, until its message is loaded (%s)", async (language) => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
-    const newest = timeline({ items: conversation.slice(3), latest: 7, older: 4, history_complete: false });
+    const newest = timeline({ items: conversation.slice(3), latest: 7, older: 4 });
     const earlier = timeline({ items: conversation.slice(0, 3), latest: 7 });
     const { container } = open({ fetch: vi.fn(async (before?: number) => answer(before === undefined ? newest : earlier)) });
     await vi.waitFor(() => expect(read(container)).toEqual(["Looking.", "Read", line(), "Fixed."]));

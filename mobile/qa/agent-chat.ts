@@ -443,7 +443,7 @@ const split = query.has("older")
   ? items.findIndex((item) => item.kind === "message" && item.client_message_id === "steered") + 1
   : 0;
 const newest: AgentChatTimeline = split > 0
-  ? { ...timeline, items: items.slice(split), older: split, history_complete: false }
+  ? { ...timeline, items: items.slice(split), older: split }
   : timeline;
 
 const limited = query.has("limit")

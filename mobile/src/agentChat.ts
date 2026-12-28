@@ -106,7 +106,6 @@ export function mergeNewest(
     ...next,
     items: [...kept, ...next.items],
     older: previous.older ?? null,
-    history_complete: previous.history_complete && previous.older == null,
   };
 }
 
@@ -444,7 +443,6 @@ export function mergeOlder(current: AgentChatTimeline, page: AgentChatTimeline):
     ...current,
     items: [...older, ...current.items],
     older: page.older ?? null,
-    history_complete: page.history_complete && page.older == null,
   };
 }
 

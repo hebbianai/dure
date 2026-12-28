@@ -587,7 +587,9 @@ h2.chat__heading {
 }
 
 .chat__notice .talk__missed {
+  justify-content: flex-start;
   padding-top: 6px;
+  text-align: left;
 }
 
 .chat__notice .chat__meta-text {
