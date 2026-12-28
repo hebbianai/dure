@@ -1,3 +1,4 @@
+import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { AgentLoadLine } from "@/components/agents/chat/AgentLoadLine";
 import type { IDockviewPanelProps } from "dockview-react";
 import { CornerUpLeft, Square, X, Zap } from "lucide-react";
@@ -19,7 +20,8 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { useChatCompaction } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef } from "react";
+import { useHeldFor } from "@/components/agents/chat/useHeldFor";
 import {
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
@@ -53,18 +55,6 @@ import {
 	slashCommandQuery,
 } from "@/lib/agents/chat/slashCommands";
 import { t } from "@/lib/i18n";
-
-/** Whether `held` has been true for `ms` without a break. */
-function useHeldFor(held: boolean, ms: number): boolean {
-	const [elapsed, setElapsed] = useState(false);
-	useEffect(() => {
-		setElapsed(false);
-		if (!held) return;
-		const timer = setTimeout(() => setElapsed(true), ms);
-		return () => clearTimeout(timer);
-	}, [held, ms]);
-	return held && elapsed;
-}
 
 /** The floating glass composer: session-level error banners, a single-line
  * auto-growing textarea, and a control row below it — launch-selection
@@ -154,6 +144,8 @@ export function ChatComposer({
 		!launchControlsPresentation.hidden.has("launch-model");
 	const {
 		draft,
+		draftEpoch,
+		holdSubmit,
 		setDraft,
 		mayEditDraft,
 		draftMoving,
@@ -243,6 +235,8 @@ export function ChatComposer({
 
 	return (
 		<ChatComposerShell
+			key={`${session.draftIdentity.agentId}:${agentChatDraftKey(session.draftIdentity)}:${draftEpoch}`}
+			holdSubmit={holdSubmit}
 			onSubmit={() => void submit()}
 			notices={
 				<>
@@ -574,7 +568,10 @@ export function ChatComposer({
 						<Square aria-hidden="true" className="fill-current" />
 					</Button>
 				) : (
-					<ChatComposerSendButton disabled={gate.send.kind === "closed"} />
+					<ChatComposerSendButton
+						disabled={gate.send.kind === "closed" && gate.send.reason !== "empty"}
+						empty={gate.send.kind === "closed" && gate.send.reason === "empty"}
+					/>
 				)
 			}
 		/>

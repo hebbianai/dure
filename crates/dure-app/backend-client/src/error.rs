@@ -68,6 +68,15 @@ impl DureBackendTransportError {
         &self.message
     }
 
+    /// SSH reached the server but could not sign in with the keys offered.
+    pub fn login_denied(&self) -> bool {
+        self.code == "backend_transport_ssh_failed"
+            && self
+                .details
+                .as_ref()
+                .is_some_and(|details| details["login"] == "denied")
+    }
+
     /// Whether the route to the backend's server said why it failed. A new
     /// connection takes the same route and is told the same.
     pub fn of_route(&self) -> bool {
