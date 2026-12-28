@@ -132,10 +132,42 @@ async fn missed_word_to_continue_shows_and_can_be_sent_again() {
         write_restart_inspection(&mut state, "claude", settled_on("usage_limit"), false, None);
         let switch = switch_to(AgentInteractionProfileV1::NativeCli);
         let _ = agent_runtime_transition_apply::apply(&state, "limit-missed", switch.clone()).await;
-        let (told, receipt) = commit(&state, &deliverer, "limit-missed", switch).await;
+        let (told, receipt) = commit(&state, &deliverer, "limit-missed", switch.clone()).await;
         assert_eq!(told.len(), 1, "{expected}");
         assert_eq!(receipt["turnNotice"]["state"], expected, "{receipt}");
         assert!(receipt.get("scheduleNotice").is_none(), "{receipt}");
+
+        // Only a caller that asks for the notice is answered it.
+        for (operation, body) in [
+            (
+                "agent_runtime.transition",
+                serde_json::to_value(&switch).unwrap(),
+            ),
+            (
+                "agent_runtime.projection.inspect",
+                json!({"schemaVersion": 1, "agentId": "coordinator-1"}),
+            ),
+        ] {
+            let mut ask = orchestration_backend_request(&state, "limit-missed", "", Value::Null);
+            ask.operation = operation.into();
+            ask.body = body;
+            for asks in [true, false] {
+                ask.expected.required_capabilities = asks
+                    .then(|| "agent_runtime.turn_notice.v1".into())
+                    .into_iter()
+                    .collect();
+                let answer = dispatch(&state, &ask).await.unwrap();
+                assert_eq!(
+                    answer["receipt"]["selectionRevision"], 2,
+                    "{operation} {answer}"
+                );
+                assert_eq!(
+                    answer["receipt"].get("turnNotice"),
+                    asks.then_some(&receipt["turnNotice"]),
+                    "{operation}"
+                );
+            }
+        }
 
         let mut retry = orchestration_backend_request(&state, "retry-turn", "", Value::Null);
         retry.operation = "agent_runtime.native.input".into();

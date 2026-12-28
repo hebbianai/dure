@@ -946,6 +946,13 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnUntold;
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "waiting" } }));
 		expect(sent()).toBe(true);
+		// One that may have arrived is not said to be missed.
+		const notices = useStore.getState().sessionScheduleNotices;
+		const uncertain = { ...notices[agent.sessionId].local, state: "uncertain" as const };
+		act(() => useStore.setState({ sessionScheduleNotices: { [agent.sessionId]: { local: uncertain } } }));
+		expect(sent()).toBeUndefined();
+		act(() => useStore.setState({ sessionScheduleNotices: notices }));
+		expect(sent()).toBe(true);
 		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: { ...waiting, turnCompletedCount: "1" } } }));
 		expect(sent()).toBeUndefined();
 		act(() => useStore.setState({ sessionScheduleNotices: {} }));

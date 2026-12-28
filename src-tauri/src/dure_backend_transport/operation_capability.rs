@@ -455,6 +455,22 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
     .then_some(PROGRESS)
 }
 
+/// The missed word to continue a stopped turn (#4621), in every answer that
+/// carries a runtime's receipt. A backend without it says nothing of it.
+pub(super) fn turn_notice(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const NOTICE: &str = "agent_runtime.turn_notice.v1";
+    (matches!(
+        operation,
+        "agent_runtime.transition"
+            | "agent_runtime.projection.inspect"
+            | "agent_runtime.native_rehost.reconcile"
+            | "agent_runtime.native_resume.publish"
+            | "agent_runtime.hibernate"
+            | "agent_runtime.wake"
+    ) && declared.iter().any(|name| name == NOTICE))
+    .then_some(NOTICE)
+}
+
 /// Capabilities whose newer forms the app asks for wherever the backend
 /// declares one, the newest first. A backend that predates a newer form
 /// answers an older one, which the app still reads: a conversation read
@@ -1068,6 +1084,21 @@ mod tests {
             ),
             super::operation_capability(operation)
         );
+    }
+
+    #[test]
+    fn the_missed_word_to_continue_is_asked_for_only_where_the_backend_has_it() {
+        let notice = "agent_runtime.turn_notice.v1";
+        assert!(!super::requestable_capabilities().any(|name| name == notice));
+        let declared = [notice.to_owned()];
+        for operation in [
+            "agent_runtime.transition",
+            "agent_runtime.projection.inspect",
+        ] {
+            assert_eq!(super::turn_notice(operation, &declared), Some(notice));
+            assert_eq!(super::turn_notice(operation, &[]), None);
+        }
+        assert_eq!(super::turn_notice("agent_runtime.stop", &declared), None);
     }
 
     #[cfg(unix)]

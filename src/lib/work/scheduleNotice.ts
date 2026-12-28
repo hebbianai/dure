@@ -48,6 +48,10 @@ export function missedNotice(
 	return quiet ? notice : undefined;
 }
 
+/** Whether the word to continue surely didn't arrive, as the phone's line
+ * says. One that may have arrived is told apart on the desktop only. */
+export const surelyUntold = (notice: ReturnType<typeof missedNotice>) => notice?.turn === true && notice.state === "failed";
+
 /** Ends the word to continue for each session that works now, also where its
  * turn then fails or is interrupted, which the Host counts nowhere. */
 function endToldNotices(state: Pick<StoreState, "agents"> & NoticeState): void {

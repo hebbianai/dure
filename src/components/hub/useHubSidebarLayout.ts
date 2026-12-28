@@ -42,7 +42,7 @@ import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessio
 import { readerMessageUnanswered } from "@/lib/team/recentConversations";
 import { agentNow } from "@/lib/work/agentNow";
 import { directOfAgent } from "@/lib/work/conversationList";
-import { missedNotice, useDismissedNotices } from "@/lib/work/scheduleNotice";
+import { missedNotice, surelyUntold, useDismissedNotices } from "@/lib/work/scheduleNotice";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
 import { agentPinOrder } from "@/lib/agents/agentPin";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -299,7 +299,7 @@ export function useHubSidebarLayoutForSpaces(
 				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
 				modelChangeWaits: failed ? modelOffers[agent.id]?.waits : undefined,
 				// One that ended is told nothing any more; one that rests wakes.
-				goOnUntold: (untoldAgents[agent.id] || missedNotice({ sessionScheduleNotices: scheduleNotices, sessionAgentRuntimeState: runtimeStates }, dismissedNotices, agent)?.turn) && (displayState !== "exited" || restingSince[agent.id] !== undefined),
+				goOnUntold: (untoldAgents[agent.id] || surelyUntold(missedNotice({ sessionScheduleNotices: scheduleNotices, sessionAgentRuntimeState: runtimeStates }, dismissedNotices, agent))) && (displayState !== "exited" || restingSince[agent.id] !== undefined),
 				restingSinceMs: restingSince[agent.id],
 				waitsForLead: waitsForLead[agent.id],
 				switchingAccount: switchingAccount[agent.id],
