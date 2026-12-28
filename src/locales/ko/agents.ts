@@ -673,6 +673,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.failure.permissionWindows": "설정 › 개인 정보 및 보안 › 마이크에서 데스크톱 앱의 마이크 사용을 허용하세요.",
 	"agents.chat.dictation.failure.unsupported": "이 컴퓨터의 프로세서가 오래되어 말을 글로 바꿀 수 없습니다.",
 	"agents.chat.dictation.failure.download": "음성 모델을 다운로드하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
+	"agents.chat.dictation.failure.downloadInProgress": "다른 음성 모델을 다운로드하고 있습니다.",
 	"agents.chat.dictation.failure.corrupt": "받은 파일이 음성 모델이 아니어서 지웠습니다. 다시 시도하세요.",
 	"agents.chat.dictation.failure.modelGone": "이 컴퓨터의 음성 모델이 없거나 손상되어 방금 한 말을 글로 바꾸지 못했습니다. 마이크를 눌러 다시 다운로드하세요.",
 	"agents.chat.dictation.failure.reading": "말을 글로 바꾸지 못했습니다. 다시 시도하세요.",
@@ -809,6 +810,9 @@ export const agents: Record<string, string> = {
 		"에이전트가 실행되는 곳에서 ‘{account}’ 계정이 로그아웃되어 있어 아무것도 바뀌지 않았습니다.",
 	"agents.accountSwitch.targetOtherFolder":
 		"에이전트가 실행되는 곳에서 Codex가 ‘{account}’ 계정의 폴더를 쓰지 않아 아무것도 바뀌지 않았습니다.",
+	"agents.move.unsentText": "{name}의 터미널에 보내지 않은 텍스트가 있습니다. 보내거나 지운 뒤 {to}로 이어가세요.",
+	"agents.move.conversationUnread": "Dure가 이 에이전트의 {from} 대화를 읽을 수 없어, {to}는 그 대화 없이 시작하게 됩니다.",
+	"agents.move.stays": "{name} 에이전트는 {from}에 남아 있습니다.",
 	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
 	"agents.accountSwitch.accountFolder":
 		"해당 계정 폴더에 Dure가 프로바이더 파일을 공유하는 자리에 자체 {entries} 항목이 이미 있습니다.",

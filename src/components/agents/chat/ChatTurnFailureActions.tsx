@@ -464,12 +464,10 @@ export function ChatTurnFailureActions({
 						{ provider: PROVIDERS[goOnWith.provider].label },
 					),
 					run: goOnWith.run,
-					...(!offeredAgain && {
-						note:
-							moveFailure ||
-							t("agents.chat.recovery.goOnWithNote", {
-								provider: PROVIDERS[goOnWith.provider].label,
-							}),
+					...(!moveFailure && {
+						note: t("agents.chat.recovery.goOnWithNote", {
+							provider: PROVIDERS[goOnWith.provider].label,
+						}),
 					}),
 				},
 			]
@@ -545,9 +543,8 @@ export function ChatTurnFailureActions({
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
 		!recovery?.answered && withModel?.waits,
-		// A failed move whose offer no longer holds still says why, and one
-		// offered again says it before the buttons.
-		(!goOnWith || offeredAgain) && !recovery?.answered && moveFailure,
+		// Why a move failed stands before the buttons, which are what to do now.
+		!recovery?.answered && moveFailure,
 	].filter((note): note is string => typeof note === "string");
 	const actionNotes = actions.flatMap((action: RecoveryAction) =>
 		action.note ? [action.note] : [],
@@ -559,10 +556,11 @@ export function ChatTurnFailureActions({
 			className="mt-1.5 flex basis-full flex-wrap items-center gap-1.5"
 		>
 			{notes.map((note) => (
-				// What it waits for is a sentence: the buttons start below it.
+				// What it waits for, or why it didn't move, is a sentence: the
+				// buttons start below it.
 				<span
 					key={note}
-					className={cn((note === withModel?.waits || recovery?.continuesAtMs !== undefined) && "basis-full")}
+					className={cn((note === withModel?.waits || note === moveFailure || recovery?.continuesAtMs !== undefined) && "basis-full")}
 				>
 					{note}
 				</span>

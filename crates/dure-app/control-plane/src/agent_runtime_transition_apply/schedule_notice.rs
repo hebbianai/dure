@@ -1,7 +1,8 @@
 //! A missed notice is an unfinished delivery, independent of the committed
-//! move: the handoff of schedules, or the word to continue a stopped turn
-//! (#4621). Its operation receipt holds only delivery state. The transition
-//! still owns what it tells and the exact intended recipient.
+//! move: the handoff of schedules, the handover to another provider's
+//! terminal (#2857), or the word to continue a stopped turn (#4621). Its
+//! operation receipt holds only delivery state. The transition still owns
+//! what is told and the exact intended recipient.
 use super::*;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, OperationEventBodyV1 as Event, OperationEventIdV1,
@@ -10,6 +11,8 @@ use dure_app::{
 };
 use serde_json::{Value, json};
 
+use crate::first_prompt::FirstPrompt;
+
 const CHANGED: &str = "agent_runtime_native_changed";
 const UNCONFIRMED: &str = "agent_runtime_native_input_unconfirmed";
 
@@ -17,6 +20,10 @@ const UNCONFIRMED: &str = "agent_runtime_native_input_unconfirmed";
 pub(super) struct ScheduleNotice {
     state: Delivery,
     revision: i64,
+    /// What was not told is the handover to another provider's terminal,
+    /// without which its agent knows nothing of the work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    handover: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -54,6 +61,48 @@ async fn record(
     Ok(())
 }
 
+/// Records the delivery, unless it stands already.
+async fn open(state: &ServiceState, id: &OperationIdV1) -> Result<(), &'static str> {
+    let known = state.store.operation_receipt(id).await;
+    if known.map_err(|_| UNCONFIRMED)?.is_some() {
+        return Ok(());
+    }
+    record(
+        state,
+        id,
+        1,
+        Event::Started {
+            idempotency_key: id.as_str().into(),
+            operation_kind: "schedule_notice".into(),
+        },
+    )
+    .await
+}
+
+/// Records that a handover is about to be sent, before the commit of the move
+/// that owes it: a backend that ends before it heard what became of the
+/// handover leaves it uncertain for the next one, not forgotten. While this
+/// backend is sending it, nothing is said of it ([`pending`]).
+pub(super) async fn begin(state: &ServiceState, attempt: &OperationIdV1) {
+    let id = delivery_id(attempt);
+    state.first_prompts.sending(&id);
+    // The move goes on either way: its agent has already stopped.
+    let _ = open(state, &id).await;
+}
+
+/// The move `begin` spoke of did not commit here, so nothing is sent.
+pub(super) fn left(state: &ServiceState, attempt: &OperationIdV1) {
+    state.first_prompts.sent(&delivery_id(attempt));
+}
+
+/// The session has what was sent. Only a handover records that.
+pub(super) async fn told(state: &ServiceState, attempt: &OperationIdV1) {
+    let id = delivery_id(attempt);
+    if state.first_prompts.sent(&id) {
+        let _ = record(state, &id, 2, Event::Succeeded { result_code: None }).await;
+    }
+}
+
 pub(super) async fn missed(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -61,16 +110,8 @@ pub(super) async fn missed(
     uncertain: bool,
 ) -> Result<(), &'static str> {
     let id = delivery_id(attempt);
-    record(
-        state,
-        &id,
-        1,
-        Event::Started {
-            idempotency_key: id.as_str().into(),
-            operation_kind: "schedule_notice".into(),
-        },
-    )
-    .await?;
+    state.first_prompts.sent(&id);
+    open(state, &id).await?;
     if !uncertain {
         record(
             state,
@@ -92,7 +133,9 @@ pub(super) async fn pending(
     authority: &AgentRuntimeBindingAuthorityV1,
 ) -> Result<Option<ScheduleNotice>, String> {
     let intent = &transition.intent;
-    if (intent.pending_scheduled_prompts.is_none() && intent.continues_turn_stopped_by.is_none())
+    if (intent.pending_scheduled_prompts.is_none()
+        && intent.continues_turn_stopped_by.is_none()
+        && !intent.moves_provider())
         || transition.state != AgentRuntimeTransitionStateV1::Committed
         || transition.target_authority.as_ref() != Some(authority)
         || !matches!(authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. })
@@ -100,6 +143,9 @@ pub(super) async fn pending(
         return Ok(None);
     }
     let id = delivery_id(native::target_attempt_operation_id(transition));
+    if state.first_prompts.is_sending(&id) {
+        return Ok(None);
+    }
     let Some(receipt) = state
         .store
         .operation_receipt(&id)
@@ -108,15 +154,43 @@ pub(super) async fn pending(
     else {
         return Ok(None);
     };
-    Ok(
-        (receipt.state == OperationReceiptStateV1::Running).then_some(ScheduleNotice {
-            revision: receipt.last_sequence,
-            state: match receipt.current_stage.as_deref() {
-                Some("failed") => Delivery::Failed,
-                _ => Delivery::Uncertain,
-            },
-        }),
-    )
+    if receipt.state != OperationReceiptStateV1::Running {
+        return Ok(None);
+    }
+    let notice = ScheduleNotice {
+        revision: receipt.last_sequence,
+        handover: transition.intent.moves_provider(),
+        state: match receipt.current_stage.as_deref() {
+            Some("failed") => Delivery::Failed,
+            _ => Delivery::Uncertain,
+        },
+    };
+    // The backend before this one gave the handover to the Host, which may
+    // still hold it or have typed it since.
+    if notice.handover
+        && notice.state == Delivery::Uncertain
+        && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority
+    {
+        let session = WorkflowSessionGenerationV1::from_checkpoint_authority(
+            authority,
+            transition.intent.target_provider_id(),
+        );
+        if let Ok(host) = crate::agent_inbox::prompt_host(state, &session).await {
+            match state
+                .first_prompts
+                .standing(&session.terminal_epoch, Some(&host))
+            {
+                FirstPrompt::Held => return Ok(None),
+                FirstPrompt::Written => {
+                    let told = Event::Succeeded { result_code: None };
+                    let _ = record(state, &id, notice.revision + 1, told).await;
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(Some(notice))
 }
 
 /// Called under the native input lock after checking the person's selection
@@ -142,26 +216,31 @@ pub(crate) async fn retry(
         .await?
         .filter(|notice| notice.revision == revision)
         .ok_or(CHANGED)?;
-    let conversation = authority
-        .binding
-        .provider_conversation_id
-        .as_ref()
-        .ok_or(CHANGED)?;
+    let conversation = authority.binding.provider_conversation_id.as_ref();
     let intent = &transition.intent;
-    let gap = source_background_work::RestartGap::of(state, &transition).await;
-    let text = match intent.pending_scheduled_prompts.as_deref() {
-        // The resumed transcript may already describe a later wakeup.
-        // Use only the move's schedule list and the generic wakeup guidance.
-        Some(prompts) => {
-            source_background_work::scheduled_prompts_notice(prompts, gap, None, &[], 0)
-        }
-        None => successor_prompt::stopped_turn_again(state, &transition, gap)
-            .await
-            .ok_or(CHANGED)?,
-    };
     let id = delivery_id(native::target_attempt_operation_id(&transition));
-    // What runs now, not what ran when the notice was first sent (#4681).
-    let left_work = left_work::look_again(state, &transition).await;
+    let handoff = if intent.moves_provider() {
+        // Unread, nothing is sent and the retry stays open.
+        successor_prompt::moved_target_handover(state, &transition, &binding)
+            .await
+            .ok_or("agent_runtime_provider_conversation_unavailable")?
+            .text
+    } else {
+        conversation.ok_or(CHANGED)?;
+        let gap = source_background_work::RestartGap::of(state, &transition).await;
+        let text = match intent.pending_scheduled_prompts.as_deref() {
+            // The resumed transcript may already describe a later wakeup.
+            // Use only the move's schedule list and the generic wakeup guidance.
+            Some(prompts) => {
+                source_background_work::scheduled_prompts_notice(prompts, gap, None, &[], 0)
+            }
+            None => successor_prompt::stopped_turn_again(state, &transition, gap)
+                .await
+                .ok_or(CHANGED)?,
+        };
+        // What runs now, not what ran when the notice was first sent (#4681).
+        text + &left_work::look_again(state, &transition).await.text()
+    };
     let request = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: authority.binding.runtime_kind_id.clone(),
         delivery_idempotency_key: format!("{}-{revision}", id.as_str()),
@@ -169,10 +248,14 @@ pub(crate) async fn retry(
             authority,
             &selection.provider_id,
         ),
-        intent: WorkflowPromptDeliveryIntentV1::ExistingConversation {
-            provider_conversation_id: conversation.clone(),
+        intent: match conversation {
+            Some(conversation) => WorkflowPromptDeliveryIntentV1::ExistingConversation {
+                provider_conversation_id: conversation.clone(),
+            },
+            // A moved terminal that was told nothing has no conversation yet.
+            None => WorkflowPromptDeliveryIntentV1::FreshAgent,
         },
-        handoff: text + &left_work.text(),
+        handoff,
         start_wait: None,
     };
     // Consume the revision before the write. A lost response, even across

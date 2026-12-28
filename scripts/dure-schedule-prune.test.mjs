@@ -92,6 +92,24 @@ describe("dure schedule prune", () => {
     expect(text).toContain("Stop them: dure schedule prune nightly --backend devbox --yes");
   });
 
+  it("does not promise a retry for a permanently unavailable runtime on an older backend", async () => {
+    const f = fixture({ occurrences: [occurrence("gone", unavailable("schedule_runtime_unbound"))] });
+    const report = await f.prune();
+    expect(report.skipped).toEqual({ runtimeUnavailable: 1 });
+    expect(formatSchedulePrune(report)).not.toMatch(/run again/);
+    expect(formatSchedulePrune(report)).toContain("1 agent state unreadable");
+  });
+
+  it("keeps a timeout separate from an unreadable legacy runtime in the retry advice", async () => {
+    const f = fixture({ occurrences: [
+      occurrence("gone", unavailable("schedule_runtime_unbound")),
+      occurrence("slow", unavailable("schedule_runtime_observation_timeout")),
+    ] });
+    const report = await f.prune();
+    expect(report.skipped).toEqual({ runtimeUnavailable: 2 });
+    expect(formatSchedulePrune(report)).toContain("1 agent state unreadable, 1 with no runtime status; run again to include it");
+  });
+
   it("stops each idle Run by its Agent ID through the stop path and reports every result", async () => {
     const f = fixture();
     const report = await f.prune({ apply: true });

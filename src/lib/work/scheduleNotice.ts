@@ -7,6 +7,12 @@ import { browserLocalStorage, readPresentationItem, writePresentationItem } from
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
+const NOTICE_TEXT = {
+	schedule: { failed: "work.scheduleNotice.failed", uncertain: "work.scheduleNotice.uncertain" },
+	handover: { failed: "work.scheduleNotice.handoverFailed", uncertain: "work.scheduleNotice.handoverUncertain" },
+	turn: { failed: "work.turnNotice.failed", uncertain: "work.turnNotice.uncertain" },
+} as const;
+
 // Dismissing changes only this desktop's presentation. Keep the last
 // dismissed session per agent, never the message or its delivery state.
 export const useDismissedNotices = create<Readonly<Record<string, string>>>(() => ({}));
@@ -81,7 +87,7 @@ export function useScheduleNotice(agent: Agent | undefined, name: string) {
 	const expectedTerminalEpoch = binding.stopFence.terminalEpoch;
 	return {
 		owner: notice.ownerKey,
-		message: t(`work.${notice.turn ? "turnNotice" : "scheduleNotice"}.${notice.state}`, { name }),
+		message: t(NOTICE_TEXT[notice.turn ? "turn" : notice.handover ? "handover" : "schedule"][notice.state], { name }),
 		dismiss: () => dismissNotice(agent),
 		retry: () => sendNativeAgentPrompt(
 			{ agentId: agent.id, backendProfileId: profile, expectedTerminalEpoch },

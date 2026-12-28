@@ -7,7 +7,7 @@
 //! reaches the new session. A move automatic recovery made is not told to
 //! continue here: recovery's own prompt does that once the target is ready
 //! ([`crate::agent_recovery`]). A move to another provider, recovery's too,
-//! is told its handover instead ([`super::provider_handover`]).
+//! is told its handover instead ([`handover`]).
 //!
 //! A Claude terminal conversation that starts without its earlier messages,
 //! since Claude keeps no record of them any more, is told that instead
@@ -40,6 +40,7 @@
 
 use std::time::Duration;
 
+use dure_agent_transcripts::handover;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
     AgentInteractionProfileV1, AgentQueuedTurnStore as _, AgentRecoveryStore as _,
@@ -57,8 +58,8 @@ use super::native::target_attempt_operation_id;
 use super::provider_handover;
 use super::session_settings::{provider_home, unwritten_before};
 use super::source_background_work::{
-    RestartGap, cut_off_workflows, dropped_wakeup, restored_session_notice, restored_work,
-    scheduled_prompts_notice, session_continuation_addons,
+    RestartGap, cut_off_workflows, dropped_wakeup, ended_work_notice, pending_scheduled_prompts,
+    restored_session_notice, restored_work, scheduled_prompts_notice, session_continuation_addons,
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::{ACCOUNT_MOVE_ENDED, SESSION_RESTART_ENDED};
@@ -74,11 +75,11 @@ use crate::limit_stop::is_limit;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 
 /// What the new session or Chat is told: one prompt, or one Message.
-struct SuccessorNotice {
+pub(super) struct SuccessorNotice {
     /// The Message's title, should a terminal's Host take no prompt; a Chat
     /// takes the text alone.
     title: &'static str,
-    text: String,
+    pub(super) text: String,
     /// The line a Chat shows for it instead of the person's message: a
     /// move's notice, when it continues a turn a stop ended or hands the
     /// work to another provider.
@@ -565,48 +566,150 @@ pub(crate) async fn tell_moved_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
 ) {
-    let Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
-        committed.target_authority.as_ref()
-    else {
+    let Some(target) = committed.target_authority.as_ref() else {
         return;
     };
-    let rows = provider_handover::read(state, binding).await;
-    let by_itself = recovery_continues(state, &committed.intent).await;
-    let mut notice = moved_target_notice(&committed.intent, by_itself, rows.as_deref());
-    notice.text += &left_work::look_again(state, committed).await.text();
-    tell_conversation(
-        state,
-        binding,
-        notice,
-        target_attempt_operation_id(committed),
-    )
-    .await;
+    let operation_id = target_attempt_operation_id(committed);
+    let agent_id = &committed.intent.source.agent_id;
+    let Some(notice) = moved_target_handover(state, committed, target).await else {
+        // Told without it, the new session would take the work for done.
+        not_told(state, operation_id, false, Some(agent_id)).await;
+        return;
+    };
+    match target {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            tell_conversation(state, binding, notice, operation_id).await;
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            // Missed, the new session knows nothing of the work.
+            send_successor_prompt(
+                state,
+                notice,
+                &authority.binding.runtime_kind_id,
+                &WorkflowSessionGenerationV1::from_checkpoint_authority(
+                    authority,
+                    committed.intent.target_provider_id(),
+                ),
+                operation_id,
+                Prompt::Now,
+                Some(agent_id.clone()),
+            )
+            .await;
+        }
+    }
+}
+
+/// The whole handover for `target`, with what the source left running and
+/// what ended with it; `None` where a terminal's conversation can't be read,
+/// since its new session has nothing else of the work.
+pub(super) async fn moved_target_handover(
+    state: &ServiceState,
+    committed: &AgentRuntimeTransitionRecordV1,
+    target: &AgentRuntimeBindingAuthorityV1,
+) -> Option<SuccessorNotice> {
+    let intent = &committed.intent;
+    let source = &intent.source;
+    let conversation = intent.provider_conversation_ref.as_option();
+    let rows = match target {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            provider_handover::read(state, binding).await
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { .. } => match conversation {
+            Some(conversation) => {
+                Some(provider_handover::read_terminal(state, source, conversation).await?)
+            }
+            None => None,
+        },
+    };
+    let by_itself = recovery_continues(state, intent).await;
+    let mut ended = String::new();
+    if let Some(conversation) = conversation {
+        // At a limit nothing named the prompts before the stop.
+        let prompts = match &intent.pending_scheduled_prompts {
+            Some(prompts) => prompts.clone(),
+            None => pending_scheduled_prompts(state, source, conversation)
+                .await
+                .unwrap_or_default(),
+        };
+        let as_of = u64::try_from(intent.requested_at_ms).unwrap_or_default();
+        let started_at = u64::try_from(committed.updated_at_ms).unwrap_or(as_of);
+        let wakeup = dropped_wakeup(state, source, None, conversation, as_of).await;
+        let workflows =
+            cut_off_workflows(state, source, None, conversation, as_of, started_at).await;
+        ended = ended_work_notice(&prompts, wakeup.as_ref(), &workflows);
+    }
+    let left = left_work::look_again(state, committed).await.text();
+    Some(moved_target_notice(
+        intent,
+        by_itself,
+        rows.as_deref(),
+        &ended,
+        &left,
+    ))
 }
 
 /// The handover `intent` gives the provider it moved the Agent to, which the
 /// person sees as one line naming that provider: a move's notice, with why
 /// the turn it continues stopped when it continues one. `by_itself` is a move
-/// recovery made.
+/// recovery made; `ended` and `left` say what ended with the source and what
+/// it left running. A terminal gets no more than it takes as one prompt.
 fn moved_target_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     by_itself: bool,
-    rows: Option<&[dure_app::AgentTimelineRowV1]>,
+    rows: Option<&[dure_app::AgentTimelineItemBodyV1]>,
+    ended: &str,
+    left: &str,
 ) -> SuccessorNotice {
+    let mut rest = format!("{ended}{left}");
+    let whole = match intent.target_interaction_profile {
+        AgentInteractionProfileV1::StructuredProtocol => handover::Whole::Chat {
+            agent: intent.source.agent_id.as_str(),
+        },
+        AgentInteractionProfileV1::NativeCli => {
+            rest = within(ended, ENDED_BYTES) + &within(left, LEFT_BYTES);
+            handover::Whole::Terminal {
+                room: dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1 - rest.len(),
+            }
+        }
+    };
+    let told = handover::text(
+        intent.source.provider_id.as_str(),
+        intent.target_provider_id().as_str(),
+        whole,
+        by_itself,
+        rows,
+    ) + &rest;
+    // The keys a terminal refuses, as in a pasted log.
+    let mut text = told.replace("\r\n", "\n").replace('\r', "\n");
+    text.retain(|one| !one.is_control() || matches!(one, '\n' | '\t'));
     SuccessorNotice {
         title: "Your work goes on here",
-        text: provider_handover::text(
-            intent.source.provider_id.as_str(),
-            intent.target_provider_id().as_str(),
-            intent.source.agent_id.as_str(),
-            by_itself,
-            rows,
-        ),
+        text,
         chat_notice: Some(dure_app::AgentNoticeV1::provider_move(
             intent.source.provider_id.clone(),
             intent.target_provider_id().clone(),
             intent.continues_turn_stopped_by,
         )),
     }
+}
+
+/// The most a terminal's handover says of what ended and of what still runs,
+/// which leaves the conversation the larger part of the prompt.
+const ENDED_BYTES: usize = 10 * 1024;
+const LEFT_BYTES: usize = 2 * 1024;
+
+/// `text` within `bytes`, an ellipsis marking what was cut.
+fn within(text: &str, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let kept = text
+        .char_indices()
+        .map(|(start, one)| start + one.len_utf8())
+        .take_while(|end| *end <= bytes - '…'.len_utf8())
+        .last()
+        .unwrap_or_default();
+    format!("{}…", &text[..kept])
 }
 
 /// Gives `notice` to the Chat as Dure's own input, read as its move's notice
@@ -701,8 +804,9 @@ enum Prompt<'a> {
 /// session's inbox. The provider runs either way, so a notice that could not
 /// be sent never undoes the change. A restore caps the wait for a starting
 /// provider. `shown` is the Agent of a notice whose loss its clients say:
-/// one with the prompts scheduled in the last session, or that continues a
-/// stopped turn ([`super::schedule_notice`]).
+/// one with the prompts scheduled in the last session, that hands the work to
+/// another provider, or that continues a stopped turn
+/// ([`super::schedule_notice`]).
 async fn send_successor_prompt(
     state: &ServiceState,
     notice: SuccessorNotice,
@@ -760,6 +864,7 @@ async fn send_successor_prompt(
     }
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
         Ok(_) => {
+            super::schedule_notice::told(state, operation_id).await;
             if let Prompt::Switch { change, .. } = prompt {
                 let _ = state.store.consume_restart_outcomes(change).await;
             }
@@ -798,6 +903,7 @@ async fn send_successor_prompt(
             .await
             .is_ok()
     {
+        super::schedule_notice::told(state, operation_id).await;
         return;
     }
     not_told(state, operation_id, host.may_have_written, shown.as_ref()).await;
@@ -866,7 +972,10 @@ impl HeldNotice {
             return;
         }
         let uncertain = match answer {
-            FirstPrompt::NotSaid | FirstPrompt::Written => return,
+            FirstPrompt::NotSaid | FirstPrompt::Written => {
+                super::schedule_notice::told(state, &self.operation_id).await;
+                return;
+            }
             FirstPrompt::LetGo(_) => {
                 let message = inbox_message(self.notice, &self.operation_id);
                 if AgentInbox::Session(session.clone())
@@ -874,6 +983,7 @@ impl HeldNotice {
                     .await
                     .is_ok()
                 {
+                    super::schedule_notice::told(state, &self.operation_id).await;
                     return;
                 }
                 false

@@ -64,7 +64,6 @@ pub(crate) use session_settings::{
 };
 pub(super) mod source_background_work;
 mod successor_prompt;
-pub(crate) use provider_handover::newest_step;
 pub(crate) use provider_move::takes_agent;
 pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
@@ -116,7 +115,8 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
     /// Another provider the Agent goes on with, on `target_execution_profile`,
     /// one of that provider's logins (#2857). A backend that takes it
-    /// declares `agent_runtime.transition.provider_move.v1`; one that
+    /// declares `agent_runtime.transition.provider_move.v1`, and
+    /// `…provider_move.terminal.v1` when it takes a terminal's too; one that
     /// predates it refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_provider_id: Option<ProviderIdV1>,
@@ -552,7 +552,8 @@ async fn committed_receipt(
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
     let mut receipt = runtime_receipt(selection, authority, Some(transition))?;
     let missed = schedule_notice::pending(state, transition, authority).await?;
-    if transition.intent.pending_scheduled_prompts.is_some() {
+    let intent = &transition.intent;
+    if intent.pending_scheduled_prompts.is_some() || intent.moves_provider() {
         receipt.schedule_notice = missed;
     } else {
         receipt.turn_notice = missed;

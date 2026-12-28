@@ -50,12 +50,17 @@ export function conversationBehind(
 	rows: readonly UnifiedRow[],
 	ways: {
 		readonly openTalk: (talk: RecentListRow) => void | Promise<void>;
+		readonly selected?: RecentListRow & { match: number };
 		readonly openSession: (source: UnifiedSource) => void | Promise<void>;
 	},
 ): ConversationBehind | undefined {
 	if (!last) return undefined;
 	if ("talk" in last) {
-		const talk = recentList(said ?? []).find((each) => each.key === last.talk);
+		// A selected search result can be older than the list. Keep the same
+		// message open under Work, including when the drawer slides shut.
+		const talk = ways.selected?.key === last.talk
+			? ways.selected
+			: recentList(said ?? []).find((each) => each.key === last.talk);
 		// A start that failed opens its own sheet from the list, never a conversation.
 		if (!talk || talk.row.failedStart) return undefined;
 		const party = talk.row.with.find((each) => each.kind === "agent");
@@ -114,18 +119,30 @@ export function wideWorkspace(): boolean {
 export function createListingRedraw(sliding: () => boolean, redraw: (scope: "list" | "screen") => void) {
 	let pressing = false;
 	let deferred: "list" | "screen" | undefined;
+	let results: (() => void) | undefined;
 	const busy = () => pressing || sliding();
 	const restore = () => {
-		if (!deferred || busy()) return;
+		if (busy()) return;
 		const scope = deferred;
 		deferred = undefined;
-		redraw(scope);
+		if (scope) redraw(scope);
+		const draw = results;
+		results = undefined;
+		draw?.();
 	};
 	return {
 		pressing(active: boolean) {
 			pressing = active;
 			// Let a tap's click or the hold's menu run before replacing the row.
-			if (!active && deferred) setTimeout(restore, 0);
+			if (!active && (deferred || results)) setTimeout(restore, 0);
+		},
+		// Search redraws just the results so typing keeps its keyboard.
+		results(draw: () => void) {
+			if (busy()) results = draw;
+			else {
+				results = undefined;
+				draw();
+			}
 		},
 		defer(scope: "list" | "screen") {
 			if (!busy()) return false;
@@ -133,8 +150,8 @@ export function createListingRedraw(sliding: () => boolean, redraw: (scope: "lis
 			if (deferred !== "screen") deferred = scope;
 			return true;
 		},
-		pending: () => deferred !== undefined,
-		drawn() { deferred = undefined; },
+		pending: () => deferred !== undefined || results !== undefined,
+		drawn() { deferred = undefined; results = undefined; },
 		restore,
 	};
 }

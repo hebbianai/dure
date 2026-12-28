@@ -211,3 +211,48 @@ fn a_patient_report_waits_once_for_the_start_and_the_answer() {
     // A Host that took it all to start still gets one step's time.
     assert_eq!(patient_deadline(asked, after(20)), after(23));
 }
+
+/// Bounded grant and state-report helpers honor short caller deadlines against
+/// a silent Host instead of waiting out the default multi-second timeouts (#4912).
+#[test]
+fn grant_and_report_before_respect_short_caller_deadlines_on_silent_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("silent-host.sock");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let manifest = super::late_host::managed_manifest(
+        &socket,
+        &[
+            "screen_snapshot",
+            "live_output",
+            AGENT_STATE_REPORT_CAPABILITY,
+            MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
+        ],
+    );
+    let session = LocalSession::from_manifest(manifest).unwrap();
+
+    let grant_start = Instant::now();
+    let grant_err = session
+        .request_managed_authorization_grant_before(grant_start + Duration::from_millis(300))
+        .unwrap_err();
+    assert!(grant_err.missed_deadline(), "{grant_err:?}");
+    assert!(
+        grant_start.elapsed() < Duration::from_secs(2),
+        "grant exceeded short deadline: {:?}",
+        grant_start.elapsed()
+    );
+
+    let report_start = Instant::now();
+    let report_err = session
+        .report_agent_state_before(
+            waiting_report(),
+            Some("grant-1".into()),
+            report_start + Duration::from_millis(300),
+        )
+        .unwrap_err();
+    assert!(report_err.missed_deadline(), "{report_err:?}");
+    assert!(
+        report_start.elapsed() < Duration::from_secs(2),
+        "report exceeded short deadline: {:?}",
+        report_start.elapsed()
+    );
+}

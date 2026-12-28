@@ -313,9 +313,9 @@ describe("native agent answers to all questions of an ask", () => {
 
 it("only offers a retry for a known schedule notice on the observed terminal", async () => {
 	const { createDureAgentRuntimeClient } = await import("./dureAgentRuntime");
-	for (const state of ["failed", "uncertain", "future", undefined]) {
+	for (const [state, handover] of [["failed"], ["uncertain"], ["uncertain", true], ["future"], []] as [string?, true?][]) {
 		const receipt = nativeRuntimeReceipt({ kind: "provider_default" }, 4, "native-launch-1");
-		const scheduleNotice = state && { state, revision: 2 };
+		const scheduleNotice = state && { state, revision: 2, ...(handover && { handover }) };
 		const invokeCommand = vi.fn().mockResolvedValue(projection({ ...receipt, scheduleNotice }));
 		const result = await createDureAgentRuntimeClient({ invokeCommand }).inspect(target.agentId);
 		expect(result.state).toBe("stable");
