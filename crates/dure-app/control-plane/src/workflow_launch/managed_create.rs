@@ -48,7 +48,7 @@ pub(super) fn managed_launch_command(
         .to_command(launcher));
     }
     if cfg!(windows) {
-        return Err(rejected_failure("agent_setup_launcher_unavailable"));
+        return Err(rejected_failure("hmux_managed_create_request_invalid"));
     }
     let mut command = vec![
         "/bin/sh".into(),
