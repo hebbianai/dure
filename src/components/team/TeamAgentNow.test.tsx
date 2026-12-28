@@ -9,7 +9,7 @@ import { stopWords } from "@/components/team/useAgentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
-import { currentLang, t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type {
 	TeamAgent,
@@ -505,5 +505,24 @@ describe("TeamAgentNow", () => {
 		act();
 		expect(signIn.open).toHaveBeenCalledOnce();
 		expect(openWork).toHaveBeenCalledOnce();
+	});
+
+	it("shows a quiet heavy-command turn wait line with elapsed minutes and program name (#4860)", () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			runsHere("working");
+			useAgentAttention.setState({
+				heavyTurnWaits: {
+					"agent-helper": { program: "cargo", ahead: 1, sinceMs: Date.now() - 2 * 60_000 },
+				},
+			});
+			shows();
+			expect(line()).toBe("Waits for 1 other heavy command (2 min) · cargo");
+			expect(document.querySelector("[data-slot=work-heavy-turn-wait]")).toBeTruthy();
+		} finally {
+			useAgentAttention.setState({ heavyTurnWaits: {} });
+			setLang(previous);
+		}
 	});
 });

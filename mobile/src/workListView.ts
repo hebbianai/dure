@@ -110,7 +110,7 @@ function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement
 		item.failedStart ? providerGlyph(item.failedStart.providerId) : view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
 	);
 	const state = item.failedStart && item.failedStart.stage !== "folder_not_trusted" ? "error" : view && !item.waits ? workRowState(view) : undefined;
-	const markState = state === "waiting" && view?.compactingSinceMs !== undefined ? "working" : state;
+	const markState = state === "waiting" && (view?.compactingSinceMs !== undefined || view?.heavyTurnWait !== undefined) ? "working" : state;
 	if (markState && AGENT_STATUS_MARK[markState].onGlyph) {
 		// Where the row's words name the state, the mark is not named again.
 		const badge = agentDot(markState, { decorative: namesState });
@@ -229,8 +229,13 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 			namesState: true,
 		};
 	if (stop) return undefined;
-	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
-		if (item.view.compactingSinceMs !== undefined || item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
+	if (item.view && (workItemWorks(item) || (!item.waits && (item.view.compactingSinceMs !== undefined || item.view.heavyTurnWait !== undefined)))) {
+		if (
+			item.view.compactingSinceMs !== undefined ||
+			item.view.heavyTurnWait !== undefined ||
+			item.view.workingSinceMs !== undefined ||
+			item.view.progressUnconfirmed
+		)
 			return { working: workingWords(item.view, "list"), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	}

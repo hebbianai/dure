@@ -40,6 +40,7 @@ import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { type AgentStop, unansweredSinceMs } from "@/lib/work/agentNow";
+import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -226,6 +227,9 @@ export function TeamAgentNow({
 	const worked = useWorkedFor(
 		now?.kind === "responding" && !now.switchingAccount ? now.compactingSinceMs ?? now.sinceMs : undefined,
 	);
+	const heavyTurnWorked = useWorkedFor(
+		now?.kind === "responding" ? now.heavyTurnWait?.sinceMs : undefined,
+	);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
 	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
@@ -287,6 +291,18 @@ export function TeamAgentNow({
 	};
 	if (now.kind === "away")
 		return <NowLine>{app ? <EndedLine agent={app} state={state} resume={resumeButton} /> : state}</NowLine>;
+	if (now.heavyTurnWait) {
+		return (
+			<NowLine>
+				<span data-slot="work-heavy-turn-wait" className="min-w-0 truncate tabular-nums">
+					{formatHeavyTurnWait(now.heavyTurnWait, heavyTurnWorked, {
+						one: () => t("work.conversations.heavyTurnWaitOne"),
+						other: (count) => t("work.conversations.heavyTurnWaitOther", { count }),
+					})}
+				</span>
+			</NowLine>
+		);
+	}
 	return (
 		// The word moves while the agent is seen to work, and stands still once
 		// nothing says it does.

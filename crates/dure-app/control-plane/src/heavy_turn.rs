@@ -1,5 +1,6 @@
 //! Connection-bound heavy-command turn adapter (`dure turn`, #4860).
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -209,6 +210,10 @@ impl HeavyTurns {
         let (load_level, host_busy) = self.load_reading();
         self.lock()
             .snapshot_json(self.hardware, self.default_limit, load_level, host_busy)
+    }
+
+    pub(crate) fn waiting_by_agent(&self) -> HashMap<String, dure_app::HeavyTurnWaitSummaryV1> {
+        self.lock().waiting_by_agent()
     }
 
     fn configure(

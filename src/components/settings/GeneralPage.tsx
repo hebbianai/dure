@@ -1,4 +1,5 @@
 import { DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
+import { HeavyTurnLimitSetting } from "@/components/settings/HeavyTurnLimitSetting";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -158,6 +159,7 @@ export function AgentSettings() {
           ]}
         />
       </SettingRow>
+      <HeavyTurnLimitSetting />
     </SettingsSection>
   );
 }

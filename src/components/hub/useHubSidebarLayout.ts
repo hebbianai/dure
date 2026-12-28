@@ -169,6 +169,7 @@ export function useHubSidebarLayoutForSpaces(
 	// pin where its backend lists them: the phone's rows and switch.
 	const recoveryHeld = useAgentAttention((state) => state.recoveryHeld);
 	const recoveryKept = useAgentAttention((state) => state.recoveryKept);
+	const heavyTurnWaits = useAgentAttention((state) => state.heavyTurnWaits);
 	// How far the person has read each agent's turns, as its backend keeps
 	// it: the phone's Has a result leaves out what was read here.
 	const turns = useAgentAttention((state) => state.turns);
@@ -258,6 +259,7 @@ export function useHubSidebarLayoutForSpaces(
 			const now = agentNow(displayState, {
 				runtime,
 				chatCompactingSinceMs: compactingSince.get(agent.id),
+				heavyTurnWait: heavyTurnWaits[agent.id],
 				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
 				askedAtMs: row && readerMessageUnanswered(row) ? row.newest.atMs : undefined,
 				activityAtMs: sessionActivity[agent.sessionId]?.at,
@@ -273,6 +275,7 @@ export function useHubSidebarLayoutForSpaces(
 			directs,
 			sessionActivity,
 			compactingSince,
+			heavyTurnWaits,
 		],
 	);
 

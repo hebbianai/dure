@@ -23,6 +23,7 @@ import {
   restingMarkState,
   shownAgentState,
 } from "@/lib/agents/agentStateModel";
+import { type HeavyTurnWait, sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
  *  입력 요청(input_required)을 구분할 수 없어 watcher가 전이 시점에 확정한다.
@@ -80,6 +81,8 @@ export interface AgentRecoveryFacts {
   readonly restingSince?: Record<string, number>;
   /** Those of them whose last turn failed. */
   readonly restingAfterFailure?: Record<string, RestingAfterFailure>;
+  /** agentId → privacy-safe heavy-command turn wait (`dure turn`, #4860). */
+  readonly heavyTurnWaits?: Record<string, HeavyTurnWait>;
 }
 
 /** What says whether an Agent has a result nobody has read (#2056): its
@@ -159,6 +162,9 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** The resting Agents whose last turn failed; the attention watcher reads
    *  it, so they keep the state of that failure. */
   restingAfterFailure: Record<string, RestingAfterFailure>;
+  /** agentId → waiting `dure turn` summary (program basename, count ahead,
+   *  queue start), as its owning backend last listed. */
+  heavyTurnWaits: Record<string, HeavyTurnWait>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -253,6 +259,17 @@ function stabilizeLimitsReached(
   return changed ? merged : undefined;
 }
 
+function sameHeavyTurnWaits(
+  left: Readonly<Record<string, HeavyTurnWait>>,
+  right: Readonly<Record<string, HeavyTurnWait>>,
+): boolean {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => sameHeavyTurnWait(left[key], right[key]))
+  );
+}
+
 function filterKeys<T>(record: Record<string, T>, alive: ReadonlySet<string>) {
   return Object.fromEntries(Object.entries(record).filter(([id]) => alive.has(id)));
 }
@@ -288,6 +305,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   waitedLimits: {},
   restingSince: {},
   restingAfterFailure: {},
+  heavyTurnWaits: {},
   setRecoveryFacts: ({
     waits,
     signedOutSwitches,
@@ -302,6 +320,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     limitMoves = [],
     restingSince = {},
     restingAfterFailure = {},
+    heavyTurnWaits = {},
   }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
@@ -327,6 +346,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (nextWaitedLimits) next.waitedLimits = nextWaitedLimits;
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
       if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;
+      if (!sameHeavyTurnWaits(s.heavyTurnWaits, heavyTurnWaits)) next.heavyTurnWaits = heavyTurnWaits;
       return Object.keys(next).length === 0 ? s : next;
     }),
   applyAttentionResolution: ({
@@ -478,6 +498,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         waitedLimits: filterKeys(s.waitedLimits, aliveAgentIds),
         restingSince: filterKeys(s.restingSince, aliveAgentIds),
         restingAfterFailure: filterKeys(s.restingAfterFailure, aliveAgentIds),
+        heavyTurnWaits: filterKeys(s.heavyTurnWaits, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,

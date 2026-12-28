@@ -4,6 +4,7 @@
 
 import { programReport } from "@/lib/agents/programStatus";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import {
@@ -57,19 +58,22 @@ export function createTalkStatus(options: TalkStatusOptions) {
 				// The status is a live region. Leave its loader and unchanged words
 				// mounted when a different row or just the program's report changed.
 				const words = status.querySelector<HTMLElement>(".working-turn");
-				if (!drawnTurn || !words || drawnTurn.compactingSinceMs !== turn.compactingSinceMs) {
-					status.replaceChildren(...(turn.progressUnconfirmed ? [] : [loader(12)]), workingWords(turn));
+				const heavyChanged = !sameHeavyTurnWait(drawnTurn?.heavyTurnWait, turn.heavyTurnWait);
+				const quietWait = turn.compactingSinceMs === undefined && turn.heavyTurnWait !== undefined;
+				if (!drawnTurn || !words || drawnTurn.compactingSinceMs !== turn.compactingSinceMs || heavyChanged) {
+					status.replaceChildren(...(turn.progressUnconfirmed || quietWait ? [] : [loader(12)]), workingWords(turn));
 				} else {
 					if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
-						if (turn.progressUnconfirmed) status.querySelector(".dure-loader")?.remove();
+						if (turn.progressUnconfirmed || quietWait) status.querySelector(".dure-loader")?.remove();
 						else status.prepend(loader(12));
-						if (words.firstChild && turn.compactingSinceMs === undefined)
+						if (words.firstChild && turn.compactingSinceMs === undefined && !quietWait)
 							words.firstChild.nodeValue = stateWords("working", turn);
 					}
 					if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
 						setWorkingTime(words, turn);
 				}
-				if (!drawnTurn || drawnTurn.programReport !== turn.programReport) showReport(turn.programReport);
+				const report = quietWait ? undefined : turn.programReport;
+				if (!drawnTurn || drawnTurn.programReport !== report || heavyChanged) showReport(report);
 			} else {
 				const parts: Node[] = [];
 				if (!hasPages) {

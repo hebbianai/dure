@@ -77,6 +77,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.notStartedMessageWaits": "Couldn't start · your message waits",
 	"work.conversations.folderWaits": "Waiting for your answer about its folder",
 	"work.conversations.waitsForLead": "Waiting for its lead",
+	"work.conversations.heavyTurnWaitOne": "Waits for 1 other heavy command",
+	"work.conversations.heavyTurnWaitOther": "Waits for {count} other heavy commands",
 	"work.scheduleNotice.failed": "{name} moved, and Dure couldn't tell it to set up its scheduled prompts again. They may not run.",
 	"work.scheduleNotice.uncertain": "{name} moved and may not have been told to set up its scheduled prompts again. They may not run.",
 	"work.scheduleNotice.retry": "Tell the agent again",

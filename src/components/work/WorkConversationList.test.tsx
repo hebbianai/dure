@@ -1057,3 +1057,26 @@ describe("WorkConversationList empty state", () => {
 		}
 	});
 });
+
+describe("WorkConversationList heavy turn wait (#4860)", () => {
+	it("shows the waiting line with program name and keeps the working dot on a queued heavy command", () => {
+		const previousLang = currentLang();
+		setLang("en");
+		try {
+			listed.rows = [agentRow("builder", 0, "working")];
+			useAgentAttention.setState({
+				heavyTurnWaits: {
+					builder: { program: "cargo", ahead: 2, sinceMs: Date.now() - 3 * 60_000 },
+				},
+			});
+			render(<WorkConversationList />);
+			expect(named("builder").textContent).toContain(
+				"Waits for 2 other heavy commands (3 min) · cargo",
+			);
+			expect(dotTone("builder")).toBe("working");
+		} finally {
+			useAgentAttention.setState({ heavyTurnWaits: {} });
+			setLang(previousLang);
+		}
+	});
+});

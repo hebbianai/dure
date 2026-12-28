@@ -1,0 +1,153 @@
+import { useCallback, useEffect, useState } from "react";
+import { NumberField } from "@/components/settings/NumberField";
+import { SettingRow } from "@/components/settings/SettingsSection";
+import { Button } from "@/components/ui/button";
+import { ErrorText } from "@/components/ui/error-text";
+import { Segmented } from "@/components/ui/segmented";
+import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { t } from "@/lib/i18n";
+import {
+	configureHeavyTurnLimit,
+	type HeavyTurnStatus,
+	readHeavyTurns,
+} from "@/lib/ipc/dureHeavyTurns";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	HEAVY_TURN_MAX_LIMIT,
+	HEAVY_TURN_MIN_LIMIT,
+	normalizeHeavyTurnLimit,
+} from "@/lib/work/heavyTurnWait";
+
+export interface HeavyTurnLimitSettingProps {
+	readonly read?: () => Promise<HeavyTurnStatus | undefined>;
+	readonly configure?: (
+		limit: number | null,
+		status: HeavyTurnStatus,
+	) => Promise<HeavyTurnStatus>;
+}
+
+const defaultRead = () => readHeavyTurns(LOCAL_BACKEND_PROFILE);
+const defaultConfigure = (limit: number | null, status: HeavyTurnStatus) =>
+	configureHeavyTurnLimit(LOCAL_BACKEND_PROFILE, limit, status.routeAuthority);
+
+/** Concurrent heavy-command limit in Settings › Agents (#4860).
+ * Reads and updates the local backend's `heavy_turn.v1` policy; hidden when
+ * the local backend predates `heavy_turn.v1` or is not mounted yet. */
+export function HeavyTurnLimitSetting({
+	read = defaultRead,
+	configure = defaultConfigure,
+}: HeavyTurnLimitSettingProps) {
+	const [status, setStatus] = useState<HeavyTurnStatus | null>(null);
+	const [saving, setSaving] = useState(false);
+	const [failedLimit, setFailedLimit] = useState<number | null | undefined>(undefined);
+
+	useEffect(() => {
+		let current = true;
+		void read()
+			.then((next) => {
+				if (current && next) setStatus(next);
+			})
+			.catch(() => {
+				// Leave the control hidden when the local backend is unavailable.
+			});
+		return () => {
+			current = false;
+		};
+	}, [read]);
+
+	const applyLimit = useCallback(
+		async (limit: number | null) => {
+			if (!status || saving) return;
+			setSaving(true);
+			setFailedLimit(undefined);
+			try {
+				const updated = await configure(limit, status);
+				setStatus(updated);
+				refreshAgentRecovery(LOCAL_BACKEND_PROFILE);
+			} catch {
+				setFailedLimit(limit);
+			} finally {
+				setSaving(false);
+			}
+		},
+		[configure, saving, status],
+	);
+
+	if (!status) return null;
+
+	const title = t("settings.agents.heavyTurns.title");
+	const mode: "auto" | "limit" = status.configuredLimit === null ? "auto" : "limit";
+	const limitValue = status.configuredLimit ?? status.defaultLimit;
+	const busyUnderAuto = mode === "auto" && status.hostBusy && status.defaultLimit > 1;
+
+	return (
+		<div className="flex flex-col gap-1.5" data-part="heavyTurns" data-setting={title}>
+			<SettingRow
+				shownTitle={<span data-part="heavyTurns">{title}</span>}
+				title={title}
+				desc={t("settings.agents.heavyTurns.desc")}
+				align="center"
+			>
+				<div className="flex items-center gap-2">
+					<Segmented<"auto" | "limit">
+						variant="pills"
+						disabled={saving}
+						aria-label={title}
+						value={mode}
+						options={[
+							{
+								value: "auto",
+								label: t("settings.agents.heavyTurns.autoCount", {
+									count: status.defaultLimit,
+								}),
+							},
+							{
+								value: "limit",
+								label: t("settings.agents.heavyTurns.limit"),
+							},
+						]}
+						onChange={(nextMode) => {
+							if (nextMode === mode) return;
+							void applyLimit(nextMode === "auto" ? null : status.defaultLimit);
+						}}
+					/>
+					{mode === "limit" && (
+						<NumberField
+							min={HEAVY_TURN_MIN_LIMIT}
+							max={HEAVY_TURN_MAX_LIMIT}
+							step={1}
+							className="h-8 w-16 text-xs"
+							ariaLabel={title}
+							value={limitValue}
+							onCommit={(raw) => {
+								const normalized = normalizeHeavyTurnLimit(raw, limitValue);
+								if (normalized !== status.configuredLimit) {
+									void applyLimit(normalized);
+								}
+							}}
+						/>
+					)}
+				</div>
+			</SettingRow>
+			{busyUnderAuto && (
+				<p className="text-xs text-muted-foreground">
+					{t("settings.agents.heavyTurns.busyNote")}
+				</p>
+			)}
+			{failedLimit !== undefined && (
+				<div className="flex flex-wrap items-center gap-3">
+					<ErrorText>{t("settings.agents.heavyTurns.failed")}</ErrorText>
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						disabled={saving}
+						onClick={() => void applyLimit(failedLimit)}
+					>
+						{t("common.retry")}
+					</Button>
+				</div>
+			)}
+		</div>
+	);
+}

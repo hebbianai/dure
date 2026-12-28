@@ -28,6 +28,7 @@ import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
+import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
@@ -75,7 +76,15 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; unreachable?: string; resumable?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
+): {
+	words?: string;
+	state?: string;
+	unreachable?: string;
+	resumable?: true;
+	mark?: "waiting" | "working" | "error" | "limit";
+	stopped?: true;
+	heavyTurnWait?: true;
+} {
 	// A message of which nobody knows whether it arrived waits for nothing:
 	// its row says that instead (`unconfirmed` below), and its agent's state
 	// is then for the row's accessible name alone.
@@ -103,6 +112,9 @@ function useAgentWords(
 	const turnStopped = useSyncExternalStore(subscribeSettledWork, () => turnWasStopped(row.key));
 	const time = useWorkedFor(
 		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
+	);
+	const heavyTurnTime = useWorkedFor(
+		now?.kind === "responding" ? now.heavyTurnWait?.sinceMs : undefined,
 	);
 	const resting = useRestingText(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
@@ -151,6 +163,16 @@ function useAgentWords(
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
+	if (now.heavyTurnWait) {
+		return {
+			words: formatHeavyTurnWait(now.heavyTurnWait, heavyTurnTime, {
+				one: () => t("work.conversations.heavyTurnWaitOne"),
+				other: (count) => t("work.conversations.heavyTurnWaitOther", { count }),
+			}),
+			mark: "working",
+			heavyTurnWait: true,
+		};
+	}
 	const word = t(
 		now.compactingSinceMs !== undefined ? "common.compacting" : now.unconfirmed
 			? "agents.progress.unconfirmed"
@@ -330,7 +352,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
-								{((compact && (said.stopped || said.unreachable)) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
+								{((compact && (said.stopped || said.unreachable || said.heavyTurnWait)) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{compact && unconfirmed && <span className="sr-only">, {unconfirmed}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (

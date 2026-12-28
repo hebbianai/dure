@@ -76,6 +76,8 @@ export const work: Record<string, string> = {
 	"work.conversations.notStartedMessageWaits": "No se pudo iniciar · tu mensaje espera",
 	"work.conversations.folderWaits": "Espera tu respuesta sobre su carpeta",
 	"work.conversations.waitsForLead": "Esperando a su responsable",
+	"work.conversations.heavyTurnWaitOne": "Esperando a 1 otro comando pesado",
+	"work.conversations.heavyTurnWaitOther": "Esperando a otros {count} comandos pesados",
 	"work.scheduleNotice.failed": "{name} se trasladó y Dure no pudo avisarle que volviera a configurar sus instrucciones programadas. Es posible que no se ejecuten.",
 	"work.scheduleNotice.uncertain": "Es posible que {name} no haya recibido el aviso de volver a configurar sus instrucciones programadas tras el traslado. Puede que no se ejecuten.",
 	"work.scheduleNotice.retry": "Volver a avisar al agente",

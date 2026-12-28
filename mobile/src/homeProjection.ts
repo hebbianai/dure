@@ -21,6 +21,7 @@ import {
 } from "@/lib/agents/needsPerson";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
+import { parseHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import type { LiveTurn } from "./workingTurn";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 import { spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
@@ -530,8 +531,10 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 		const source = row.source;
 		const seat = row.hostGroup ? undefined : model.layout.placements[row.sessionId];
 		const shown = presentations.get(row.key);
+		const heavyTurnWait = shown ? parseHeavyTurnWait(shown.heavyTurnWait) : undefined;
 		const presentation: PresentedSession | undefined = shown && {
 			...shown,
+			heavyTurnWait,
 			displayState: presentedDisplayState(shown),
 		};
 		// A row on a Host's account is on that Host, whichever way it came:

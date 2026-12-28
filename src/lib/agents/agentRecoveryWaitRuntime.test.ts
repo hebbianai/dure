@@ -77,7 +77,7 @@ function lists(
 }
 
 function report(
-	reported: RecoveryWaits & Pick<BackendAgentLists, "resting">,
+	reported: RecoveryWaits & Pick<BackendAgentLists, "resting" | "heavyTurnWaits">,
 	covers: readonly string[],
 ): BackendRecoveryReport {
 	return { lists: reported, covers: new Set(covers), failures: 0 };
@@ -382,6 +382,32 @@ describe("recovery waits", () => {
 				]),
 			),
 		).toEqual({ waits: {}, signedOutSwitches: {}, unknown: { c: true } });
+	});
+
+	it("projects heavyTurnWaits only for agents owned by the reporting backend", () => {
+		const state = {
+			agents: [terminal("a"), chat("c", "team")],
+			projects: [project],
+		};
+		const waitA = { program: "cargo", ahead: 1, sinceMs: 1_700_000_000_000 };
+		const spoofedC = { program: "pnpm", ahead: 2, sinceMs: 1_700_000_000_500 };
+		const facts = mergeRecoveryWaits(
+			state,
+			new Map([
+				[
+					"local",
+					report(
+						{
+							...lists([], []),
+							heavyTurnWaits: { a: waitA, c: spoofedC },
+						},
+						["a"],
+					),
+				],
+				["team", report(lists([], []), ["c"])],
+			]),
+		);
+		expect(facts.heavyTurnWaits).toEqual({ a: waitA });
 	});
 });
 
