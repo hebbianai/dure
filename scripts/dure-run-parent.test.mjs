@@ -603,6 +603,23 @@ describe("dure wait <chat agent>", () => {
     expect(observeRun).toHaveBeenCalledTimes(4);
   });
 
+  it("counts a turn that finishes between resolving the Chat agent and polling it", async () => {
+    const { result } = waitOnAgent("agent-a", [conversation(), finishedTurn("2")]);
+    expect(await result).toMatchObject({
+      state: "completed", exitCode: 0, target: { afterTurnSequence: null }, observation: { turnCompletedSequence: "2" },
+    });
+  });
+
+  it("rejects a conversation replaced between resolving the Chat agent and polling it", async () => {
+    const replacement = { interactionSessionId: "chat-b", timelineEpoch: "timeline-b" };
+    const { result } = waitOnAgent("agent-a", [
+      conversation(), conversation(replacement), { ...finishedTurn("2"), ...replacement },
+    ]);
+    expect(await result).toMatchObject({
+      exitCode: 2, error: { code: "wait_generation_changed" }, target: { interactionSessionId: "chat-a" },
+    });
+  });
+
   it("completes on the first finished turn of a conversation that had none", async () => {
     const { result } = waitOnAgent("a", [conversation(), conversation(), finishedTurn("2")], {
       registry: registry([{ id: "agent-a", name: "a" }]),

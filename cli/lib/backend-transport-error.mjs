@@ -5,6 +5,7 @@
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { accountFolderSentence, firstSetupLogin } from "./contracts/account-preparation-check.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
 const MAX_TOKEN_LENGTH = 128;
@@ -173,7 +174,7 @@ export function environmentRecipeRefusalDetails(details) {
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, alternative } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
@@ -189,6 +190,9 @@ export function remoteRefusalDetails(profile, error) {
     // The check of an account's folder a refused login failed, beside the
     // code: a reader words only a check it knows (#2662).
     ...(validTransportToken(reasonCheck) ? { reasonCheck } : {}),
+    // Another registered account with room offered beside an occupied-folder
+    // refusal (#3530). Account referenceIds use the domain-ID grammar.
+    ...(isDureDomainIdV1(alternative) ? { alternative } : {}),
     // The login a kept source's reason is about, when it isn't the
     // session's own: the codes are the same for both (#2662).
     ...(validTransportToken(reasonLogin) ? { reasonLogin } : {}),

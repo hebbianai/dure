@@ -299,6 +299,26 @@ describe("talkQuestion", () => {
 		expect(card().querySelector(".glyph")).not.toBeNull();
 	});
 
+	it("does not ask to resend when the conversation confirms the answer before the post times out", async () => {
+		await open();
+		let finish!: (outcome: PersonalOutcome) => void;
+		command.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+		await pick("Keep the old login");
+
+		const answers = { seq: 2, value: { kind: "select", optionIds: ["o1"] } };
+		query.mockResolvedValue(page(
+			asking(choice(), "answered", { settledBy: 3 }),
+			mine(3, "Keep the old login", { clientId: "answer-1", answers }),
+		));
+		view!.told();
+		await settle();
+		expect(options()[0].getAttribute("aria-current")).toBe("true");
+		finish({ failed: "unavailable" });
+		await settle();
+		expect(note()).toBeUndefined();
+		expect(card().querySelector("button")).toBeNull();
+	});
+
 	it("says nothing more of an answer another device gave first, and reads the conversation again", async () => {
 		command.mockResolvedValue({ result: { schemaVersion: 1, refused: { refused: "invalid_answer", why: "settled" } } });
 		await open();

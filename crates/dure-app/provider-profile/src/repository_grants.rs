@@ -15,6 +15,12 @@ const REPOSITORIES: &str = "repositories";
 pub(crate) trait Grant: Serialize + DeserializeOwned {
     /// `owner/name`.
     fn repository(&self) -> &str;
+
+    /// This answer where `before` was the last one for the repository.
+    #[must_use]
+    fn after(self, _before: Self) -> Self {
+        self
+    }
 }
 
 pub(crate) struct Grants {
@@ -83,7 +89,13 @@ impl Grants {
             .file(&path)
             .lock_or_make(LOCK_WAIT, b"{\"repositories\": []}\n")?;
         self.change(&path, |grants: &mut Vec<G>| {
-            grants.retain(|other| !same(other.repository(), grant.repository()));
+            let last = grants
+                .iter()
+                .position(|other| same(other.repository(), grant.repository()));
+            let grant = match last {
+                Some(at) => grant.after(grants.remove(at)),
+                None => grant,
+            };
             grants.push(grant);
         })
     }

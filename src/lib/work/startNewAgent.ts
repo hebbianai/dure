@@ -602,6 +602,7 @@ async function completeStart(
 				...(chosen.kind === "here" && chosen.why.id !== undefined ? { elsewhere: nameOf(chosen.why.id) } : {}),
 			} }
 			: {}),
+		...(start.cloudOffer ? { cloudOffer: { provider: request.provider, body: start.cloudOffer } } : {}),
 		name: planned.agentName,
 		profile: start.route.profileId,
 		conversation: note.conversation,
