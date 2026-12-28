@@ -10,32 +10,12 @@ const grouped = (count) => count.toLocaleString("en-US");
 
 const LONGER_TEXT = "Put longer text in a file on the computer the agent runs on, and name that file in the prompt.";
 
-/** How long a prompt may be and what --lead makes of it, for dure run --help. */
-export const RUN_PROMPT_HELP = `--prompt-file PATH reads the prompt from a local UTF-8 file, even with --backend.
-Use --prompt-file - or a lone - for piped input until EOF. Use -- - for a literal dash.
-File and stdin input keep the prompt off the command line.
-Choose one source. Do not also pass prompt text or --prompt.
-A prompt holds at most ${grouped(MAX_RUN_PROMPT_BYTES)} bytes (16 KiB); with --lead, the brief Dure adds counts too.
-${LONGER_TEXT}
---issue N checks a local Git project's claims when the backend supports them.
-It names other live owners and still starts the Run. A fresh terminal start
-with an automatic retry key also claims it. Numbers in the prompt have no effect.
---hand-off gives one independent task to a child on this backend.
-The first line appears in your conversation and goes to the direct reports you
-name with --reporter. Repeat --reporter for each one that sends you reports on
-this task. Only the worker gets the rest of the brief. Never include secrets.
-With --issue, a single idle direct report with that claim gets the work. Otherwise
-a new child asks for its own approvals. A busy owner keeps the task.
-During a load episode one handoff can start one child. Repeat the same command
-after a lost answer. An uncertain terminal write is never repeated for you.
---lead starts a lead Run: the prompt is the goal, and the CLI prepends the bundled lead
-brief, which sends the agent to dure skills get dure-lead — split the goal into tracked
-issues, start one worker Run per item in its own worktree, watch them, merge what passes
-and report. Only the prompt changes; no other state is created. spawn rejects --lead.
---merge-policy sets how worker pull requests merge: auto (default) lets each worker merge
-its own green pull request; review holds every one for a person's approval (a GitHub
-approval, or the lead:approved label on the pull request) before the lead merges it, and
-puts that rule in every worker brief from the first dispatch. It requires --lead.`;
+/** How to supply the task, for dure run --help. */
+export const RUN_PROMPT_HELP = `  --prompt-file PATH  Read local UTF-8. Use --prompt-file - or - for stdin.
+  A prompt holds at most ${grouped(MAX_RUN_PROMPT_BYTES)} bytes (16 KiB) including any lead brief.
+  Give it once. Options may follow it before --. Unknown flags go after --
+  or inside quoted text. After --, no separate option may follow the prompt.
+  Use -- - for a literal dash.`;
 
 /** Read locally and only once, before the CLI plans or starts the Run. The
  * usual prompt check includes any lead instructions added after this read. */
