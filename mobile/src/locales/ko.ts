@@ -297,7 +297,7 @@ export const ko: Record<string, string> = {
   "agentSetting.recoveryPin.kept": "이 계정에 고정했습니다",
   "agentSetting.recoveryPin.released": "계정 고정을 해제했습니다",
   "agentSetting.followPr.label": "풀 리퀘스트 지켜보기",
-  "agentSetting.followPr.on": "풀 리퀘스트를 지켜봅니다",
+  "agentSetting.followPr.on": "풀 리퀘스트의 검사가 실패하거나 리뷰가 도착하면 Dure가 에이전트에게 알립니다.",
   "agentSetting.followPr.off": "풀 리퀘스트 지켜보기를 중지했습니다",
   "agentSetting.refused.agentUnknown": "컴퓨터에 이 에이전트가 더 이상 없습니다.",
   "agentSetting.refused.applyFailed": "컴퓨터가 설정을 바꾸지 못했습니다. 다시 시도하세요.",

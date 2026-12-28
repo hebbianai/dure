@@ -295,7 +295,7 @@ export const en: Record<string, string> = {
   "agentSetting.recoveryPin.kept": "Kept on this account",
   "agentSetting.recoveryPin.released": "No longer kept on this account",
   "agentSetting.followPr.label": "Follow its pull request",
-  "agentSetting.followPr.on": "Following its pull request",
+  "agentSetting.followPr.on": "Dure will tell the agent when a check fails or a review arrives on its pull request.",
   "agentSetting.followPr.off": "No longer following its pull request",
   "agentSetting.refused.agentUnknown": "The computer no longer has this agent.",
   "agentSetting.refused.applyFailed": "The computer could not change the setting. Try again.",
