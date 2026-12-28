@@ -1,5 +1,6 @@
 //! A stretch ends only when an answer covers every preceding person message.
-//! Partial answers keep its first sequence, including after a restart.
+//! The first waiting input identifies a revision. Unedited reminders keep
+//! the original stretch identity across partial answers and restarts.
 
 use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::host::Among;
@@ -9,8 +10,19 @@ use super::{Opened, PersonalError, replies::answered_through};
 
 pub(crate) struct UnansweredStretch {
     pub first: u64,
+    pub started: u64,
     pub revision: Option<dure_team::id::DeliveryId>,
     pub messages: Vec<Message>,
+}
+
+impl UnansweredStretch {
+    pub(crate) fn reminder_start(&self) -> u64 {
+        if self.revision.is_some() {
+            self.first
+        } else {
+            self.started
+        }
+    }
 }
 
 impl Opened {
@@ -67,6 +79,7 @@ fn stretch(
                         .get(&input.seq)
                         .is_some_and(|(after, _)| message.seq <= *after)
             });
+            edits.retain(|&seq, (after, _)| seq > through || message.seq <= *after);
             if waiting.is_empty()
                 && (latest_person.is_some_and(|seq| seq <= through)
                     || through == message.seq.saturating_sub(1))
@@ -80,9 +93,11 @@ fn stretch(
     if !known_start || waiting.is_empty() {
         return None;
     }
-    let first = first?;
+    let started = first?;
+    let first = waiting.first()?.seq;
     Some(UnansweredStretch {
         first,
+        started,
         revision: edits.remove(&first).map(|(_, id)| id),
         messages: waiting,
     })

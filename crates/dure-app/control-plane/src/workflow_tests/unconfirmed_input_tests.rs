@@ -820,3 +820,57 @@ async fn team_chat_receives_one_correction_after_a_concurrent_handoff_then_one_r
     assert!(heard[2].contains("took message 1 back"));
     assert!(chat.queue().await.is_empty());
 }
+
+#[tokio::test]
+async fn a_withdrawn_intermediate_edit_still_retracts_the_taken_original() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    listed.write("first").await;
+    assert_eq!(chat.provider.heard().len(), 1);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    personal::command(
+        &chat.state,
+        None,
+        &dure_team::host::Command::Edit {
+            conversation: listed.dm.clone(),
+            seq: 1,
+            body: "Other words".into(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    let route = || async {
+        pass(
+            &chat.state,
+            &listed.opened,
+            &mut Route::default(),
+            &Runtimes,
+        )
+        .await
+        .unwrap();
+    };
+    route().await;
+    let [edit] = &chat.queue().await[..] else {
+        panic!("one waiting edit")
+    };
+    listed.delete(1).await;
+    chat.state
+        .agent_conversations
+        .cancel_queued(&AgentCancelQueuedTurnV1 {
+            schema_version: 1,
+            interaction_session_id: chat.conversation.binding.interaction_session_id.clone(),
+            client_message_id: AgentClientMessageIdV1::new(edit.as_str()).unwrap(),
+            notice_revision: None,
+        })
+        .await
+        .unwrap();
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    for _ in 0..3 {
+        route().await;
+    }
+    let heard = chat.provider.heard();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!(heard[1].contains("took message 1 back"));
+}

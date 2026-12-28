@@ -2697,3 +2697,24 @@ async fn revising_a_launched_first_prompt_uses_the_route_and_rejects_its_old_ans
         assert_eq!(start.page().await.len(), 1);
     }
 }
+
+#[tokio::test]
+async fn a_refused_first_prompt_edit_does_not_settle_the_launch() {
+    let start = TerminalStart::held().await;
+    let conversation =
+        serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+    let result = team_personal_tests::command(
+        &start.state,
+        None,
+        &dure_team::host::Command::Edit {
+            conversation,
+            seq: 1,
+            body: String::new(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(result.get("reply").is_none(), "{result}");
+    assert_eq!(start.delivery().await, DeliveryState::Held);
+}

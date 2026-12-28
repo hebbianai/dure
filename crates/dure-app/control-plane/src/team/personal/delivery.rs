@@ -76,7 +76,16 @@ impl Opened {
                     .and_then(|id| host.facts.delivery(id))
             {
                 update.previous = previous.update.and_then(|old| old.previous);
-                changes.push(Change::ReviseDelivery(next));
+                // A withdrawn correction can itself point to an earlier input.
+                // Only the end of the chain proves there is nothing to retract.
+                if update.retracted && update.previous.is_none() {
+                    changes.push(Change::SettleDelivery {
+                        id: next.id,
+                        state: dure_team::conversation::DeliveryState::Dropped,
+                    });
+                } else {
+                    changes.push(Change::ReviseDelivery(next));
+                }
             }
             (
                 Served {

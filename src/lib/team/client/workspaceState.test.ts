@@ -270,6 +270,28 @@ describe("applyWatched", () => {
 		}
 	});
 
+	it("keeps a post-read retraction pending until the page confirms it, even on replay", () => {
+		const read = message(1, { author: "mina", receipt: "read", agentDelivery: { previouslyTaken: false } });
+		const events: TeamEvent[] = [{ event: "deleted", message: message(1, { author: "mina", body: "", deletedAtMs: 7 }) }];
+		const refresh = (row: TeamMessage) => withAnswer(workspace(), { answer: "messages", messages: [row], more: false },
+			{ read: "refresh", conversation: "c" });
+		const replay = (row: TeamMessage) => replayEvents(refresh(row), events).timelines.get("c")?.messages[0];
+		expect(replay(read)?.agentDelivery).toEqual({ previouslyTaken: true, retractionTaken: false });
+		const told = { ...read, deletedAtMs: 7, agentDelivery: { previouslyTaken: true, retractionTaken: true } };
+		expect(replay(told)?.agentDelivery).toEqual(told.agentDelivery);
+	});
+
+	it("refreshes a posted, edited or deleted personal reply in its open thread", () => {
+		const reply = message(3, { author: "mina", threadRoot: 1 });
+		const held = withAnswer(workspace(), { answer: "messages", messages: [reply], more: false },
+			{ read: "thread", conversation: "c", root: 1, range: "latest" });
+		const state = { ...held, workspace: { ...held.workspace, personal: true } };
+		for (const event of ["posted", "edited", "deleted"] as const) {
+			expect(followUps(state, [{ event, message: reply }]).roots)
+				.toContainEqual({ conversation: "c", seq: 3, threadRoot: 1 });
+		}
+	});
+
 	it("keeps an edited or deleted message in its place, with its reply count", () => {
 		const state = applyWatched(
 			workspace(),

@@ -2014,7 +2014,8 @@ async fn a_partial_answer_and_restart_never_nudge_the_same_stretch_twice() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stretch.first, first);
+    assert_eq!(stretch.started, first);
+    assert_eq!(stretch.first, second);
     assert_eq!(
         stretch
             .messages
@@ -2084,7 +2085,8 @@ async fn a_late_message_before_a_partial_reply_keeps_the_stretch_start() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stretch.first, first);
+    assert_eq!(stretch.started, first);
+    assert_eq!(stretch.first, late);
     assert_eq!(stretch.messages[0].seq, late);
 }
 
@@ -2913,5 +2915,165 @@ async fn a_post_read_deletion_reports_whether_the_agent_has_taken_the_retraction
     assert_eq!(page().await["retractionTaken"], false);
     let mut route = m.restart().await;
     m.pass(&mut route, &Turns::new(counted(1, false))).await;
+    assert_eq!(page().await["retractionTaken"], false);
+    read_inbox_events(&m).await;
     assert_eq!(page().await["retractionTaken"], true);
+}
+
+#[tokio::test]
+async fn a_turn_on_a_later_message_cannot_read_or_answer_an_earlier_edit() {
+    let m = Mentioned::start().await;
+    let conversation = direct(&m).await;
+    let first = post(&m, &conversation, None, "first", "First").await;
+    m.pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    let old = completed(&m, &conversation, vec![first], "first-turn").await;
+    assert!(reply(&m, &old).await);
+    let later = post(&m, &conversation, None, "later", "Next").await;
+    assert_eq!(later, 3);
+    m.pass(&mut Route::default(), &Turns::new(counted(1, false)))
+        .await;
+    let middle = completed(&m, &conversation, vec![later], "middle").await;
+    command(
+        &m.state,
+        None,
+        &Command::Edit {
+            conversation: conversation.clone(),
+            seq: first,
+            body: "New first".into(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    m.pass(&mut Route::default(), &Turns::new(counted(2, false)))
+        .await;
+    assert!(reply(&m, &middle).await);
+    let status = || async {
+        super::super::team_personal_tests::query(
+            &m.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["receipts"]
+            .clone()
+    };
+    let current = m
+        .opened()
+        .await
+        .message_deliveries(conversation.clone(), vec![first])
+        .await
+        .unwrap();
+    assert_eq!(current[0].state, DeliveryState::Taken);
+    assert!(!current[0].update.as_ref().unwrap().read);
+    assert_eq!(
+        status().await,
+        json!([{"seq":first,"status":"sent"},{"seq":later,"status":"answered"}])
+    );
+    let next = completed(&m, &conversation, vec![first], "new-first").await;
+    assert!(reply(&m, &next).await);
+    assert_eq!(status().await[0]["status"], "answered");
+    assert_eq!(
+        messages(&m, &conversation).await.as_array().unwrap().len(),
+        5
+    );
+    assert!(!reply(&m, &next).await);
+}
+
+#[tokio::test]
+async fn a_reminder_for_the_remaining_edit_keeps_its_answer() {
+    let m = Mentioned::start().await;
+    let conversation = direct(&m).await;
+    let first = post(&m, &conversation, None, "first", "First").await;
+    let second = post(&m, &conversation, None, "second", "Second").await;
+    m.pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    let old = completed(&m, &conversation, vec![first, second], "both").await;
+    assert!(reply(&m, &old).await);
+    command(
+        &m.state,
+        None,
+        &Command::Edit {
+            conversation: conversation.clone(),
+            seq: second,
+            body: "Changed second".into(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    m.pass(&mut Route::default(), &Turns::new(counted(1, false)))
+        .await;
+    let mut ignored = completed(&m, &conversation, vec![second], "ignored").await;
+    ignored.response = None;
+    assert!(!reply(&m, &ignored).await);
+    let stretch = m
+        .opened()
+        .await
+        .unanswered_stretch(m.home(), AgentRef::new(AGENT).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stretch.first, second);
+    assert!(stretch.revision.is_some());
+    assert!(nudge(&m, i64::MAX).await);
+    let events = read_inbox_events(&m).await;
+    let id = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["kind"]["interactionId"].as_str())
+        .find_map(|id| id.strip_prefix("message.team-remind."))
+        .unwrap();
+    let mut turn = completed(&m, &conversation, vec![second], "reminded").await;
+    turn.inputs[0].client_message_id = Some(format!("team-mention-remind-{id}"));
+    assert!(reply(&m, &turn).await);
+    assert!(!nudge(&m, i64::MAX).await);
+}
+
+#[tokio::test]
+async fn a_completed_chat_input_acknowledges_only_its_own_retraction() {
+    let m = Mentioned::start().await;
+    let conversation = direct(&m).await;
+    let seq = post(&m, &conversation, None, "first", "First").await;
+    m.pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    let original = completed(&m, &conversation, vec![seq], "original").await;
+    assert!(reply(&m, &original).await);
+    command(
+        &m.state,
+        None,
+        &Command::Delete {
+            conversation: conversation.clone(),
+            seq,
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    m.pass(&mut Route::default(), &Turns::new(counted(1, false)))
+        .await;
+    let told = || async {
+        let delivery = m
+            .opened()
+            .await
+            .message_deliveries(conversation.clone(), vec![seq])
+            .await
+            .unwrap();
+        delivery[0].update.as_ref().unwrap().read
+    };
+    assert!(!reply(&m, &original).await);
+    assert!(!told().await);
+    let retract = completed(&m, &conversation, vec![seq], "retracted").await;
+    assert!(!reply(&m, &retract).await);
+    assert!(told().await);
+    assert_eq!(
+        messages(&m, &conversation).await.as_array().unwrap().len(),
+        2
+    );
 }

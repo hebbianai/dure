@@ -961,8 +961,9 @@ pub(super) async fn recover_handoff(
     home: &HomeId,
     conversation: &ResourceId,
     seq: u64,
-) -> Result<(), PersonalError> {
+) -> Result<Option<dure_team::conversation::Delivery>, PersonalError> {
     use super::personal_delivery::{HandedTo, handed_to};
+    let mut launched = None;
     use dure_team::conversation::DeliveryState;
     for delivery in opened
         .message_deliveries(conversation.clone(), vec![seq])
@@ -978,10 +979,11 @@ pub(super) async fn recover_handoff(
             // home queue. A change must follow it on the ordinary route.
             let agent = AgentIdV1::new(delivery.agent.as_str())
                 .map_err(|e| PersonalError::Unavailable(e.to_string()))?;
-            if let Some(start) = crate::agent_start::start_note(state, &agent, &delivery.id).await {
-                crate::agent_start::finish_note(state, &start)
-                    .await
-                    .map_err(|error| PersonalError::Unavailable(error.message))?;
+            if crate::agent_start::start_note(state, &agent, &delivery.id)
+                .await
+                .is_some()
+            {
+                launched = Some(delivery);
             }
             continue;
         }
@@ -1011,7 +1013,7 @@ pub(super) async fn recover_handoff(
             opened.keep(home, plan).await?;
         }
     }
-    Ok(())
+    Ok(launched)
 }
 
 /// Plans are snapshots. If the author won the race, leave settlement to
@@ -1036,9 +1038,9 @@ async fn current(
             {
                 Some(Handed::Waits) => return Ok(false),
                 Some(Handed::Withdrawn) => {
-                    opened
-                        .keep(&delivery.home, Planned::dropped(delivery.id.clone()))
-                        .await?;
+                    // Skip just this input. An earlier version may have reached
+                    // the agent. The next plan checks its own queue receipt.
+                    opened.unqueue(delivery.clone()).await?;
                     return Ok(false);
                 }
                 Some(Handed::Taken) | None => {}

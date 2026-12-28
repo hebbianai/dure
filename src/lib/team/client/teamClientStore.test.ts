@@ -5,6 +5,7 @@ import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fak
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { PageVisibility } from "@/lib/team/client/readMarks";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
+import { threadKey } from "@/lib/team/client/workspaceState";
 import { flowsWorkspaces } from "@/lib/team/flows/workspaceHalf";
 import { conversationKey, conversationOf, conversationTitle, type TeamMessage } from "@/lib/team/teamModel";
 
@@ -220,15 +221,18 @@ describe("the team client store over a fake host", () => {
 		org.people = [org.people[0], { kind: "agent", id: "prn-ray", owner: "prn-mina", name: "Ray", handle: "ray", mentionableBy: "owner" }];
 		const place = org.conversations[0];
 		const conversation = place.conversation.id;
-		place.conversation = { id: conversation, kind: "dm", visibility: "private", lastSeq: 1 };
-		place.messages = [message(1, "prn-mina", { receipt: "read", agentDelivery: { previouslyTaken: false } })];
+		place.conversation = { id: conversation, kind: "dm", visibility: "private", lastSeq: 0 };
+		place.messages = [];
 		const host = createFakeTeamHost([org]);
 		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
 		await store.start();
 		await store.show("org-studio", conversation);
 		const current = () => store.getState().workspaces.get("org-studio")?.timelines.get(conversation)?.messages[0];
 		const target = { author: "prn-mina", clientId: "c-1" };
-		expect(current()?.receipt).toBe("read");
+		host.act("org-studio", "prn-mina", { do: "post", conversation, clientId: target.clientId, body: "Original", mentions: [] });
+		await vi.waitFor(() => expect(current()).toMatchObject({ receipt: "sent", agentDelivery: { previouslyTaken: false } }));
+		host.act("org-studio", "prn-ray", { do: "mark_read", conversation, seq: 1 });
+		await vi.waitFor(() => expect(current()?.receipt).toBe("read"));
 		host.act("org-studio", "prn-mina", { do: "edit", conversation, seq: 1, target, body: "Changed" });
 		await vi.waitFor(() => expect(current()).toMatchObject({ receipt: "sent", agentDelivery: { previouslyTaken: true } }));
 		host.act("org-studio", "prn-ray", { do: "mark_read", conversation, seq: 1 });
@@ -238,6 +242,27 @@ describe("the team client store over a fake host", () => {
 		expect(current()?.receipt).toBeUndefined();
 		host.act("org-studio", "prn-ray", { do: "mark_read", conversation, seq: 1 });
 		await vi.waitFor(() => expect(current()?.agentDelivery?.retractionTaken).toBe(true));
+		store.stop();
+	});
+
+	it("refreshes delivery facts in a personal thread without the timeline open", async () => {
+		const [org] = seed();
+		org.workspace = { ...org.workspace, personal: true };
+		const conversation = "cnv-design";
+		org.conversations[0].messages[1] = message(2, "prn-mina", {
+			threadRoot: 1, receipt: "read", agentDelivery: { previouslyTaken: false },
+		});
+		const host = createFakeTeamHost([org]);
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", conversation, 1);
+		const current = () => store.getState().workspaces.get("org-studio")?.threads.get(threadKey(conversation, 1))?.messages[0];
+		const target = { author: "prn-mina", clientId: "c-2" };
+		expect(current()?.receipt).toBe("read");
+		host.act("org-studio", "prn-mina", { do: "edit", conversation, seq: 2, target, body: "Updated reply" });
+		await vi.waitFor(() => expect(current()).toMatchObject({ receipt: "sent", agentDelivery: { previouslyTaken: true } }));
+		host.act("org-studio", "prn-mina", { do: "delete", conversation, seq: 2, target });
+		await vi.waitFor(() => expect(current()?.agentDelivery?.retractionTaken).toBe(false));
 		store.stop();
 	});
 

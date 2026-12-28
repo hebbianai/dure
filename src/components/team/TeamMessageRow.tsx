@@ -245,9 +245,7 @@ export function TeamMessageRow({
 	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
 	// Where its words stand below again for an agent, what became of them is
 	// said there.
-	const beside = missed
-		? (snapshot.messages.get(conversation) ?? [])
-		: [];
+	const beside = missed ? (snapshot.messages.get(conversation) ?? []) : [];
 	const notDelivered = message.notDelivered?.filter(
 		({ agent, reason }) =>
 			!canSendAgain(reason) || !beside.some((each) => each.author === viewer && each.clientId === sentAgainAs(message, agent)),

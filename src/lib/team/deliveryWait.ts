@@ -46,9 +46,8 @@ export function deleteAfterRead(message: TeamMessage): boolean {
 }
 
 export function editGoesToAgent(message: TeamMessage): boolean {
-	if (message.notDelivered?.length || message.receipt === "none" || message.receipt === "waits") return false;
-	const receipt = visibleReceipt(message);
-	return Boolean(message.agentDelivery || receipt === "read" || receipt === "answered");
+	if (!message.agentDelivery || message.receipt === "none" || message.receipt === "waits") return false;
+	return !message.notDelivered?.some(({ reason }) => canSendAgain(reason));
 }
 
 /** Match Rust split_whitespace, including its treatment of U+FEFF. */

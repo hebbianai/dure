@@ -562,7 +562,8 @@ fn messages(
                 .as_ref()
                 .is_some_and(|u| u.previous.is_some());
             if delivery.retracted() {
-                *row.retraction_taken.get_or_insert(true) &= delivery.state == DeliveryState::Taken;
+                *row.retraction_taken.get_or_insert(true) &= delivery.state == DeliveryState::Taken
+                    && delivery.update.as_ref().is_some_and(|update| update.read);
             }
         }
         page.agent_deliveries.extend(projection);

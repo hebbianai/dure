@@ -2,7 +2,7 @@
 // windows of messages it has read, and how far it has watched the host's
 // log. Every change is a pure function of the state and what the host
 // answered, so the store only sequences requests.
-import { editedReceipt } from "@/lib/team/deliveryWait";
+import { deleteAfterRead, editedReceipt } from "@/lib/team/deliveryWait";
 import type {
 	TeamAnswer,
 	TeamChecked,
@@ -458,6 +458,14 @@ function posted(state: WorkspaceState, message: TeamMessage): WorkspaceState {
 	return next;
 }
 
+/** Keep the pending line until the page reports the outcome. Replaying a
+ * deletion over that page must also preserve a confirmed retraction. */
+function deletedDelivery(held: TeamMessage) {
+	if (held.deletedAtMs !== undefined) return held.agentDelivery;
+	if (deleteAfterRead(held)) return { previouslyTaken: true, retractionTaken: held.agentDelivery?.retractionTaken ?? false };
+	return undefined;
+}
+
 function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 	switch (event.event) {
 		case "conversation": {
@@ -486,7 +494,7 @@ function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 					: {
 							...event.message,
 							receipt: event.event === "edited" ? event.message.receipt ?? editedReceipt(held, event.message.body) : undefined,
-							agentDelivery: event.message.agentDelivery ?? (event.event === "edited" ? held.agentDelivery : undefined),
+							agentDelivery: event.message.agentDelivery ?? (event.event === "edited" ? held.agentDelivery : deletedDelivery(held)),
 							// Edits and deletes carry the message as it is now, but
 							// its reply count is the latest read's.
 							replies: held.replies,
@@ -605,7 +613,7 @@ export function replayEvents(state: WorkspaceState, events: readonly TeamEvent[]
 export interface FollowUps {
 	conversations: boolean;
 	people: boolean;
-	roots: readonly { conversation: ConversationId; seq: number }[];
+	roots: readonly { conversation: ConversationId; seq: number; threadRoot?: number }[];
 }
 
 /** Who an event says came in or wrote: the one who entered, the author of
@@ -642,18 +650,22 @@ export function followUps(state: WorkspaceState, events: readonly TeamEvent[]): 
 	let conversations = false;
 	const unasked = [...unnamedIn(state, events)].some((principal) => !state.unnamed.has(principal));
 	const people = unasked || events.some((event) => event.event === "members");
-	const roots = new Map<string, { conversation: ConversationId; seq: number }>();
+	const roots = new Map<string, FollowUps["roots"][number]>();
 	for (const event of events) {
 		if ((event.event === "entered" || event.event === "left") && event.principal === state.workspace.principal) {
 			conversations = true;
 		}
 		if (event.event === "conversation" && !state.listed.has(event.conversation.id)) conversations = true;
-		// Watch events carry neither receipts nor the fate of a retraction.
-		if ((event.event === "edited" || event.event === "deleted") && state.workspace.personal &&
+		// A watch carries neither receipts nor agent delivery facts. Read the
+		// message in its own window, including a post about to join that window.
+		if ((event.event === "posted" || event.event === "edited" || event.event === "deleted") &&
 			event.message.author === state.workspace.principal) {
-			const { conversation, seq } = event.message;
-			if (state.timelines.get(conversation)?.messages.some((each) => each.seq === seq)) {
-				roots.set(threadKey(conversation, seq), { conversation, seq });
+			const { conversation, seq, threadRoot } = event.message;
+			const window = threadRoot === undefined
+				? state.timelines.get(conversation)
+				: state.threads.get(threadKey(conversation, threadRoot));
+			if (window && (event.event === "posted" || window.messages.some((each) => each.seq === seq))) {
+				roots.set(threadKey(conversation, seq), { conversation, seq, ...(threadRoot === undefined ? {} : { threadRoot }) });
 			}
 		}
 		if (event.event === "posted" && event.message.replaces) conversations = true;

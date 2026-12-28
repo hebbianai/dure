@@ -98,7 +98,7 @@ pub(crate) async fn wake_messages(
     let key = key(
         status.agent.as_str(),
         &conversation,
-        stretch.first,
+        stretch.reminder_start(),
         stretch.revision.as_ref(),
     );
     if interaction != format!("{}{through}", key.interaction) {
@@ -128,7 +128,7 @@ pub(super) async fn already_recorded(
     let key = key(
         agent.as_str(),
         conversation,
-        stretch.first,
+        stretch.reminder_start(),
         stretch.revision.as_ref(),
     );
     state
@@ -178,7 +178,7 @@ pub(crate) async fn give_at(
     let key = key(
         agent.as_str(),
         &conversation,
-        stretch.first,
+        stretch.reminder_start(),
         stretch.revision.as_ref(),
     );
     if state

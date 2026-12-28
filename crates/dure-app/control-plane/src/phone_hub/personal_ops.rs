@@ -243,12 +243,19 @@ pub(super) async fn serve(
                     .map(|_| (conversation, seq)),
                 (_, other) => other,
             };
-            if let Some((conversation, seq)) = &revising {
-                super::personal_route::recover_handoff(state, &opened, &home, conversation, *seq)
-                    .await
-                    .map_err(personal_error)?;
-            }
-            let mut ran = match opened.run(&home, who, command).await {
+            let launched = match &revising {
+                Some((conversation, seq)) => super::personal_route::recover_handoff(
+                    state,
+                    &opened,
+                    &home,
+                    conversation,
+                    *seq,
+                )
+                .await
+                .map_err(personal_error)?,
+                None => None,
+            };
+            let mut ran = match opened.run_with_launch(&home, who, command, launched).await {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };

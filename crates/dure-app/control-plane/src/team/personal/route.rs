@@ -113,14 +113,6 @@ pub(crate) enum Reading {
 }
 
 impl Planned {
-    /// No turn starts for a retraction whose input was withdrawn elsewhere.
-    pub(crate) fn dropped(id: DeliveryId) -> Self {
-        Self {
-            settled: vec![(id, Settlement::Dropped)],
-            ..Self::default()
-        }
-    }
-
     /// A decision as a test makes it up.
     #[cfg(test)]
     pub(crate) fn of(at_home: Vec<HomeChange>, settled: Vec<(DeliveryId, Settlement)>) -> Self {

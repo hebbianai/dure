@@ -573,7 +573,9 @@ describe("changing my message to an agent", () => {
 		["a channel mention", { mentions: ["theo"], agentDelivery: { previouslyTaken: false } }, true],
 		["an agent thread with the root off screen", { threadRoot: 1, seq: 5, agentDelivery: { previouslyTaken: false } }, true],
 		["a failed start", { receipt: "sent", notDelivered: [{ agent: "theo", reason: "delivery.failed" }] }, false],
-		["a direct delivery", { receipt: "read" }, true],
+		["a direct delivery", { receipt: "read", agentDelivery: { previouslyTaken: false } }, true],
+		["an older host", { receipt: "read" }, false],
+		["a busy agent", { agentDelivery: { previouslyTaken: false }, notDelivered: [{ agent: "theo", reason: "agent.step" }] }, true],
 	] as const)("explains where the text goes for %s", (_, extra, expected) => {
 		show(message({ author: "mina", ...extra }));
 		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));

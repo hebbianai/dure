@@ -500,7 +500,20 @@ impl Opened {
         who: Who,
         command: Command,
     ) -> Result<Decided<Reply>, PersonalError> {
-        self.run_keeping(home, who, command, Vec::new()).await
+        self.run_with_launch(home, who, command, None).await
+    }
+
+    /// Only the launch journal can identify a held prompt that already
+    /// went to the runtime. Commit that evidence with an accepted change.
+    pub(crate) async fn run_with_launch(
+        &self,
+        home: &HomeId,
+        who: Who,
+        command: Command,
+        launched: Option<dure_team::conversation::Delivery>,
+    ) -> Result<Decided<Reply>, PersonalError> {
+        self.run_keeping(home, who, command, Vec::new(), launched)
+            .await
     }
 
     /// [`Self::run`], and keeps what this backend decided as the home with
@@ -512,6 +525,7 @@ impl Opened {
         who: Who,
         command: Command,
         keep: Vec<HomeChange>,
+        launched: Option<dure_team::conversation::Delivery>,
     ) -> Result<Decided<Reply>, PersonalError> {
         if matches!(
             command,
@@ -537,8 +551,15 @@ impl Opened {
         let last = commands.len().saturating_sub(1);
         let mut keep = Some(keep);
         for (index, command) in commands.into_iter().enumerate() {
+            let launch = launched.clone();
             let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
-                direct::serve_sent(host, ids, caller, &command, false)
+                let mut served = direct::serve_sent(host, ids, caller, &command, false);
+                if served.answer.is_ok()
+                    && let Some(id) = launch
+                {
+                    direct::include_launch(&mut served.changes, id, ids);
+                }
+                served
             };
             let kept = if index == last {
                 keep.take().unwrap_or_default()
