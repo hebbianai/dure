@@ -307,7 +307,7 @@ describe("talkView", () => {
 	describe("the way to a waiting message's terminal", () => {
 		const held = (seq: number, limit = "delivery.waiting", agent = AGENT) =>
 			mine(seq, `Message ${seq}`, { notDelivered: [{ agent, limit }] });
-		const button = () => host.querySelector<HTMLButtonElement>(".chat__meta button");
+		const button = () => host.querySelector<HTMLButtonElement>(".chat__meta .talk__terminal");
 		const waiting = () => t("talk.delivery.other", { agent: "login-fix" });
 
 		it.each(["listing", "read"])("keeps the waiting row and later rows when the %s fails and recovers", async (change) => {
@@ -347,7 +347,7 @@ describe("talkView", () => {
 			expect(rows[1].textContent).toContain(waiting());
 			expect(host.querySelectorAll(".talk__terminal")).toHaveLength(1);
 			expect([...host.querySelectorAll(".talk__again")].map((each) => each.closest(".chat__row"))).toEqual([rows[5]]);
-			expect(rows[1].querySelector("button")).toBe(button());
+			expect(rows[1].querySelector(".talk__terminal")).toBe(button());
 			expect(button()?.textContent).toBe(t("chat.openTerminal"));
 			button()?.click();
 			expect(openTerminal).toHaveBeenCalledOnce();
@@ -542,7 +542,7 @@ describe("talkView", () => {
 		open();
 		await settle();
 		const row = host.querySelector(".chat__messages .chat__row")!;
-		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file)")].map((each) => each.textContent)).toEqual([
+		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file):not(.talk__reply)")].map((each) => each.textContent)).toEqual([
 			"It is ready.", expect.stringContaining("a.md"), "Which one?", "The chart", "A table",
 		]);
 	});
@@ -1666,5 +1666,351 @@ describe("talkView", () => {
 		expect(host.querySelector(".chat__file-name")?.textContent).toBe("report.pdf");
 		expect(host.querySelector("textarea")).toBeNull();
 		expect(host.querySelector(".chat__closed")?.textContent).toBe(t("talk.gone", { agent: "login-fix" }));
+		expect(host.querySelector(".talk__reply")).toBeNull();
+	});
+
+	describe("replying to a specific message", () => {
+		const replyButtons = () => [...host.querySelectorAll<HTMLButtonElement>(".talk__reply")];
+		const replyBar = () => host.querySelector<HTMLElement>(".talk__reply-bar")!;
+		const replyBarQuote = () => host.querySelector<HTMLButtonElement>(".talk__reply-bar-quote")!;
+		const replyBarClear = () => host.querySelector<HTMLButtonElement>(".talk__reply-bar-clear")!;
+
+		const openWithDraft = (options: Partial<TalkViewOptions> = {}) =>
+			open({
+				draft: {
+					read: () => left,
+					write: (draft) => {
+						const empty =
+							draft.text.trim() === "" &&
+							(draft.items?.length ?? 0) === 0 &&
+							draft.replyTo === undefined &&
+							draft.answer === undefined;
+						left = empty ? undefined : draft;
+					},
+				},
+				...options,
+			});
+
+		it("picks the older of two grouped messages, sends its sequence, and shows a jumpable quote", async () => {
+			query.mockResolvedValue(
+				page([
+					message(1, "First update: migration ready."),
+					message(2, "Second update: lint passed."),
+				]),
+			);
+			command.mockResolvedValue(DONE);
+			openWithDraft();
+			await settle();
+
+			// Both grouped messages offer Reply.
+			expect(replyButtons().map((each) => each.dataset.replySeq)).toEqual(["1", "2"]);
+
+			// Draft text and an attachment stay intact when selecting Reply.
+			input().value = "Ship that one.";
+			input().dispatchEvent(new Event("input"));
+			const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+			Object.defineProperty(fileInput, "files", {
+				value: [new File(["plan"], "plan.pdf", { type: "application/pdf" })],
+				configurable: true,
+			});
+			fileInput.dispatchEvent(new Event("change"));
+			await settle();
+
+			replyButtons()[0].click();
+			expect(replyBar().hidden).toBe(false);
+			expect(replyBarQuote().textContent).toBe("login-fix: First update: migration ready.");
+			expect(replyButtons()[0].getAttribute("aria-pressed")).toBe("true");
+			expect(input().value).toBe("Ship that one.");
+			expect(host.querySelector(".chat__picture-name")?.textContent).toBe("plan.pdf");
+
+			// Switching target or cancelling keeps the draft and attachments.
+			replyButtons()[1].click();
+			expect(replyBarQuote().textContent).toBe("login-fix: Second update: lint passed.");
+			replyBarClear().click();
+			expect(replyBar().hidden).toBe(true);
+			expect(input().value).toBe("Ship that one.");
+			expect(host.querySelector(".chat__picture-name")?.textContent).toBe("plan.pdf");
+
+			// Pick the older message again and send (with Escape check first).
+			replyButtons()[0].click();
+			input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+			expect(replyBar().hidden).toBe(true);
+			expect(input().value).toBe("Ship that one.");
+
+			replyButtons()[0].click();
+			command.mockImplementation(async (asked) => {
+				if (asked.do === "upload_begin") return { result: { upload: "u-1" } };
+				if (asked.do === "upload_part") return { result: { received: 4 } };
+				if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: "att-1" } } };
+				return DONE;
+			});
+			query.mockResolvedValue(
+				page([
+					message(1, "First update: migration ready."),
+					message(2, "Second update: lint passed."),
+					mine(3, "Ship that one.", { clientId: "answer-1", answers: { seq: 1 } }),
+				]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(1));
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Ship that one.",
+					clientId: "answer-1",
+					readThrough: 2,
+					attachments: ["att-1"],
+					answers: { seq: 1 },
+				},
+			]);
+			expect(replyBar().hidden).toBe(true);
+
+			// The stored reply renders its quote and tapping it focuses the target row.
+			const quoteLink = host.querySelector<HTMLButtonElement>(".talk__quote-link")!;
+			expect(quoteLink.textContent).toBe("login-fix: First update: migration ready.");
+			const targetRow = host.querySelector<HTMLElement>('.chat__messages > [data-seq="1"]')!;
+			const focus = vi.spyOn(targetRow, "focus");
+			quoteLink.click();
+			expect(focus).toHaveBeenCalled();
+		});
+
+		it("never turns a targeted reply into a plain message on an older host", async () => {
+			query.mockResolvedValue(page([message(1, "First update."), message(2, "Second update.")]));
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "invalid_request" } : DONE,
+			);
+			openWithDraft();
+			await settle();
+
+			replyButtons()[0].click();
+			await write("Ship it.");
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Ship it.",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+			]);
+			expect(note().textContent).toBe(t("talk.refused.replyUpdate", { computer: "Laptop" }));
+			// Draft text and reply target stay intact so the user chooses next.
+			expect(input().value).toBe("Ship it.");
+			expect(replyBar().hidden).toBe(false);
+			expect(left?.replyTo).toBe(1);
+		});
+
+		it("retries a targeted reply after a lost response with the same clientId and no duplicate", async () => {
+			const messages = [message(1, "First update."), message(2, "Second update.")];
+			query.mockResolvedValue(page(messages));
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "unavailable" } : DONE,
+			);
+			openWithDraft();
+			await settle();
+
+			replyButtons()[0].click();
+			await write("Go ahead.");
+
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+			expect(input().value).toBe("Go ahead.");
+			expect(replyBar().hidden).toBe(false);
+			expect(left?.replyTo).toBe(1);
+			expect(left?.answer).toEqual({ text: "Go ahead.", clientId: "answer-1", replyTo: 1 });
+
+			// Retrying sends the exact same clientId and answers sequence.
+			command.mockResolvedValue(DONE);
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Go ahead.", { clientId: "answer-1", answers: { seq: 1 } })]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Go ahead.",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Go ahead.",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+			]);
+			expect(input().value).toBe("");
+			expect(replyBar().hidden).toBe(true);
+		});
+
+		it("keeps question cards separate from the composer's reply target", async () => {
+			query.mockResolvedValue(
+				page([
+					message(1, "Status update from earlier."),
+					message(2, "Which option?", {
+						ask: {
+							state: "open",
+							response: {
+								kind: "select",
+								minSelections: 1,
+								maxSelections: 1,
+								options: [
+									{ id: "a", label: "Option A" },
+									{ id: "b", label: "Option B" },
+								],
+							},
+						},
+					}),
+				]),
+			);
+			command.mockResolvedValue(DONE);
+			openWithDraft();
+			await settle();
+
+			replyButtons()[0].click();
+			input().value = "Note about status update";
+			input().dispatchEvent(new Event("input"));
+
+			// Answering the question card sends its structured value without disturbing the reply draft.
+			host.querySelector<HTMLButtonElement>(".talk-question__option")!.click();
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "",
+					clientId: "answer-1",
+					answers: { seq: 2, value: { kind: "select", optionIds: ["a"] } },
+				},
+			]);
+			expect(input().value).toBe("Note about status update");
+			expect(replyBar().hidden).toBe(false);
+			expect(replyBarQuote().textContent).toBe("login-fix: Status update from earlier.");
+		});
+
+		it("keeps a persisted reply target when its message is earlier than the loaded page", async () => {
+			left = { text: "Referring back.", replyTo: 1 };
+			query.mockResolvedValue(page([message(60, "Much later update.")], true));
+			command.mockResolvedValue(DONE);
+			openWithDraft();
+			await settle();
+
+			expect(replyBar().hidden).toBe(false);
+			expect(replyBarQuote().textContent).toBe(t("chat.quoteEarlier"));
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(1));
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Referring back.",
+					clientId: "answer-1",
+					readThrough: 60,
+					answers: { seq: 1 },
+				},
+			]);
+		});
+
+		it("does not offer Reply on deleted or removed messages", async () => {
+			query.mockResolvedValue(
+				page([
+					message(1, "Live message."),
+					message(2, "Deleted.", { deletedAtMs: AT }),
+					message(3, "Removed.", { deletedAtMs: AT, shownAs: "removed" }),
+				]),
+			);
+			openWithDraft();
+			await settle();
+			expect(replyButtons().map((each) => each.dataset.replySeq)).toEqual(["1"]);
+		});
+
+		it("keeps an unconfirmed notice when removing the quote while text remains, and surfaces phone_not_allowed", async () => {
+			query.mockResolvedValue(page([message(1, "First update."), message(2, "Second update.")]));
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "unavailable" } : DONE,
+			);
+			openWithDraft();
+			await settle();
+
+			replyButtons()[0].click();
+			await write("Ship it.");
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+
+			// Removing the quote while unconfirmed text remains must keep the unconfirmed warning.
+			replyBarClear().click();
+			expect(replyBar().hidden).toBe(true);
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+
+			// A phone not allowed to answer sees the permission guidance without downgrading.
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "phone_not_allowed" } : DONE,
+			);
+			replyButtons()[0].click();
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+			expect(note().textContent).toBe(t("answer.phoneNotAllowed"));
+			expect(replyBar().hidden).toBe(false);
+			replyBarClear().click();
+			expect(note().hidden).toBe(true);
+		});
+
+		it("clears the arrived reply target when an unconfirmed targeted reply with a removed file already landed", async () => {
+			const messages = [message(1, "First update."), message(2, "Second update.")];
+			left = {
+				text: "Ship it.",
+				replyTo: 1,
+				answer: { text: "Ship it.", clientId: "answer-1", files: ["f-1"], replyTo: 1 },
+			};
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Ship it.", { clientId: "answer-1", answers: { seq: 1 } })]),
+			);
+			command.mockResolvedValue(DONE);
+			openWithDraft();
+			await settle();
+
+			// Because the page loaded with the arrived answer, settle() cleared both text and replyTo.
+			expect(input().value).toBe("");
+			expect(replyBar().hidden).toBe(true);
+			expect(left).toBeUndefined();
+
+			// Now test the inPlaceOf path directly: initial page didn't show it yet, user taps Send without the file,
+			// and the refresh inside inPlaceOf discovers it arrived.
+			view?.dispose();
+			host.replaceChildren();
+			left = {
+				text: "Ship it.",
+				replyTo: 1,
+				answer: { text: "Ship it.", clientId: "answer-2", files: ["f-2"], replyTo: 1 },
+			};
+			query.mockResolvedValueOnce(page(messages));
+			openWithDraft();
+			await settle();
+			expect(replyBar().hidden).toBe(false);
+
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Ship it.", { clientId: "answer-2", answers: { seq: 1 } })]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+
+			expect(sent("post")).toEqual([]);
+			expect(note().textContent).toBe(t("talk.refused.arrived"));
+			expect(input().value).toBe("");
+			expect(replyBar().hidden).toBe(true);
+			expect(left).toBeUndefined();
+		});
 	});
 });

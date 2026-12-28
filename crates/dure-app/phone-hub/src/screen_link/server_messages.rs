@@ -242,6 +242,18 @@ impl PersonalBackend for ScreenMessages {
         {
             body.remove("reads");
         }
+        // An older app that does not check `conversations.ask.v1` on servers
+        // could forward `answers` to an older server that silently drops it
+        // (#4837). Refuse before forwarding.
+        if operation == "team.personal_command"
+            && body.pointer("/command/answers").is_some()
+            && !self.servers.link.serves(wire::SERVER_MESSAGES_ANSWERS)
+        {
+            return Err(BackendFailure {
+                code: "team_request_invalid".to_string(),
+                message: "The app does not check answers on servers".to_string(),
+            });
+        }
         let question = |within_ms| {
             let request = ServerMessagesRequest {
                 host_id: self.host_id.clone(),
