@@ -7,6 +7,11 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const accountsSetup = {
+  page: "scripts/qa/accounts-setup.fixture.html",
+  about: "Antigravity accounts with setup pending, complete and signed out",
+};
+
 const chatContext = {
   page: "scripts/qa/chat-next-turn-settings.fixture.html",
   scenes: ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"],
@@ -70,6 +75,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  "accounts-setup": {
+    ...accountsSetup,
+    scenes: ["en", "ko", "dialog"],
+    viewport: { width: 720, height: 540 },
+  },
+  "accounts-setup-narrow": {
+    ...accountsSetup,
+    scenes: ["en", "ko", "fr"],
+    viewport: { width: 320, height: 680 },
   },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
