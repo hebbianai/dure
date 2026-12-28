@@ -2065,6 +2065,7 @@ impl WindowsServerState {
                 record_id,
                 record,
                 admission,
+                ..
             } => Some(self.validated_input_admission(
                 *record_id,
                 record,
