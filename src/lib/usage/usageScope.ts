@@ -48,15 +48,6 @@ export function isScanning(saved: readonly string[] | undefined, p: ScannablePro
   return scanningProviders(saved).includes(p);
 }
 
-/** 버튼 토글 결과. 저장 형식은 항상 정규화된 목록이라 이후 읽기가 단순해진다. */
-export function toggleScanning(
-  saved: readonly string[] | undefined,
-  p: ScannableProvider,
-): ScannableProvider[] {
-  const on = scanningProviders(saved);
-  return on.includes(p) ? on.filter((x) => x !== p) : SCANNABLE_PROVIDERS.filter((x) => on.includes(x) || x === p);
-}
-
 /** 스코프가 고른 공급자 중 스캔이 켜진 것만. 개요는 켜진 전부. */
 export function providersInScope(
   scope: UsageScope,

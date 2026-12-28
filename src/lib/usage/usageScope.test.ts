@@ -5,7 +5,6 @@ import {
   providerSummaryCounts,
   providersInScope,
   scanningProviders,
-  toggleScanning,
   usageLogProviders,
 } from "@/lib/usage/usageScope";
 
@@ -36,22 +35,6 @@ describe("scanningProviders", () => {
 
   it("drops values it does not scan and keeps a stable order", () => {
     expect(scanningProviders(["opencode", "codex", "claude"])).toEqual(["claude", "codex"]);
-  });
-});
-
-describe("toggleScanning", () => {
-  it("turns one off without touching the other", () => {
-    expect(toggleScanning(undefined, "claude")).toEqual(["codex"]);
-  });
-
-  it("turns one back on in canonical order", () => {
-    expect(toggleScanning(["codex"], "claude")).toEqual(["claude", "codex"]);
-  });
-
-  it("round-trips", () => {
-    const off = toggleScanning(undefined, "codex");
-    expect(isScanning(off, "codex")).toBe(false);
-    expect(isScanning(toggleScanning(off, "codex"), "codex")).toBe(true);
   });
 });
 

@@ -31,7 +31,7 @@ vi.mock("@/lib/ipc", () => ({
 }));
 
 import { StatsPage } from "@/components/settings/StatsPage";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { DEFAULT_SCAN_DAYS } from "@/lib/usage/usageScope";
 import { useStore } from "@/store";
 
@@ -264,15 +264,15 @@ describe("StatsPage", () => {
     expect(screen.queryByText(t("settings.stats.providers.excluded", { name: "Codex" }))).toBeNull();
   });
 
-  it("keeps an empty list and restores just one provider", async () => {
+  it("names every provider that is left out, and includes them with one button", async () => {
     useStore.getState().setUiPrefs({ usageScanProviders: [] });
     render(<StatsPage />);
     expect(usageStatsMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: t("settings.stats.providers.include", { name: "Claude" }) }));
-    expect(useStore.getState().uiPrefs.usageScanProviders).toEqual(["claude"]);
-    expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS, ["claude"]);
-    expect(await screen.findByText("1 활성화됨 · 0 데이터 있음")).toBeTruthy();
-    expect(screen.getByRole("button", { name: t("settings.stats.providers.include", { name: "Codex" }) })).toBeTruthy();
+    expect(screen.getByText(t("settings.stats.providers.excludedMany", { names: listOf(["Claude", "Codex"]) }))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("settings.stats.providers.includeAll") }));
+    expect(useStore.getState().uiPrefs.usageScanProviders).toEqual(["claude", "codex"]);
+    expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS, ["claude", "codex"]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: t("settings.stats.providers.includeAll") })).toBeNull());
   });
 });
 

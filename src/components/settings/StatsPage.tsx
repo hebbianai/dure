@@ -23,7 +23,7 @@ import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { Button, ConfirmationButton } from "@/components/ui/button";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { compactDuration } from "@/lib/ui/moment";
 import {
   claudeCollectorInstall,
@@ -43,7 +43,6 @@ import {
   providerSummaryCounts,
   providersInScope,
   SCANNABLE_PROVIDERS,
-  toggleScanning,
   type UsageScope,
 } from "@/lib/usage/usageScope";
 import { cn } from "@/lib/utils";
@@ -350,15 +349,19 @@ export function StatsPage() {
                   </div>
                 </div>
                 {providers.length > 0 && <ScanStatusLine scan={scan} updatedAt={updatedAt} onRetry={() => load(days)} />}
-                {offProviders.map((p) => (
-                  <div key={p} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    {t("settings.stats.providers.excluded", { name: usageProviderName(p) })}
+                {offProviders.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    {offProviders.length === 1
+                      ? t("settings.stats.providers.excluded", { name: usageProviderName(offProviders[0]) })
+                      : t("settings.stats.providers.excludedMany", { names: listOf(offProviders.map(usageProviderName)) })}
                     <Button type="button" size="xs" variant="outline"
-                      onClick={() => setUi({ usageScanProviders: toggleScanning(savedScan, p) })}>
-                      {t("settings.stats.providers.include", { name: usageProviderName(p) })}
+                      onClick={() => setUi({ usageScanProviders: [...SCANNABLE_PROVIDERS] })}>
+                      {offProviders.length === 1
+                        ? t("settings.stats.providers.include", { name: usageProviderName(offProviders[0]) })
+                        : t("settings.stats.providers.includeAll")}
                     </Button>
                   </div>
-                ))}
+                )}
               </div>
 
               {scope !== "overview" ? (
