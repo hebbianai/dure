@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
-import { CLIENT_OUTBOX_CAPABILITY, extractToClient, messageStatus, sendToClient } from "../cli/lib/client-outbox-send.mjs";
+import { CLIENT_OUTBOX_CAPABILITY, extractToClient, messageStatus, parseWaitForRoom, sendToClient } from "../cli/lib/client-outbox-send.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 
@@ -49,6 +49,20 @@ describe("dure send --to-client flags", () => {
       .toThrow(/takes no --client/);
     expect(extractToClient(["--to-client", "claude-1", "say", "--", "--parent"]).remaining).toEqual(["say", "--", "--parent"]);
     expect(() => extractToClient(["--to-client", "claude-1", "--client"])).toThrow(/requires a computer ID/);
+    expect(extractToClient(["--to-client", "claude-1", "--wait-for-room", "30m", "hi"]))
+      .toEqual({ toClient: { agent: "claude-1" }, clientId: undefined, waitForRoom: { ms: 30 * 60_000, label: "30m" }, remaining: ["hi"] });
+    expect(extractToClient(["--to-client", "--parent", "--wait-for-room", "2h", "done"]))
+      .toEqual({ toClient: { parent: true }, clientId: undefined, waitForRoom: { ms: 2 * 3_600_000, label: "2h" }, remaining: ["done"] });
+    expect(extractToClient(["--to-client", "claude-1", "say", "--", "--wait-for-room", "30m"]).remaining)
+      .toEqual(["say", "--", "--wait-for-room", "30m"]);
+    expect(() => extractToClient(["--to-client", "claude-1", "--wait-for-room"])).toThrow(/requires a duration/);
+    expect(() => extractToClient(["--to-client", "claude-1", "--wait-for-room", "30m", "--wait-for-room", "10m", "hi"]))
+      .toThrow(/Choose --wait-for-room once/);
+    for (const bad of ["0s", "0m", "3h", "121m", "7201s", "1d", "-5m", "30", "soon"]) {
+      expect(() => parseWaitForRoom(bad), bad).toThrow(/up to 2h/);
+    }
+    expect(parseWaitForRoom("30s")).toEqual({ ms: 30_000, label: "30s" });
+    expect(parseWaitForRoom("120m")).toEqual({ ms: 2 * 3_600_000, label: "120m" });
   });
 });
 
@@ -151,8 +165,8 @@ describe("sendToClient", () => {
       { clientId: "711e9f4d".repeat(4), label: "desk", lastSeenAtMs: 2 },
     ]))).rejects.toThrow("4cce086b (\"work laptop\"), 711e9f4d (\"desk\"). Name one with --client ID");
     await expect(send(refusedWith("client_outbox_full"))).rejects.toMatchObject({ code: "client_outbox_full" });
-    // An older backend doesn't say which limit it was.
-    await expect(send(refusedWith("client_outbox_full"))).rejects.toThrow(/for that agent, for that computer, or from this agent/);
+    // An older backend doesn't say which limit it was, and still names --wait-for-room.
+    await expect(send(refusedWith("client_outbox_full"))).rejects.toThrow(/for that agent, for that computer, or from this agent.*--wait-for-room 30m/);
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     for (const [limit, whose] of [["recipient", "already wait for that agent"], ["computer", "already wait for that computer"],
@@ -163,7 +177,7 @@ describe("sendToClient", () => {
       const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", { details }); });
       await expect(send(request), limit).rejects.toMatchObject({ code: "client_outbox_full",
         message: `64 ${limit === "computer" ? "messages and results" : "messages"} ${whose}, as many as may. The oldest has waited 32m. That computer last read this backend ` +
-          "5s ago. Send this one again once some have gone. Nothing was sent." });
+          "5s ago. Send this one again once some have gone, or wait with --to-client --wait-for-room 30m. Nothing was sent." });
     }
     clock.mockRestore();
     expect(remoteRefusalDetails({}, { code: "client_outbox_full", message: "full",
@@ -444,4 +458,491 @@ describe("dure send --to-client", () => {
     }
   });
 
+  it("refuses --wait-for-room on an ordinary send and on --to-client --status", async () => {
+    const ordinary = collaborators();
+    await runSendCommand(["claude-1", "--wait-for-room", "30m", "hi"], ordinary);
+    expect(ordinary.failures[0]).toMatch(/--wait-for-room applies only to --to-client/);
+    expect(ordinary.send).not.toHaveBeenCalled();
+    expect(ordinary.sendToClient).not.toHaveBeenCalled();
+
+    const status = collaborators();
+    await runSendCommand(["--to-client", "--status", "aaaaaaaa", "--wait-for-room", "30m"], status);
+    expect(status.failures[0]).toMatch(/takes one entry ID/);
+    expect(status.sendToClient).not.toHaveBeenCalled();
+  });
+
+});
+
+describe("dure send --to-client --wait-for-room (#4849)", () => {
+  const fullError = (nowMs) => new BackendTransportError("backend_transport_remote_error", {
+    details: remoteRefusalDetails({}, {
+      code: "client_outbox_full",
+      message: "full",
+      details: { outboxFull: { limit: "recipient", count: 64, oldestCreatedAtMs: nowMs - 3_600_000, computerLastReadAtMs: nowMs - 5_000 } },
+    }),
+  });
+
+  function virtualClock(startMs = 10_000_000) {
+    let clockMs = startMs;
+    const sleeps = [];
+    const now = () => clockMs;
+    const sleep = async (ms, signal) => {
+      sleeps.push(ms);
+      if (signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      clockMs += ms;
+    };
+    return { now, sleep, sleeps };
+  }
+
+  it("retries every 30s with the same identity until room opens, creating one entry and printing two stderr lines", async () => {
+    const { now, sleep, sleeps } = virtualClock();
+    const stderrLines = [];
+    const tower = "711e9f4d".repeat(4);
+    const created = [];
+    let attempts = 0;
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") {
+        return { result: { schemaVersion: 1, clients: [{ clientId: tower, label: "tower" }] } };
+      }
+      attempts += 1;
+      if (attempts < 3) throw fullError(now());
+      created.push(req);
+      return { result: { ...receipt, clientId: tower } };
+    });
+
+    const result = await sendToClient({
+      to: { agent: "claude-1" }, text: "deliver once", clientId: "711e9f", waitForRoom: "30m",
+      backend: backend(), environment: insideChatAgent, request, now, sleep,
+      stderr: (line) => stderrLines.push(line),
+    });
+
+    expect(result).toEqual({ ...receipt, clientId: tower });
+    expect(created).toHaveLength(1);
+    expect(sleeps).toEqual([30_000, 30_000]);
+    // Short --client prefix resolved once; every send carries the same requestId and clientId.
+    const sends = request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send").map(([, req]) => req);
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.clients")).toHaveLength(1);
+    expect(sends).toHaveLength(3);
+    expect(sends[0].requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set(sends.map((req) => req.requestId)).size).toBe(1);
+    expect(new Set(sends.map((req) => req.body.clientId))).toEqual(new Set([tower]));
+    expect(stderrLines).toEqual([
+      "Outbox is full; waiting up to 30m for room (trying again every 30s).\n",
+      "Room opened after 1m; message left.\n",
+    ]);
+  });
+
+  const singleClient = [{ clientId: receipt.clientId, label: "desk" }];
+  const withClients = (sendHandler, clients = singleClient) => vi.fn(async (profile, req, transport) => {
+    if (req.operation === "client_outbox.clients") return { result: { schemaVersion: 1, clients } };
+    return sendHandler(profile, req, transport);
+  });
+
+  it("stops when time is up with today's client_outbox_full refusal and exit code 1", async () => {
+    const { now, sleep, sleeps } = virtualClock();
+    const stderrLines = [];
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const failures = [];
+    const request = withClients(async () => { throw fullError(now()); });
+
+    await runSendCommand(["--to-client", "claude-1", "--wait-for-room", "75s", "--json", "hello"], {
+      parseOptions: parseOpts,
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => backend()),
+      sendToClient: (opts) => sendToClient({ ...opts, environment: insideChatAgent, request, now, sleep,
+        stderr: (line) => stderrLines.push(line) }),
+      fail: (message, status = 1) => {
+        failures.push({ message, status });
+        stderrLines.push(`${message}\n`);
+      },
+      signal: new AbortController().signal,
+    });
+
+    expect(sleeps).toEqual([30_000, 30_000, 15_000]);
+    const sends = request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send");
+    expect(sends).toHaveLength(3);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].status).toBe(1);
+    expect(failures[0].message).toContain("64 messages already wait for that agent");
+    expect(failures[0].message).toContain("--wait-for-room 30m");
+    expect(stderrLines).toHaveLength(2);
+    expect(stderrLines[0]).toBe("Outbox is full; waiting up to 75s for room (trying again every 30s).\n");
+    expect(stderrLines[1]).toContain("Nothing was sent.");
+    expect(JSON.parse(output.mock.calls[0][0])).toMatchObject({
+      apiVersion: "dure.send/v1",
+      ok: false,
+      error: { code: "client_outbox_full", deliveryState: "not_sent" },
+    });
+  });
+
+  it("stops immediately on another refusal in the middle without retrying again", async () => {
+    const { now, sleep, sleeps } = virtualClock();
+    const stderrLines = [];
+    let attempts = 0;
+    const request = withClients(async () => {
+      attempts += 1;
+      if (attempts === 1) throw fullError(now());
+      throw remote("client_outbox_no_linked_client");
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request, now, sleep, stderr: (line) => stderrLines.push(line),
+    })).rejects.toMatchObject({ code: "client_outbox_no_linked_client", deliveryState: "not_sent" });
+
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(2);
+    expect(sleeps).toEqual([30_000]);
+    expect(stderrLines).toEqual(["Outbox is full; waiting up to 30m for room (trying again every 30s).\n"]);
+  });
+
+  it("never retries after a lost reply so a second entry cannot be created", async () => {
+    const { now, sleep, sleeps } = virtualClock();
+    const stderrLines = [];
+    let attempts = 0;
+    const request = withClients(async () => {
+      attempts += 1;
+      if (attempts === 1) throw fullError(now());
+      // Simulated lost reply (timeout/EOF after backend may have stored the entry).
+      throw new BackendTransportError("backend_transport_timeout", { message: "Backend timed out" });
+    });
+
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const failures = [];
+    await runSendCommand(["--to-client", "claude-1", "--wait-for-room", "30m", "--json", "hello"], {
+      parseOptions: parseOpts,
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => backend()),
+      sendToClient: (opts) => sendToClient({ ...opts, environment: insideChatAgent, request, now, sleep,
+        stderr: (line) => stderrLines.push(line) }),
+      fail: (message, status = 1) => { failures.push({ message, status }); },
+      signal: new AbortController().signal,
+    });
+
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(2);
+    expect(sleeps).toEqual([30_000]);
+    const report = JSON.parse(output.mock.calls[0][0]);
+    expect(report).toMatchObject({
+      apiVersion: "dure.send/v1",
+      ok: false,
+      error: { code: "backend_transport_timeout", deliveryState: "outcome_unknown" },
+    });
+    expect(failures[0].status).toBe(1);
+  });
+
+  it("stops cleanly when interrupted while waiting between attempts, with exit code 130 and not_sent", async () => {
+    const controller = new AbortController();
+    const { now } = virtualClock();
+    const stderrLines = [];
+    const request = withClients(async () => { throw fullError(now()); });
+    const sleep = async (_ms, signal) => {
+      controller.abort();
+      if (signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    };
+
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const failures = [];
+    await runSendCommand(["--to-client", "claude-1", "--wait-for-room", "30m", "--json", "hello"], {
+      parseOptions: parseOpts,
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => backend()),
+      sendToClient: (opts) => sendToClient({ ...opts, environment: insideChatAgent, request, now, sleep,
+        stderr: (line) => stderrLines.push(line) }),
+      fail: (message, status = 1) => {
+        failures.push({ message, status });
+        stderrLines.push(`${message}\n`);
+      },
+      signal: controller.signal,
+    });
+
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(1);
+    expect(failures).toEqual([{ message: "Stopped waiting for room. Nothing was sent.", status: 130 }]);
+    expect(JSON.parse(output.mock.calls[0][0])).toMatchObject({
+      ok: false,
+      error: { code: "dure_send_interrupted", deliveryState: "not_sent" },
+    });
+    expect(stderrLines).toEqual([
+      "Outbox is full; waiting up to 30m for room (trying again every 30s).\n",
+      "Stopped waiting for room. Nothing was sent.\n",
+    ]);
+  });
+
+  it("reports outcome_unknown and never retries when interrupted while a send is in flight", async () => {
+    const controller = new AbortController();
+    const { now, sleep } = virtualClock();
+    const request = withClients(async () => {
+      controller.abort();
+      throw new BackendTransportError("backend_transport_aborted", { message: "aborted" });
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request, now, sleep, signal: controller.signal,
+      stderr: () => {},
+    })).rejects.toMatchObject({
+      code: "dure_send_interrupted",
+      deliveryState: "outcome_unknown",
+      exitCode: 130,
+    });
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(1);
+  });
+
+  it("stays with the computer it was first meant for when another links during the wait without --client", async () => {
+    const first = "4cce086b".repeat(4);
+    const second = "711e9f4d".repeat(4);
+    const { now, sleep: baseSleep } = virtualClock();
+    let linked = [{ clientId: first, label: "first" }];
+    const sleep = async (ms, signal) => {
+      // First computer leaves and second becomes the only linked one during the wait.
+      linked = [{ clientId: second, label: "second" }];
+      return baseSleep(ms, signal);
+    };
+    let attempts = 0;
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") return { result: { schemaVersion: 1, clients: linked } };
+      attempts += 1;
+      if (attempts === 1) throw fullError(now());
+      if (!linked.some((c) => c.clientId === req.body.clientId)) throw remote("client_outbox_client_unknown");
+      return { result: { ...receipt, clientId: req.body.clientId } };
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request, now, sleep, stderr: () => {},
+    })).rejects.toMatchObject({
+      code: "client_outbox_client_unknown",
+      deliveryState: "not_sent",
+      message: "The computer this message was waiting for no longer takes messages from this backend. Nothing was sent.",
+    });
+
+    const sends = request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send");
+    expect(sends).toHaveLength(2);
+    expect(sends.map(([, req]) => req.body.clientId)).toEqual([undefined, first]);
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.clients")).toHaveLength(2);
+  });
+
+  it("preserves the backend's parent computer choice on the first try when another computer is linked", async () => {
+    const other = "711e9f4d".repeat(4);
+    const { now, sleep, sleeps } = virtualClock();
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") {
+        return { result: { schemaVersion: 1, clients: [{ clientId: other, label: "other" }] } };
+      }
+      // Backend resolves the sender's parent computer when clientId is omitted
+      // and refuses because that computer is not linked.
+      if (req.body.clientId === undefined) throw remote("client_outbox_client_unknown");
+      return { result: { ...receipt, clientId: req.body.clientId } };
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request, now, sleep, stderr: () => {},
+    })).rejects.toMatchObject({
+      code: "client_outbox_client_unknown",
+      deliveryState: "not_sent",
+    });
+
+    const sends = request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0][1].body.clientId).toBeUndefined();
+    expect(sleeps).toEqual([]);
+  });
+
+  it.each([
+    ["zero linked computers initially", []],
+    ["multiple linked computers initially", [
+      { clientId: "4cce086b".repeat(4), label: "first" },
+      { clientId: "711e9f4d".repeat(4), label: "second" },
+    ]],
+  ])("refuses to retry when a single stable computer cannot be established (%s)", async (_label, beforeClients) => {
+    const { now, sleep, sleeps } = virtualClock();
+    let reads = 0;
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") {
+        reads += 1;
+        return { result: { schemaVersion: 1, clients: reads === 1 ? beforeClients : [{ clientId: "711e9f4d".repeat(4), label: "second" }] } };
+      }
+      throw fullError(now());
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request, now, sleep, stderr: () => {},
+    })).rejects.toMatchObject({
+      code: "client_outbox_full",
+      deliveryState: "not_sent",
+    });
+
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("reports not_sent when the pre-send read-only clients lookup times out", async () => {
+    const { now, sleep } = virtualClock();
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const failures = [];
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") {
+        throw new BackendTransportError("backend_transport_timeout", { message: "Backend timed out" });
+      }
+      return { result: receipt };
+    });
+
+    await runSendCommand(["--to-client", "claude-1", "--wait-for-room", "30m", "--json", "hello"], {
+      parseOptions: parseOpts,
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => backend()),
+      sendToClient: (opts) => sendToClient({ ...opts, environment: insideChatAgent, request, now, sleep,
+        stderr: () => {} }),
+      fail: (message, status = 1) => { failures.push({ message, status }); },
+      signal: new AbortController().signal,
+    });
+
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(0);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].status).toBe(1);
+    expect(JSON.parse(output.mock.calls[0][0])).toMatchObject({
+      apiVersion: "dure.send/v1",
+      ok: false,
+      error: { code: "backend_transport_timeout", deliveryState: "not_sent" },
+    });
+  });
+
+  it("keeps a whole --client ID resolved after client_outbox_full even if it matches shortForm", async () => {
+    const first = "711e9f4d711e9f4d711e";
+    const second = `${first}999999999999`;
+    const { now, sleep } = virtualClock();
+    let linked = [{ clientId: first, label: "first" }];
+    let attempts = 0;
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") return { result: { schemaVersion: 1, clients: linked } };
+      attempts += 1;
+      if (attempts === 1) {
+        linked = [{ clientId: second, label: "second" }];
+        throw fullError(now());
+      }
+      if (!linked.some((c) => c.clientId === req.body.clientId)) throw remote("client_outbox_client_unknown");
+      return { result: { ...receipt, clientId: req.body.clientId } };
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", clientId: first, waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request, now, sleep, stderr: () => {},
+    })).rejects.toMatchObject({
+      code: "client_outbox_client_unknown",
+      deliveryState: "not_sent",
+      message: "No computer with that ID takes messages from this backend. Nothing was sent.",
+    });
+
+    const sends = request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send");
+    expect(sends).toHaveLength(2);
+    expect(sends.map(([, req]) => req.body.clientId)).toEqual([first, first]);
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.clients")).toHaveLength(0);
+  });
+
+  it("does not send after waking past the deadline even if room is now available", async () => {
+    let clockMs = 10_000_000;
+    const now = () => clockMs;
+    const stderrLines = [];
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const failures = [];
+    let attempts = 0;
+    // First attempt is full; a second attempt would succeed if dispatched.
+    const request = withClients(async () => {
+      attempts += 1;
+      if (attempts === 1) throw fullError(now());
+      return { result: receipt };
+    });
+    // Simulate waking 3 hours late after a 30m wait.
+    const sleep = async () => { clockMs += 3 * 3_600_000; };
+
+    await runSendCommand(["--to-client", "claude-1", "--wait-for-room", "30m", "--json", "hello"], {
+      parseOptions: parseOpts,
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => backend()),
+      sendToClient: (opts) => sendToClient({ ...opts, environment: insideChatAgent, request, now, sleep,
+        stderr: (line) => stderrLines.push(line) }),
+      fail: (message, status = 1) => {
+        failures.push({ message, status });
+        stderrLines.push(`${message}\n`);
+      },
+      signal: new AbortController().signal,
+    });
+
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(1);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].status).toBe(1);
+    expect(failures[0].message).toContain("64 messages already wait for that agent");
+    expect(JSON.parse(output.mock.calls[0][0])).toMatchObject({
+      apiVersion: "dure.send/v1",
+      ok: false,
+      error: { code: "client_outbox_full", deliveryState: "not_sent" },
+    });
+    expect(stderrLines).toHaveLength(2);
+  });
+
+  it("reports not_sent when interrupted during fallback --client prefix lookup and preserves --json on --parent flag errors", async () => {
+    const controller = new AbortController();
+    const { now, sleep } = virtualClock();
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.send") throw remote("client_outbox_client_unknown");
+      controller.abort();
+      throw new BackendTransportError("backend_transport_aborted", { message: "aborted" });
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", clientId: "711e9f4d711e9f4d711e", waitForRoom: "30m",
+      backend: backend(), environment: insideChatAgent, request, now, sleep, signal: controller.signal,
+      stderr: () => {},
+    })).rejects.toMatchObject({
+      code: "dure_send_interrupted",
+      deliveryState: "not_sent",
+      exitCode: 130,
+    });
+
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const failures = [];
+    await runSendCommand(["--to-client", "--parent", "--json", "--wait-for-room", "3h", "hi"], {
+      parseOptions: parseOpts,
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => backend()),
+      sendToClient: vi.fn(),
+      fail: (message, status = 1) => { failures.push({ message, status }); },
+    });
+    expect(JSON.parse(output.mock.calls[0][0])).toMatchObject({
+      apiVersion: "dure.send/v1",
+      ok: false,
+      error: { code: "dure_send_invalid_arguments", deliveryState: "not_sent" },
+    });
+    expect(failures[0].message).toMatch(/up to 2h/);
+  });
 });

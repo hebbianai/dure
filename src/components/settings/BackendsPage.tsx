@@ -33,7 +33,7 @@ import {
 } from "@/components/settings/backendRowSteps";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
-import { ServerIdLine, useServerIds } from "@/components/settings/ServerIds";
+import { ServerIdLine, useServerIds } from "@/components/common/ServerIds";
 import {
 	SettingRow,
 	SettingsSection,
