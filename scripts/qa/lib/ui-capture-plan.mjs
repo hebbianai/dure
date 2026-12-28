@@ -420,8 +420,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-goes-on": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
-    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
+    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko", "untold", "narrow-untold", "untold-ko", "narrow-untold-ko"],
+    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up; and one that restarted and never got the message to go on",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

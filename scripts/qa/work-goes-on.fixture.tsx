@@ -3,7 +3,8 @@
 // line over the message box. `?scene=` picks the state: `lost` (the default),
 // `overloaded` and `server` by cause; `unknown` without one; `unreached` while
 // nothing answers at the provider; `gave-up` once Dure stopped trying; `many`
-// with every state in the list; `narrow` in a narrow column.
+// with every state in the list; `narrow` in a narrow column; `untold` restarted
+// after its limit while the message to go on didn't reach it (#4621).
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
@@ -11,12 +12,14 @@ import { WorkMain } from "@/components/work/WorkMain";
 import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversationsState } from "@/lib/team/direct/directConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
-import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "lost";
@@ -90,11 +93,12 @@ const STATES: Record<string, Partial<RecoveryFault> | "failed" | undefined> = {
 	"gave-up": "failed",
 };
 const shown = scene.replace(/-ko$/, "").replace(/^(many|narrow)$/, "lost");
+const untold = shown === "untold" || shown === "narrow-untold";
 const states = TALKS.map((_, at) => (at === 0 ? STATES[shown] : scene.startsWith("many") ? Object.values(STATES)[at] : undefined));
 const agents = TALKS.map(({ name }) =>
 	managedAgentFixture({
 		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: "claude", sessionId: `session-${name}`,
-		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}` }),
+		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...(untold && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
 	}),
 );
 const each = <T,>(value: (at: number) => T | undefined) =>
@@ -104,11 +108,15 @@ useStore.setState({
 	agents,
 	sessionAgentRuntimeState: Object.fromEntries(agents.map(({ sessionId }, at) => [sessionId, {
 		terminalEpoch: "terminal-1", revision: "3", observedThroughOutputSeq: "9", lifecycle: "running", activity: "waiting",
-		source: "provider_event", turnCompletedCount: "1",
+		source: "provider_event", turnCompletedCount: untold && at === 0 ? "0" : "1",
 		...(states[at]
 			? { attention: "error", attentionId: "cut-1", attentionSinceUnixMs: NOW - 60_000, turnFailure: "provider_error" }
 			: { attention: "none" }),
 	} as const])),
+	sessionScheduleNotices: untold ? { [agents[0].sessionId]: { local: {
+		state: "failed", revision: 2, turn: true, selectionRevision: 2,
+		ownerKey: agentRuntimePresentationOwnerKey(agents[0]), routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
+	} } } : {},
 	sessionAgentRuntimeObservers: Object.fromEntries(agents.map(({ sessionId }) => [sessionId, { stream: "terminal-1" }])),
 });
 useAgentAttention.setState({
