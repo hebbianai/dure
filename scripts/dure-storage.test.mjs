@@ -870,7 +870,7 @@ describe("dure storage refusals", () => {
     const { text: unknownText } = await run(["--all"], backend(unknownOnly));
     expect(unknownText).toContain("Not complete: time ran out");
     expect(unknownText).toContain("Build output unknown; 2 of 2 checkouts not measured in time");
-    expect(unknownText).toMatch(/—  main\s+not measured/u);
+    expect(unknownText).toMatch(/—  \(main checkout\)\s+not measured/u);
     expect(unknownText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
     expect(unknownText).not.toContain("0 KiB in 0 of 2 checkouts");
 
@@ -894,7 +894,7 @@ describe("dure storage refusals", () => {
     ];
     const { text: partialText } = await run(["--all"], backend(partial));
     expect(partialText).toContain("Build output at least 12.0 GiB; 2 of 2 checkouts not measured in time");
-    expect(partialText).toMatch(/≥12\.0 GiB  main\s+not measured in full/u);
+    expect(partialText).toMatch(/≥12\.0 GiB  \(main checkout\)\s+not measured in full/u);
     expect(partialText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
     expect(partialText).toContain("Reclaimable 1 worktree");
   });
