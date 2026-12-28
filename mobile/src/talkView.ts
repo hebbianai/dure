@@ -185,7 +185,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		changed: () => frame.followEnd(),
 		send: async (seq, value, clientId) => {
 			const outcome = await told({ do: "post", conversation: row.conversation, body: "", clientId, answers: { seq, value } });
-			void refresh();
+			void refreshCard(seq);
 			return outcome;
 		},
 	});
