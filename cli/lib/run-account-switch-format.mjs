@@ -169,7 +169,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
       ? [unlistedLine(reference, account)] : []),
     ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
-    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork),
+    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork, report.agreedProcesses),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),

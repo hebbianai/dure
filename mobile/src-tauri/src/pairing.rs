@@ -618,6 +618,7 @@ pub fn to_entry(host: &PairedHost, granted_by: Option<&str>) -> ServerEntry {
         paired: true,
         attach_key_confinement: KeyConfinement(CONFINEMENT_FORCED_COMMAND.to_string()),
         granted_by: granted_by.map(str::to_string).into_iter().collect(),
+        label_given: false,
     }
 }
 

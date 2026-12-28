@@ -74,6 +74,9 @@ export interface AgentWaitingChange {
 	readonly effort?: ChosenValue;
 	/** It moves a terminal agent into Chat. */
 	readonly chat?: true;
+	/** The stop its agent is told to go on from once it applied, by its
+	 * backend's ID (#4621). */
+	readonly goesOnFrom?: string;
 	/** Why it ended without applying. One without a cause waits. */
 	readonly cause?: string;
 }
@@ -97,6 +100,7 @@ export function agentWaitingChange(
 			...(interactionProfile === "structured_protocol" && {
 				chat: true as const,
 			}),
+			...(kept.goesOnFrom !== undefined && { goesOnFrom: kept.goesOnFrom }),
 			...(kept.cause !== undefined && { cause: kept.cause }),
 		};
 	}
@@ -152,6 +156,8 @@ export interface AgentWaitingChangeEdit {
 	readonly account?: ChosenValue | "drop";
 	readonly settings?: AgentRuntimeLaunchSelectionUpdateV1 | "drop";
 	readonly chat?: true | "drop";
+	/** With `settings`: the agent goes on from its limit with them. */
+	readonly goesOn?: true;
 }
 
 export interface AgentWaitingChangeRequest {
@@ -164,6 +170,8 @@ export interface AgentWaitingChangeRequest {
 	readonly targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	/** The waiting change this request was built on, which it replaces. */
 	readonly replaces?: string;
+	/** The agent is told to go on from its limit once the change applied. */
+	readonly goesOn?: true;
 }
 
 /** One request for everything that is to wait: what already waits at the
@@ -188,6 +196,9 @@ export function waitingChangeRequest(
 			? waits
 			: undefined;
 	const update = edit.settings === "drop" ? undefined : edit.settings;
+	// Only a press asks for it. Its backend keeps one that waits already for as
+	// long as the model stays.
+	const goesOn = update && edit.goesOn;
 	return {
 		targetInteractionProfile: chat ? "structured_protocol" : "preserve",
 		...(account && { account }),
@@ -198,6 +209,7 @@ export function waitingChangeRequest(
 			},
 		}),
 		...(kept && { replaces: kept.id }),
+		...(goesOn && { goesOn }),
 	};
 }
 

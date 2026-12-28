@@ -4,6 +4,7 @@ import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { readNewAgentAttempt } from "./newAgentAttempt";
 import type { NewAgentCheckout } from "./newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -16,6 +17,8 @@ import {
 
 const fixture = vi.hoisted(() => ({
 	request: vi.fn(),
+	lasting: vi.fn(),
+	stop: vi.fn(),
 	status: vi.fn(),
 	route: vi.fn(),
 	save: vi.fn(),
@@ -49,7 +52,21 @@ vi.mock("@/lib/ipc/dureAgentManager", () => ({
 }));
 vi.mock("./cloudPlace", async (original) => ({
 	...(await original<typeof import("./cloudPlace")>()),
-	chooseCloudPlace: (body: unknown) => fixture.request("agent_spawn.choose_place", body),
+	// Most starts here name no place, and no repository uses the cloud by itself.
+	chooseCloudPlace: (body: { onlyIfChosen?: true }) =>
+		body.onlyIfChosen ? fixture.lasting(body) : fixture.request("agent_spawn.choose_place", body),
+	tellNoParent: async (operationId: string) => fixture.stop("quiet", operationId),
+	discardStart: async (operationId: string) => (await fixture.stop("discard", operationId)) === true,
+}));
+vi.mock("@/lib/agents/durableAgentRemoval", () => ({
+	removeAgentProjectionDurably: async ({ agents }: { agents: { agentId: string }[] }) => fixture.stop("unlist", agents[0]?.agentId),
+}));
+vi.mock("@/lib/ipc/dureAgentStop", () => ({
+	createDureAgentStopClient: () => ({
+		status: async (id: string) => ({ receipt: await fixture.stop("status", id), routeAuthority: {} }),
+		preview: (id: string) => fixture.stop("preview", id),
+		apply: (receipt: { spawnOperationId: string }) => fixture.stop("apply", receipt.spawnOperationId),
+	}),
 }));
 vi.mock("@/lib/ipc/dureAgentStart", () => ({
 	createAgentStartClient: () => ({
@@ -194,6 +211,59 @@ describe("New's account preview", () => {
 			expect(started).toMatchObject({ cloud: true, placeNotice: { place: { kind: "cloud", leftPercent: 82 }, account: "home" } });
 		});
 
+		describe("without a picked place", () => {
+			const notChosen = { kind: "here", why: { reason: "not_chosen" } };
+			beforeEach(() => void fixture.lasting.mockReset().mockResolvedValue(notChosen));
+
+			it.each([
+				["New shows the repository's choice", { cloudSetFor: "owner/name" }],
+				["New hasn't read it yet", { cloudIfPossible: undefined }],
+			])("follows the choice as it is at the start when %s", async (_when, patch) => {
+				const sent = asked(patch);
+				fixture.lasting.mockResolvedValue({ ...cloud, executionProfile: home, setFor: "owner/name" });
+				fixture.request.mockResolvedValueOnce(planned({ ...sent, cloud }, home));
+				const started = await startNewAgent(sent);
+				expect(fixture.lasting).toHaveBeenCalledTimes(1);
+				expect(started).toMatchObject({ cloud: true, placeNotice: { place: { setFor: "owner/name" } } });
+			});
+
+			it("keeps a start that New didn't show there so that it can be read again", async () => {
+				const sent = asked({ cloudIfPossible: undefined });
+				fixture.lasting.mockResolvedValue({ ...cloud, executionProfile: home, setFor: "owner/name" });
+				fixture.request.mockRejectedValueOnce(new Error("lost"));
+				await expect(startNewAgent(sent)).rejects.toThrow();
+				expect(readNewAgentAttempt()).toMatchObject({
+					request: { cloudIfPossible: true, cloudSetFor: "owner/name" },
+					prepared: { chosenPlace: { setFor: "owner/name" }, body: { worktree: cloud } },
+				});
+			});
+
+			it("is an ordinary start once the choice is off, and says nothing of it", async () => {
+				const sent = asked({ cloudSetFor: "owner/name", accountChoice: "fixed" });
+				fixture.request.mockResolvedValue(planned(sent, work));
+				const started = await startNewAgent(sent);
+				expect(started.cloud).toBeUndefined();
+				expect(started.placeNotice).toBeUndefined();
+			});
+
+			it("says why the choice left the task here, unless New never showed it", async () => {
+				fixture.lasting.mockRejectedValue(new Error("no answer"));
+				const shown = asked({ cloudSetFor: "owner/name", accountChoice: "fixed" });
+				fixture.request.mockResolvedValue(planned(shown, work));
+				expect((await startNewAgent(shown)).placeNotice?.place).toEqual({ kind: "here", why: { reason: "unchecked" } });
+				const unseen = asked({ cloudIfPossible: undefined, accountChoice: "fixed" });
+				fixture.request.mockResolvedValue(planned(unseen, work));
+				expect((await startNewAgent(unseen)).placeNotice).toBeUndefined();
+			});
+
+			it("asks nothing once the person picked this computer", async () => {
+				const sent = asked({ cloudIfPossible: undefined, placeChosen: true, accountChoice: "fixed" });
+				fixture.request.mockResolvedValue(planned(sent, work));
+				await startNewAgent(sent);
+				expect(fixture.lasting).not.toHaveBeenCalled();
+			});
+		});
+
 		it("keeps the place it chose when the first answer is lost", async () => {
 			const sent = asked();
 			fixture.request
@@ -205,6 +275,138 @@ describe("New's account preview", () => {
 			fixture.request.mockResolvedValueOnce(planned({ ...sent, cloud }, home));
 			await startNewAgent(sent);
 			expect(operations()).toEqual(["agent_spawn.start"]);
+		});
+
+		describe("when the cloud refuses the task", () => {
+			const refusal = { ...cloud, executionProfile: home,
+				refused: { code: "cloud_usage_limit", executionProfile: home, agentId: "agent-1", operationId: "start-1" } };
+			const failed = (sent: StartNewAgentRequest, code = "cloud_usage_limit") => {
+				const call = planned({ ...sent, cloud }, home);
+				return { ...call, result: { ...call.result, receipt: { ...call.result.receipt, state: "retry_required",
+					recovery: { kind: "retry_required", stage: "structured_prompt_delivery", failed_attempt: 1, error_code: code } } } };
+			};
+			const steps: string[] = [];
+			let ends = true;
+			let discards = false;
+			let known: unknown = null;
+			/** Answers each question about the place in turn, and each start by its key. */
+			const backend = (sent: StartNewAgentRequest, places: unknown[], first = failed(sent)) =>
+				fixture.request.mockImplementation(async (operation: string, body: { idempotencyKey: string }) => {
+					const second = body.idempotencyKey === hereKey(sent.requestId);
+					steps.push(`${operation.replace("agent_spawn.", "")}${second ? " here" : ""}`);
+					if (operation === "agent_spawn.choose_place") return places.shift();
+					return second ? planned({ ...sent, requestId: body.idempotencyKey }, work) : first;
+				});
+			beforeEach(() => {
+				steps.length = 0;
+				ends = true;
+				discards = false;
+				known = null;
+				fixture.stop.mockImplementation(async (step: string, spawnOperationId: string) => {
+					steps.push(step);
+					if (step === "discard") return discards;
+					if (step === "status") return known;
+					return { workspaceDisposition: "preserve", spawnOperationId, status: step === "preview" ? "planned" : ends ? "workspace_preserved" : "source_retained" };
+				});
+			});
+
+			it("ends that agent and goes on here once, with the account that was selected", async () => {
+				const sent = asked({ reportsTo: "agent-lead" });
+				backend(sent, [{ ...cloud, executionProfile: home }, refusal, refusal]);
+				const started = await startNewAgent(sent);
+				// The start here is previewed for its account, then sent.
+				expect(steps).toEqual(["choose_place", "start", "choose_place", "quiet", "discard", "status", "preview", "apply",
+					"unlist", "choose_place", "start here", "start here"]);
+				const body = fixture.request.mock.lastCall?.[1] as Record<string, unknown>;
+				expect(body).toMatchObject({ idempotencyKey: hereKey(sent.requestId), note: sent.body, executionProfile: work });
+				expect(body.worktree).toBeUndefined();
+				expect(started.cloud).toBeUndefined();
+				expect(started.placeNotice).toMatchObject({ elsewhere: "home",
+					place: { kind: "here", why: { reason: "refused", code: "cloud_usage_limit", id: "home" } } });
+				expect(readNewAgentAttempt()).toBeNull();
+			});
+
+			it("starts nothing here while that agent can't be ended, and goes on at the next press", async () => {
+				const sent = asked();
+				ends = false;
+				backend(sent, [{ ...cloud, executionProfile: home }, refusal]);
+				await expect(startNewAgent(sent)).rejects.toThrow(t("work.place.stays", { cloud: "Codex Cloud" }));
+				expect(steps).not.toContain("start here");
+				expect(steps).not.toContain("unlist");
+				expect(readNewAgentAttempt()?.request.requestId).toBe(sent.requestId);
+
+				steps.length = 0;
+				ends = true;
+				known = { status: "source_retained", workspaceDisposition: "preserve" };
+				fixture.status.mockResolvedValue(failed(sent));
+				backend(sent, [refusal, refusal]);
+				await startNewAgent(sent);
+				expect(steps).not.toContain("start");
+				expect(steps).toContain("start here");
+			});
+
+			it("goes on with the start here when its answer was lost", async () => {
+				const sent = asked();
+				backend(sent, [{ ...cloud, executionProfile: home }, refusal, refusal]);
+				const answers = fixture.request.getMockImplementation()!;
+				fixture.request.mockImplementation(async (operation: string, body: { idempotencyKey: string }) => {
+					if (operation === "agent_spawn.start" && body.idempotencyKey === hereKey(sent.requestId)) throw new Error("lost");
+					return answers(operation, body);
+				});
+				await expect(startNewAgent(sent)).rejects.toThrow();
+				const second = { ...sent, requestId: hereKey(sent.requestId) };
+				expect(readNewAgentAttempt()?.request.requestId).toBe(second.requestId);
+				fixture.status.mockResolvedValue(planned(second, work));
+				fixture.request.mockClear();
+				expect((await startNewAgent(sent)).requestId).toBe(second.requestId);
+				expect(fixture.request).not.toHaveBeenCalled();
+			});
+
+			it("starts nothing here when somebody sent the task there again meanwhile", async () => {
+				const sent = asked();
+				backend(sent, [{ ...cloud, executionProfile: home }, refusal, { ...cloud, executionProfile: home }]);
+				await expect(startNewAgent(sent)).rejects.toThrow(t("work.place.sentAgain", { cloud: "Codex Cloud" }));
+				expect(steps).not.toContain("start here");
+			});
+
+			it("goes on here when that agent never had a session to stop", async () => {
+				const sent = asked();
+				discards = true;
+				backend(sent, [{ ...cloud, executionProfile: home }, refusal, refusal]);
+				await startNewAgent(sent);
+				expect(steps).toEqual(["choose_place", "start", "choose_place", "discard", "unlist", "choose_place", "start here", "start here"]);
+			});
+
+			it("only reads when New opens again, and says what it knows", async () => {
+				const sent = asked();
+				backend(sent, [{ ...cloud, executionProfile: home }, { ...cloud, executionProfile: home }], failed(sent, "cloud_turn_failed"));
+				await expect(startNewAgent(sent)).rejects.toThrow();
+				steps.length = 0;
+				fixture.status.mockResolvedValue(failed(sent, "cloud_turn_failed"));
+				backend(sent, [{ ...cloud, executionProfile: home }]);
+				await expect(startNewAgent({ ...sent, checkOnly: true })).rejects.toThrow(t("work.place.unanswered", { cloud: "Codex Cloud" }));
+				fixture.status.mockResolvedValue(failed(sent));
+				backend(sent, [refusal]);
+				await expect(startNewAgent({ ...sent, checkOnly: true })).rejects.toThrow(t("agents.chat.turnFailure.usageLimit"));
+				expect(steps).toEqual(["choose_place", "choose_place"]);
+				expect(readNewAgentAttempt()?.request.requestId).toBe(sent.requestId);
+			});
+
+			it("says that nobody knows where the task is when the cloud gave no answer", async () => {
+				const sent = asked();
+				backend(sent, [{ ...cloud, executionProfile: home }, { ...cloud, executionProfile: home }], failed(sent, "cloud_turn_failed"));
+				await expect(startNewAgent(sent)).rejects.toThrow(t("work.place.unanswered", { cloud: "Codex Cloud" }));
+				expect(fixture.stop).not.toHaveBeenCalled();
+				expect(steps).toEqual(["choose_place", "start", "choose_place"]);
+			});
+		});
+
+		it("asks nothing more for a cloud that the person picked", async () => {
+			const sent = request({ accountChoice: "fixed", accountId: "home", folderPath: "/repo", cloud });
+			fixture.credential.mockResolvedValue(home);
+			fixture.request.mockResolvedValue(planned(sent, home));
+			await startNewAgent(sent);
+			expect(operations()).not.toContain("agent_spawn.choose_place");
 		});
 
 		it("stays here when the check fails, and says so", async () => {

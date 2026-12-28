@@ -517,7 +517,10 @@ pub(super) async fn load_or_admit_with_activation(
                     return Err("agent_runtime_transition_conflict".into());
                 }
                 let needs_publication = match &inspected {
-                    Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable) => true,
+                    Err(
+                        crate::HmuxSessionInspectionFailure::DescriptorUnavailable
+                        | crate::HmuxSessionInspectionFailure::DescriptorUnprobed,
+                    ) => true,
                     Ok(inspection) => inspection.is_exited_exact(),
                     Err(_) => false,
                 };
@@ -927,6 +930,26 @@ pub(super) async fn load_or_admit_with_activation(
     // Another provider starts a conversation of its own.
     let (target_provider_id, target_conversation) = match &target_provider {
         Some(provider) => (provider, AgentProviderConversationPlanV1::fresh()),
+        None if idempotency_key.starts_with("handover-") => {
+            let action = state
+                .store
+                .context_action(&source.agent_id)
+                .await
+                .map_err(store_error)?
+                .filter(|a| {
+                    a.key == idempotency_key
+                        && a.revision == source.revision
+                        && matches!(a.step, dure_app_sqlite::ContextStep::Ready(_))
+                        && Some(a.conversation.as_str()) == provider_conversation_ref.as_option()
+                });
+            if action.is_none() {
+                return Err("agent_runtime_transition_conflict".into());
+            }
+            (
+                &source.provider_id,
+                AgentProviderConversationPlanV1::fresh(),
+            )
+        }
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
     let target_checks = async {
@@ -1041,7 +1064,13 @@ pub(super) async fn load_or_admit_with_activation(
         None
     } else {
         stopped_turn
-    });
+    })
+    .going_on_with_another_model(at_rest.goes_on());
+    // Boxed, as it reads the conversation: every apply holds this frame.
+    let intent = Box::pin(super::session_settings::with_recorded_chat_selection(
+        state, intent,
+    ))
+    .await;
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
@@ -1254,6 +1283,10 @@ async fn commit_in_place(
             );
         }
     }
+    Box::pin(super::successor_prompt::tell_changed_in_place(
+        state, &committed,
+    ))
+    .await;
     crate::agent_runtime_changes::announce(state, &target.agent_id).await;
     Ok(AdmissionOutcome::Transition(Box::new(committed), None))
 }
@@ -1507,9 +1540,14 @@ pub(super) async fn validate_replay(
         || !execution_matches
         || !names_target_provider(body, &transition.intent)
         // A move stores the launch it picked (#2857), which its request asks
-        // for only in part.
+        // for only in part. One into Chat that names none stores the one the
+        // conversation last ran on (#1925).
         || if transition.intent.moves_provider() {
             !asks_admitted_launch(body, &transition.intent)
+        } else if body.target_launch_selection.is_none()
+            && super::session_settings::enters_chat(&transition.intent)
+        {
+            false
         } else {
             transition.intent.target_launch_selection != body.target_launch_selection
         }

@@ -12,6 +12,9 @@ import {
 } from "./newAgentCheckout";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
 import { placeStart } from "./startPlace";
+import { goOnHere, refusedThere } from "./goOnHere";
+import { unknownPlace } from "./startPlaceNotice";
+import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
@@ -238,8 +241,12 @@ async function unlock(
 	throw new NewAgentNotStarted(cause, { ...request, files });
 }
 
-export const startNewAgent: StartNewAgent = async (request) => {
+export const startNewAgent: StartNewAgent = async (asked) => {
 	let attempt = readNewAgentAttempt();
+	// The cloud refused this start, and it went on here under its second key.
+	const request = attempt?.request.requestId === hereKey(asked.requestId)
+		? { ...asked, requestId: attempt.request.requestId }
+		: asked;
 	if (attempt && attempt.request.requestId !== request.requestId)
 		throw new Error(t("work.new.startPending"));
 	if (attempt) {
@@ -251,7 +258,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			if (!attempt.uncertain)
 				return unlock(attempt, new Error(t("work.new.notStarted")));
 			if (request.checkOnly) throw new Error(t("work.new.startPending"));
-		} else if (removedRun(status)) {
+		} else if (removedRun(status) && (request.checkOnly || attempt.prepared.chosenPlace?.kind !== "cloud")) {
 			return unlock(attempt, new Error(whyEnded(status)));
 		} else {
 			if (!attempt.uncertain) {
@@ -263,23 +270,40 @@ export const startNewAgent: StartNewAgent = async (request) => {
 				asRecord(status.result.receipt)?.state === "succeeded" ||
 				asRecord(status.result.receipt)?.state === "prompt_delivery_uncertain"
 			) {
-				return completeStart(request, attempt.prepared, status);
+				const unknown = attempt.prepared.chosenPlace?.kind === "cloud" &&
+					!(await refusedThere(attempt, status).catch(() => undefined));
+				return completeStart(request, attempt.prepared, status, unknown);
 			}
+			const here = await goOnHere(attempt, status, prepare).catch((cause: unknown) => {
+				throw agentRunTransportError(cause);
+			});
+			if (here) return sendOnHere(here);
+			if (removedRun(status)) return unlock(attempt, new Error(whyEnded(status)));
 		}
 	} else {
 		if (request.checkOnly)
 			throw new NewAgentNotStarted(new Error(t("work.new.notStarted")));
 		try {
+			const prepared = await placeStart(request, await prepare(request));
+			const { chosenPlace } = prepared;
 			attempt = {
 				schemaVersion: 1,
-				request,
-				prepared: await placeStart(request, await prepare(request)),
+				// New hadn't read the repository's choice yet. An older app reads a
+				// chosen place only beside `cloudIfPossible`.
+				request: chosenPlace && !request.cloudIfPossible
+					? { ...request, cloudIfPossible: true, cloudSetFor: (chosenPlace.kind === "cloud" && chosenPlace.setFor) || "" }
+					: request,
+				prepared,
 				uncertain: false,
 			};
 		} catch (cause) {
 			throw new NewAgentNotStarted(cause);
 		}
 	}
+	return sendKept(request, attempt);
+};
+
+async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt): Promise<StartedNewAgent> {
 	// A stored attempt can still read an earlier answer on this build.
 	const cloud = startCloud(attempt.request, attempt.prepared.chosenPlace);
 	if (cloud && !cloudWriter(attempt.request.provider))
@@ -330,9 +354,17 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			throw agentRunTransportError(cause);
 		});
 	const settled = await folderAnswered(attempt, call);
+	// Without an answer Dure doesn't know that the cloud refused it.
+	const here = await goOnHere(attempt, settled, prepare).catch(() => undefined);
+	if (here) return sendOnHere(here);
 	if (removedRun(settled)) return unlock(attempt, new Error(whyEnded(settled)));
-	return completeStart(request, attempt.prepared, settled);
-};
+	return completeStart(request, attempt.prepared, settled, attempt.prepared.chosenPlace?.kind === "cloud");
+}
+
+function sendOnHere(here: { next: NewAgentAttempt } | { said: string }): Promise<StartedNewAgent> {
+	if ("said" in here) throw new Error(here.said);
+	return sendKept(here.next.request, here.next);
+}
 
 /** How often New looks whether its start's folder question is answered. */
 const FOLDER_ANSWER_POLL_MS = 1_500;
@@ -467,6 +499,8 @@ async function completeStart(
 	request: StartNewAgentRequest,
 	start: PreparedNewAgent,
 	call: DureBackendResponse,
+	/** Whether Dure chose the cloud and can't tell if it took the task. */
+	unknown = false,
 ): Promise<StartedNewAgent> {
 	const cloud = startCloud(request, start.chosenPlace);
 	const receipt = asRecord(call.result.receipt);
@@ -509,7 +543,11 @@ async function completeStart(
 			recovery: lifecycle.recovery,
 		};
 		if (lifecycle.state === "retry_required") {
-			throw stageFailed(failedStep(lifecycle.recovery, planned), details);
+			const step = failedStep(lifecycle.recovery, planned);
+			const sentence = unknown && step.stage === "structured_prompt_delivery"
+				? unknownPlace(request.provider, step.errorCode)
+				: undefined;
+			throw stageFailed(sentence ? { ...step, sentence } : step, details);
 		}
 		throw new DureAgentRunError(
 			lifecycle.recovery.errorCode ??

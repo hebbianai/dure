@@ -42,7 +42,16 @@ export function startNote(
 	if (!placeNotice) return account;
 	const { place, provider } = placeNotice;
 	const cloud = cloudProvider(provider)?.name ?? provider;
-	if (place.kind === "cloud") return cloudNote(place, cloud, placeNotice.account, expired);
+	if (place.kind === "cloud") {
+		const note = cloudNote(place, cloud, placeNotice.account, expired);
+		const repository = place.setFor;
+		return repository === undefined
+			? note
+			: {
+					text: sentences([note.text, t("work.place.setFor", { repository })]),
+					whole: [...(note.whole ?? []), repository],
+				};
+	}
 	const why = whyHere(place.why, placeNotice, cloud);
 	const text = why ? t("work.place.here", { why }) : t("work.place.hereOnly");
 	if (!account) return { text };
@@ -92,6 +101,25 @@ const PICKED: Record<string, () => string> = {
 	branch: () => t("work.place.pick.branch"),
 };
 
+function setupStep({ code = "" }: StartPlaceWhy, provider: Provider, cloud: string): string | undefined {
+	const step = cloudProvider(provider)?.failure(code);
+	return step && sentences([t("work.place.why.setup", { cloud }), step]);
+}
+
+/** Codes of a first message that say nothing about where it is. */
+const UNANSWERED: ReadonlySet<string | undefined> = new Set([undefined, "agent_conversation_turn_unconfirmed", "cloud_turn_failed"]);
+
+/** What a start says when Dure can't tell whether the cloud has its task;
+ * undefined for a missing step, whose own words say what to do. */
+export function unknownPlace(provider: Provider, code: string | undefined): string | undefined {
+	const adapter = cloudProvider(provider);
+	const cloud = adapter?.name ?? provider;
+	if (UNANSWERED.has(code)) return t("work.place.unanswered", { cloud });
+	const said = adapter?.failure(code ?? "");
+	if (said && code !== "cloud_usage_limit" && code !== "cloud_rate_limit") return undefined;
+	return sentences([...(said ? [said] : []), t("work.place.unknown", { cloud })]);
+}
+
 function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, cloud: string): string | undefined {
 	const { files = 0, commits = 0 } = why;
 	switch (why.reason) {
@@ -120,12 +148,22 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 			return t("work.place.why.account", { account: elsewhere ?? why.id ?? "", cloud });
 		case "room":
 			return t("work.place.why.room", { cloud });
+		case "unmeasured":
+			return t("work.place.why.unmeasured");
 		case "unused":
 			return t("work.place.why.unused", { cloud });
-		case "setup": {
-			const step = cloudProvider(provider)?.failure(why.code ?? "");
-			return sentences([t("work.place.why.setup", { cloud }), ...(step ? [step] : [])]);
-		}
+		case "refused":
+			if (why.code === "cloud_usage_limit")
+				return elsewhere === undefined
+					? t("work.place.why.refusedLimitOwn", { cloud })
+					: t("work.place.why.refusedLimit", { cloud, account: elsewhere });
+			if (why.code === "cloud_rate_limit")
+				return elsewhere === undefined
+					? t("work.place.why.refusedRateOwn", { cloud })
+					: t("work.place.why.refusedRate", { cloud, account: elsewhere });
+			return setupStep(why, provider, cloud) ?? t("work.place.why.refused", { cloud });
+		case "setup":
+			return setupStep(why, provider, cloud) ?? t("work.place.why.setup", { cloud });
 		case "backend":
 			return t("work.place.why.backend");
 	}

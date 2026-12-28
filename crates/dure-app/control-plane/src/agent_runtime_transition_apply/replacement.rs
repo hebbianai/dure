@@ -137,6 +137,13 @@ pub(super) async fn supersede(
     prepared: Option<Box<PreparedProviderCredentialLaunchV1>>,
     ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
+    // A failed fresh launch leaves a replacement fence with no source
+    // conversation. A repair must not try to resume the old conversation
+    // through that fence.
+    let mut successor_intent = successor_intent;
+    if current.intent.starts_from_handover() && !successor_intent.moves_provider() {
+        successor_intent.idempotency_key = format!("handover-{}", successor_intent.idempotency_key);
+    }
     let request = AgentRuntimeTransitionSupersedeRequestV1 {
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         operation_id: current.intent.operation_id.clone(),
@@ -294,6 +301,20 @@ async fn corrected_successor_intent(
     // continues the turn the source's account stopped; one back on that
     // account would stop the same way.
     .continuing_turn_stopped_by(current.intent.continues_turn_stopped_by);
+    // One that stayed on its account continues a limit stop only as asked:
+    // with the model it was asked with.
+    let same_model = intent.effective_launch_selection().model
+        == current.intent.effective_launch_selection().model;
+    let intent = intent.going_on_with_another_model(
+        current
+            .intent
+            .continues_turn_stopped_by
+            .filter(|_| same_model && !current.intent.moves_account()),
+    );
+    let intent = Box::pin(super::session_settings::with_recorded_chat_selection(
+        state, intent,
+    ))
+    .await;
     intent.validate_after_stopped_source().map_err(|_| {
         super::super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid")
     })?;

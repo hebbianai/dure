@@ -1049,7 +1049,7 @@ pub fn copy_account(
     shared_sign_in_chosen: bool,
 ) -> Result<Vec<String>, String> {
     validate_remote_directory(provider, remote_directory)?;
-    let home = std::env::var("HOME").map_err(|error| error.to_string())?;
+    let home = crate::app_home::person_home_text()?;
     let (credential_name, credential_bytes) =
         accounts::read_profile_credential(provider, &home, local_directory)?;
     require_choice_to_share(provider, &credential_bytes, shared_sign_in_chosen)?;
@@ -1110,7 +1110,7 @@ fn require_choice_to_share(
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[cfg(unix)]

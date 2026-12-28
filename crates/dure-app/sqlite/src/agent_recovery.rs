@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use dure_app::{
     AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1,
-    AgentFailureObservationV1, AgentIdV1, AgentInteractionProfileV1,
+    AgentExecutionProfileV1, AgentFailureObservationV1, AgentIdV1, AgentInteractionProfileV1,
     AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
-    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
-    AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
-    AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1,
-    AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
-    DomainStoreFuture, ProviderAccountRoomV1, ProviderIdV1, ProviderRecoveryPolicyV1,
-    WorkflowPromptDeliveryEvidenceV1,
+    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentPassingFaultCauseV1,
+    AgentRecoveryAttemptV1, AgentRecoveryHeldWaitV1, AgentRecoveryHoldV1, AgentRecoveryPinV1,
+    AgentRecoveryRecordV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore,
+    AgentRuntimeSelectionV1, AgentSignedOutSwitchV1, AgentStartTurnIntentV1,
+    AgentTurnEffectReceiptV1, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
+    DomainStoreErrorV1, DomainStoreFuture, ProviderAccountNameV1, ProviderAccountRoomV1,
+    ProviderIdV1, ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -21,7 +22,7 @@ use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::agent_runtime_transition::{ACTIVE_TRANSITION, SELECTION_COLUMNS, selection_from_row};
 use crate::agent_timeline::{
     active_turn_for_session, binding_for_agent_on, latest_failure_on, pending_for_runtime,
-    prepare_continuation_on, prepare_continuation_with_goal_on, timeline_cursor_on,
+    prepare_continuation_on, prepare_continuation_with_body_on, timeline_cursor_on,
 };
 use crate::checkpoint_bindings::{AUTHORITY_COLUMNS, AUTHORITY_TABLES, authority_from_row};
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
@@ -103,31 +104,135 @@ async fn save_on(
     Ok(())
 }
 
-/// The reset the provider reported for the failed turn, from the evidence
-/// its runtime recorded before the failure in the same turn.
-async fn reported_reset_on(
+/// The newest evidence of `kind` that its runtime recorded before the failure,
+/// in the same turn.
+async fn failure_evidence_on(
     connection: &mut SqliteConnection,
     source: &dure_app::AgentInteractionBindingV1,
     failure: &dure_app::AgentTimelineFailureV1,
-) -> Result<Option<i64>, DomainStoreErrorV1> {
-    let reset = sqlx::query_scalar::<_, Option<i64>>(
-        "SELECT json_extract(evidence.body_json, '$.value.resetsAtMs') FROM agent_timeline_rows AS failed \
+    kind: &str,
+) -> Result<Option<serde_json::Value>, DomainStoreErrorV1> {
+    let value = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT json_extract(evidence.body_json, '$.value') FROM agent_timeline_rows AS failed \
         JOIN agent_timeline_rows AS evidence ON evidence.interaction_session_id = failed.interaction_session_id \
         AND evidence.timeline_epoch = failed.timeline_epoch AND evidence.sequence < failed.sequence \
         AND evidence.client_message_id = failed.client_message_id \
         WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
         AND json_extract(evidence.body_json, '$.type') = 'provider_evidence' \
         AND json_extract(evidence.body_json, '$.kind') = ?3 \
-        AND json_type(evidence.body_json, '$.value.resetsAtMs') = 'integer' \
+        AND json_type(evidence.body_json, '$.value') = 'object' \
         ORDER BY evidence.sequence DESC LIMIT 1",
     )
     .bind(source.interaction_session_id.as_str())
     .bind(failure.item_id.as_str())
-    .bind(dure_app::AGENT_USAGE_LIMIT_RESET_EVIDENCE_KIND_V1)
+    .bind(kind)
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("read_recovery_reported_reset", error))?;
-    Ok(reset.flatten())
+    .map_err(|error| map_sqlx("read_recovery_failure_evidence", error))?;
+    value
+        .flatten()
+        .map(|value| serde_json::from_str(&value))
+        .transpose()
+        .map_err(|error| serialization("recovery failure evidence", error))
+}
+
+/// The reset the provider reported for the failed turn.
+async fn reported_reset_on(
+    connection: &mut SqliteConnection,
+    source: &dure_app::AgentInteractionBindingV1,
+    failure: &dure_app::AgentTimelineFailureV1,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
+    let kind = dure_app::AGENT_USAGE_LIMIT_RESET_EVIDENCE_KIND_V1;
+    Ok(failure_evidence_on(connection, source, failure, kind)
+        .await?
+        .and_then(|value| value["resetsAtMs"].as_i64()))
+}
+
+/// Why the fault that ended the turn passes by itself, when it does (#4529).
+async fn passing_cause_on(
+    connection: &mut SqliteConnection,
+    source: &dure_app::AgentInteractionBindingV1,
+    failure: &dure_app::AgentTimelineFailureV1,
+) -> Result<Option<AgentPassingFaultCauseV1>, DomainStoreErrorV1> {
+    if failure.reason != AgentTurnFailureReasonV1::ProviderError {
+        return Ok(None);
+    }
+    let kind = dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1;
+    Ok(failure_evidence_on(connection, source, failure, kind)
+        .await?
+        .and_then(|value| serde_json::from_value::<AgentTurnFailureCauseV1>(value).ok())
+        .and_then(|cause| cause.passing()))
+}
+
+/// Until when the latest `failure` is no news: while recovery gets to take a
+/// passing fault up, and then while its attempt, `recovery`, repairs it.
+pub(crate) async fn held_until_on(
+    connection: &mut SqliteConnection,
+    source: &dure_app::AgentInteractionBindingV1,
+    failure: &dure_app::AgentTimelineFailureV1,
+    recovery: Option<&dure_app::AgentRecoveryObservationV1>,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
+    if failure.reason != AgentTurnFailureReasonV1::ProviderError {
+        return Ok(None);
+    }
+    let Some(recovery) = recovery else {
+        return Ok(passing_cause_on(connection, source, failure)
+            .await?
+            .map(|_| failure.created_at_ms + dure_app::PASSING_FAULT_DECIDED_WITHIN_MS));
+    };
+    let repairs = recovery.stopped.is_none()
+        && !matches!(
+            recovery.turn_state,
+            Some(
+                dure_app::AgentTurnEffectStateV1::Failed
+                    | dure_app::AgentTurnEffectStateV1::Uncertain
+            )
+        );
+    let due_ms = recovery.resume_at_ms.unwrap_or(recovery.created_at_ms);
+    Ok(repairs.then_some(due_ms + dure_app::PASSING_FAULT_REPAIRED_WITHIN_MS))
+}
+
+/// How many tries in a row went on after a passing fault and were cut off
+/// again, the last one by `failure`: each try is the turn that failed next.
+async fn conversation_fault_tries_on(
+    connection: &mut SqliteConnection,
+    source: &dure_app::AgentInteractionBindingV1,
+    failure: &dure_app::AgentTimelineFailureV1,
+) -> Result<usize, DomainStoreErrorV1> {
+    let mut tries = 0;
+    let mut cut = failure.clone();
+    while tries < FAULT_WAITS_MS.len() {
+        let began_by = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT client_message_id FROM agent_timeline_rows \
+            WHERE interaction_session_id = ?1 AND item_id = ?2",
+        )
+        .bind(source.interaction_session_id.as_str())
+        .bind(cut.item_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_passing_fault_turn", error))?
+        .flatten();
+        let Some(attempt_id) = began_by else { break };
+        let Some(attempt) = read_on(connection, &attempt_id).await? else {
+            break;
+        };
+        if !attempt.repairs_passing_fault() {
+            break;
+        }
+        let Some(record) = attempt.into_conversation() else {
+            break;
+        };
+        // From when it was sent: a try can wait long for the provider.
+        let ran_long = record.continuation.as_ref().is_none_or(|request| {
+            cut.created_at_ms - request.intent.requested_at_ms > FAULT_RUN_GAP_MS
+        });
+        if ran_long {
+            break;
+        }
+        tries += 1;
+        cut = record.failure;
+    }
+    Ok(tries)
 }
 
 /// Whether a reported reset can be one: after the failure, within the
@@ -148,6 +253,13 @@ fn resume_after(reset_ms: i64, failed_at_ms: i64, digest: &[u8]) -> Option<i64> 
 
 fn jitter(digest: &[u8], span_ms: i64) -> i64 {
     i64::from(u16::from_be_bytes([digest[0], digest[1]])) * span_ms / i64::from(u16::MAX)
+}
+
+/// When the agent goes on after the fault at `cut_at_ms`, which cut off the
+/// last of `tries` in a row. None after the last one.
+fn next_try_at(tries: usize, cut_at_ms: i64, digest: &[u8]) -> Option<i64> {
+    let wait_ms = FAULT_WAITS_MS.get(tries)?;
+    Some(cut_at_ms + wait_ms + jitter(digest, FAULT_JITTER_SPAN_MS))
 }
 
 /// How many tries in a row went on in this terminal after a passing fault
@@ -235,6 +347,7 @@ async fn native_waited_on(
 
 /// Whether the failed turn was sent by a chain of recovery turns that
 /// already waited for a reset. Each recovery turn is sent under its attempt id.
+/// A wait after a passing fault was for no reset.
 async fn chain_waited_on(
     connection: &mut SqliteConnection,
     source: &dure_app::AgentInteractionBindingV1,
@@ -260,7 +373,9 @@ async fn chain_waited_on(
         let Some(parent) = decode(&parent)?.into_conversation() else {
             return Ok(false);
         };
-        if parent.resume_at_ms.is_some() {
+        if parent.resume_at_ms.is_some()
+            && parent.failure.reason != AgentTurnFailureReasonV1::ProviderError
+        {
             return Ok(true);
         }
         item_id = parent.failure.item_id;
@@ -452,12 +567,23 @@ impl RecoveryPools {
         connection: &mut SqliteConnection,
         selection: &AgentRuntimeSelectionV1,
     ) -> Result<RegisteredLogin, DomainStoreErrorV1> {
-        let accounts = match self.registered.entry(selection.provider_id.clone()) {
+        Ok(self
+            .registered_on(connection, &selection.provider_id)
+            .await?
+            .login(&selection.execution_profile))
+    }
+
+    async fn registered_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&RegisteredAccounts, DomainStoreErrorV1> {
+        Ok(match self.registered.entry(provider_id.clone()) {
             Entry::Occupied(read) => read.into_mut(),
-            Entry::Vacant(unread) => unread
-                .insert(RegisteredAccounts::read_on(connection, &selection.provider_id).await?),
-        };
-        Ok(accounts.login(&selection.execution_profile))
+            Entry::Vacant(unread) => {
+                unread.insert(RegisteredAccounts::read_on(connection, provider_id).await?)
+            }
+        })
     }
 
     async fn open_accounts_on(
@@ -733,9 +859,8 @@ async fn prepare_passing_fault_on(
     {
         return Ok(None);
     }
-    let resume_at_ms = FAULT_WAITS_MS
-        .get(fault_tries_on(connection, agent_id, native, last_turn_finished_at_ms).await?)
-        .map(|wait_ms| native.observed_at_ms + wait_ms + jitter(digest, FAULT_JITTER_SPAN_MS));
+    let tries = fault_tries_on(connection, agent_id, native, last_turn_finished_at_ms).await?;
+    let resume_at_ms = next_try_at(tries, native.observed_at_ms, digest);
     let record = AgentRecoveryAttemptV1::Native(Box::new(AgentNativeRecoveryRecordV1 {
         schema_version: 1,
         attempt_id,
@@ -769,15 +894,20 @@ async fn input_on(
     connection: &mut SqliteConnection,
     session: &dure_app::AgentInteractionSessionIdV1,
     failure: &dure_app::AgentTimelineFailureV1,
-    cause: AccountRecoveryCauseV1,
+    cause: Option<AccountRecoveryCauseV1>,
 ) -> Result<(String, bool), DomainStoreErrorV1> {
-    let input = match &failure.user_input {
-        Some(input) => Some(input.clone()),
+    let input = match (cause, &failure.user_input) {
+        // No account and no reset repairs it: a fault that passes.
+        (None, _) => dure_app::CONTINUE_AFTER_FAULT_V1.to_owned(),
+        (Some(_), Some(input)) => input.clone(),
         // Goal continuations deliberately have no human-message row. Retain
         // their original admitted input from the same turn-effect journal.
         // An input the turn's provider refused is not it, as
         // `FAILED_INPUT_SQL` reads the failure's message.
-        None => sqlx::query_scalar::<_, String>("SELECT json_extract(effects.intent_json, '$.input') FROM agent_timeline_rows AS failed \
+        // A turn with no input of its own, such as one Claude ran on its own
+        // to read what its background work returned, is told to continue
+        // (#2790).
+        (Some(cause), None) => sqlx::query_scalar::<_, String>("SELECT json_extract(effects.intent_json, '$.input') FROM agent_timeline_rows AS failed \
             JOIN agent_turn_effects AS effects ON effects.interaction_session_id = failed.interaction_session_id \
             AND (effects.client_message_id = failed.client_message_id OR effects.turn_id = failed.turn_id) \
             WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
@@ -786,11 +916,9 @@ async fn input_on(
             ORDER BY effects.timeline_sequence DESC LIMIT 1")
             .bind(session.as_str()).bind(failure.item_id.as_str())
             .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-            .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?,
+            .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?
+            .unwrap_or_else(|| dure_app::continue_stopped_turn(cause)),
     };
-    // A turn with no input of its own, such as one Claude ran on its own to
-    // read what its background work returned, is told to continue (#2790).
-    let input = input.unwrap_or_else(|| dure_app::continue_stopped_turn(cause));
     let is_goal_continuation = failure.user_input.is_none() && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_timeline_rows AS failed \
         JOIN agent_timeline_rows AS original ON original.interaction_session_id = failed.interaction_session_id \
         AND (original.client_message_id = failed.client_message_id OR original.turn_id = failed.turn_id) \
@@ -813,9 +941,10 @@ async fn prepare_conversation_on(
     let Some(failure) = latest_failure_on(connection, &source).await? else {
         return Ok(None);
     };
-    let Some(cause) = failure.reason.account_recovery_cause() else {
+    let cause = failure.reason.account_recovery_cause();
+    if cause.is_none() && failure.reason != AgentTurnFailureReasonV1::ProviderError {
         return Ok(None);
-    };
+    }
     // Canonical timeline identity survives account replacement. A repeated
     // notification or backend restart cannot create a second attempt.
     let identity = encode(&(
@@ -828,11 +957,23 @@ async fn prepare_conversation_on(
     if let Some(record) = read_on(connection, &attempt_id).await? {
         return Ok(record.into_conversation());
     }
-    let Some(policy) = crate::provider_recovery::read_on(connection, &source.provider_id).await?
-    else {
-        return Ok(None);
+    // A fault that passes needs no account, so no policy decides on it.
+    let policy = match cause {
+        Some(_) => crate::provider_recovery::read_on(connection, &source.provider_id)
+            .await?
+            .filter(|policy| policy.active_at(failure.created_at_ms)),
+        None => None,
     };
-    if !policy.active_at(failure.created_at_ms)
+    let repairable = match cause {
+        Some(_) => policy.is_some(),
+        None => {
+            observed_at_ms - failure.created_at_ms <= dure_app::PASSING_FAULT_TAKEN_WITHIN_MS
+                && passing_cause_on(connection, &source, &failure)
+                    .await?
+                    .is_some()
+        }
+    };
+    if !repairable
         || !source.history_complete
         || active_turn_for_session(connection, &source)
             .await?
@@ -866,24 +1007,6 @@ async fn prepare_conversation_on(
     }
     let (input, is_goal_continuation) =
         input_on(connection, &source.interaction_session_id, &failure, cause).await?;
-    let login =
-        RegisteredLogin::read_on(connection, &source.provider_id, &source.execution_profile)
-            .await?;
-    crate::provider_recovery_usage::report_on(
-        connection,
-        &source.provider_id,
-        &login,
-        cause,
-        failure.created_at_ms,
-    )
-    .await?;
-    let pin = crate::agent_recovery_pin::read_on(connection, agent_id).await?;
-    let mut pools = RecoveryPools::at(observed_at_ms);
-    let (targets, kept) =
-        first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
-    let target = targets
-        .best_on(connection, Some(Run::Agent(agent_id)), observed_at_ms)
-        .await?;
     let goal = crate::agent_goals::read_on(connection, agent_id).await?;
     if is_goal_continuation
         && goal
@@ -892,8 +1015,7 @@ async fn prepare_conversation_on(
     {
         return Ok(None);
     }
-    let goal_revision = goal.map(|goal| goal.revision);
-    let record = AgentRecoveryRecordV1 {
+    let mut record = AgentRecoveryRecordV1 {
         schema_version: 1,
         attempt_id,
         source,
@@ -901,18 +1023,51 @@ async fn prepare_conversation_on(
         failure,
         input,
         is_goal_continuation,
-        goal_revision,
-        policy_revision: policy.revision,
+        goal_revision: goal.map(|goal| goal.revision),
+        policy_revision: policy.as_ref().map_or(0, |policy| policy.revision),
         stopped: None,
-        target,
+        target: None,
         unusable_targets: Vec::new(),
         other_organization_targets: Vec::new(),
-        pinned: kept == Some(AgentRecoveryHoldV1::Pinned),
-        unlisted: kept == Some(AgentRecoveryHoldV1::Unlisted),
+        pinned: false,
+        unlisted: false,
         resume_at_ms: None,
         continuation: None,
         created_at_ms: observed_at_ms,
     };
+    let (Some(cause), Some(policy)) = (cause, policy) else {
+        let tries =
+            conversation_fault_tries_on(connection, &record.source, &record.failure).await?;
+        record.resume_at_ms = next_try_at(tries, record.failure.created_at_ms, &digest);
+        record.stopped = record
+            .resume_at_ms
+            .is_none()
+            .then_some(AgentRecoveryStopV1::Exhausted);
+        let record = AgentRecoveryAttemptV1::Conversation(Box::new(record));
+        save_on(connection, &record).await?;
+        return Ok(record.into_conversation());
+    };
+    let source = &record.source;
+    let login =
+        RegisteredLogin::read_on(connection, &source.provider_id, &source.execution_profile)
+            .await?;
+    crate::provider_recovery_usage::report_on(
+        connection,
+        &source.provider_id,
+        &login,
+        cause,
+        record.failure.created_at_ms,
+    )
+    .await?;
+    let pin = crate::agent_recovery_pin::read_on(connection, agent_id).await?;
+    let mut pools = RecoveryPools::at(observed_at_ms);
+    let (targets, kept) =
+        first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
+    record.target = targets
+        .best_on(connection, Some(Run::Agent(agent_id)), observed_at_ms)
+        .await?;
+    record.pinned = kept == Some(AgentRecoveryHoldV1::Pinned);
+    record.unlisted = kept == Some(AgentRecoveryHoldV1::Unlisted);
     let mut record = AgentRecoveryAttemptV1::Conversation(Box::new(record));
     if record.target().is_none() {
         settle_without_target_on(
@@ -958,6 +1113,7 @@ async fn prepare_turn_on(
         return Ok(None);
     };
     let operation_id = attempt.runtime_operation_id();
+    let repairs_fault = attempt.repairs_passing_fault();
     let Some(mut record) = attempt.into_conversation() else {
         return Ok(None);
     };
@@ -1015,13 +1171,14 @@ async fn prepare_turn_on(
         (None, None) => false,
     };
     let still_authorized = runtime_ready
-        && policy.as_ref().is_some_and(|policy| {
-            policy.permits(
-                record.failure.created_at_ms,
-                record.target.as_ref(),
-                record.resume_at_ms.is_some(),
-            )
-        })
+        && (repairs_fault
+            || policy.as_ref().is_some_and(|policy| {
+                policy.permits(
+                    record.failure.created_at_ms,
+                    record.target.as_ref(),
+                    record.resume_at_ms.is_some(),
+                )
+            }))
         && binding.as_ref().is_some_and(|binding| {
             binding.interaction_session_id == record.source.interaction_session_id
                 && binding.timeline_epoch == record.source.timeline_epoch
@@ -1039,10 +1196,8 @@ async fn prepare_turn_on(
     // What the attempt gives again is read now, as its preparation read it:
     // a follow-up still on its way to the provider then is not the failed
     // turn's message once that provider refused it (#4399).
-    if stands
-        && let Some(binding) = &binding
-        && let Some(cause) = record.failure.reason.account_recovery_cause()
-    {
+    if stands && let Some(binding) = &binding {
+        let cause = record.failure.reason.account_recovery_cause();
         record.failure.user_input =
             crate::agent_timeline::failed_input_of_on(connection, binding, &record.failure.item_id)
                 .await?;
@@ -1102,13 +1257,21 @@ async fn prepare_turn_on(
                 requested_at_ms: observed_at_ms,
             },
         };
-        let original_goal = if record.is_goal_continuation {
-            goal.as_ref()
-        } else {
-            None
+        let body = match &goal {
+            Some(goal) if record.is_goal_continuation => {
+                Some(dure_app::AgentTimelineItemBodyV1::GoalContinuation {
+                    objective: goal.objective.clone(),
+                    goal_revision: goal.revision,
+                })
+            }
+            // Dure's own words, not the person's.
+            _ if repairs_fault => Some(dure_app::AgentTimelineItemBodyV1::Notice {
+                notice: dure_app::AgentNoticeV1::cut_turn(),
+                markdown: record.input.clone(),
+            }),
+            _ => None,
         };
-        if let Some(receipt) =
-            prepare_continuation_with_goal_on(connection, &request, original_goal).await?
+        if let Some(receipt) = prepare_continuation_with_body_on(connection, &request, body).await?
         {
             record.continuation = Some(request);
             save_on(
@@ -1338,6 +1501,10 @@ async fn signed_out_switches_on(
         if !scope.has_conversation {
             continue;
         }
+        let registered = pools
+            .registered_on(connection, &scope.policy.provider_id)
+            .await?
+            .profiles(&scope.policy.provider_id);
         let (targets, _) = first_targets_on(
             connection,
             &mut pools,
@@ -1346,6 +1513,7 @@ async fn signed_out_switches_on(
             scope.pin.as_ref(),
         )
         .await?;
+        let targets = targets.retain_group_allowed(&scope.policy, &registered, &scope.login);
         if !targets.is_empty() {
             let agent_id = scope.selection.agent_id;
             switches.insert(
@@ -1405,6 +1573,217 @@ async fn signed_out_switches_on(
         }
     }
     Ok(switches.into_values().collect())
+}
+
+/// Per-provider cache for resolving wait hold reasons and account names with
+/// at most one read per provider across any number of waiting Agents.
+#[derive(Default)]
+struct WaitHoldCache {
+    policies: HashMap<ProviderIdV1, Option<ProviderRecoveryPolicyV1>>,
+    accounts: HashMap<ProviderIdV1, RegisteredAccounts>,
+    names: HashMap<ProviderIdV1, Vec<ProviderAccountNameV1>>,
+    #[cfg(test)]
+    policy_reads: usize,
+    #[cfg(test)]
+    account_reads: usize,
+    #[cfg(test)]
+    name_reads: usize,
+}
+
+impl WaitHoldCache {
+    async fn policy_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<Option<&ProviderRecoveryPolicyV1>, DomainStoreErrorV1> {
+        if !self.policies.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.policy_reads += 1;
+            }
+            let policy = crate::provider_recovery::read_on(connection, provider_id).await?;
+            self.policies.insert(provider_id.clone(), policy);
+        }
+        Ok(self.policies.get(provider_id).and_then(Option::as_ref))
+    }
+
+    async fn accounts_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&RegisteredAccounts, DomainStoreErrorV1> {
+        if !self.accounts.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.account_reads += 1;
+            }
+            let accounts = RegisteredAccounts::read_on(connection, provider_id).await?;
+            self.accounts.insert(provider_id.clone(), accounts);
+        }
+        Ok(self.accounts.get(provider_id).expect("inserted above"))
+    }
+
+    async fn names_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&[ProviderAccountNameV1], DomainStoreErrorV1> {
+        if !self.names.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.name_reads += 1;
+            }
+            let names = crate::provider_account_names::read_on(connection, provider_id).await?;
+            self.names.insert(provider_id.clone(), names);
+        }
+        Ok(self.names.get(provider_id).expect("inserted above"))
+    }
+}
+
+/// Derives the hold reason for `attempt` using per-provider cached policy and
+/// registered accounts. Shared by single-attempt and bulk wait-hold reads.
+async fn held_on_cache(
+    connection: &mut SqliteConnection,
+    cache: &mut WaitHoldCache,
+    attempt: &AgentRecoveryAttemptV1,
+    pin: Option<&AgentRecoveryPinV1>,
+) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
+    let held = attempt.held();
+    // A stopped attempt keeps the reason it stopped for, except that group
+    // boundary holds are derived from the policy's groups with no extra stored
+    // field.
+    if held == Some(AgentRecoveryHoldV1::Unlisted) && attempt.stopped().is_none() {
+        let provider_id = attempt.provider_id();
+        let policy = cache.policy_on(connection, provider_id).await?.cloned();
+        let login = cache
+            .accounts_on(connection, provider_id)
+            .await?
+            .login(attempt.source_execution_profile());
+        return Ok(AgentRecoveryHoldV1::kept(
+            pin,
+            policy.as_ref(),
+            login.profile(),
+        ));
+    }
+    if matches!(held, Some(AgentRecoveryHoldV1::OtherOrganization) | None)
+        && attempt.target().is_none()
+    {
+        let provider_id = attempt.provider_id();
+        let policy = cache
+            .policy_on(connection, provider_id)
+            .await?
+            .filter(|policy| policy.enabled && !policy.groups.is_empty())
+            .cloned();
+        if let Some(policy) = policy {
+            let accounts = cache.accounts_on(connection, provider_id).await?;
+            let registered = accounts.profiles(provider_id);
+            let login = accounts.login(attempt.source_execution_profile());
+            let refused_by_group = attempt.other_organization_targets().iter().any(|t| {
+                !policy.group_allows(&registered, login.profile(), &t.execution_profile())
+            });
+            if refused_by_group {
+                return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
+            }
+            // Every other account in the Agent's own group is off the recovery
+            // list, even when no outside account was listed.
+            if held.is_none() && policy.in_group(login.profile(), &registered) {
+                let mates = policy.group_mates(login.profile(), &registered);
+                if !mates.is_empty()
+                    && mates
+                        .iter()
+                        .all(|mate| !policy.is_account_listed(mate, &registered))
+                {
+                    return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
+                }
+            }
+        }
+    }
+    Ok(held)
+}
+
+async fn wait_holds_on(
+    connection: &mut SqliteConnection,
+    cache: &mut WaitHoldCache,
+) -> Result<Vec<AgentRecoveryHeldWaitV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT recoveries.record_json, pins.pinned, pins.pinned_at_ms, selections.selection_json \
+        FROM agent_recoveries AS recoveries \
+        LEFT JOIN agent_recovery_pins AS pins ON pins.agent_id = recoveries.agent_id \
+        LEFT JOIN agent_runtime_selections AS selections ON selections.agent_id = recoveries.agent_id \
+        WHERE {UNFINISHED} AND json_type(recoveries.record_json, '$.resumeAtMs') = 'integer' \
+        ORDER BY recoveries.agent_id, recoveries.attempt_id"
+    )))
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+    let mut holds = Vec::new();
+    for row in rows {
+        let source: String = row.get("record_json");
+        let attempt = decode(&source)?;
+        if attempt.resume_at_ms().is_none() || attempt.repairs_passing_fault() {
+            continue;
+        }
+        let pin = row
+            .get::<Option<bool>, _>("pinned")
+            .map(|_| crate::agent_recovery_pin::choice(&row));
+        let Some(reason) = held_on_cache(connection, cache, &attempt, pin.as_ref()).await? else {
+            continue;
+        };
+        let selection_json: Option<String> = row.get("selection_json");
+        let account = if let Some(selection) = selection_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<AgentRuntimeSelectionV1>(json).ok())
+        {
+            let login = &selection.execution_profile;
+            let policy = cache
+                .policy_on(connection, &selection.provider_id)
+                .await?
+                .cloned();
+            let names = match login {
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation: Some(_),
+                    ..
+                } => cache.names_on(connection, &selection.provider_id).await?,
+                _ => &[],
+            };
+            dure_app::resolve_account_name(names, policy.as_ref(), login).or_else(|| match login {
+                AgentExecutionProfileV1::ProviderDefault => None,
+                AgentExecutionProfileV1::CredentialReference { reference_id, .. } => {
+                    Some(reference_id.clone())
+                }
+            })
+        } else {
+            None
+        };
+        holds.push(AgentRecoveryHeldWaitV1 {
+            agent_id: attempt.agent_id().clone(),
+            attempt_id: attempt.attempt_id().to_owned(),
+            reason,
+            account,
+        });
+    }
+    Ok(holds)
+}
+
+#[cfg(test)]
+impl SqliteDomainStore {
+    pub(crate) async fn wait_holds_with_read_counts(
+        &self,
+    ) -> Result<(Vec<AgentRecoveryHeldWaitV1>, usize, usize, usize), DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+        let mut cache = WaitHoldCache::default();
+        let holds = wait_holds_on(&mut connection, &mut cache).await?;
+        Ok((
+            holds,
+            cache.policy_reads,
+            cache.account_reads,
+            cache.name_reads,
+        ))
+    }
 }
 
 impl AgentRecoveryStore for SqliteDomainStore {
@@ -1493,18 +1872,15 @@ impl AgentRecoveryStore for SqliteDomainStore {
             let Some(attempt) = read_on(&mut connection, attempt_id).await? else {
                 return Ok(None);
             };
-            // A stopped attempt keeps the reason it stopped for.
-            if attempt.stopped().is_some() || attempt.held() != Some(AgentRecoveryHoldV1::Unlisted)
+            let pin = if attempt.held() == Some(AgentRecoveryHoldV1::Unlisted)
+                && attempt.stopped().is_none()
             {
-                return Ok(attempt.held());
-            }
-            kept_on(
-                &mut connection,
-                attempt.agent_id(),
-                attempt.provider_id(),
-                attempt.source_execution_profile(),
-            )
-            .await
+                crate::agent_recovery_pin::read_on(&mut connection, attempt.agent_id()).await?
+            } else {
+                None
+            };
+            let mut cache = WaitHoldCache::default();
+            held_on_cache(&mut connection, &mut cache, &attempt, pin.as_ref()).await
         })
     }
 
@@ -1616,19 +1992,52 @@ impl AgentRecoveryStore for SqliteDomainStore {
             .fetch_all(&self.pool)
             .await
             .map_err(|error| map_sqlx("read_agent_recovery_waits", error))?;
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_agent_recovery_waits", error))?;
             let mut waits = Vec::with_capacity(rows.len());
             for source in &rows {
                 let attempt = decode(source)?;
                 if let Some(resume_at_ms) = attempt.resume_at_ms() {
+                    let fault_cause = match &attempt {
+                        AgentRecoveryAttemptV1::Conversation(record) => {
+                            // A newer turn took over: nothing waits any more.
+                            if attempt.repairs_passing_fault()
+                                && !latest_failure_on(&mut connection, &record.source)
+                                    .await?
+                                    .is_some_and(|failure| failure.is_still(&record.failure))
+                            {
+                                continue;
+                            }
+                            passing_cause_on(&mut connection, &record.source, &record.failure)
+                                .await?
+                        }
+                        AgentRecoveryAttemptV1::Native(_) => None,
+                    };
                     waits.push(dure_app::AgentRecoveryWaitV1 {
                         agent_id: attempt.agent_id().clone(),
                         attempt_id: attempt.attempt_id().to_owned(),
                         resume_at_ms,
                         repairs_passing_fault: attempt.repairs_passing_fault(),
+                        fault_cause,
                     });
                 }
             }
             Ok(waits)
+        })
+    }
+
+    fn agent_recovery_wait_holds(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryHeldWaitV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+            let mut cache = WaitHoldCache::default();
+            wait_holds_on(&mut connection, &mut cache).await
         })
     }
 
@@ -1649,21 +2058,27 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 return Ok(false);
             };
             let repairs = attempt.repairs_passing_fault() && attempt.agent_id() == agent_id;
-            match &mut attempt {
-                AgentRecoveryAttemptV1::Native(record)
-                    if repairs
-                        && record.stopped.is_none()
-                        && record.continuation == AgentNativeRecoveryContinuationV1::NotStarted =>
-                {
-                    if go_on {
-                        record.resume_at_ms = record.resume_at_ms.map(|at| at.min(now_ms));
-                    } else {
-                        record.stopped = Some(AgentRecoveryStopV1::Failed {
-                            code: dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1.into(),
-                        });
-                    }
-                }
-                _ => return Ok(false),
+            let (resume_at_ms, stopped, went_on) = match &mut attempt {
+                AgentRecoveryAttemptV1::Conversation(record) => (
+                    &mut record.resume_at_ms,
+                    &mut record.stopped,
+                    record.continuation.is_some(),
+                ),
+                AgentRecoveryAttemptV1::Native(record) => (
+                    &mut record.resume_at_ms,
+                    &mut record.stopped,
+                    record.continuation != AgentNativeRecoveryContinuationV1::NotStarted,
+                ),
+            };
+            if !repairs || stopped.is_some() || went_on {
+                return Ok(false);
+            }
+            if go_on {
+                *resume_at_ms = resume_at_ms.map(|at| at.min(now_ms));
+            } else {
+                *stopped = Some(AgentRecoveryStopV1::Failed {
+                    code: dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1.into(),
+                });
             }
             save_on(&mut transaction, &attempt).await?;
             transaction
@@ -1674,7 +2089,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         })
     }
 
-    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>> {
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryAttemptV1>> {
         Box::pin(async move {
             let mut connection = self
                 .pool
@@ -1704,11 +2119,26 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 if unfinished || !attempt.repairs_passing_fault() {
                     continue;
                 }
-                if let AgentRecoveryAttemptV1::Native(record) = attempt
-                    && record.native_failure.terminal_epoch == *terminal_epoch
+                if matches!(&attempt, AgentRecoveryAttemptV1::Native(record)
+                    if record.native_failure.terminal_epoch == *terminal_epoch)
                 {
-                    settled.push(*record);
+                    settled.push(attempt);
                 }
+            }
+            let left = sqlx::query_scalar::<_, String>(
+                "SELECT record_json FROM agent_recoveries AS attempts \
+                 WHERE json_extract(record_json, '$.stopped.code') = ?1 \
+                 AND json_type(record_json, '$.source') = 'object' \
+                 AND NOT EXISTS (SELECT 1 FROM agent_recoveries AS later \
+                 WHERE later.agent_id = attempts.agent_id AND later.rowid > attempts.rowid) \
+                 ORDER BY agent_id",
+            )
+            .bind(dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_chats_left_stopped", error))?;
+            for source in &left {
+                settled.push(decode(source)?);
             }
             Ok(settled)
         })

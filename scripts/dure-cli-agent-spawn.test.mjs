@@ -3584,6 +3584,21 @@ describe("dure run and spawn CLI", () => {
     }
   });
 
+  it.each([
+    ["run", []], ["run", [""]], ["spawn", []], ["spawn", [""]],
+  ])("never generates a fresh retry key for %s with --idempotency-key %j", (command, value) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const result = runCli(root, [command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
+      prompt, "--idempotency-key", ...value], {
+      HOME: root, HMUX_DISCOVERY_ROOT: join(root, "hmux"), DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`,
+    });
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain("--idempotency-key");
+    expect(result.stderr).not.toContain("Retry key:");
+    expect(existsSync(remote.log)).toBe(false);
+  });
+
   it("rejects empty dedicated overrides before contacting the backend", () => {
     for (const override of [
       ["--base-commit", ""],

@@ -63,9 +63,7 @@ fn microphone<R: Runtime>(
     home: &std::path::Path,
 ) -> Result<Box<dyn AudioSource>, String> {
     const HELPER: &str = "resources/dictation/Dure Dictation.app";
-    let bundled = app
-        .path()
-        .resource_dir()
+    let bundled = crate::app_resources::resource_dir(app)
         .map_err(|error| error.to_string())?
         .join(HELPER);
     let carried = if cfg!(debug_assertions) && !bundled.exists() {
@@ -279,15 +277,18 @@ pub(crate) fn end<R: Runtime>(app: &AppHandle<R>) {
         turn.stop.stop();
     }
     let until = Instant::now() + EXIT_TIMEOUT;
-    loop {
+    let dictation = loop {
         match state.dictation.try_lock() {
-            Ok(mut slot) => return drop(slot.take()),
-            Err(TryLockError::Poisoned(slot)) => return drop(slot.into_inner().take()),
+            Ok(mut slot) => break slot.take(),
+            Err(TryLockError::Poisoned(slot)) => break slot.into_inner().take(),
             Err(TryLockError::WouldBlock) if Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(TryLockError::WouldBlock) => return,
         }
+    };
+    if let Some(dictation) = dictation {
+        dictation.shutdown(until);
     }
 }
 

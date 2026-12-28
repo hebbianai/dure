@@ -477,7 +477,8 @@ fn a_failed_turn_is_an_error_once_recovery_says_so() {
     let (soon, late) = (T0 + 1_000, T0 + 50_000);
     assert_eq!(state("claude", soon, Some(None)), "waiting");
     assert_eq!(state("claude", late, Some(None)), "error");
-    assert_eq!(state("codex", soon, Some(None)), "error");
+    assert_eq!(state("codex", soon, Some(None)), "waiting");
+    assert_eq!(state("gemini", soon, Some(None)), "error");
     assert_eq!(state("claude", soon, None), "error");
     assert_eq!(state("claude", soon, Some(Some(false))), "error");
     assert_eq!(state("claude", late, Some(Some(true))), "waiting");
@@ -499,20 +500,23 @@ fn when_recovery_continues_is_served_beside_the_state() {
     rows.read("a", 1, reading(EPOCH, "waiting", "error", 0), T0);
     let waits = Recovery {
         continues_at_ms: [(agent("a"), T0 + 3_600_000)].into(),
+        held: [(agent("a"), ("outside_group".into(), Some("Work".into())))].into(),
         ..Recovery::default()
     };
     let served = rows.served_with("a", T0, &waits).unwrap();
     assert_eq!(served.display_state.as_deref(), Some("error"));
     assert_eq!(served.continues_at_ms, Some(T0 + 3_600_000));
+    assert_eq!(served.held_reason.as_deref(), Some("outside_group"));
+    assert_eq!(served.held_account.as_deref(), Some("Work"));
 
     let another = Recovery {
         continues_at_ms: [(agent("b"), T0 + 3_600_000)].into(),
         ..Recovery::default()
     };
-    assert_eq!(
-        rows.served_with("a", T0, &another).unwrap().continues_at_ms,
-        None
-    );
+    let served_a = rows.served_with("a", T0, &another).unwrap();
+    assert_eq!(served_a.continues_at_ms, None);
+    assert_eq!(served_a.held_reason, None);
+    assert_eq!(served_a.held_account, None);
     // A row a build without live states serves, for its approval.
     rows.asking("b", 1, blocked(), Some(asks("attention-1")), T0);
     let waits_b = Recovery {
@@ -1832,6 +1836,41 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
     exited.lifecycle = hmux_session_protocol::AgentRuntimeLifecycle::Exited;
     rows.rows.chat_read("chat-a", &exited, Some(T0 + 6_000));
     assert_eq!(rows.chat_served("chat-a", true, &Recovery::default()), None);
+}
+
+/// A chat agent that goes on by itself after a passing fault says so while it
+/// waits (#4529), and not beside another state.
+#[test]
+fn a_chat_agents_row_says_that_it_goes_on_after_a_passing_fault() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let fault = SessionRecoveryFault {
+        cause: Some("overloaded".into()),
+        attempt_id: Some("attempt-1".into()),
+    };
+    let recovery = Recovery {
+        fault_waits: [(
+            "chat-a".to_owned(),
+            FaultWait {
+                fault: fault.clone(),
+                continues_at_ms: Some(T0),
+            },
+        )]
+        .into(),
+        ..Recovery::default()
+    };
+    for (activity, attention, state, waits) in [
+        ("waiting", "none", "waiting", true),
+        ("working", "none", "working", false),
+        ("waiting", "error", "error", false),
+    ] {
+        rows.rows
+            .chat_read("chat-a", &chat_activity(activity, attention), Some(T0));
+        let served = rows.chat_served("chat-a", true, &recovery).unwrap();
+        assert_eq!(served.display_state.as_deref(), Some(state));
+        assert_eq!(served.recovery_fault, waits.then(|| fault.clone()));
+        assert_eq!(served.continues_at_ms, waits.then_some(T0));
+    }
 }
 
 /// A chat agent its usage limit stopped says when that limit resets, only

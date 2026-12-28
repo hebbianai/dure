@@ -673,8 +673,10 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
         let page = start.page().await;
         assert_eq!(page.len(), 1);
         assert!(page[0].get("notDelivered").is_none());
-        let row = &kept_notice_tests::recent(&start.state).await["items"][0];
-        assert!(row.get("messagesReceived").is_none(), "{row}");
+        // The list asks no Host. A close made here by hand names no
+        // conversation, as a real stop's does: the list can't know what the
+        // page reads from the Host. An agent moved to Chat waits.
+        assert_eq!(start.row().await, (false, !chat));
     }
 }
 
@@ -947,6 +949,14 @@ impl TerminalStart {
         line
     }
 
+    /// What the Work list's row says of the note: that its agent has it, and
+    /// that nobody knows whether it does.
+    async fn row(&self) -> (bool, bool) {
+        let row = &kept_notice_tests::recent(&self.state).await["items"][0];
+        let says = |fact: &str| row.get(fact).is_some();
+        (says("messagesReceived"), says("messagesUnconfirmed"))
+    }
+
     /// What a client that asks reads of the note beside its receipt.
     async fn first_prompt(&self) -> Value {
         let mut wire = orchestration_backend_request(&self.state, "first-prompt", "", Value::Null);
@@ -962,7 +972,12 @@ impl TerminalStart {
         });
         let shown = dispatch(&self.state, &wire).await.unwrap();
         assert_eq!(shown["receipt"], self.sent["receipt"], "the receipt stays");
-        shown.get("firstPrompt").cloned().unwrap_or_default()
+        assert!(shown.get("settlement").is_none());
+        let mut prompt = shown.get("firstPrompt").cloned().unwrap_or_default();
+        if let Some(fields) = prompt.as_object_mut() {
+            assert!(fields.remove("settlement").unwrap()["state"].is_string());
+        }
+        prompt
     }
 }
 
@@ -1020,9 +1035,21 @@ async fn a_note_whose_host_stopped_may_not_have_been_received() {
     fs::write(shown, session.to_string()).unwrap();
     assert_eq!(start.line().await, "delivery.unconfirmed");
     assert_eq!(start.first_prompt().await, json!({"state": "unknown"}));
+    // The list asks no Host: it says so once a Host pass has read this one
+    // gone.
+    assert_eq!(start.row().await, (false, false));
+    let run = recorded(&start.state, "terminal-start").await;
+    let authority = start
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&run.plan.agent_id);
+    let authority = authority.await.unwrap().unwrap();
+    start.state.host_absences.record(&authority);
+    assert_eq!(start.row().await, (false, true));
     // This backend heard the Host's last word before it stopped.
     let gone = FirstPrompt::LetGo(AgentExited);
     assert_eq!(settle_all(&start.state, gone).await, 1);
+    assert_eq!(start.row().await, (false, false));
     assert_eq!(start.line().await, "delivery.agent_exited");
     assert_eq!(
         start.first_prompt().await,
@@ -1035,9 +1062,106 @@ async fn a_note_whose_host_stopped_may_not_have_been_received() {
 async fn a_note_whose_agent_was_stopped_may_not_have_been_received() {
     let start = TerminalStart::held().await;
     let run = recorded(&start.state, "terminal-start").await;
+    assert_eq!(start.row().await, (false, false));
     crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, &run.plan.agent_id).await;
     assert_eq!(start.line().await, "delivery.unconfirmed");
     assert_eq!(start.first_prompt().await, json!({"state": "unknown"}));
+    assert_eq!(start.row().await, (false, true));
+}
+
+/// The Work list asks no Host. It says of a held note what this backend heard
+/// its Host say for good, as the conversation does under the note.
+#[tokio::test]
+async fn the_work_list_says_what_this_backend_heard_of_a_held_note() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+    const WAITS: (bool, bool) = (false, false);
+    for (heard, line, row) in [
+        (FirstPrompt::Written, Value::Null, (true, false)),
+        // Its agent never got it, and nothing sends it again: it waits.
+        (
+            FirstPrompt::LetGo(AgentExited),
+            json!("delivery.agent_exited"),
+            WAITS,
+        ),
+    ] {
+        // Also where the Host can't be asked by now.
+        for answers in [true, false] {
+            let start = TerminalStart::held().await;
+            if answers {
+                start.report("waiting", "none", 0);
+            }
+            assert_eq!(start.row().await, WAITS);
+            let told = start.state.phone_hub.personal_progress.changes();
+            assert_eq!(settle_all(&start.state, heard).await, 1);
+            // An open list reads its row again.
+            assert!(told.has_changed().unwrap(), "{heard:?}");
+            assert_eq!(start.line().await, line, "{heard:?} {answers}");
+            assert_eq!(start.row().await, row, "{heard:?} {answers}");
+        }
+    }
+}
+
+/// While the start's own terminal runs, only its Host can tell the rest, and
+/// the list asks none: the row waits.
+#[tokio::test]
+async fn the_work_list_asks_no_host_of_a_held_note() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+
+    const WAITS: (bool, bool) = (false, false);
+    // The Host typed the note, and this backend has not heard so yet.
+    let start = TerminalStart::held().await;
+    start.host_says(json!({"state": "written"}));
+    assert_eq!(start.line().await, Value::Null);
+    assert_eq!(start.row().await, WAITS);
+
+    // The watch of a Host that still holds the note was lost.
+    let start = TerminalStart::held().await;
+    start.host_says(json!({"state": "held"}));
+    assert_eq!(settle_all(&start.state, FirstPrompt::Unknown).await, 1);
+    assert_eq!(start.line().await, "delivery.waiting");
+    assert_eq!(start.row().await, WAITS);
+}
+
+/// The agent runs in another terminal now, as after a move to another
+/// account or a Resume: the start's Host is gone, and nobody knows more of a
+/// note it held than that it was typed. A stop changes nothing of that.
+#[tokio::test]
+async fn the_work_list_says_that_nobody_knows_of_a_held_note_whose_agent_moved() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::PersonPrompt;
+
+    for heard in [
+        None,
+        Some(FirstPrompt::LetGo(PersonPrompt)),
+        Some(FirstPrompt::Written),
+    ] {
+        let start = TerminalStart::held().await;
+        if let Some(heard) = heard {
+            assert_eq!(settle_all(&start.state, heard).await, 1);
+        }
+        let run = recorded(&start.state, "terminal-start").await;
+        let agent = &run.plan.agent_id;
+        crate::workflow_tests::first_prompt_tests::runs_elsewhere_now(&start.state, agent).await;
+        let written = heard == Some(FirstPrompt::Written);
+        let line = if written {
+            Value::Null
+        } else {
+            json!("delivery.unconfirmed")
+        };
+        for stopped in [false, true] {
+            if stopped {
+                crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+            }
+            assert_eq!(start.line().await, line, "{heard:?} {stopped}");
+            assert_eq!(
+                start.row().await,
+                (written, !written),
+                "{heard:?} {stopped}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

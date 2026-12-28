@@ -6,13 +6,15 @@ use dure_app::{AgentProviderLaunchPlanV1, ProviderRuntimeIntegrationV1};
 use dure_hub_protocol::offer::HostMachine;
 use dure_session_runtime::host_command::{CheckoutHostCommandV1, HelperCallErrorV1};
 use dure_session_runtime::ManagedCreateRetrySameReason;
+#[cfg(unix)]
+use hmux_client::interactive_shell_with_command_bridge;
 use hmux_client::resume_launch::ResumedSession;
 use hmux_client::{
-    interactive_shell_with_command_bridge, ManagedCreateChainStopReceiptV2, ManagedCreateOutcome,
-    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt, ManagedRehostRecipe,
-    ManagedRehostReconcileRequest, ManagedRehostReplacement, ManagedRehostRequest,
-    ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
-    ManagedStopReceipt, ManagedStopReconcileRequest, ManagedStopRequest, PermissionMode,
+    ManagedCreateChainStopReceiptV2, ManagedCreateOutcome, ManagedCreateReconcileRequest,
+    ManagedCreateRequest, ManagedRehostReceipt, ManagedRehostRecipe, ManagedRehostReconcileRequest,
+    ManagedRehostReplacement, ManagedRehostRequest, ManagedStopConversationFence,
+    ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopReceipt,
+    ManagedStopReconcileRequest, ManagedStopRequest, PermissionMode,
     ProviderConversationIdentitySeed, ProviderStateEnvironment, TerminalEnvironment,
     TerminalSurfaceAccess, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
 };
@@ -29,10 +31,15 @@ use hmux_ssh_transport::{
     SourceControlStatusRequest, SourceControlWant, SshEndpoint, SshExecConfig,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::fs::{self, OpenOptions};
+#[cfg(unix)]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Manager, State, WebviewWindow};
@@ -64,10 +71,19 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 const INPUT_TIMEOUT: Duration = Duration::from_secs(12);
 const REMOTE_APP_STANDALONE_RETIREMENT_GRACE_MS: u64 = 2_000;
 
+/// What an interactive local terminal runs. Without a command of its own a
+/// terminal gets the shell its Host picks.
+#[cfg(windows)]
+pub(crate) fn local_shell_with_ssh_shim() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(unix)]
 pub(crate) fn local_shell_with_ssh_shim() -> Vec<String> {
     fail_open_optional_ssh_shim(prepare_local_shell_with_ssh_shim())
 }
 
+#[cfg(unix)]
 fn fail_open_optional_ssh_shim(prepared: Result<Vec<String>, String>) -> Vec<String> {
     match prepared {
         Ok(command) => command,
@@ -80,6 +96,16 @@ fn fail_open_optional_ssh_shim(prepared: Result<Vec<String>, String>) -> Vec<Str
     }
 }
 
+/// The Windows command processor, the shell of a local terminal there.
+#[cfg(windows)]
+fn command_processor() -> PathBuf {
+    std::env::var_os("COMSPEC")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"))
+}
+
+#[cfg(unix)]
 fn login_shell() -> PathBuf {
     std::env::var_os("SHELL")
         .filter(|value| !value.is_empty())
@@ -90,6 +116,7 @@ fn login_shell() -> PathBuf {
 /// One-shot command argv for app-owned command panes. `-lc` runs through the
 /// user's login shell so the pane sees the same PATH an interactive shell
 /// would (channel CLIs, nvm-style version managers).
+#[cfg(unix)]
 pub(crate) fn login_shell_command(command_line: &str) -> Vec<String> {
     vec![
         login_shell().to_string_lossy().into_owned(),
@@ -98,6 +125,35 @@ pub(crate) fn login_shell_command(command_line: &str) -> Vec<String> {
     ]
 }
 
+/// The same on Windows, where the account's own environment is the PATH.
+#[cfg(windows)]
+pub(crate) fn login_shell_command(command_line: &str) -> Vec<String> {
+    vec![
+        command_processor().to_string_lossy().into_owned(),
+        "/D".to_string(),
+        "/Q".to_string(),
+        "/C".to_string(),
+        command_line.to_string(),
+    ]
+}
+
+/// The interactive shell of a terminal that has to name one.
+pub(crate) fn plain_local_shell() -> Vec<String> {
+    #[cfg(windows)]
+    return vec![
+        command_processor().to_string_lossy().into_owned(),
+        "/D".to_string(),
+        "/Q".to_string(),
+        "/K".to_string(),
+    ];
+    #[cfg(unix)]
+    vec![
+        login_shell().to_string_lossy().into_owned(),
+        "-l".to_string(),
+    ]
+}
+
+#[cfg(unix)]
 fn prepare_local_shell_with_ssh_shim() -> Result<Vec<String>, String> {
     let channel = crate::app_channel::current()
         .map_err(|error| format!("resolve Dure app channel for SSH shim failed: {error}"))?;
@@ -122,6 +178,7 @@ fn prepare_local_shell_with_ssh_shim() -> Result<Vec<String>, String> {
     )
 }
 
+#[cfg(unix)]
 fn local_shell_with_ssh_shim_in(
     control_dir: &Path,
     shell: &Path,
@@ -177,6 +234,7 @@ fn local_shell_with_ssh_shim_in(
         .map_err(|error| format!("prepare Dure SSH shim shell failed: {error}"))
 }
 
+#[cfg(unix)]
 fn write_exact_executable(path: &Path, expected: &[u8]) -> Result<(), String> {
     if path
         .try_exists()
@@ -212,21 +270,11 @@ fn set_private_directory_permissions(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("protect Dure SSH shim directory failed: {error}"))
 }
 
-#[cfg(not(unix))]
-fn set_private_directory_permissions(_path: &Path) -> Result<(), String> {
-    Ok(())
-}
-
 #[cfg(unix)]
 fn set_private_executable_permissions(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("protect Dure SSH shim failed: {error}"))
-}
-
-#[cfg(not(unix))]
-fn set_private_executable_permissions(_path: &Path) -> Result<(), String> {
-    Ok(())
 }
 
 pub(crate) use crate::ssh::target::SshTargetRequest as RemoteHmuxTargetRequest;
@@ -237,6 +285,8 @@ pub(crate) struct RemoteHmuxCatalogReceipt {
     schema_version: u16,
     host_id: String,
     sessions: Vec<RemoteHmuxCatalogSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_standalone: Option<hmux_client::SessionCatalogIdentity>,
 }
 
 /// 상자 하나를 맞춘 결과.
@@ -863,18 +913,27 @@ fn remote_session_fence(session: &RemoteHmuxCatalogSession) -> Result<SessionFen
 #[tauri::command]
 pub(crate) async fn remote_hmux_catalog(
     request: RemoteHmuxTargetRequest,
+    standalone: Option<hmux_client::SessionCatalogIdentity>,
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
     let host_id = request.host_id.clone();
-    let (sessions, _) = tauri::async_runtime::spawn_blocking(move || {
-        list_remote_sessions(&request, GatewayLogin::Person, CATALOG_TIMEOUT)
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let config = build_config(&request)?.opened_for(GatewayLogin::Person);
+        let (sessions, ended) = hmux_ssh_transport::list_sessions_with_standalone_exit_over_ssh(
+            config,
+            standalone.as_ref(),
+            CATALOG_TIMEOUT.saturating_sub(started.elapsed()),
+        )
+        .map_err(|error| format!("{}: {error}", error.code()))?;
+        Ok(RemoteHmuxCatalogReceipt {
+            schema_version: 1,
+            host_id,
+            sessions: sessions.into_iter().map(Into::into).collect(),
+            ended_standalone: standalone.filter(|_| ended),
+        })
     })
     .await
-    .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
-    Ok(RemoteHmuxCatalogReceipt {
-        schema_version: 1,
-        host_id,
-        sessions: sessions.into_iter().map(Into::into).collect(),
-    })
+    .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))?
 }
 
 /// 이 상자의 hmux 를 이 앱이 들고 있는 빌드로 맞춘다.
@@ -2205,7 +2264,7 @@ pub(crate) fn build_config_from(
     ssh::command::config(&options, &options.host_key_fingerprints, local)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use hmux_ssh_transport::SshRoute;
@@ -2937,6 +2996,7 @@ mod tests {
     #[test]
     fn catalog_receipts_serialize_only_non_secret_remote_identity() {
         let receipt = RemoteHmuxCatalogReceipt {
+            ended_standalone: None,
             schema_version: 1,
             host_id: "host-1".into(),
             sessions: vec![RemoteCatalogSession {

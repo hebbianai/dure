@@ -5,7 +5,7 @@ import {
 } from "../../../cli/lib/contracts/start-place.mjs";
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
-import { chooseCloudPlace, startCloud } from "./cloudPlace";
+import { chooseCloudPlace, cloudProvider, startCloud } from "./cloudPlace";
 import type { PreparedNewAgent } from "./newAgentAttempt";
 import { chosenCheckout } from "./newAgentCheckout";
 import type { StartNewAgentRequest } from "./newAgentDraft";
@@ -23,25 +23,37 @@ function pickedForHere(request: StartNewAgentRequest): string[] {
 	].filter((pick): pick is string => Boolean(pick));
 }
 
+/** The person picked no place, so only their choice for the repository sends
+ * this start to the cloud, as that choice is when it starts. */
+const onlyIfChosen = ({ cloudIfPossible, cloudSetFor }: StartNewAgentRequest) =>
+	!cloudIfPossible || cloudSetFor !== undefined;
+
+/** What the backend is asked about a start's place. Asked again with the same
+ * key, it also says whether the cloud refused that start. */
+export function placeQuestion(request: StartNewAgentRequest, { body }: PreparedNewAgent): Record<string, unknown> {
+	return {
+		schemaVersion: 1,
+		idempotencyKey: body.idempotencyKey,
+		providerId: body.providerId,
+		executionProfile: body.executionProfile,
+		accountFixed: request.accountChoice !== "app_selected",
+		...(body.parentClaim ? { parentClaim: body.parentClaim } : {}),
+		place: body.place,
+		...(onlyIfChosen(request) ? { onlyIfChosen: true } : {}),
+	};
+}
+
 /** Asks this computer's backend once, before anything starts. A check that
  * fails is no reason not to start: the task runs here. */
 async function choosePlace(
 	request: StartNewAgentRequest,
-	{ body }: PreparedNewAgent,
+	prepared: PreparedNewAgent,
 ): Promise<ChosenPlace> {
 	if (request.files.length) return here({ reason: "files" });
 	const picked = pickedForHere(request);
 	if (picked.length) return here({ reason: "picked", picked });
 	try {
-		const place = await chooseCloudPlace({
-			schemaVersion: 1,
-			idempotencyKey: body.idempotencyKey,
-			providerId: body.providerId,
-			executionProfile: body.executionProfile,
-			accountFixed: request.accountChoice !== "app_selected",
-			...(body.parentClaim ? { parentClaim: body.parentClaim } : {}),
-			place: body.place,
-		});
+		const place = await chooseCloudPlace(placeQuestion(request, prepared));
 		const unreadable =
 			place?.kind === "cloud" &&
 			place.executionProfile !== undefined &&
@@ -54,13 +66,33 @@ async function choosePlace(
 	}
 }
 
+/** What New didn't show is no news: the start is an ordinary one. */
+const UNSAID = new Set(["not_chosen", "files", "picked", "backend", "unchecked"]);
+
 /** The start on the place Dure chose, with the login that was checked for it. */
 export async function placeStart(
 	request: StartNewAgentRequest,
 	prepared: PreparedNewAgent,
 ): Promise<PreparedNewAgent> {
-	if (!request.cloudIfPossible) return prepared;
+	const lasting = onlyIfChosen(request);
+	if (
+		lasting &&
+		(request.placeChosen ||
+			request.cloud ||
+			request.hostId ||
+			!cloudProvider(request.provider)?.decidable ||
+			prepared.body.place.kind === "no_project")
+	)
+		return prepared;
 	const chosenPlace = await choosePlace(request, prepared);
+	if (
+		lasting &&
+		chosenPlace.kind === "here" &&
+		(request.cloudSetFor === undefined
+			? UNSAID.has(chosenPlace.why.reason)
+			: chosenPlace.why.reason === "not_chosen")
+	)
+		return prepared;
 	if (chosenPlace.kind === "here") return { ...prepared, chosenPlace };
 	const login = parseAgentExecutionProfileV1(chosenPlace.executionProfile);
 	return {

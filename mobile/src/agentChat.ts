@@ -305,6 +305,8 @@ export interface AgentChatTurnFailure {
   readonly detail: TurnFailurePresentation["detail"];
   /** A limit stopped the turn: another account goes on with it. */
   readonly atLimit?: true;
+  /** What it says instead of `copy` while Dure goes on by itself (#4529). */
+  readonly passing?: string;
   /** On the conversation's latest failure only, while no turn runs. */
   readonly recoveries: readonly AgentChatRecovery[];
 }
@@ -328,13 +330,24 @@ export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, A
   const unconfirmed = unconfirmedMessages(timeline.items);
   return new Map(
     failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, prompt, presentation }) => {
-      const { copy, detail, atLimit, recoveries } = presentation;
+      const { copy, detail, atLimit, passing, recoveries } = presentation;
       const offered = latest?.sequence === sequence && !unconfirmed.has(prompt ?? "")
         ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? [])
         : [];
-      return [sequence, { copy, detail, ...(atLimit && { atLimit }), recoveries: offered }];
+      return [sequence, { copy, detail, ...(atLimit && { atLimit }), ...(passing && { passing }), recoveries: offered }];
     }),
   );
+}
+
+/** The row of the failure that still stands: the conversation did not go on
+ * after it. An older computer names none; there it is the last failure with no
+ * message after it. */
+export function standingFailure(timeline: AgentChatTimeline): number | undefined {
+  if (timeline.turn) return undefined;
+  if (timeline.latest_failure) return timeline.latest_failure.sequence;
+  const last = [...timeline.items].reverse().find((item) =>
+    item.kind === "message" || (item.kind === "status" && item.state === "turn_failed"));
+  return last?.kind === "status" ? last.sequence : undefined;
 }
 
 /** The conversation's latest turn, when it failed. */

@@ -1421,8 +1421,13 @@ describe("a row whose agent isn't running (#3407)", () => {
       const line = rowOf(screen, id)?.querySelector(".work-row__words");
       expect(id === "resting" ? line?.lastChild?.textContent : line?.textContent).toBe(t("work.conversations.deliveryUnconfirmed"));
       expect(line?.textContent).not.toContain("Run lint.");
-      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
-      expect(rowOf(screen, id)?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+      // A stopped agent takes nothing until someone resumes it: its row says so
+      // and calls nobody. One that exited by itself calls for that.
+      const waits = id !== "stopped";
+      // Its words get their two lines either way.
+      expect(rowOf(screen, id)?.classList.contains("work-row--unconfirmed")).toBe(true);
+      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(waits);
+      expect(rowOf(screen, id)?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(waits ? t("work.waiting") : undefined);
     }
     // A screen reader still hears that its agent isn't running, beside its name.
     expect(spoken(rowOf(screen, "stopped"))).toBe(`, ${t("work.row.notRunning")}`);
@@ -1430,6 +1435,7 @@ describe("a row whose agent isn't running (#3407)", () => {
     expect(spoken(rowOf(screen, "works"))).toBeUndefined();
     // A message that only waits says so as before.
     expect(words(screen, "waiting")).toBe(t("work.row.notRunningMessageWaits"));
+    expect(rowOf(screen, "waiting")?.classList.contains("work-row--unconfirmed")).toBe(false);
   });
 
   it("says that its agent's last turn was stopped, in place of the newest words (#4436)", () => {
@@ -1447,6 +1453,45 @@ describe("a row whose agent isn't running (#3407)", () => {
     );
     // Also at rest it says only that, as the desktop's row does.
     for (const id of ["stopped", "rests"]) expect(words(screen, id)).toBe(t("work.row.stopped"));
+  });
+
+  it("keeps one row for a terminal agent and its conversation when the computer goes offline", () => {
+    const session = agent("build", "working", 1);
+    const messages = inbox([said("build", "Ready to ship?", 1, { unread: 1, lastReadSeq: 3 })]);
+    const openTalk = vi.fn();
+    const draw = (reachable: boolean) => renderHomeScreen(
+      model({ ...onLaptop([session], reachable), said: messages.map((source) => ({ ...source, reachable })) }),
+      { ...noActions, openTalk },
+    );
+    expect(names(draw(true))).toEqual(["build"]);
+    const offline = draw(false);
+    expect(names(offline)).toEqual(["build"]);
+    expect(rowOf(offline, "build")?.querySelector(".work-row__words")?.textContent).toBe("Ready to ship?");
+    opens(offline)[0].click();
+    expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ row: messages[0].rows[0] }));
+  });
+
+  it("keeps an offline resting agent out of Finished and keeps silent ended sessions hidden", () => {
+    const atMs = NOW - 5 * MINUTE;
+    const resting = agent("rests", "exited", 9, { ready: false, lifecycle: "exited", presentation: { restingSinceMs: atMs } });
+    const unconfirmed = agent("unsent", "exited", 9, { ready: false, lifecycle: "exited", presentation: { restingSinceMs: atMs } });
+    const silentEnded = agent("gone", "exited", 9, { ready: false, lifecycle: "exited" });
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([resting, unconfirmed, silentEnded], false),
+        said: inbox([
+          said("rests", "Done.", 5),
+          { ...mine("unsent", "Ship it?", 4), messagesUnconfirmed: true },
+        ]).map((source) => ({ ...source, reachable: false })),
+      }),
+      noActions,
+      NOW,
+    );
+    expect(names(screen)).toEqual(["unsent", "rests"]);
+    expect(screen.querySelector('[data-group="finished"]')).toBeNull();
+    expect(wordsNamed(screen, "rests")).toBe(t("work.row.unreachable"));
+    expect(rowOf(screen, "rests")?.querySelector(".session-row__badge")).toBeNull();
+    expect(rowOf(screen, "unsent")?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
   });
 
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {

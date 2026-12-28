@@ -946,7 +946,8 @@ async fn first_setup_checks_the_actual_shared_account_and_its_default_login() {
     .unwrap();
     let open = |home: &Path| {
         let [folder, login] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(home);
-        dure_provider_hooks::start::first_setup_open("antigravity", [&folder, &login], None)
+        dure_provider_hooks::start::first_setup_status("antigravity", [&folder, &login], None)
+            == Some(true)
     };
     let [_, login] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(home);
     assert!(open(home), "adding a login leaves the default unused");

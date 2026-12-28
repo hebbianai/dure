@@ -30,6 +30,9 @@ const CHAT_SHELL_SYNTAX_APPROVALS = "7bf815aacc78be2577aeca5456e2bf69b0b75faa";
 // #4288: an agent takes up to 120 messages an hour from a remote backend, and
 // those that wait for the pace are never dropped.
 const REMOTE_MESSAGES_120_AN_HOUR = "245c4dc2a2a1d49b7db2e46d651b081aac2355f3";
+// #4811: Chat's Claude Code 2.1.358 runs Opus 5.6 and Sonnet 5.6 for the provider's
+// model names, at medium effort when none is picked.
+const CHAT_MODELS_5_6 = "abd86a060c5ae3d26d323e39aa8209211cc70e41";
 
 const COMPATIBILITY_NOTES = Object.freeze([
   {
@@ -59,6 +62,10 @@ const COMPATIBILITY_NOTES = Object.freeze([
   {
     appliesTo: (source) => source.contains(REMOTE_MESSAGES_120_AN_HOUR),
     text: "Each of your agents now takes up to 120 messages an hour from a remote backend instead of 30, and messages past that wait instead of being lost.",
+  },
+  {
+    appliesTo: (source) => source.contains(CHAT_MODELS_5_6),
+    text: "In Claude Chat, Default and Opus now run Opus 5.6 and Sonnet runs Sonnet 5.6 (both were 5.5); an agent set to an exact model stays on it. With no effort picked they start at medium, and an effort saved in Claude Code for 5.5 doesn't carry over. This comes from the Claude runtime.",
   },
 ]);
 

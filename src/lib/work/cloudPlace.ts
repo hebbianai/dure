@@ -10,7 +10,9 @@ import { chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-
 import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
+	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
+import { asRecord } from "@/lib/payloadGuards";
 import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
@@ -20,6 +22,8 @@ export type { CloudChoices };
 // The saved ID is opaque. Its scope, when present, belongs to the ID.
 interface CloudProvider {
 	name: string;
+	/** What a sentence calls it, where that isn't its name. */
+	calledIn?(): string;
 	reviewIn: string;
 	review(): string;
 	checkoutRequired?(): string;
@@ -59,6 +63,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	claude: {
 		name: "Claude Cloud",
+		calledIn: () => t("settings.cloudUse.claude"),
 		decidable: true,
 		externalSetup: {
 			url: "https://claude.ai/code",
@@ -128,6 +133,9 @@ export function cloudWriter(
 	return adapter;
 }
 
+/** The providers whose clouds "Always for owner/name" names and covers. */
+export const CLOUDS_IN_USE: readonly Provider[] = ["codex", "claude"];
+
 export interface CloudPlace {
 	kind: "cloud";
 	environmentId?: string;
@@ -195,6 +203,49 @@ export async function chooseCloudPlace(
 	body: Record<string, unknown>,
 ): Promise<ChosenPlace | undefined> {
 	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
+export interface CloudChoice {
+	/** `owner/name` on GitHub. */
+	repository: string;
+	/** The providers whose clouds its tasks use when possible. */
+	clouds: readonly string[];
+}
+
+/** What the person chose for the project at `place`, as it is now; undefined
+ * for one that isn't on GitHub, and from a backend that can't say. */
+export async function readCloudChoice(place: unknown): Promise<CloudChoice | undefined> {
+	try {
+		const { result } = await localRequester()("agent_spawn.cloud_choice", { schemaVersion: 1, place });
+		const { repository, clouds } = result;
+		return typeof repository === "string" && Array.isArray(clouds)
+			? { repository, clouds: clouds.filter((cloud) => typeof cloud === "string") }
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Ends a Run whose agent never got a session; false when it has one, or when
+ * an older backend can't tell. */
+export async function discardStart(operationId: string): Promise<boolean> {
+	try {
+		const { result } = await localRequester()("agent_spawn.discard", { schemaVersion: 1, operationId });
+		const receipt = asRecord(result.receipt);
+		return receipt?.operationId === operationId && receipt.state === "failed";
+	} catch (cause) {
+		if (
+			dureBackendCapabilityMissing(cause, "agent_spawn.discard.v1") ||
+			dureBackendRefused(cause, "agent_spawn_discard_runtime_present")
+		)
+			return false;
+		throw cause;
+	}
+}
+
+/** The agent that started this Run hears nothing of how it ends. */
+export async function tellNoParent(operationId: string): Promise<void> {
+	await localRequester()("agent_spawn.child_result_policy.put", { schemaVersion: 1, operationId, notify: "none" });
 }
 
 /** The environments that `login` has published in the cloud, and the one the

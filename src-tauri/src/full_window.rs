@@ -90,13 +90,18 @@ pub(crate) fn main_opened<R: Runtime>(app: &AppHandle<R>) {
 /// from the configuration when it has none. A `main` there after it and not
 /// before is the one it built: no other window is created while the main
 /// thread runs it. One a page made while main was closed is only revealed.
-/// The quick message shortcut brings main back the same way on every desktop.
 pub(crate) fn main_rebuilt_by<R: Runtime>(app: &AppHandle<R>, reopen: impl FnOnce()) {
     let absent = app.get_webview_window(MAIN_WINDOW_LABEL).is_none();
     reopen();
     if absent {
         main_opened(app);
     }
+}
+
+/// Explicit requests from a Windows launch or the quick message shortcut
+/// bring back main even when another window is visible. Run on the UI thread.
+pub(crate) fn reopen_main<R: Runtime>(app: &AppHandle<R>) {
+    main_rebuilt_by(app, || crate::durable_window_exit::reopen_main(app));
 }
 
 /// The window whose page calls, when it is a full window Rust opened and shows
@@ -214,6 +219,7 @@ pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     // Accounts, here and on an SSH Host.
     "create_account_dir",
     "codex_sign_in_warning",
+    "antigravity_setup_command",
     "account_usage_profiles_sync",
     "ssh_copy_account",
     "ssh_prepare_account_overlay",
