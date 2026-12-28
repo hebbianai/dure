@@ -1,4 +1,4 @@
-import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
+import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
@@ -10,7 +10,7 @@ import {
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
-import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
+import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable, unknownSendFlag } from "./send-failure.mjs";
 import { followingSuccessor } from "./send-successor.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
@@ -306,7 +306,7 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   }
   if (flag !== undefined) {
     if (flagAsRecipient || opts.rest.length > leadingPositionals + 1) {
-      throw misusedOption(unknownMessageFlag(flag, Object.keys(SEND_OPTIONS), "message"));
+      throw misusedOption(unknownSendFlag(flag, Object.keys(SEND_OPTIONS), leadingPositionals > 0));
     }
     throw misusedOption(`${flag} reads as an option, not a message. To send it as the message, put it after --. Nothing was sent.`);
   }
@@ -315,7 +315,7 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   const options = { ...MESSAGE_OPTIONS, "--deadline-ms": 1 };
   const { outcome, token } = classifyMessageArgs(args, { options, leadingPositionals, rejectUnknown: true });
   if (token === "--parent") throw misusedOption(PARENT_PLACEMENT);
-  if (outcome === "unknown") throw misusedOption(unknownMessageFlag(token, Object.keys(options), "message"));
+  if (outcome === "unknown") throw misusedOption(unknownSendFlag(token, Object.keys(options), leadingPositionals > 0));
   return false;
 }
 
