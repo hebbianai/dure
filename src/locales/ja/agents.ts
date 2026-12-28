@@ -671,6 +671,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.failure.permissionWindows": "設定 › プライバシーとセキュリティ › マイクで、デスクトップアプリのマイク使用を許可してください。",
 	"agents.chat.dictation.failure.unsupported": "このコンピューターのプロセッサーは古いため、音声を文字にできません。",
 	"agents.chat.dictation.failure.download": "音声モデルをダウンロードできませんでした。接続を確認してもう一度お試しください。",
+	"agents.chat.dictation.failure.downloadInProgress": "別の音声モデルをダウンロード中です。",
 	"agents.chat.dictation.failure.corrupt": "ダウンロードしたファイルが音声モデルではなかったため削除しました。もう一度お試しください。",
 	"agents.chat.dictation.failure.modelGone": "このコンピューターの音声モデルがないか壊れているため、話した内容を文字にできませんでした。マイクを押して、もう一度ダウンロードしてください。",
 	"agents.chat.dictation.failure.reading": "音声を文字に変換できませんでした。もう一度お試しください。",
@@ -807,6 +808,9 @@ export const agents: Record<string, string> = {
 		"エージェントの実行場所でアカウント「{account}」がサインアウトしているため、何も変更していません。",
 	"agents.accountSwitch.targetOtherFolder":
 		"エージェントの実行場所で Codex がアカウント「{account}」のフォルダーを使っていないため、何も変更していません。",
+	"agents.move.unsentText": "{name} のターミナルに未送信のテキストがあります。送信するか消去してから、{to} で続けてください。",
+	"agents.move.conversationUnread": "Dure はこのエージェントの {from} の会話を読み取れないため、{to} はその会話なしで始まることになります。",
+	"agents.move.stays": "{name} は {from} に残ります。",
 	"agents.accountSwitch.stateUnknown": "エージェントが起動してからまだ何も報告していないため、待機中かどうか Dure には分かりません。メッセージを送り、返答が来てから切り替えてください。",
 	"agents.accountSwitch.accountFolder":
 		"そのアカウントのフォルダーには、Dure がプロバイダーのファイルを共有する場所に独自の {entries} がすでにあります。",

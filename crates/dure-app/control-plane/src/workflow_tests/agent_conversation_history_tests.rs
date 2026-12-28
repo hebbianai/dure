@@ -240,62 +240,10 @@ async fn a_gap_reads_only_the_history_between_the_rows_around_it() {
     }
 }
 
-/// A Chat runtime of a provider that keeps no transcript file, which answers
-/// the history read itself and records what it was asked.
-#[derive(Default)]
-struct HistoryRuntime {
-    reads: StdMutex<Vec<(u64, u64)>>,
-}
-
-impl crate::agent_conversation::AgentProviderCommands for HistoryRuntime {
-    fn start_turn<'a>(
-        &'a self,
-        _: &'a AgentInteractionBindingV1,
-        _: &'a dure_app::AgentStartTurnIntentV1,
-    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
-        unreachable!("a history read starts no turn")
-    }
-
-    fn answer_pending<'a>(
-        &'a self,
-        _: &'a AgentInteractionBindingV1,
-        _: &'a dure_app::AgentPendingAnswerIntentV1,
-        _: &'a dure_app::AgentPendingRequestV1,
-    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
-        unreachable!("a history read answers nothing")
-    }
-
-    fn interrupt_turn<'a>(
-        &'a self,
-        _: &'a AgentInteractionBindingV1,
-        _: &'a dure_app::AgentInterruptTurnRequestV1,
-    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
-        unreachable!("a history read interrupts nothing")
-    }
-
-    fn read_history<'a>(
-        &'a self,
-        _: &'a AgentInteractionBindingV1,
-        before: u64,
-        after: u64,
-    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
-        self.reads.lock().unwrap().push((before, after));
-        Box::pin(async {
-            Ok(json!({
-                "schemaVersion": 1, "provider": "opencode", "conversationId": "ses_history",
-                "historyComplete": true, "finalResponse": null,
-                "entries": [{"role": "user", "text": "first prompt"}],
-            }))
-        })
-    }
-}
-
-/// An OpenCode Chat session's history lives with the OpenCode server its
-/// runtime is attached to, not in a transcript file: the backend reads it
-/// through that runtime, at the place its boundary names, and only while
-/// one is attached.
+/// A provider that keeps no transcript file replays its whole conversation as
+/// Chat attaches to it, so there is nothing older to read.
 #[tokio::test]
-async fn a_provider_without_a_transcript_file_reads_its_history_through_its_runtime() {
+async fn a_provider_without_a_transcript_file_has_no_older_history() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let agent_id = AgentIdV1::new("agent-opencode-history").unwrap();
     state
@@ -341,26 +289,5 @@ async fn a_provider_without_a_transcript_file_reads_its_history_through_its_runt
     )
     .await
     .unwrap_err();
-    assert_eq!(
-        error.code, "agent_conversation_history_unavailable",
-        "no runtime is attached to read it through"
-    );
-
-    let runtime = Arc::new(HistoryRuntime::default());
-    state
-        .agent_conversation_runtimes
-        .register(binding.clone(), runtime.clone())
-        .unwrap();
-    let response = dispatch(
-        &state,
-        &history_request(&state, history_body(&binding, place)),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        response["activity"]["entries"],
-        json!([{"role": "user", "text": "first prompt"}])
-    );
-    assert_eq!(*runtime.reads.lock().unwrap(), [(place, 0)]);
+    assert_eq!(error.code, "agent_conversation_history_unavailable");
 }

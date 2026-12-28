@@ -251,6 +251,23 @@
       "queuedAgain": []
     },
     {
+      "case": "the notice of a cut went on without its first message, which its sender deleted: it waits under the second one's second ID",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"canceled"},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":null,"clientMessageId":"m2-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":9}}
+      ],
+      "queued": ["m2-queued"],
+      "leftOut": ["item-4"],
+      "queuedAgain": []
+    },
+    {
       "case": "a page begins between two messages of a cut turn that were queued again",
       "rows": [
         {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":4}},

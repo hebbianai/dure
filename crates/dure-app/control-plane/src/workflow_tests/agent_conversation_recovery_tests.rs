@@ -1108,6 +1108,59 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     }
 }
 
+#[tokio::test]
+async fn schedule_prune_accepts_a_single_proven_update_but_not_an_unknown_earlier_change() {
+    use crate::agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate_locked};
+    use dispatch_stop_tests::schedule_prune::{cleanup, register_chat};
+    let (root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+    session_started(&state, &binding).await;
+    let agent = &binding.agent_id;
+    register_chat(&root, &state, agent).await;
+    let initial = cleanup(&state).await;
+    assert!(initial["revision"].is_string(), "{initial}");
+    assert!(
+        crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+            .await
+            .unwrap()
+    );
+    assert_eq!(last_start(&state, agent).await.0, "update");
+    let fact = cleanup(&state).await;
+    assert!(fact["revision"].is_string(), "{fact}");
+    assert_ne!(fact["revision"], initial["revision"]);
+
+    // Drive another update without waiting five minutes for the next idle scan.
+    let body: HibernateBodyV1 = serde_json::from_value(json!({
+        "schemaVersion": 1, "agentId": agent, "expectedSourceRevision": 2, "wakeAfterStop": true,
+    }))
+    .unwrap();
+    {
+        let _guard = state.agent_operations.acquire(agent).await;
+        hibernate_locked(
+            &state,
+            "second-update",
+            body,
+            dure_app::AgentStartCauseV1::Update,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(last_start(&state, agent).await.0, "update");
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(agent)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        3
+    );
+    assert_eq!(cleanup(&state).await["reason"], "history");
+}
+
 /// A quiet Chat that an older build's host still runs moves to this build
 /// at once (#2553): stopped and started again in one guarded restart, on
 /// the same conversation, marked as moving while it does. Asked again right after,
@@ -3006,6 +3059,159 @@ async fn the_notice_of_a_cut_leaves_out_a_message_deleted_while_its_turn_held_it
         Some("message-steered-queued"),
         "the notice runs under the second ID of the message it holds"
     );
+}
+
+/// The notice of such a cut still waits in the queue when the sender of one
+/// of its messages deletes that message (#5005). It is one input, so it
+/// stayed whole, and the agent's next turn began with the deleted words
+/// among the others. It now goes on with the messages that are left, under
+/// the second ID of the first of them, and leaves the queue where none is
+/// left: the agent hears nothing then, and is not told of the cut again.
+#[tokio::test]
+async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let notice = |messages: &[&str]| dure_app::cut_notice_with_messages(messages);
+    let (taken, steered) = ("what is left to do?", "and is the build green?");
+    let later = "and the tests?";
+    for (third, deleted, left) in [
+        (
+            false,
+            vec!["message-steered"],
+            Some(("message-taken-queued", vec![taken])),
+        ),
+        (
+            false,
+            vec!["message-taken"],
+            Some(("message-steered-queued", vec![steered])),
+        ),
+        (false, vec!["message-steered", "message-taken"], None),
+        (false, vec!["message-taken", "message-steered"], None),
+        // With a third message the notice still holds two: the same input
+        // while the first is left, and the next one's once it is gone.
+        (
+            true,
+            vec!["message-steered"],
+            Some(("message-taken-queued", vec![taken, later])),
+        ),
+        (
+            true,
+            vec!["message-taken"],
+            Some(("message-steered-queued", vec![steered, later])),
+        ),
+        (
+            true,
+            vec!["message-steered", "message-taken"],
+            Some(("message-later-queued", vec![later])),
+        ),
+    ] {
+        let (_root, state, binding, runtime, mut loops) = headless_chat_fixture(false).await;
+        // Nothing starts what waits by itself: each step of the
+        // conversation's loop is taken here.
+        let conversation = loops.pop().unwrap();
+        conversation.abort();
+        let _ = conversation.await;
+        let step = async || {
+            let agent = &binding.agent_id;
+            let _ = crate::agent_conversation::continuation::advance(&state, agent, None).await;
+        };
+        let session = &binding.interaction_session_id;
+        let waits = async || {
+            let queue = state.store.read_queued_agent_turns(session, 0);
+            let mut waits = Vec::new();
+            for input in queue.await.unwrap().inputs {
+                let kept = state
+                    .store
+                    .inspect_agent_input(session, &input.client_message_id);
+                let kept = kept.await.unwrap().unwrap();
+                waits.push((
+                    input.client_message_id.to_string(),
+                    kept.intent().input.clone(),
+                ));
+            }
+            waits
+        };
+
+        provider_takes_a_message(&state, &binding, true).await;
+        provider_takes_a_steered_message(&state, &binding, true).await;
+        if third {
+            let steer = dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-taken").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-later").unwrap(),
+                input: later.into(),
+                requested_at_ms: binding.updated_at_ms + 3,
+            };
+            let person = Some(dure_app::AgentInputOriginV1::Person);
+            let joined = state.store.record_agent_steer_intent(&steer, person);
+            joined.await.unwrap();
+            provider_acknowledges(&state, steer).await;
+        }
+        provider_ends(&state, &binding, false).await;
+        // A step asks for the relaunch that cuts the turn, and one after it
+        // queues the notice of the cut.
+        let told = eventually(async || {
+            step().await;
+            !waits().await.is_empty()
+        })
+        .await;
+        let whole = waits().await;
+        // Each delete changes what the queue shows, also where the same
+        // input says less and no row says so: its readers are told.
+        let mut changes = state.agent_conversations.service().subscribe();
+        let mut announced = Vec::new();
+        for message in &deleted {
+            sender_deletes(&state, &binding, message).await;
+            announced.push(changes.try_recv().is_ok());
+            while changes.try_recv().is_ok() {}
+        }
+        let waiting = waits().await;
+        // The next step starts what waits, and one after it would tell of
+        // the cut again.
+        for _ in 0..3 {
+            step().await;
+        }
+        let heard = runtime.commands.inputs.lock().unwrap().clone();
+        let current = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let page = crate::timeline_bridge_test_support::newest_page(
+            state.agent_conversations.service(),
+            &current,
+        )
+        .await;
+        for task in loops {
+            task.abort();
+        }
+
+        told.expect("the notice of the cut was never queued");
+        let mut all = vec![taken, steered];
+        all.extend(third.then_some(later));
+        assert_eq!(
+            whole,
+            [("message-taken-queued".to_string(), notice(&all))],
+            "{deleted:?}"
+        );
+        let left: Vec<_> = left
+            .into_iter()
+            .map(|(id, messages)| (id.to_string(), notice(&messages)))
+            .collect();
+        assert_eq!(waiting, left, "{deleted:?}");
+        assert!(announced.iter().all(|told| *told), "{deleted:?}");
+        let (ids, texts): (Vec<_>, Vec<_>) = left.into_iter().unzip();
+        assert_eq!(heard, texts, "{deleted:?}");
+        assert_eq!(
+            page.active_turn
+                .as_ref()
+                .map(|turn| turn.client_message_id.to_string()),
+            ids.first().cloned(),
+            "{deleted:?}"
+        );
+    }
 }
 
 /// The notice of a cut is one input: it holds every message of the turn or

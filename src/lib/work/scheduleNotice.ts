@@ -7,6 +7,11 @@ import { browserLocalStorage, readPresentationItem, writePresentationItem } from
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
+const NOTICE_TEXT = {
+	schedule: { failed: "work.scheduleNotice.failed", uncertain: "work.scheduleNotice.uncertain" },
+	handover: { failed: "work.scheduleNotice.handoverFailed", uncertain: "work.scheduleNotice.handoverUncertain" },
+} as const;
+
 // Dismissing changes only this desktop's presentation. Keep the last
 // dismissed session per agent, never the message or its delivery state.
 const useDismissed = create<Record<string, string>>(() => ({}));
@@ -27,7 +32,7 @@ export function useScheduleNotice(agent: Agent | undefined, name: string) {
 	const expectedTerminalEpoch = binding.stopFence.terminalEpoch;
 	return {
 		owner: notice.ownerKey,
-		message: t(notice.state === "failed" ? "work.scheduleNotice.failed" : "work.scheduleNotice.uncertain", { name }),
+		message: t(NOTICE_TEXT[notice.handover ? "handover" : "schedule"][notice.state], { name }),
 		dismiss() {
 			useDismissed.setState({ [key]: binding.sessionId });
 			const storage = browserLocalStorage();
