@@ -1,7 +1,5 @@
+use dure_provider_profile::transcript::{ANTIGRAVITY_EFFORT_LEVELS, split_antigravity_effort};
 use serde_json::{Value, json};
-
-/// The levels `agy --effort` takes, lowest first (agy 1.5.30 `--help`).
-const EFFORT_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 
 /// One model of the menu: a base model ID and the effort levels the CLI
 /// lists it at.
@@ -31,7 +29,7 @@ pub(super) fn parse(input: &[u8]) -> Result<Vec<Value>, &'static str> {
             .ok_or("provider_catalog_protocol_invalid")?;
         dure_app::AgentSpawnModelSelectionV1::parse(id)
             .map_err(|_| "provider_catalog_model_unsupported")?;
-        let (base, effort) = split_effort(id);
+        let (base, effort) = split_antigravity_effort(id);
         let display_name = match effort {
             Some(_) => base_display_name(name),
             None => name,
@@ -52,9 +50,11 @@ pub(super) fn parse(input: &[u8]) -> Result<Vec<Value>, &'static str> {
     Ok(models
         .into_iter()
         .map(|mut model| {
-            model
-                .efforts
-                .sort_by_key(|effort| EFFORT_LEVELS.iter().position(|level| level == effort));
+            model.efforts.sort_by_key(|effort| {
+                ANTIGRAVITY_EFFORT_LEVELS
+                    .iter()
+                    .position(|level| level == effort)
+            });
             json!({
                 "value": model.value,
                 "displayName": model.display_name,
@@ -63,20 +63,6 @@ pub(super) fn parse(input: &[u8]) -> Result<Vec<Value>, &'static str> {
             })
         })
         .collect())
-}
-
-/// `gemini-4-neon-high` is `gemini-4-neon` at `high`. An ID without an effort
-/// suffix is a model of its own.
-fn split_effort(id: &str) -> (&str, Option<&'static str>) {
-    EFFORT_LEVELS
-        .iter()
-        .find_map(|level| {
-            id.strip_suffix(level)
-                .and_then(|base| base.strip_suffix('-'))
-                .filter(|base| !base.is_empty())
-                .map(|base| (base, Some(*level)))
-        })
-        .unwrap_or((id, None))
 }
 
 /// `Gemini 4 Neon (High)` names `Gemini 4 Neon` at one level.

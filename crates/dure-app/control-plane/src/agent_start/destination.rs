@@ -11,6 +11,7 @@ use dure_app::{
 };
 use dure_source_control::{Budget, GitReader};
 use serde::Serialize;
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) const CHOOSE_PLACE: &str = "agent_spawn.choose_place";
@@ -32,6 +33,10 @@ struct Request {
     #[serde(default)]
     parent_claim: Option<AgentSpawnParentClaimV1>,
     place: Place,
+    /// The start names no place: only the person's choice for the repository
+    /// may send it to the cloud. Known since `agent_spawn.cloud_choice.v1`.
+    #[serde(default)]
+    only_if_chosen: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -49,6 +54,9 @@ enum Destination {
         left_percent: Option<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
         resets_at_ms: Option<i64>,
+        /// The repository whose person chose this, for a start without a place.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        set_for: Option<String>,
         /// This start went there and the cloud surely took nothing of it, so
         /// its task may go on here. An older client starts it again as it was.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,6 +81,12 @@ struct Refused {
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 enum Why {
+    /// The start names no place, and the person didn't choose this provider's
+    /// cloud for the repository: an ordinary start.
+    NotChosen,
+    /// Dure can't tell what the login's plan has left, so a start that nobody
+    /// sent to the cloud might use paid usage there.
+    Unmeasured,
     /// The same start was planned here before.
     Planned,
     /// Dure starts nothing in a cloud of this provider.
@@ -155,11 +169,21 @@ async fn choose(
                     .then_some(planned.plan.request.execution_profile),
                 left_percent: None,
                 resets_at_ms: None,
+                set_for: None,
                 refused,
             }),
+            _ if request.only_if_chosen => Err(Why::NotChosen),
             _ => Err(Why::Planned),
         });
     }
+    let set_for = if request.only_if_chosen {
+        match cloud_choice::chosen_for(state, &request.place, provider).await? {
+            None => return Ok(Err(Why::NotChosen)),
+            repository => repository,
+        }
+    } else {
+        None
+    };
     if !matches!(provider.as_str(), "claude" | "codex") {
         return Ok(Err(Why::Provider));
     }
@@ -169,9 +193,17 @@ async fn choose(
     let root = resolved.project.root().to_path_buf();
     // Claude's own check compares the checkout with GitHub itself.
     let starts_from_default = provider.as_str() == "codex";
+    // Nobody named the cloud, so what the caller has only here must not be
+    // missed: an agent often works in a worktree of its own in the project.
+    let asked_from = (request.only_if_chosen)
+        .then(|| request.place.path().map(PathBuf::from))
+        .flatten();
     let seen = tokio::task::spawn_blocking({
         let root = root.clone();
-        move || published(&root, starts_from_default)
+        move || {
+            published(&root, starts_from_default)?;
+            asked_from.map_or(Ok(()), |folder| published_beside(&root, &folder))
+        }
     })
     .await
     .unwrap_or(Err(Why::Unreadable));
@@ -198,8 +230,10 @@ async fn choose(
             .is_none();
     let mut why = if unused {
         Some(Why::Unused)
+    } else if !has_room(own.as_ref()) {
+        Some(Why::Room)
     } else {
-        (!has_room(own.as_ref())).then_some(Why::Room)
+        (request.only_if_chosen && !measured(own.as_ref(), now)).then_some(Why::Unmeasured)
     };
     let profiles = &state.credential_profiles;
     if why.is_none() && profiles.login_signed_out(provider, login, now).await {
@@ -231,8 +265,9 @@ async fn choose(
             .await
         {
             let observed = observe(state, provider, &other, now).await;
+            why = (request.only_if_chosen && !measured(observed.as_ref(), now))
+                .then_some(Why::Unmeasured);
             taken = (Some(other), observed);
-            why = None;
         } else {
             // Named too, so that the start doesn't choose again by other rules.
             taken.0 = Some(login.clone());
@@ -264,6 +299,7 @@ async fn choose(
         execution_profile,
         left_percent,
         resets_at_ms: resets_at_ms.flatten(),
+        set_for,
         refused: None,
     }))
 }
@@ -378,20 +414,28 @@ fn has_room(login: Option<&ProviderLoginObservationV1>) -> bool {
     login.is_none_or(|login| login.has_included_room(ROOM_PERCENT))
 }
 
-/// Whether the cloud would see the project as it is here.
-fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
-    let git = GitReader::new(root, Budget::new(Duration::from_secs(10), 1024 * 1024));
-    let read = |arguments: &[&str]| git.read(arguments).map(|out| out.trim().to_owned());
-    let count = |arguments: &[&str]| -> Result<usize, Why> {
-        read(arguments)
-            .ok()
-            .and_then(|out| out.parse().ok())
-            .ok_or(Why::Unreadable)
-    };
-    let origin = read(&["remote", "get-url", "--all", "origin"]).unwrap_or_default();
-    if cloud::github_repository(&origin).is_none() {
-        return Err(Why::Repository);
-    }
+/// Whether a recent reading says how much of the plan is used.
+fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
+    login.is_some_and(|ProviderLoginObservationV1 { usage, .. }| {
+        (usage.five_hour.is_some() || usage.weekly.is_some())
+            && (usage.captured_at_ms)
+                .is_some_and(|at| dure_app::ProviderRecoveryUsageV1::is_recent(at, now))
+    })
+}
+
+fn reader(folder: &Path) -> GitReader {
+    GitReader::new(folder, Budget::new(Duration::from_secs(10), 1024 * 1024))
+}
+
+fn count(git: &GitReader, arguments: &[&str]) -> Result<usize, Why> {
+    git.read(arguments)
+        .ok()
+        .and_then(|out| out.trim().parse().ok())
+        .ok_or(Why::Unreadable)
+}
+
+/// Nothing in this checkout is only here.
+fn pushed(git: &GitReader) -> Result<(), Why> {
     let files = git
         .read(&[
             "status",
@@ -402,10 +446,41 @@ fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
         .map_err(|_| Why::Unreadable)?
         .lines()
         .count();
-    let commits = count(&["rev-list", "--count", "HEAD", "--not", "--remotes=origin"])?;
+    let commits = count(
+        git,
+        &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"],
+    )?;
     if files > 0 || commits > 0 {
         return Err(Why::Unpublished { files, commits });
     }
+    Ok(())
+}
+
+/// The same for the folder a start was asked from, where that is another
+/// checkout than the project's.
+fn published_beside(root: &Path, folder: &Path) -> Result<(), Why> {
+    let checkout = |git: &GitReader| {
+        git.read(&["rev-parse", "--show-toplevel"])
+            .ok()
+            .and_then(|top| dunce::canonicalize(top.trim_end_matches(['\r', '\n'])).ok())
+            .ok_or(Why::Unreadable)
+    };
+    let git = reader(folder);
+    if checkout(&git)? == checkout(&reader(root))? {
+        return Ok(());
+    }
+    pushed(&git)
+}
+
+/// Whether the cloud would see the project as it is here.
+fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
+    let git = reader(root);
+    let read = |arguments: &[&str]| git.read(arguments).map(|out| out.trim().to_owned());
+    let origin = read(&["remote", "get-url", "--all", "origin"]).unwrap_or_default();
+    if cloud::github_repository(&origin).is_none() {
+        return Err(Why::Repository);
+    }
+    pushed(&git)?;
     if !starts_from_default {
         return Ok(());
     }
@@ -414,8 +489,8 @@ fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
         .ok()
         .filter(|name| read(&["rev-parse", "--verify", "--quiet", name]).is_ok())
         .ok_or(Why::DefaultBranch)?;
-    let ahead = count(&["rev-list", "--count", &format!("{branch}..HEAD")])?;
-    let behind = count(&["rev-list", "--count", &format!("HEAD..{branch}")])?;
+    let ahead = count(&git, &["rev-list", "--count", &format!("{branch}..HEAD")])?;
+    let behind = count(&git, &["rev-list", "--count", &format!("HEAD..{branch}")])?;
     if ahead == 0 && behind == 0 {
         return Ok(());
     }

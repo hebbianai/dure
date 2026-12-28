@@ -1,4 +1,5 @@
 import { BrowserCommandError } from "./browser-command-error.mjs";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
 
 const namedValues = ["element", "value", "input", "what", "direction", "amount", "expression", "selector", "load", "fn", "key", "width", "height", "latitude", "longitude", "from", "to", "files", "x", "y", "button", "dy", "dx", "locator", "action", "headers"];
 
@@ -83,6 +84,9 @@ export function parseBrowserArguments(args, { nativeValues = false } = {}) {
     }
     else options.positional.push(argument);
   }
+  checkedIdempotencyKey(options.operationId, (message) => {
+    throw new BrowserCommandError("browser_command_invalid", message, "Supply a key or omit --idempotency-key.", "--idempotency-key");
+  });
   normalizeNamedArguments(options);
   return options;
 }

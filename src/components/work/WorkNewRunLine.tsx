@@ -1,6 +1,7 @@
+import { CloudAlwaysSwitch } from "./CloudAlwaysSwitch";
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
 import { cloudWriter } from "@/lib/work/cloudPlace";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import {
@@ -41,12 +42,14 @@ import {
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { loginDirectoryAmong } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
+import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
 import { buildWorkNewRunSummary } from "@/lib/work/workNewRunSummary";
 import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
 type NewState = ReturnType<typeof useWorkNew>;
@@ -256,20 +259,22 @@ export function WorkNewRunLine({
 						]}
 						onChange={(hostId) =>
 							hostId === "place:if_possible"
-								? change({ cloudIfPossible: true, hostId: null })
+								? change({ cloudIfPossible: true, hostId: null, placeChosen: true })
 								: hostId === "place:cloud"
 								? change({
 										cloud: { kind: "cloud" },
+										placeChosen: true,
 										hostId: null,
 										model: null,
 										effort: null,
 										permission: "inherit",
 									})
 								: !hostId && choices.hostId === null
-									? change({ cloud: undefined, cloudIfPossible: undefined })
+									? change({ cloud: undefined, cloudIfPossible: undefined, placeChosen: true })
 									: change({
 										cloud: undefined,
 										cloudIfPossible: undefined,
+										placeChosen: true,
 										hostId: hostId || null,
 										projectId: null,
 										folderPath: undefined,
@@ -277,6 +282,21 @@ export function WorkNewRunLine({
 										model: null,
 										effort: null,
 									})
+						}
+						footer={
+							choices.cloudIfPossible && (
+								<CloudAlwaysSwitch
+									choice={state.cloudChoice.choice}
+									provider={choices.provider}
+									onChanged={async () => {
+										const now = await state.cloudChoice.refresh();
+										// The repository's own choice takes over from the pick, so it
+										// doesn't go along to another project.
+										if (now?.clouds.includes(choices.provider) && useWorkNewStore.getState().choices?.cloudIfPossible)
+											change({ cloudIfPossible: undefined, placeChosen: undefined });
+									}}
+								/>
+							)
 						}
 					/>
 					{choices.cloud && cloud && (
@@ -296,6 +316,9 @@ export function WorkNewRunLine({
 						options={providers.map((provider) => ({
 							value: provider,
 							label: PROVIDERS[provider].label,
+							...(cannotRunHere(provider, choices) && {
+								description: t("work.new.notOnThisComputer"),
+							}),
 						}))}
 						onChange={(provider) =>
 							change({
@@ -495,11 +518,14 @@ function RunChoice({
 	value,
 	options,
 	onChange,
+	footer,
 }: {
 	label: string;
 	value: string | null;
 	options: readonly RunChoiceOption[];
 	onChange(value: string): void;
+	/** Below the options, for the picked one. */
+	footer?: ReactNode;
 }) {
 	const selected = options.find((option) => option.value === (value ?? ""));
 	const hasDescriptions = options.some((option) => option.description);
@@ -545,6 +571,7 @@ function RunChoice({
 						</DropdownMenuRadioItem>
 					))}
 				</DropdownMenuRadioGroup>
+				{footer}
 			</DropdownMenuSubContent>
 		</DropdownMenuSub>
 	);

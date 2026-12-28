@@ -893,7 +893,7 @@ export function startApp(root: HTMLElement): () => void {
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
-    if (listed) { home.landed(); chatOnly.listed(); }
+    if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
     // Search and a failed start's sheet close with the list, and the conversation now open is the one the app opens on next time.

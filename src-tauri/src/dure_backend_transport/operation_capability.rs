@@ -744,6 +744,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn follow_checks_has_the_same_window_routes_as_keep_awake() {
+        use super::{window_may_send, window_operation_capability};
+        for verb in ["get", "set"] {
+            let operation = format!("agent_runtime.follow_checks.{verb}");
+            let awake = format!("agent_runtime.keep_awake.{verb}");
+            assert_eq!(
+                window_operation_capability(&operation, false),
+                Some("agent_runtime.follow_checks.v1")
+            );
+            for profile in [None, Some("local"), Some("server")] {
+                for full in [true, false] {
+                    let allowed = window_may_send(&awake, profile, full, false);
+                    assert_eq!(allowed, Ok(()));
+                    assert_eq!(window_may_send(&operation, profile, full, false), allowed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_showing_an_outside_page_cannot_read_or_set_follow_checks() {
+        use crate::dure_backend_transport::DureBackendTransportState;
+        use crate::full_window::test_support::{self, invoke_from, window};
+        use serde_json::json;
+
+        let app = test_support::app(
+            tauri::test::mock_builder()
+                .manage(DureBackendTransportState::default())
+                .invoke_handler(tauri::generate_handler![
+                    crate::dure_backend_transport::dure_backend_request
+                ]),
+        );
+        let popout = window(&app, "win-popout-agent-1");
+        for verb in ["get", "set"] {
+            let mut body = json!({"schemaVersion": 1, "agentId": "agent-1"});
+            if verb == "set" {
+                body["followChecks"] = json!(true);
+            }
+            let refused = invoke_from(
+                &popout,
+                "https://example.com/",
+                "dure_backend_request",
+                json!({
+                    "route": { "kind": "selected", "profileId": "local" },
+                    "operation": format!("agent_runtime.follow_checks.{verb}"),
+                    "body": body,
+                }),
+            )
+            .unwrap_err();
+            assert!(refused.contains("not allowed"), "{verb}: {refused}");
+        }
+    }
+
     /// A QA page's operation is refused in a release, as any other name is.
     #[test]
     fn a_release_passes_what_screens_send_and_nothing_of_the_qa_pages() {
@@ -773,6 +827,7 @@ mod tests {
                 "agent_runtime.reduce_context.v1",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
+                "agent_spawn.cloud_choice",
                 "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
                 "client_link.consent.put",
@@ -825,6 +880,7 @@ mod tests {
             super::FAULT_CHOICE,
             "agent_runtime.native_session.resolve.v1",
             "agent_spawn.choose_place.v1",
+            "agent_spawn.cloud_choice.v1",
             "client_link.v1",
             "client_link.relay.v1",
             "provider_credential_profile.clear_name.v1",
