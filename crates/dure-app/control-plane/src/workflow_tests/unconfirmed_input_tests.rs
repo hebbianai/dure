@@ -484,7 +484,8 @@ async fn the_work_list_reads_on_behind_a_message_the_person_deleted() {
 /// A deleted message starts no later turn under another ID either. What
 /// waits of it again after a turn that ended without reading it, and what
 /// the person sent again as an edit, leave the queue with it, and nothing
-/// else of theirs does (#3633).
+/// else of theirs does: not another message, and not the notice of a cut
+/// turn that gives several messages again as one input (#3633).
 #[tokio::test]
 async fn a_deleted_message_leaves_the_queue_under_every_id() {
     use dure_app::AgentQueuedTurnStore as _;
@@ -518,6 +519,17 @@ async fn a_deleted_message_leaves_the_queue_under_every_id() {
     let left = chat.queue().await;
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(!left[0].starts_with(first.as_str()), "{left:?}");
+
+    let notice = dure_app::refused_steer_queue_id(&left[0]);
+    let several = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new(&notice).unwrap(),
+        turn_id: AgentTurnIdV1::new(&notice).unwrap(),
+        input: dure_app::cut_notice_with_messages(&["another", "one more"]),
+        ..taken.clone()
+    };
+    store.enqueue_agent_turn(&several, None).await.unwrap();
+    listed.delete(listed.newest().await).await;
+    assert_eq!(chat.queue().await, [notice]);
 }
 
 /// Nor does one that is deleted while the route hands it on: the route

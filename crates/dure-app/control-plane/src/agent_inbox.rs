@@ -517,7 +517,9 @@ pub(crate) async fn withdraw(
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
 /// input, and leaves such a copy. What a turn took, typed text and a
-/// Session's inbox are past taking back.
+/// Session's inbox are past taking back. So is the notice of a cut turn
+/// that gives several messages again: it is one input, under the second ID
+/// of the first, and the others' words stay with it.
 pub(crate) async fn withdraw_all(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -530,17 +532,27 @@ pub(crate) async fn withdraw_all(
     let Some(binding) = binding else {
         return Ok(());
     };
-    let session = binding.interaction_session_id;
+    let (store, session) = (&state.store, binding.interaction_session_id);
     let (original, mut after, mut done) = (ids.input_id.as_str(), Some(0), Ok(()));
     while let Some(sequence) = after {
-        let page = state.store.read_queued_agent_turns(&session, sequence);
+        let page = store.read_queued_agent_turns(&session, sequence);
         let page = page.await.map_err(|_| "agent_queue_store_failed")?;
         after = page.next_after;
         for input in page.inputs {
             let id = input.client_message_id.as_str();
-            let first = dure_app::refused_steer_original_id(id).unwrap_or(id);
-            if first != original && !dure_app::is_edited_input_of(id, original) {
+            let again = dure_app::refused_steer_original_id(id);
+            if again.unwrap_or(id) != original && !dure_app::is_edited_input_of(id, original) {
                 continue;
+            }
+            if again.is_some() {
+                let given = store.agent_input_effect(&session, &input.client_message_id);
+                let given = given.await.map_err(|_| "agent_queue_store_failed")?;
+                let alone = given.is_some_and(|given| {
+                    dure_app::cut_notice_messages(&given.intent.input).len() < 2
+                });
+                if !alone {
+                    continue;
+                }
             }
             let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
                 schema_version: 1,

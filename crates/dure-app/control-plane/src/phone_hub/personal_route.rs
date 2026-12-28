@@ -931,7 +931,16 @@ async fn hand_on(
     }
     let _decision = opened.begin_work()?;
     for mention in &planned.inbox {
-        if let Err(error) = give(state, opened, mention, &mut planned.at_home).await {
+        let given = give(state, opened, mention, &mut planned.at_home).await;
+        // Deleted while it was on its way to the inbox: the delete found
+        // nothing to take back yet, so it is taken back here, also where
+        // the try failed once the queue had it.
+        let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
+        let stands = opened.message_stands(conversation.clone(), seq).await;
+        if !stands.unwrap_or(true) {
+            super::personal_delivery::deleted(state, opened, conversation, seq).await;
+        }
+        if let Err(error) = given {
             if Away::of(&error).is_none() {
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
@@ -942,13 +951,6 @@ async fn hand_on(
             }
             opened.keep(home, confirmed).await?;
             return Ok(Handed::Part);
-        }
-        // Deleted while it was on its way to the inbox: the delete found
-        // nothing to take back yet, so it is taken back here.
-        let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
-        let stands = opened.message_stands(conversation.clone(), seq).await;
-        if !stands.unwrap_or(true) {
-            super::personal_delivery::deleted(state, opened, conversation, seq).await;
         }
     }
     opened.keep(home, planned).await?;
