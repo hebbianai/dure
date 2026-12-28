@@ -287,7 +287,8 @@ async fn a_chat_that_does_not_start_sends_the_agent_back_to_its_terminal() {
         .unwrap()
         .unwrap();
     assert_ne!(authority.binding.session_id, source.session_id);
-    eventually(async || launched.exists()).await.unwrap();
+    let written = async || fs::read_to_string(&launched).is_ok_and(|text| text.contains("resume"));
+    eventually(written).await.unwrap();
     let arguments = fs::read_to_string(&launched).unwrap();
     let arguments: Vec<&str> = arguments.lines().collect();
     assert!(
