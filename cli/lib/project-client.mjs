@@ -10,6 +10,8 @@ import { shortIds } from "./short-id.mjs";
 const PROJECT_CLIENT_SCHEMA_VERSION = 1;
 const DEFAULT_PROJECT_COMMAND_DEADLINE_MS = 2_500;
 const MAX_PROJECT_COMMAND_DEADLINE_MS = 10_000;
+const PROJECT_ID_RULE = "A project ID is 1 to 64 lowercase letters, digits, dots, underscores or hyphens, beginning and " +
+  "ending with a letter or digit. dure projects list shows the projects there are.";
 const MAX_PROJECT_COMMAND_ITEMS = 128;
 const MAX_PROJECT_COMMAND_OUTPUT_BYTES = 256 * 1024;
 
@@ -95,22 +97,18 @@ export async function collectProjectCommand({
   verbose = false,
 } = {}) {
   const startedAt = Date.now();
-  const invalid =
-    !["list", "register", "show"].includes(action) ||
-    (["register", "show"].includes(action) && !isDureSlugV1(projectId)) ||
-    (action === "register" &&
-      (!validProjectPath(projectPath) || !boundedText(displayName, 256))) ||
-    !Number.isSafeInteger(deadlineMs) ||
-    deadlineMs < 1 ||
-    deadlineMs > (action === "list" ? maxListDeadlineMs : MAX_PROJECT_COMMAND_DEADLINE_MS);
-  if (invalid) {
-    return errorReport(
-      action,
-      "backend_projects_request_invalid",
-      Date.now(),
-      0,
-      { deadlineMs: DEFAULT_PROJECT_COMMAND_DEADLINE_MS },
-    );
+  const maxDeadlineMs = action === "list" ? maxListDeadlineMs : MAX_PROJECT_COMMAND_DEADLINE_MS;
+  // What is wrong with the command's own input, so that the next try is right.
+  const problem = !["list", "register", "show"].includes(action) ? "Unknown project command."
+    : ["register", "show"].includes(action) && !isDureSlugV1(projectId) ? PROJECT_ID_RULE
+    : action === "register" && !validProjectPath(projectPath) ? "--path must be an absolute path on the selected backend, of at most 4,096 bytes."
+    : action === "register" && !boundedText(displayName, 256) ? "--name takes 1 to 256 bytes."
+    : !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > maxDeadlineMs
+      ? `--deadline-ms is a whole number from 1 to ${maxDeadlineMs}.`
+      : null;
+  if (problem) {
+    return errorReport(action, "backend_projects_request_invalid", Date.now(), 0,
+      { deadlineMs: DEFAULT_PROJECT_COMMAND_DEADLINE_MS, message: problem });
   }
   const profile = backend?.profile;
   if (backend?.error || !profile) {

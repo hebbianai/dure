@@ -664,6 +664,20 @@ describe("dure projects CLI", () => {
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
 
+  it("says what a project ID may be when one is refused, and what a deadline may be", () => {
+    const root = temporaryRoot();
+    const id = runCli(root, ["projects", "register", "Bad_ID!"]);
+    expect(id.status).toBe(2);
+    expect(id.stdout + id.stderr).toBe("A project ID is 1 to 64 lowercase letters, digits, dots, underscores or hyphens, " +
+      "beginning and ending with a letter or digit. dure projects list shows the projects there are.\n");
+    const deadline = runCli(root, ["projects", "list", "--deadline-ms", "0"]);
+    expect(deadline.status).toBe(2);
+    expect(deadline.stdout + deadline.stderr).toBe("--deadline-ms is a whole number from 1 to 10000.\n");
+    expect(JSON.parse(runCli(root, ["projects", "register", "Bad_ID!", "--json"]).stdout).error)
+      .toMatchObject({ code: "backend_projects_request_invalid", message: expect.stringMatching(/^A project ID is 1 to 64 /u) });
+    expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
+  });
+
   it("does not interpret a project ID after -- as help", () => {
     const root = temporaryRoot();
     const result = runCli(root, ["projects", "show", "--json", "--", "--help"], {
