@@ -435,11 +435,13 @@ impl SqliteDomainStore {
             .bind(schedule_id.map(ScheduleIdV1::as_str)).bind(maximum as i64).fetch_all(&self.pool).await
             .map_err(|e| map_sqlx("list_schedule_occurrences", e))?;
         let mut records = Vec::with_capacity(rows.len());
+        let mut unreadable = None;
         for row in rows {
             let mut record = match from_row(row) {
                 Ok((record, _)) => record,
                 Err(error) => {
                     log::warn!("Skipping an unreadable occurrence: {error}");
+                    unreadable = Some(error);
                     continue;
                 }
             };
@@ -448,7 +450,11 @@ impl SqliteDomainStore {
                 .map(|(summary, _)| summary);
             records.push(record);
         }
-        Ok(records)
+        // Without one readable record it would look as if nothing had run.
+        match unreadable {
+            Some(error) if records.is_empty() => Err(error),
+            _ => Ok(records),
+        }
     }
 
     pub async fn schedule_occurrence(

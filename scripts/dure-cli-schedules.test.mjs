@@ -340,6 +340,12 @@ describe("dure schedule", () => {
       .toContain("Report received");
   });
 
+  it("says that a schedule list is not complete", () => {
+    const list = { kind: "dure.schedules.list", schedules: [], complete: false };
+    expect(formatScheduleCommand(list)).toBe("Not all schedules are shown.");
+    expect(formatScheduleCommand({ ...list, complete: true })).toBe("No Dure schedules.");
+  });
+
   it("names a chat-runtime run's conversation state and a sleeping or stopped run", () => {
     const occurrence = { idempotencyKey: "run", launchState: "started", operationId: "spawn-1",
       runtime: { state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native" } };

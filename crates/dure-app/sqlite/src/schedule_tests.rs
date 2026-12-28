@@ -142,6 +142,13 @@ async fn an_unreadable_schedule_leaves_a_partial_list_of_readable_schedules() {
     assert!(!complete);
     assert_eq!(store.schedules(1).await.unwrap(), (schedules, false));
     assert!(store.schedule(&other.schedule_id).await.is_err());
+
+    // With none readable it must not look as if there were no schedules.
+    sqlx::query("UPDATE schedules SET run_template_json = '{'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(store.schedules(10).await.is_err());
 }
 
 /// The target as its column holds it.
