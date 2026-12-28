@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useCloudChoice, withCloudChoice } from "./useCloudChoice";
 import { useCloudEnvironments } from "./useCloudEnvironments";
 import { resolveQuickDispatchProject } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
@@ -84,7 +85,13 @@ export function useWorkNew(observe = true) {
 		reportsTo: null,
 	};
 	const state = useWorkNewStore();
-	const choices = state.choices ?? initial;
+	const picked = state.choices ?? initial;
+	const cloudChoice = useCloudChoice(
+		observe && state.open,
+		picked,
+		picked.folderPath ?? projects.find((project) => project.id === picked.projectId)?.path,
+	);
+	const choices = withCloudChoice(picked, cloudChoice.choice);
 	// If local provider detection resolves after Work + New already opened on
 	// an Auto default, switch to the resolved installed provider unless the
 	// person explicitly chose one, picked a server/cloud, or started sending.
@@ -258,6 +265,7 @@ export function useWorkNew(observe = true) {
 		catalog,
 		logins,
 		environments,
+		cloudChoice,
 		lead,
 		change(patch: Partial<NewAgentChoices>) {
 			const { provider, hostId } = { ...choices, ...patch };

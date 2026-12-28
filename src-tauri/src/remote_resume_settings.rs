@@ -62,7 +62,11 @@ fn selection_with(
         &format!("--conversation={}", resumed.conversation_id),
     ]);
     let result = exec(&command).map_err(|error| unavailable(&error))?;
-    if result.code == 2 && result.stderr.contains("unrecognized subcommand") {
+    // An Hmux from before the command, or from before it read this provider's
+    // records.
+    if result.code == 2 && result.stderr.contains("unrecognized subcommand")
+        || result.code != 0 && result.stderr.contains("settings are unsupported")
+    {
         return Ok(None);
     }
     if result.code != 0 {
@@ -171,18 +175,29 @@ mod tests {
             provider_id: "claude",
             conversation_id: "conversation",
         };
-        for restart in [Restart::Create, Restart::Replace] {
-            let answer = selection_with(&runtime, resumed, restart, |_| {
-                Ok(crate::ssh::ExecResult {
-                    code: 2,
-                    stdout: String::new(),
-                    // As Hmux 0.3.84 answers.
-                    stderr: "error: unrecognized subcommand 'internal-resume-settings'\n\n\
-                             Usage: hmux [OPTIONS] <COMMAND>\n"
-                        .into(),
-                })
-            });
-            assert!(matches!(answer, Ok(None)));
+        for (code, stderr) in [
+            // As Hmux 0.3.84 answers.
+            (
+                2,
+                "error: unrecognized subcommand 'internal-resume-settings'\n\n\
+                 Usage: hmux [OPTIONS] <COMMAND>\n",
+            ),
+            // As one answers that has the command but doesn't read this provider.
+            (
+                1,
+                "hmux: error: provider session settings are unsupported\n",
+            ),
+        ] {
+            for restart in [Restart::Create, Restart::Replace] {
+                let answer = selection_with(&runtime, resumed, restart, |_| {
+                    Ok(crate::ssh::ExecResult {
+                        code,
+                        stdout: String::new(),
+                        stderr: stderr.into(),
+                    })
+                });
+                assert!(matches!(answer, Ok(None)), "{stderr}");
+            }
         }
     }
 

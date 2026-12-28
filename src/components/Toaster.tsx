@@ -18,7 +18,9 @@ import {
   useLowDiskOffer,
 } from "@/components/scm/LowDiskSpaceNotice";
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
+import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
+import { useSignInExpiryNotice } from "@/lib/usage/useSignInExpiryNotice";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
 import { EarlierProjectsCorner } from "@/components/ssh/EarlierProjectsCard";
 import {
@@ -210,10 +212,12 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // question; an update outranks both.
   const lowDiskOffer = useLowDiskOffer();
   const lowDisk = mainWindow && lowDiskOffer !== null;
-  // Disk pressure and older agents can affect work in progress. The optional
-  // telemetry question can wait until the person puts the reminder away.
+  const signInExpiryNotice = useSignInExpiryNotice(mainWindow);
+  const signInExpiry = mainWindow && signInExpiryNotice !== null;
+  // Disk pressure, older agents and ending sign-ins can affect work in progress.
+  // The optional telemetry question can wait until the person puts them away.
   const visible = useDocumentVisible();
-  const held = !visible || modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk;
+  const held = !visible || modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk || signInExpiry;
   const reminder = useAppUpdateReminder(mainWindow, updates, held);
   return (
     <>
@@ -273,6 +277,18 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             modalOpen ||
             updateCard ||
             personAsked
+          }
+        />
+      ) : null}
+      {mainWindow ? (
+        <SignInExpiryNotice
+          notice={signInExpiryNotice}
+          hidden={
+            modalOpen ||
+            updateCard ||
+            personAsked ||
+            lowDisk ||
+            agentUpdate
           }
         />
       ) : null}

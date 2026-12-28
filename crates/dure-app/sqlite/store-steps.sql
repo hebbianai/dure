@@ -2547,6 +2547,12 @@ CREATE TABLE IF NOT EXISTS agent_context_actions (
 );
 
 -- step 111 -> 112 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS child_result_terminal_deliveries (
+    outcome_id TEXT PRIMARY KEY NOT NULL,
+    message_id TEXT NOT NULL
+);
+
+-- step 112 -> 113 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS pull_request_review_starts (
     agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents_following_checks(agent_id) ON DELETE CASCADE,
     since_ms INTEGER NOT NULL

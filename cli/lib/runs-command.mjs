@@ -1,6 +1,7 @@
 import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
@@ -34,6 +35,7 @@ import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, re
 import { firstPromptLines } from "./run-first-prompt.mjs";
 import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
+import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-messages.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
@@ -109,12 +111,12 @@ that (runtime.projectionContext.lastStart in --json).
 For Claude and Codex it names the model and effort the agent's latest turn ran on, as
 the provider recorded them, and warns when that is not the model the agent is set to
 (turnModel in --json: latestTurn, selected, and differs for the warning).
-For a Run that did not launch, show names the launch state, the stage and the error,
-and says when it waits for the person to trust its folder (launch in --json). It
-prints the open, switch-account and resume commands only for an Agent whose runtime
-the backend has recorded, as they are refused without one.
-Switch-account and resume read such an Agent's runtime once more before they refuse,
-and go on if the backend has recorded it since; otherwise they say how far its launch got.
+It counts messages that wait behind a handover or may not have arrived (waitingMessages in --json).
+For a Run that did not launch, show names the launch state, the stage and the error, and says when it
+waits for the person to trust its folder (launch in --json). It prints the open, switch-account and
+resume commands only for an Agent whose runtime the backend has recorded, as they are refused without
+one. Switch-account and resume read such an Agent's runtime once more before they refuse, and go on if
+the backend has recorded it since; otherwise they say how far its launch got.
 List shows recovery (on/off) and current liveness (alive/resting/exited); either is
 unknown when its backend cannot report it. These are recovery and liveness in --json.
 An agent that rests was stopped while idle and keeps its conversation; LIVE says for
@@ -345,8 +347,7 @@ export function parseRunsOptions(args) {
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
       agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
-      "run-parent": { type: "boolean" },
-      "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+      "run-parent": { type: "boolean" }, "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
       "without-background-work": { type: "string" }, "stop-processes": { type: "string" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
@@ -377,7 +378,7 @@ export function parseRunsOptions(args) {
   if (values.conversation === undefined && (values.agent !== undefined || values["new-agent"])) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
-  return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
+  return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: checkedIdempotencyKey(values["idempotency-key"]), rest: positionals,
     noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), stopProcesses: values["stop-processes"], shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
@@ -642,7 +643,8 @@ export async function collectRunsCommand({
       const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
         ...launch, ...manager, ...(selected.followChecks && { reviewsSupported: supportsReviews(backend) }),
-        ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
+        ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
+        ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
         ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
@@ -877,7 +879,7 @@ function formatRun(report, reference, nowMs) {
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report, reference),
-    ...formatLastStart(runtime, nowMs),
+    ...formatLastStart(runtime, nowMs), ...formatWaitingMessages(report.waitingMessages),
     ...formatTurnModel(report.turnModel, nowMs),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
