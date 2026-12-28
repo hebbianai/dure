@@ -1070,6 +1070,7 @@ async fn give(
             message,
             false,
             Some(crate::agent_inbox::Typing::Work(typing)),
+            None,
         )
         .await
 }
