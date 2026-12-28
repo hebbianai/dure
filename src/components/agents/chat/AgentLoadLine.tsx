@@ -260,6 +260,7 @@ function UnconfirmedMessage({
 							? t("agents.kept.uncertain")
 							: t("agents.kept.otherConversation")}
 					{count > 1 && ` ${t("agents.kept.first", { count })}`}
+					{profile !== "local" && ` ${t("agents.kept.copyToSend")}`}
 				</span>
 				<blockquote
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region the keyboard must reach
@@ -269,29 +270,30 @@ function UnconfirmedMessage({
 				>
 					{text}
 				</blockquote>
-				{/* Like a handover, only this computer's backend takes the request. */}
-				{profile === "local" && (
+				<div className="flex flex-wrap gap-1">
+					{/* Like a handover, only this computer's backend takes the request. */}
+					{profile === "local" && (
+						<LineAction
+							disabled={sending === shown}
+							onClick={(event) => {
+								if (meant(event)) void resend();
+							}}
+						>
+							{state === "uncertain"
+								? t("agents.handover.resend")
+								: t("agents.chat.send")}
+						</LineAction>
+					)}
 					<LineAction
 						disabled={sending === shown}
 						onClick={(event) => {
-							if (meant(event)) void resend();
+							if (meant(event)) hide(episode);
 						}}
 					>
-						{state === "uncertain"
-							? t("agents.handover.resend")
-							: t("agents.chat.send")}
+						{t("agents.kept.dontSend")}
 					</LineAction>
-				)}
+				</div>
 			</div>
-			<IconButton
-				disabled={sending === shown}
-				title={t("agents.compaction.hide")}
-				onClick={(event) => {
-					if (meant(event)) hide(episode);
-				}}
-			>
-				<X />
-			</IconButton>
 		</WaitBar>
 	);
 }

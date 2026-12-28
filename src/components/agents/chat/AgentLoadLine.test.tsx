@@ -828,7 +828,11 @@ it("adds the count to the handover's own line", async () => {
 });
 
 it.each([
-	["uncertain", "A message may not have arrived.", "Send it again"],
+	[
+		"uncertain",
+		"A message may not have arrived. If the agent didn't answer it, send it again.",
+		"Send it again",
+	],
 	[
 		"other_conversation",
 		"A message for the earlier conversation wasn't sent.",
@@ -871,21 +875,25 @@ it("dismisses one message by its own ID and guards the next from the same click"
 	showHandover();
 	const clock = vi.spyOn(performance, "now").mockReturnValue(100);
 	expect((await screen.findByRole("status")).textContent).toBe(
-		"A message may not have arrived. This is the first of 2.",
+		"A message may not have arrived. If the agent didn't answer it, send it again. This is the first of 2.",
 	);
-	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+	fireEvent.click(screen.getByRole("button", { name: "Don't send" }));
 	await screen.findByText("And Linux.");
 	expect(readAgentLoad).toHaveBeenLastCalledWith(
 		"local",
 		"agent-1",
 		"message-1",
 	);
-	fireEvent.click(screen.getByRole("button", { name: "Hide" }), { detail: 1 });
+	fireEvent.click(screen.getByRole("button", { name: "Don't send" }), {
+		detail: 1,
+	});
 	fireEvent.click(screen.getByText("Send it again"), { detail: 1 });
 	expect(readAgentLoad).toHaveBeenCalledTimes(2);
 	expect(reduceAgentContext).not.toHaveBeenCalled();
 	clock.mockReturnValue(700);
-	fireEvent.click(screen.getByRole("button", { name: "Hide" }), { detail: 1 });
+	fireEvent.click(screen.getByRole("button", { name: "Don't send" }), {
+		detail: 1,
+	});
 	expect(readAgentLoad).toHaveBeenLastCalledWith(
 		"local",
 		"agent-1",
@@ -936,10 +944,12 @@ it("shows a message on another backend, which takes no request to send it again"
 			}}
 		/>,
 	);
-	await screen.findByText("A message may not have arrived.");
+	await screen.findByText(
+		"A message may not have arrived. If the agent didn't answer it, send it again. To send it, copy it into the message box.",
+	);
 	expect(screen.getByText(/Run the tests/)).toBeTruthy();
 	expect(screen.queryByText("Send it again")).toBeNull();
-	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+	fireEvent.click(screen.getByRole("button", { name: "Don't send" }));
 	expect(vi.mocked(readAgentLoad).mock.lastCall?.slice(0, 3)).toEqual([
 		"remote",
 		expect.any(String),
