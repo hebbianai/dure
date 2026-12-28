@@ -15,7 +15,7 @@ use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
     AgentExecutionProfileV1, AgentInteractionProfileV1, AgentRuntimeLaunchSelectionV1,
     AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
-    AgentRuntimeTransitionStore as _, AgentSpawnModelSelectionV1, ProviderIdV1,
+    AgentRuntimeTransitionStore as _, AgentSpawnModelSelectionV1, DomainStore as _, ProviderIdV1,
 };
 use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
@@ -63,6 +63,22 @@ pub(super) async fn successor_launch_selection(
     .and_then(Result::ok)
     .unwrap_or_default();
     carry_session_settings(&intent.source.provider_id, inherited, observed)
+}
+
+/// The selection the terminal `intent` starts will launch with
+/// ([`successor_launch_selection`]), read before its account is prepared.
+pub(super) async fn inherited_launch_selection(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> AgentRuntimeLaunchSelectionV1 {
+    let source = &intent.source;
+    let provider_id = intent.target_provider_id();
+    if *provider_id != source.provider_id {
+        return intent.effective_launch_selection();
+    }
+    let home = provider_home(state, provider_id, &intent.target_execution_profile).await;
+    let relaunched_at_ms = relaunched_at_ms(state, source).await;
+    successor_launch_selection(intent, home, relaunched_at_ms).await
 }
 
 /// `intent` with the selection its Chat starts with, where it moves a terminal
@@ -271,17 +287,55 @@ pub(crate) async fn provider_home(
     crate::provider_credential_profile::provider_state_directory(provider_id, resolved.as_ref())
 }
 
+/// The conversation `selection`'s terminal runs, by its binding, which the
+/// Host pass keeps current. `None` for a Chat.
+pub(crate) async fn terminal_conversation(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+) -> Option<String> {
+    if selection.interaction_profile != AgentInteractionProfileV1::NativeCli {
+        return None;
+    }
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&selection.agent_id)
+        .await;
+    authority.ok()??.binding.provider_conversation_id
+}
+
+/// The model a successor of `selection` launches with when it inherits it, by
+/// which the accounts it may move to are judged. Not always the one that runs
+/// ([`running_model`]): a pick inside the terminal is carried over once a turn
+/// ran on it ([`successor_launch_selection`]).
+pub(crate) async fn successor_model(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+) -> Option<String> {
+    let recorded = match terminal_conversation(state, selection).await {
+        Some(conversation) => {
+            recorded_since_relaunch(state, selection, &conversation, read_session_settings_roots)
+                .await
+        }
+        None => None,
+    };
+    recorded
+        .and_then(|settings| recorded_selection(&settings).0)
+        .or_else(|| selection.model.clone())
+        .map(|model| model.as_str().to_owned())
+}
+
 /// The model `conversation` runs on `source`'s account (#2662): the one
 /// Claude's limit message since its latest turn names, as that turn ran out
 /// of its window (it counts only through a window the account reports for
-/// that name, so another name leaves the model unknown), else that turn's,
+/// that name, so another name leaves the model unknown), or agy's prompt since
+/// then names as picked, else that turn's,
 /// which an inheriting successor launches with too, or else the selection's.
 /// Only records since Dure last relaunched it with a selection of its own
 /// count ([`relaunched_at_ms`]). `None` where none names one, and after a
 /// `/model` since, until the next turn records the change: the successor
 /// still launches with the earlier turn's model then, but a limit can't be
 /// judged by a model the person has just moved off.
-pub(super) async fn running_model(
+pub(crate) async fn running_model(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     conversation: Option<&str>,
@@ -296,7 +350,7 @@ pub(super) async fn running_model(
         {
             Some(model)
         }
-        Some(SessionModel::LimitHit(model)) => Some(model),
+        Some(SessionModel::Shown(model)) => Some(model),
         Some(SessionModel::ChangedSince) => None,
         _ => selected,
     }

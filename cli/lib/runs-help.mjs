@@ -1,3 +1,5 @@
+import { FOLLOW_PR_HELP } from "./run-pull-requests.mjs";
+
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
   dure runs show <agent> [--backend ID] [--json]
@@ -20,7 +22,7 @@ export const RUNS_HELP = `Usage:
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
-  dure runs follow-checks <agent> [on|off] [--backend ID] [--json]
+  dure runs follow-pr <agent> [on|off] [--backend ID] [--json]  (also follow-checks)
   dure runs handover <agent> [--backend ID] [--json]   Start fresh from the agent's written handover
   dure runs compact <agent> [--backend ID] [--json]    Compact with a short summary
   Both take a local Claude agent name or ID and wait for its current turn to end.
@@ -52,12 +54,7 @@ List and show add the pull requests the backend observed on each Run's own branc
 (opened, closed, reopened or merged) and show checks while the pull request is open.
 The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
-Follow-checks shows the agent's branch and open pull requests. It is off by default.
-On a branch other than the default, turn it on to tell the agent once per failing commit,
-including a failure that still stands. Dure waits for the next turn and wakes a
-resting agent. Off or the end of the watch cancels waiting messages.
-Show says what was sent, what waits and when a person is needed (run.followChecks
-in --json). The message grants no permissions.
+${FOLLOW_PR_HELP}
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records
