@@ -29,7 +29,11 @@ import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
-import { accountFolderEntries } from "../../../cli/lib/contracts/account-preparation-check.mjs";
+import {
+	type AccountFolderEntries,
+	accountFolderEntries,
+	OWN_ENTRY_CHECKS,
+} from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { ownLoginFailure } from "../../../cli/lib/contracts/agent-login-failures.mjs";
 import {
 	isSharingRefusal,
@@ -70,13 +74,11 @@ const TARGET_LOGIN = {
 const RECOVERING = "account_switch_session_recovering";
 /** The backend predates sharing; the code `dure` uses for it too. */
 const BACKEND_OUTDATED = "account_switch_backend_outdated";
-/** Checks of the new account's folder its own entries fail: the switch's
- * message lists them, worded with them (#2733), and the accounts dialog may
- * offer a new account for them. */
-const OWN_ENTRY_CHECKS: readonly unknown[] = [
-	"credential_overlay_wrong_type",
-	"credential_overlay_wrong_target",
-];
+/** The target account's folder already holds its own entries where Dure links
+ * shared provider state (#2733, #3530): nothing stopped or switched, active
+ * files stay intact, and the switcher offers another account or separate
+ * sign-in. */
+const FOLDER_IN_USE = "account_switch_folder_in_use";
 const WORDED = new RegExp(`\\b(account_[a-z_]+|${PARKED}): (.+)$`, "s");
 
 export class AccountSwitchFailure extends Error {
@@ -86,10 +88,67 @@ export class AccountSwitchFailure extends Error {
 		/** The backend's refusal this words, when it is one: whether another
 		 * try may get past it is its own (#2662). */
 		readonly refusal?: DureBackendRequestError,
+		/** Another usable account offered beside an occupied-folder refusal
+		 * (#3530). */
+		readonly alternative?: string,
 	) {
 		super(`${code}: ${sentence}`);
 		this.name = "AccountSwitchFailure";
 	}
+}
+
+/** Word conflicting own entries `{ names, more }` in the app's locale, ending
+ * with "Nothing was changed." (#2733, #3530). */
+function accountFolderConflictSentence(
+	entries: AccountFolderEntries,
+): string {
+	const { names, more } = entries;
+	const listed = listOf(
+		more
+			? [...names, t("agents.accountSwitch.moreEntries", { count: more })]
+			: names,
+	);
+	return unchanged(t("agents.accountSwitch.accountFolder", { entries: listed }));
+}
+
+/** Build an occupied-folder failure from a backend refusal, carrying any
+ * backend-suggested alternative account (#3530). */
+function occupiedFolderFailure(
+	entries: AccountFolderEntries,
+	options?: { refusal?: DureBackendRequestError; alternative?: string },
+): AccountSwitchFailure {
+	return new AccountSwitchFailure(
+		FOLDER_IN_USE,
+		accountFolderConflictSentence(entries),
+		options?.refusal,
+		options?.alternative,
+	);
+}
+
+export function isOccupiedFolderFailure(failure: unknown): boolean {
+	return (
+		failureCode(failure) === FOLDER_IN_USE ||
+		Boolean(accountFolderEntries(textOf(failure)))
+	);
+}
+
+export function occupiedFolderAlternative(failure: unknown): string | undefined {
+	if (failure instanceof AccountSwitchFailure && failure.alternative) {
+		return failure.alternative;
+	}
+	if (
+		failure &&
+		typeof failure === "object" &&
+		"details" in failure &&
+		failure.details &&
+		typeof failure.details === "object" &&
+		"alternative" in failure.details &&
+		typeof failure.details.alternative === "string" &&
+		failure.details.alternative
+	) {
+		return failure.details.alternative;
+	}
+	return undefined;
 }
 
 /** A switch that would change an account nobody agreed to yet. */
@@ -124,17 +183,7 @@ export function accountSwitchFailureSentence(
 	if (worded) return worded[2];
 	if (text === PARKED) return stopped(t("agents.accountSwitch.unfinished"));
 	const entries = accountFolderEntries(text);
-	if (entries) {
-		const { names, more } = entries;
-		const listed = listOf(
-			more
-				? [...names, t("agents.accountSwitch.moreEntries", { count: more })]
-				: names,
-		);
-		return unchanged(
-			t("agents.accountSwitch.accountFolder", { entries: listed }),
-		);
-	}
+	if (entries) return accountFolderConflictSentence(entries);
 	return isSharingRefusal(text) ? unchanged(reason(text, {})) : undefined;
 }
 
@@ -186,7 +235,7 @@ export function isSwitchNotFailed(failure: unknown): boolean {
 export function switchFailurePasses(failure: unknown): boolean {
 	if (isSwitchRecovering(failure)) return true;
 	const loginCannotBeUsed =
-		/^account_switch_(target|current)_/.test(failureCode(failure) ?? "") ||
+		/^account_switch_(target|current|folder)_/.test(failureCode(failure) ?? "") ||
 		(failure instanceof DureBackendRequestError &&
 			ownLoginFailure(failure.code) !== undefined) ||
 		!!accountFolderEntries(textOf(failure));
@@ -440,9 +489,32 @@ export async function accountSwitchFailure(
 	if (error instanceof DureAgentRuntimeChangeRefusal) {
 		const failure = ownLoginFailure(error.code);
 		const check = error.details?.reasonCheck;
+		const alternative =
+			typeof error.details?.alternative === "string" &&
+			error.details.alternative
+				? error.details.alternative
+				: undefined;
+		if (
+			failure === "managed_provider_credential_unavailable" &&
+			(OWN_ENTRY_CHECKS.includes(check as (typeof OWN_ENTRY_CHECKS)[number]) ||
+				accountFolderEntries(error.message))
+		) {
+			const entries = accountFolderEntries(error.message);
+			return entries
+				? occupiedFolderFailure(entries, { refusal: error, alternative })
+				: new AccountSwitchFailure(
+						FOLDER_IN_USE,
+						t("agents.accountSwitch.targetCheck", {
+							account: accountName(targetCredentialId),
+							check: accountCheckWords(check) ?? t("agents.accountCheck.ownEntries"),
+						}),
+						error,
+						alternative,
+					);
+		}
 		const words =
 			failure === "managed_provider_credential_unavailable" &&
-			!OWN_ENTRY_CHECKS.includes(check)
+			!OWN_ENTRY_CHECKS.includes(check as (typeof OWN_ENTRY_CHECKS)[number])
 				? accountCheckWords(check)
 				: undefined;
 		if (words)

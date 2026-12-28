@@ -15,6 +15,7 @@ import {
 import { noteSwitchByHand } from "@/lib/agents/accountServersLeft";
 import {
 	accountSwitchFailureSentence,
+	isOccupiedFolderFailure,
 	isParkedSwitch,
 	isSharingNotAgreed,
 	isSwitchNotFailed,
@@ -22,6 +23,7 @@ import {
 	isSwitchUnderWay,
 	isTargetSignedOut,
 	missingLoginFailure,
+	occupiedFolderAlternative,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
@@ -167,6 +169,13 @@ export function useAgentAccountSwitch({
 	}>(sessionKey);
 	const [remoteRecoveryAccount, setRemoteRecoveryAccount] =
 		useRuntimeOwnedValue<AccountProfile>(runtimeOwnerKey);
+	// Target & backend-suggested alternative account for an occupied-folder
+	// refusal (#3530), so the menu can offer switching to the next usable
+	// account beside signing in separately.
+	const [occupiedConflict, setOccupiedConflict] = useRuntimeOwnedValue<{
+		targetId: string | null;
+		alternativeId?: string;
+	}>(sessionKey);
 
 	const [sharing, setSharing] =
 		useRuntimeOwnedValue<SharingRequest>(sessionKey);
@@ -216,12 +225,35 @@ export function useAgentAccountSwitch({
 	};
 	// Say why it was blocked: waiting for the first message and a conflict the
 	// user must resolve are different states.
-	const reportAccountFailure = (error: unknown) => {
+	const reportAccountFailure = (
+		error: unknown,
+		targetAccountId?: string | null,
+	) => {
 		// A switch that didn't fail keeps its code, which the switcher reads as
 		// a waiting or unconfirmed switch rather than a failed one, and so does
 		// one kept for a login whose folder is missing, which it offers the
 		// accounts for, or for an account signed out, which it offers that
-		// account's sign-in for (#2662).
+		// account's sign-in for (#2662), or an occupied target folder, which
+		// offers the next usable account and separate sign-in (#3530).
+		if (isOccupiedFolderFailure(error)) {
+			setOccupiedConflict({
+				targetId: targetAccountId ?? null,
+				alternativeId: occupiedFolderAlternative(error),
+			});
+			const sentence = accountSwitchFailureSentence(error);
+			setAccountFailure(
+				error instanceof Error &&
+					error.message.startsWith("account_switch_folder_in_use:")
+					? error.message
+					: sentence
+						? `account_switch_folder_in_use: ${sentence}`
+						: error instanceof Error
+							? error.message
+							: String(error),
+			);
+			return;
+		}
+		setOccupiedConflict(undefined);
 		if (
 			isSwitchNotFailed(error) ||
 			missingLoginFailure(error) ||
@@ -270,12 +302,16 @@ export function useAgentAccountSwitch({
 		let keepsCurrent: boolean | undefined;
 		setBusyChat(undefined);
 		setAccountFailure(undefined);
+		setOccupiedConflict(undefined);
 		setSharing(
 			stopAtRevision === undefined && agreed
 				? { ...agreed, busy: true, failure: undefined }
 				: undefined,
 		);
 		setRemoteRecoveryAccount(undefined);
+		const pickedChoice = accountId
+			? accountChoices.choiceOf(accountId)
+			: undefined;
 		// A login on a remote backend has no folder here: nothing to repair
 		// or sign in on this computer's side.
 		const localTarget = accountChoices.localAccount(accountId);
@@ -301,11 +337,19 @@ export function useAgentAccountSwitch({
 							});
 							return;
 						}
-						await servers.switchTo(accountId, () =>
+						const runSwitch = () =>
 							agreed
 								? port.switch(accountId, { shareConversations: true })
-								: port.switch(accountId),
-						);
+								: port.switch(accountId);
+						// Skip copying MCP servers into an account folder already
+						// reported as occupied, while still letting the backend
+						// re-check the live folder so a freshly cleared folder succeeds
+						// and a still-occupied folder refuses before busy (#3530).
+						if (pickedChoice?.blocked) {
+							await runSwitch();
+						} else {
+							await servers.switchTo(accountId, runSwitch);
+						}
 						setSharing(undefined);
 					} catch (error) {
 						if (isSwitchUnderWay(error) && stopAtRevision === undefined) {
@@ -360,7 +404,7 @@ export function useAgentAccountSwitch({
 						? { accountId, ...(keepsCurrent !== undefined && { keepsCurrent }) }
 						: undefined,
 				);
-				reportAccountFailure(error);
+				reportAccountFailure(error, accountId);
 			},
 		}).then((outcome) => {
 			if (outcome === "completed") setRemoteRecoveryAccount(undefined);
@@ -423,6 +467,45 @@ export function useAgentAccountSwitch({
 				}
 			: undefined;
 
+	const manageAccounts = !backend
+		? () => {
+				setAccountRecovery(undefined);
+				setAccountsOpen(true);
+			}
+		: undefined;
+	const folderConflict =
+		accountFailure && isOccupiedFolderFailure(accountFailure)
+			? (() => {
+					// Alternative account comes solely from the backend's
+					// authoritative `details.alternative` (provider_recovery_api::suggested);
+					// resolve only its display choice here (#3530).
+					const preferred = occupiedConflict?.alternativeId
+						? accountChoices.choiceOf(occupiedConflict.alternativeId)
+						: undefined;
+					const altChoice =
+						preferred &&
+						preferred.id !== effectiveAccountId &&
+						preferred.id !== occupiedConflict?.targetId &&
+						!preferred.blocked
+							? preferred
+							: undefined;
+					const addAccount = manageAccounts ?? signIn.actions?.add;
+					return altChoice || addAccount
+						? {
+								...(altChoice
+									? {
+											switchAlternative: {
+												id: altChoice.id,
+												name: accountChoiceLabel(altChoice),
+											},
+										}
+									: {}),
+								...(addAccount ? { addAccount } : {}),
+							}
+						: undefined;
+				})()
+			: undefined;
+
 	return {
 		choiceOf: accountChoices.choiceOf,
 		confirmation: busyChat && (
@@ -477,15 +560,9 @@ export function useAgentAccountSwitch({
 					onCancel: cancelPendingAccountSwitch,
 					...(hostActions ? { hostActions } : {}),
 					...(signInTarget ? { signInTarget } : {}),
+					...(folderConflict ? { folderConflict } : {}),
 					// Accounts added here never reach a remote backend's host.
-					...(backend
-						? {}
-						: {
-								onManageAccounts: () => {
-									setAccountRecovery(undefined);
-									setAccountsOpen(true);
-								},
-							}),
+					...(manageAccounts ? { onManageAccounts: manageAccounts } : {}),
 				}
 			: undefined,
 		recoveryGroupAllows: accountChoices.recoveryGroupAllows,

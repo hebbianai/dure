@@ -17,6 +17,7 @@ import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
 interface RefusalDetails {
 	reasonCode?: string;
 	reasonCheck?: string;
+	alternative?: string;
 	pendingCheck?: string;
 	backgroundSessionId?: string;
 	accountFolder?: string;
@@ -63,6 +64,9 @@ export function agentSessionWindowCommandRefusal(
 			: {}),
 		...(isRecord(details) && boundedNonEmptyString(details.reasonCheck, 256)
 			? { reasonCheck: details.reasonCheck }
+			: {}),
+		...(isRecord(details) && boundedNonEmptyString(details.alternative, 256)
+			? { alternative: details.alternative }
 			: {}),
 		// The login a kept source's reason is about, when not its own (#2662).
 		...(isRecord(details) && boundedNonEmptyString(details.reasonLogin, 256)

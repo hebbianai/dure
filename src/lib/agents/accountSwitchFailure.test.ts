@@ -317,13 +317,22 @@ describe("why an account switch did not happen (#2046)", () => {
 			// Whether another try may get past it stays the backend's.
 			expect(failure, check).toMatchObject({ refusal: refused });
 		}
-		// The folder's own entries keep their words, and a check this app
-		// doesn't word, or none, reads as before.
+		// Occupied folder conflicts wrap into an AccountSwitchFailure carrying
+		// the localized safe sentence, refusal and any backend alternative
+		// (#3530); unknown checks read as before.
 		const own = refusedBefore(
-			"credential_overlay_wrong_type: the account folder has its own skills where Dure links the shared ones from the provider's home; move them out of the folder and try again",
-			{ reasonCheck: "credential_overlay_wrong_type" },
+			"credential_overlay_wrong_type: the account folder has its own skills where Dure links the shared ones from the provider's home; leave them intact; use another account or add a new one",
+			{ reasonCheck: "credential_overlay_wrong_type", alternative: "spare" },
 		);
-		expect(await word(own)).toBe(own);
+		const ownFailure = await word(own);
+		expect(ownFailure).toMatchObject({
+			code: "account_switch_folder_in_use",
+			refusal: own,
+			alternative: "spare",
+		});
+		expect(accountSwitchFailureSentence(ownFailure)).toBe(
+			unchanged(t("agents.accountSwitch.accountFolder", { entries: "skills" })),
+		);
 		for (const details of [{ reasonCheck: "credential_v9" }, undefined]) {
 			expect(await sentence(refusedBefore(UNAVAILABLE, details))).toBe(
 				unchanged(t("agents.chat.runtimeRepair.signInCause")),
