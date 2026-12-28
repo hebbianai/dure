@@ -42,7 +42,8 @@ fn screen(below: &str) -> String {
 
 /// The prompt that goes on after a limit closes the menu the program opened
 /// there with Escape and is typed at the prompt behind it. It presses
-/// nothing in a menu the person opened, and waits.
+/// nothing in a menu the person opened, nor for another conversation, and is
+/// not written there.
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_RUNTIME"]
 async fn going_on_after_a_limit_closes_its_menu_uses_real_hmux() {
@@ -52,7 +53,12 @@ async fn going_on_after_a_limit_closes_its_menu_uses_real_hmux() {
     )
     .canonicalize()
     .unwrap();
-    for (name, menu, closes) in [("limit", LIMIT_MENU, true), ("model", MODEL_MENU, false)] {
+    for (name, menu, shown, conversation) in [
+        ("limit", LIMIT_MENU, OpenMenu::AtLimit, CONVERSATION),
+        ("model", MODEL_MENU, OpenMenu::Other, CONVERSATION),
+        ("other", LIMIT_MENU, OpenMenu::Other, "conversation-2"),
+    ] {
+        let closes = shown == OpenMenu::AtLimit;
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let cwd = state.path().canonicalize().unwrap();
@@ -120,11 +126,10 @@ async fn going_on_after_a_limit_closes_its_menu_uses_real_hmux() {
         loop {
             let surface =
                 TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence).unwrap();
-            let drawn = surface.current_frame().text().contains("Keyboard: ");
-            let shown = shown_on(&surface);
+            let menu = menu_on(&surface, conversation);
             let _ = surface.detach();
-            if drawn {
-                assert_eq!(shown, closes, "{name}");
+            if menu.is_some() {
+                assert_eq!(menu, Some(shown), "{name}");
                 break;
             }
             assert!(Instant::now() < deadline, "{name}: no menu drawn");
@@ -144,7 +149,7 @@ async fn going_on_after_a_limit_closes_its_menu_uses_real_hmux() {
             delivery_idempotency_key: format!("dure-{name}-menu-delivery"),
             session,
             intent: WorkflowPromptDeliveryIntentV1::ExistingConversation {
-                provider_conversation_id: CONVERSATION.into(),
+                provider_conversation_id: conversation.into(),
             },
             handoff: "go on".into(),
             start_wait: None,
@@ -160,7 +165,9 @@ async fn going_on_after_a_limit_closes_its_menu_uses_real_hmux() {
             assert_eq!(std::fs::read(file("key")).unwrap(), b"\x1b");
             assert_eq!(std::fs::read(file("prompt")).unwrap(), b"go on");
         } else {
-            assert!(!delivered.unwrap_err().may_have_written);
+            let refused = delivered.unwrap_err();
+            assert_eq!(refused.code, "workflow_prompt_state_stale", "{name}");
+            assert!(!refused.may_have_written);
             assert!(!file("key").exists(), "a key reached the person's menu");
         }
 

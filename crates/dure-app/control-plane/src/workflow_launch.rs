@@ -1800,13 +1800,11 @@ fn deliver_agent_prompt(
     let fence = workflow_session_fence(&request.session)?;
     let catalog = LocalSessionCatalog::new(discovery_root);
     let mut surface = connect_agent_prompt(&catalog, &fence)?;
-    if matches!(
-        request.intent,
-        WorkflowPromptDeliveryIntentV1::ExistingConversation { .. }
-    ) && limit_menu::shown_on(&surface)
+    if let WorkflowPromptDeliveryIntentV1::ExistingConversation {
+        provider_conversation_id,
+    } = &request.intent
     {
-        let _ = surface.detach();
-        surface = limit_menu::close(&catalog, &fence)?;
+        surface = limit_menu::past(surface, &catalog, &fence, provider_conversation_id)?;
     }
     let delivery = match &request.intent {
         // A brief whose agent is not ready within the wait stays with the
