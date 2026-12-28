@@ -26,7 +26,7 @@ import { collectConversationAgentResume, conversationAgentArgs, formatConversati
   from "./conversation-agent-resume.mjs";
 import { agentRunningConversation, conversationHolders, earlierHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
-import { supportsReviews, followChecksLine, formatFollowChecks, requestFollowChecks, pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
+import { FOLLOW_PR_HELP, supportsReviews, followChecksLine, formatFollowChecks, requestFollowChecks, pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
 import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
@@ -94,16 +94,7 @@ List and show add the pull requests the backend observed on each Run's own branc
 (opened, closed, reopened or merged) and show checks while the pull request is open.
 The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
-Follow-pr shows the agent's branch and open pull requests. It is off by default.
-On the agent's own branch, turn it on to tell the agent about failed checks and
-reviews by people who can push to the repository. Dure skips reviews by the
-pull request author and the GitHub account Dure uses. It includes failures
-and requests for changes that still stand. Use show to check other reviews
-yourself. Bot reviews appear there and never wake the agent.
-Messages wait for the next turn and wake a resting agent.
-Off or the end of the watch cancels waiting messages.
-Show says what was sent, what waits and when a person is needed (run.followChecks
-in --json). The message grants no permissions.
+${FOLLOW_PR_HELP}
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records

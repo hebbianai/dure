@@ -76,6 +76,18 @@ export function pullRequestObservationLines(notices, nowMs) {
   });
 }
 
+/** What `dure runs --help` says about following. */
+export const FOLLOW_PR_HELP = `Follow-pr shows the agent's branch and open pull requests. It is off by default.
+On the agent's own branch, turn it on to tell the agent about failed checks and
+reviews by people who can push to the repository. Dure skips reviews by the
+pull request author and the GitHub account Dure uses. It includes failures
+and requests for changes that still stand. Use show to check other reviews
+yourself. Bot reviews appear there and never wake the agent.
+Messages wait for the next turn and wake a resting agent.
+Off or the end of the watch cancels waiting messages.
+Show says what was sent, what waits and when a person is needed (run.followChecks
+in --json). The message grants no permissions.`;
+
 export const FOLLOW_CHECKS = "agent_runtime.follow_checks.v1";
 const NO_BRANCH = "agent_follow_checks_no_branch";
 
