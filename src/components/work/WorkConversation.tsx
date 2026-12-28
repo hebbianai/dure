@@ -37,6 +37,7 @@ import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { useGoOn } from "@/components/agents/chat/useGoOn";
 import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
+import { useChatRepairs } from "@/components/agents/chat/useChatRepairs";
 import { OpenWorkAccount, useWorkFailureLimit, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -203,6 +204,7 @@ function WorkChatConversation({
 	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && limit, useGoOn(agent, failure?.itemId));
 	const recovery = {
 		...useWorkTurnRecovery(agent, failure?.createdAtMs),
+		...useChatRepairs(agent.id, session.page),
 		...(limit && { limit }),
 		goOnWithModel,
 	};

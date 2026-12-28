@@ -831,10 +831,7 @@ impl WindowsHmuxState {
             AttachedStream::RuntimeState(Box::new(connection))
         } else {
             let connection = session
-                .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                    access.surface_access(),
-                    None,
-                ))
+                .connect_with_options(access.surface_options())
                 .map_err(StructuredTerminalAttachFailure::from)?;
             AttachedStream::Viewport(Box::new(
                 TerminalSurfaceAttachment::from_connection(connection)

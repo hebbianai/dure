@@ -39,6 +39,24 @@ pub fn continue_stopped_turn(cause: crate::AccountRecoveryCauseV1) -> String {
     )
 }
 
+/// How long after it a passing fault is still taken up (#4529). The work has
+/// moved on from an older one, such as one from before Dure went on by itself.
+pub const PASSING_FAULT_TAKEN_WITHIN_MS: i64 = 60 * 60_000;
+/// How long recovery gets to take up a new fault: a Host pass, and the time
+/// Claude gets to write its record.
+pub const PASSING_FAULT_DECIDED_WITHIN_MS: i64 = 45_000;
+/// How long after a try was due its error stays no news, by the time the
+/// backend ran. One that still waits for the provider then goes on waiting,
+/// but whoever started the agent may have a way to go on without it.
+pub const PASSING_FAULT_REPAIRED_WITHIN_MS: i64 = 60 * 60_000;
+
+/// What an agent is told as it goes on after a passing fault (#4529). A turn
+/// that a fault cut off may have run commands, so its input is never sent
+/// again.
+pub const CONTINUE_AFTER_FAULT_V1: &str = "Your last answer was cut off by a lost connection or a \
+    fault at the provider. Continue where you left off; before you run a command again that you \
+    had started, check what it has done.";
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentRecoveryRecordV1 {
@@ -427,13 +445,16 @@ impl AgentRecoveryAttemptV1 {
         .account_recovery_cause()
     }
 
-    /// Whether the attempt goes on in the same terminal after a fault that
-    /// passes by itself (#4529). No other attempt is made for a provider
-    /// error, which no account and no reset repairs.
+    /// Whether the attempt goes on in the same terminal or conversation after
+    /// a fault that passes by itself (#4529). No other attempt is made for a
+    /// provider error, which no account and no reset repairs.
     #[must_use]
     pub fn repairs_passing_fault(&self) -> bool {
-        matches!(self, Self::Native(record)
-            if record.native_failure.reason == AgentTurnFailureReasonV1::ProviderError)
+        let reason = match self {
+            Self::Conversation(record) => record.failure.reason,
+            Self::Native(record) => record.native_failure.reason,
+        };
+        reason == AgentTurnFailureReasonV1::ProviderError
     }
 
     /// When the failure happened, which a recovery policy must predate.
@@ -564,6 +585,9 @@ pub struct AgentRecoveryWaitV1 {
     /// wait's keys exactly, so `agent_recovery.waits` says it beside them.
     #[serde(skip)]
     pub repairs_passing_fault: bool,
+    /// Why the turn was cut off, where the conversation itself says so.
+    #[serde(skip)]
+    pub fault_cause: Option<crate::AgentPassingFaultCauseV1>,
 }
 
 /// A native terminal Agent whose recovery moves it to another account if
@@ -663,8 +687,9 @@ pub trait AgentRecoveryStore: Send + Sync {
     ) -> DomainStoreFuture<'a, bool>;
 
     /// Each open Agent whose latest native attempt was for a passing fault in
-    /// the terminal it still has, and went on or stopped, with that attempt.
-    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>>;
+    /// the terminal it still has, and went on or stopped, with that attempt,
+    /// and the latest attempt a person stopped for each Chat.
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryAttemptV1>>;
 
     /// Every native terminal Agent whose expired sign-in recovery moves to
     /// another account, in Agent order: by the same preconditions the owner
