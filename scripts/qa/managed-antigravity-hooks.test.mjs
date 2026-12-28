@@ -1092,3 +1092,53 @@ test("a subagent, an unknown event or an unfenced terminal reports nothing", () 
   const { rootConversationId: _, ...legacy } = event("PreInvocation");
   assert.equal(normalizeAntigravityReport(legacy, fence).report.activity, "working");
 });
+
+const another = "0b0b0b0b-1b1a-4923-93fb-2d0ab52d9a51";
+
+/** agy's folder with a lock file for each of `locks`, held by another process
+ * for `shown`, the conversation on screen. */
+async function agyFolder(t, locks, shown) {
+  const { home } = scratch(t, "dure-agy-presence-", { runtime: false });
+  const agy = path.join(home, ".gemini/antigravity-cli");
+  fs.mkdirSync(path.join(agy, "presence"), { recursive: true });
+  const lock = (id) => path.join(agy, "presence", `${id}.lock`);
+  for (const id of locks) fs.writeFileSync(lock(id), "");
+  if (shown) {
+    const holder = spawn("python3", ["-I", "-S", "-c", "import fcntl,sys\nf=open(sys.argv[1],'r+')\n" +
+      "fcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.read()", lock(shown)],
+    { stdio: ["pipe", "pipe", "inherit"] });
+    t.after(() => holder.stdin.end());
+    await new Promise((resolve, reject) => { holder.stdout.once("data", resolve); holder.once("error", reject); });
+  }
+  return (hookEventName, id) => normalizeAntigravityReport(event(hookEventName, { conversationId: id, rootConversationId: id,
+    artifactDirectoryPath: path.join(agy, "brain", id), terminationReason: "NO_TOOL_CALL", fullyIdle: true }), fence);
+}
+const reported = ["PreInvocation", "PostToolUse", "Stop"];
+
+test("only the conversation agy's terminal shows names the agy process", async (t) => {
+  // The person opened `another` and left `conversationId`, where a turn may still
+  // end and a timer may start one: those move no Host.
+  const report = await agyFolder(t, [conversationId, another], another);
+  for (const name of reported) {
+    const request = report(name, another);
+    assert.equal(request.announcedByProcess, process.ppid, name);
+    assert.equal(request.report.conversation_identity.conversation_id, another, name);
+    const left = report(name, conversationId);
+    assert.equal(left.report.conversation_identity.conversation_id, conversationId, name);
+    assert.equal("announcedByProcess" in left, false, name);
+  }
+});
+
+test("a side question, which has no lock, reports nothing", async (t) => {
+  const report = await agyFolder(t, [conversationId], conversationId);
+  for (const name of reported) assert.equal(report(name, another), undefined, name);
+});
+
+test("where no lock is held, agy reports as before and announces nothing", async (t) => {
+  // An agy without these locks: Dure itself makes the folder for its accounts.
+  for (const report of [await agyFolder(t, []), await agyFolder(t, [conversationId])]) {
+    const request = report("PreInvocation", conversationId);
+    assert.equal(request.report.activity, "working");
+    assert.equal("announcedByProcess" in request, false);
+  }
+});

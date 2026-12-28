@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ServerReport } from "./census";
-import type { HubProbe, HubProbeSession } from "./ipc";
+import type { HubProbe, HubProbeSession, ServerRow } from "./ipc";
 import { createSessionCensus } from "./sessionCensus";
 
-const native = vi.hoisted(() => ({ hubOpen: vi.fn(), takeSessionCensus: vi.fn() }));
+const native = vi.hoisted(() => ({
+  hubOpen: vi.fn(),
+  hubList: vi.fn(),
+  listServers: vi.fn(),
+  takeSessionCensus: vi.fn(),
+}));
 vi.mock("./ipc", () => ({ ipc: native }));
 
 type Options = Parameters<typeof createSessionCensus>[0];
@@ -55,6 +60,8 @@ beforeEach(() => {
     detached: () => census.dispose(), publish, reconcile,
   });
   native.hubOpen.mockResolvedValue(probe);
+  native.hubList.mockResolvedValue(hubs);
+  native.listServers.mockResolvedValue({ servers: [] });
   native.takeSessionCensus.mockResolvedValue(reports);
 });
 afterEach(() => {
@@ -462,4 +469,97 @@ it("catches up on returning to Work when the day elapsed in the background", () 
   window.dispatchEvent(new Event("pageshow"));
   expect(publish.mock.calls).toEqual([[{}, true, true]]);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("reloads stored hubs and servers level-triggered without clearing banner or reverting on overlapping reads (#2690)", async () => {
+  const hostAccount = { user: "dev", host_key_fingerprints: ["SHA256:k"] };
+  const laptop = { id: "laptop", box_label: "MacBook", endpoint: "qa", relay_offered: true };
+  const hostHub = { id: "host", box_label: "Old Host", endpoint: "qa", relay_offered: true, account: hostAccount };
+  const serverRow = (label: string): ServerRow => ({
+    id: "ssh", label, host: "build.local", port: 22, username: "dev",
+    host_key_fingerprint: "SHA256:k", paired: true, attach_key_confinement: "forced_command",
+    has_attach_key: true, has_list_key: true,
+  });
+  state = {
+    ...state,
+    banner: "Keep this notice",
+    hubs: [laptop, hostHub],
+    servers: [serverRow("Old SSH")],
+    reports: [{ server_id: "ssh", server_label: "Old SSH", outcome: { state: "listed", sessions: [session] } }],
+    hubSessions: {
+      host: {
+        hubId: "host",
+        hubLabel: "Old Host",
+        reachable: true,
+        account: hostAccount,
+        sessions: [{ ...session, box_id: "this-laptop", box_label: "Old Host" }],
+      },
+    },
+  };
+  native.hubOpen.mockImplementation(async (id: string) =>
+    id === "laptop"
+      ? { ...probe, id: "laptop", box_label: "MacBook", host_labels_revision: 1 }
+      : { ...probe, id: "host", box_label: "Old Host", sessions: [{ ...session, box_id: "this-laptop", box_label: "Old Host" }], host_labels_revision: 1 },
+  );
+  native.hubList.mockResolvedValue([laptop, { ...hostHub, box_label: "Renamed Build Box" }]);
+  native.listServers.mockResolvedValue({ servers: [serverRow("Renamed Build Box")] });
+
+  // Background 2s poll reloads stored lists without clearing banner or calling reconcile.
+  census.sync();
+  await vi.advanceTimersByTimeAsync(2_000);
+
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(native.hubList).toHaveBeenCalledTimes(1);
+  expect(native.listServers).toHaveBeenCalledTimes(1);
+  expect(state.banner).toBe("Keep this notice");
+  expect(state.hubs[1].box_label).toBe("Renamed Build Box");
+  expect(state.servers?.[0].label).toBe("Renamed Build Box");
+  expect(state.hubSessions.host.hubLabel).toBe("Renamed Build Box");
+  expect(state.hubSessions.host.sessions[0].box_label).toBe("Renamed Build Box");
+  expect(state.reports?.[0].server_label).toBe("Renamed Build Box");
+
+  // Seeing the same revision again does not reload lists again.
+  await census.hubs({ fresh: true });
+  expect(native.hubList).toHaveBeenCalledTimes(1);
+
+  // Overlapping read started before a rename still publishes the latest HubRow label,
+  // never reverting hubLabel back to "Renamed Build Box" when the new probe finishes.
+  const overlappingHost = deferred<HubProbe>();
+  const holdReload = deferred<void>();
+  let hostCalls = 0;
+  native.hubOpen.mockImplementation((id: string) => {
+    if (id === "laptop") {
+      return Promise.resolve({ ...probe, id: "laptop", box_label: "MacBook", host_labels_revision: 2 });
+    }
+    hostCalls += 1;
+    if (hostCalls === 1) {
+      return Promise.resolve({
+        ...probe, id: "host", box_label: "Final Name",
+        sessions: [{ ...session, box_id: "this-laptop", box_label: "Final Name" }],
+        host_labels_revision: 2,
+      });
+    }
+    return overlappingHost.promise;
+  });
+  native.hubList.mockImplementationOnce(async () => {
+    await holdReload.promise;
+    return [laptop, { ...hostHub, box_label: "Final Name" }];
+  });
+  native.listServers.mockResolvedValueOnce({ servers: [serverRow("Final Name")] });
+
+  const first = census.hubs({ fresh: true });
+  await settle();
+  const second = census.hubs({ fresh: true });
+  await settle();
+  holdReload.resolve();
+  await first;
+  overlappingHost.resolve({
+    ...probe, id: "host", box_label: "Final Name",
+    sessions: [{ ...session, box_id: "this-laptop", box_label: "Final Name" }],
+    host_labels_revision: 2,
+  });
+  await second;
+  expect(state.hubSessions.host.hubLabel).toBe("Final Name");
+  expect(state.hubSessions.host.sessions[0].box_label).toBe("Final Name");
+  expect(state.reports?.[0].server_label).toBe("Final Name");
 });

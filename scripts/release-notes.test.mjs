@@ -24,6 +24,8 @@ const CHAT_APPROVALS_NOTE =
   "Claude Chat now asks for approval before some read-only shell commands that use shell syntax, such as `echo $HOME`; this comes from the Claude runtime.";
 const REMOTE_MESSAGES_NOTE =
   "Each of your agents now takes up to 120 messages an hour from a remote backend instead of 30, and messages past that wait instead of being lost.";
+const CHAT_MODELS_NOTE =
+  "In Claude Chat, Default and Opus now run Opus 5.6 and Sonnet runs Sonnet 5.6 (both were 5.5); an agent set to an exact model stays on it. With no effort picked they start at medium, and an effort saved in Claude Code for 5.5 doesn't carry over. This comes from the Claude runtime.";
 // The commits that first ship each change.
 const CATALOG_WRITER = "2982c9d4f1b78e8c5eac5bd540148b1415fa14b1";
 const CLI_MODES = "b3b6c5216551f22d0db75b83999a5c77bacbe483";
@@ -31,6 +33,7 @@ const CLOUD_WRITER = "0423eb880e9795323eeb5c1b6d328b854c123f60";
 const FILE_LINE_WRITER = "723ae430d91fdbb34e0ea04ef8579d2954a7a4d8";
 const CHAT_APPROVALS = "7bf815aacc78be2577aeca5456e2bf69b0b75faa";
 const REMOTE_MESSAGES = "245c4dc2a2a1d49b7db2e46d651b081aac2355f3";
+const CHAT_MODELS = "abd86a060c5ae3d26d323e39aa8209211cc70e41";
 
 /** A source as the notes read it: the commits it has, and how many
  * capabilities it advertises. */
@@ -86,6 +89,13 @@ describe("release compatibility notes", () => {
     expect(releaseCompatibilityNotes(current, [said(REMOTE_MESSAGES_NOTE)])).toEqual([]);
   });
 
+  it("says once that Claude Chat's model names run the 5.6 models, at medium effort when none is picked (#4811)", () => {
+    const current = source({ has: [CHAT_MODELS] });
+    expect(releaseCompatibilityNotes(source(), [])).toEqual([]);
+    expect(releaseCompatibilityNotes(current, [said()])).toEqual([CHAT_MODELS_NOTE]);
+    expect(releaseCompatibilityNotes(current, [said(CHAT_MODELS_NOTE)])).toEqual([]);
+  });
+
   it("says the capability note once the source advertises more than readers before 0.2.94 accept", () => {
     const limit = OLDER_READER_LIMITS.capabilities;
     const at = (capabilities) => source({ has: [CATALOG_WRITER], capabilities });
@@ -97,7 +107,7 @@ describe("release compatibility notes", () => {
 
   it("says every note that applies when no release has said any", () => {
     const current = source({
-      has: [CATALOG_WRITER, CLI_MODES, CLOUD_WRITER, FILE_LINE_WRITER, CHAT_APPROVALS, REMOTE_MESSAGES],
+      has: [CATALOG_WRITER, CLI_MODES, CLOUD_WRITER, FILE_LINE_WRITER, CHAT_APPROVALS, REMOTE_MESSAGES, CHAT_MODELS],
       capabilities: OLDER_READER_LIMITS.capabilities + 1,
     });
     expect(releaseCompatibilityNotes(current, [])).toEqual([
@@ -108,6 +118,7 @@ describe("release compatibility notes", () => {
       FILE_LINES_NOTE,
       CHAT_APPROVALS_NOTE,
       REMOTE_MESSAGES_NOTE,
+      CHAT_MODELS_NOTE,
     ]);
   });
 });

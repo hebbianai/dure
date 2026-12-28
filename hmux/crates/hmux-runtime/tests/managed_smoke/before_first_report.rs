@@ -456,3 +456,64 @@ fn it_may_be_stopped_once_the_program_says_that_it_is_idle() {
         "the Host kept an idle agent"
     );
 }
+
+/// The person opened another conversation in agy, which reports it with its
+/// next turn there, in no order. Only the Host's own agy moves the Host.
+#[test]
+fn the_host_follows_its_own_agy_into_the_conversation_opened_there() {
+    let label = "before-first-report-moved";
+    let resumed = Resumed::start(label);
+    resumed.shows(IDLE);
+    let reports = |announced_by: Option<u32>, id: &str| {
+        let mut request = serde_json::json!({
+            "schema": "hmux-managed-agent-state-report-v1",
+            "schemaVersion": 1,
+            "expectedFence": resumed.fixture.expected_fence,
+            "report": {
+                "request_id": "moved", "identity_only": false, "activity": "waiting",
+                "attention": "none", "turn_completed": false,
+                "conversation_identity": { "provider_id": "antigravity", "conversation_id": id },
+            },
+        });
+        if let Some(process) = announced_by {
+            request["announcedByProcess"] = process.into();
+        }
+        let mut broker = std::process::Command::new(&resumed.fixture.runtime)
+            .args(["--no-autostart", "internal-hmux-managed-agent-state-report"])
+            .env("HMUX_DISCOVERY_ROOT", &resumed.fixture.discovery_root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        hmux_runtime_contract::write_json_frame(&mut broker.stdin.take().unwrap(), &request)
+            .unwrap();
+        let output = broker.wait_with_output().unwrap().stdout;
+        serde_json::from_slice::<serde_json::Value>(&output[4..]).unwrap()["state"].clone()
+    };
+    let agy = resumed
+        .fixture
+        .created
+        .session()
+        .descriptor()
+        .provider_process
+        .process_id;
+    assert_eq!(reports(None, "conversation-opened"), "refused");
+    assert_eq!(
+        reports(Some(std::process::id()), "conversation-opened"),
+        "refused",
+        "another process moves no Host"
+    );
+    assert_eq!(reports(Some(agy), "conversation-opened"), "completed");
+    // The turn's later reports announce nothing.
+    assert_eq!(reports(None, "conversation-opened"), "completed");
+    assert_eq!(
+        reports(None, CONVERSATION),
+        "refused",
+        "the one left behind brings nobody back"
+    );
+    resumed
+        .asks_the_host("the message", "conversation-opened")
+        .unwrap();
+    wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
+    resumed.fixture.stop(label);
+}
