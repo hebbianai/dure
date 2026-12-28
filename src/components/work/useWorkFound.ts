@@ -46,7 +46,7 @@ export function useWorkFound(
 			every.map((row, index) => [
 				row.key,
 				{
-					name: names[index],
+					name: row.child?.name ?? names[index],
 					project: projects.find((each) => each.id === row.agent?.app.projectId)?.name,
 					messagesSearched: row.direct !== undefined && directConversations().searches(row.direct.source.profile),
 				},
