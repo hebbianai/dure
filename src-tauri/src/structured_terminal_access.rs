@@ -254,7 +254,7 @@ impl RequestedTerminalSurfaceAccess {
         }
     }
 
-    /// What reaches the WebView named `webview` through this access.
+    /// What a viewport stream forwards to the WebView for this access.
     pub(crate) fn delivery(self, webview: &str) -> StructuredTerminalDelivery {
         match self {
             Self::Semantic => StructuredTerminalDelivery::Control,
@@ -273,6 +273,17 @@ pub(crate) enum AttachedStream {
 }
 
 impl AttachedStream {
+    pub(crate) fn delivery(
+        &self,
+        access: RequestedTerminalSurfaceAccess,
+        webview: &str,
+    ) -> StructuredTerminalDelivery {
+        match self {
+            Self::RuntimeState(_) => StructuredTerminalDelivery::Control,
+            Self::Viewport(_) => access.delivery(webview),
+        }
+    }
+
     pub(crate) fn position(&self) -> (String, u64, u64) {
         match self {
             Self::Viewport(view) => {
@@ -549,7 +560,8 @@ mod tests {
         assert!(connection.initial_snapshot().is_none());
         let mut stream = AttachedStream::RuntimeState(Box::new(connection));
         assert_eq!(stream.position(), ("epoch".into(), 1, 0));
-        let delivery = RequestedTerminalSurfaceAccess::Hidden.delivery("hidden");
+        let delivery = stream.delivery(RequestedTerminalSurfaceAccess::Hidden, "hidden");
+        assert!(matches!(delivery, StructuredTerminalDelivery::Control));
         let records = [
             FrameBody::AgentRuntimeState(
                 serde_json::from_value(serde_json::json!({

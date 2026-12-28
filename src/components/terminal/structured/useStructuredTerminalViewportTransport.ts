@@ -117,7 +117,8 @@ export function useStructuredTerminalViewportTransport({
 	};
 	const attachmentContextRef = useRef(attachmentContext);
 	attachmentContextRef.current = attachmentContext;
-	const presentedAttachmentTokenRef = useRef(attachmentToken);
+	const presentedAttachmentTokenRef = useRef<string | undefined>(attachmentToken);
+	const [stateOnlyToken, setStateOnlyToken] = useState<string>();
 	const eventCursorRef = useRef(createTerminalViewportEventCursor());
 	const recoveryHighWaterRef = useRef<AttachmentRecoveryHighWater>({
 		state: "armed",
@@ -285,6 +286,7 @@ export function useStructuredTerminalViewportTransport({
 			replacementAttachmentToken,
 		};
 		let attachmentLive = true;
+		let stateOnly = false;
 		let initialPresentationBarrierMarked = false;
 		let detachment: Promise<void> | undefined;
 		let detachmentFailureReported = false;
@@ -317,6 +319,7 @@ export function useStructuredTerminalViewportTransport({
 				if (upstreamSequenceRef.current?.attachment === attachment) {
 					observerIdRef.current = undefined;
 					attachedObserverRef.current = undefined;
+					if (stateOnly) setStateOnlyToken(undefined);
 				}
 			}
 			if (!detachment) {
@@ -331,7 +334,6 @@ export function useStructuredTerminalViewportTransport({
 			return detachment;
 		};
 		let agentRuntimeFence: StructuredAgentRuntimeAttachmentFence | undefined;
-		let stateOnly = false;
 		if (attachReconnectRef.current.attachmentKey !== attachmentKey) {
 			attachReconnectRef.current = { attachmentKey, failures: 0 };
 		}
@@ -757,8 +759,11 @@ export function useStructuredTerminalViewportTransport({
 				if (attachedSurface.runtimeStateOnly) {
 					// The Host has no viewport revision to prime or frame to wait for.
 					stateOnly = true;
+					// A returning writer can reuse its old token before its first frame arrives.
+					presentedAttachmentTokenRef.current = undefined;
+					setStateOnlyToken(attachmentToken);
 					onPaneConnectionStateRef.current?.("live");
-					pendingRecoveryFailureRef.current = null;
+					resolveFailureWithCompleteFrame(attachment);
 				} else {
 					setTerminalCellLimit(surfaceId, attachedSurface.maxCells);
 					replicaRef.current = primeStructuredTerminalViewport(observerId, attachedSurface);
@@ -787,7 +792,7 @@ export function useStructuredTerminalViewportTransport({
 					presentedAttachmentTokenRef.current = attachment.attachmentToken;
 					markInitialPresentationBarrier();
 					setReplica(replicaRef.current);
-				} else if (!retainLastCompletePresentation) {
+				} else if (!stateOnly && !retainLastCompletePresentation) {
 					presentedAttachmentTokenRef.current = attachmentToken;
 					setReplica(replicaRef.current);
 				}
@@ -856,6 +861,7 @@ export function useStructuredTerminalViewportTransport({
 		writable: access === "writer",
 		replica,
 		readLatestCompleteFrame,
+		stateOnlyAttached: stateOnlyToken === attachmentToken,
 		presentationIsCurrent:
 			presentedAttachmentTokenRef.current === attachmentToken,
 		error,

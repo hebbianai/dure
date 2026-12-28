@@ -881,7 +881,8 @@ export function StructuredTerminalView({
 			<StructuredTerminalRecoveryStatus
 				paneId={paneApi?.id}
 				ended={binding.runtime === "hmux_standalone_v1" && paneHealth?.state === "ended"}
-				connectionPending={!viewportTransport.presentationIsCurrent || viewportReplica.frame === null}
+				connectionPending={!viewportTransport.stateOnlyAttached &&
+					(!presentationIsCurrent || viewportReplica.frame === null)}
 				error={terminalError}
 				errorMessageId={terminalErrorMessageId}
 				onDismiss={dismissTerminalError}

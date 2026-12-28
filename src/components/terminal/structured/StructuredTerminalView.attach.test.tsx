@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HmuxSessionFailureError } from "@/lib/hmux/failure/sessionFailure";
+import {
+	HMUX_PROVIDER_EXITED_AT_SIGN_IN,
+	HmuxSessionFailureError,
+} from "@/lib/hmux/failure/sessionFailure";
 import { t } from "@/lib/i18n";
 import { systemNotify } from "@/lib/settings/notify";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
@@ -179,6 +183,19 @@ function commandBridgeOscPayload(value: unknown): string {
 		.replace(/\+/g, "-")
 		.replace(/\//g, "_")
 		.replace(/=+$/, "")}`;
+}
+
+function terminalPaneApi(id: string) {
+	const listen = () => ({ dispose: () => {} });
+	return {
+		id,
+		getWindow: () => window,
+		group: { api: { onWillFocus: listen } },
+		onDidGroupChange: listen,
+		onDidActiveChange: listen,
+		onDidVisibilityChange: listen,
+		onDidActiveGroupChange: listen,
+	} as unknown as IDockviewPanelProps["api"];
 }
 
 describe("StructuredTerminalView resize transaction", () => {
@@ -1626,18 +1643,9 @@ describe("StructuredTerminalView resize transaction", () => {
 		const workspaceId = "workspace_source";
 		const paneHealthId = "desktop-a:term:ssh";
 		const onHmuxSessionExit = vi.fn();
-		const listen = () => ({ dispose: () => {} });
 		const paneId = "ssh-shell";
 		const open = () => renderTerminalView({
-			paneApi: {
-				id: paneId,
-				getWindow: () => window,
-				group: { api: { onWillFocus: listen } },
-				onDidGroupChange: listen,
-				onDidActiveChange: listen,
-				onDidVisibilityChange: listen,
-				onDidActiveGroupChange: listen,
-			} as never,
+			paneApi: terminalPaneApi(paneId),
 			sessionId,
 			binding: remoteHmuxStandaloneBinding(sessionId, workspaceId, "host-rts", "cold"),
 			paneHealthId,
@@ -2520,6 +2528,9 @@ describe("StructuredTerminalView resize transaction", () => {
 			],
 		};
 		const paneHealthId = "desktop-a:agent:agent-a";
+		const paneId = "agent:agent-a";
+		const paneApi = terminalPaneApi(paneId);
+		const status = () => paneActionSnapshot(paneId)?.status;
 		const json = (record: unknown) =>
 			new TextEncoder().encode(JSON.stringify(record));
 		const exit = json({
@@ -2540,6 +2551,7 @@ describe("StructuredTerminalView resize transaction", () => {
 
 		async function hidePaintedPane() {
 			const props = {
+				paneApi,
 				paneHealthId,
 				onHmuxSessionExit: vi.fn(),
 				onProviderConversationIdentity: vi.fn(),
@@ -2615,7 +2627,9 @@ describe("StructuredTerminalView resize transaction", () => {
 				identity,
 				binding("session-a"),
 			);
+			expect(status()).toBe("attached");
 			show();
+			expect(status()).toBe("connecting");
 			expect(mocks.detach).toHaveBeenCalledWith(structuredObserverId(2));
 			expect(mocks.attach.mock.calls[2][0].access).toBe("writer");
 			expect(visibleTerminalText(view.container)).toContain("last painted");
@@ -2627,6 +2641,7 @@ describe("StructuredTerminalView resize transaction", () => {
 				);
 				resolveAttach();
 			});
+			expect(status()).toBe("attached");
 			expect(visibleTerminalText(view.container)).toContain("latest output");
 			expect(mocks.setSessionTitle).toHaveBeenLastCalledWith(
 				"session-a",
@@ -2638,6 +2653,7 @@ describe("StructuredTerminalView resize transaction", () => {
 			const { view, onRecords, onHmuxSessionExit, show } =
 				await hidePaintedPane();
 			await deliverRecord(onRecords[1], exit);
+			expect(status()).not.toBe("attached");
 			expect(onHmuxSessionExit).toHaveBeenCalledWith({
 				exitCode: 3,
 				reason: "complete",
@@ -2664,6 +2680,142 @@ describe("StructuredTerminalView resize transaction", () => {
 			expect(visibleTerminalText(view.container)).toContain("last painted");
 			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
 		});
+
+		it("reports a prewarmed observer as attached until reveal needs a writer frame", async () => {
+			mocks.workspaceActive = false;
+			const { onRecords, resolveAttach } = installDeferredAttachMock(
+				2,
+				() => stateOnly,
+			);
+			const props = { paneApi, paneHealthId };
+			const view = renderTerminalView(props);
+			await flushFrames();
+			expect(status()).toBe("attached");
+			expect(mocks.send).not.toHaveBeenCalled();
+
+			mocks.workspaceActive = true;
+			view.rerender(terminalElement("session-a", props));
+			expect(status()).toBe("connecting");
+			await act(async () => {
+				onRecords[1](
+					viewportFrameRecord({ texts: ["first screen"] }).buffer as ArrayBuffer,
+				);
+				resolveAttach();
+			});
+			expect(status()).toBe("attached");
+			expect(visibleTerminalText(view.container)).toContain("first screen");
+		});
+
+		it("clears an exhausted connection error when the census restores the hidden observer", async () => {
+			mocks.workspaceActive = false;
+			const stopFence = stopFenceFixture({ terminalEpoch: "terminal-a" });
+			const sessionId = "hidden-census";
+			const props = {
+				paneApi,
+				paneHealthId,
+				sessionId,
+				binding: hmuxManagedBinding(
+					sessionId,
+					"workspace-a",
+					undefined,
+					undefined,
+					stopFence,
+				),
+			};
+			const summary = hmuxSessionSummaryFixture({
+				sessionId,
+				workspaceId: "workspace-a",
+				terminalEpoch: "terminal-a",
+				stopFence,
+				manifestLifecycle: "ready",
+			});
+			const state = useStore.getState();
+			const previousMetadata = state.hmuxSessionMetadata;
+			const records = installAttachMock(() => stateOnly);
+			const view = renderTerminalView(props);
+			try {
+				await flushFrames();
+				const close = closedRecord("hmux_transport_closed", "lost", "reconnect");
+				await deliverRecord(records[0], close);
+				await deliverRecord(records[1], close);
+				await view.findByText(TERMINAL_CONNECTION_FAILURE);
+				expect(status()).toBe("attach_failed");
+				expect(paneActionSnapshot(paneId)?.actions).toContain("reconnect");
+
+				act(() => state.setHmuxSessionsMetadata([summary]));
+				view.rerender(terminalElement(sessionId, props));
+				await flushFrames();
+				expect(mocks.attach.mock.calls.map(([r]) => r.access)).toEqual([
+					"hidden",
+					"hidden",
+					"hidden",
+				]);
+				expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
+				expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+				expect(status()).toBe("attached");
+				expect(paneActionSnapshot(paneId)?.actions).not.toContain("reconnect");
+			} finally {
+				view.unmount();
+				state.hmuxSessionMetadata = previousMetadata;
+			}
+		});
+
+		it.each(["permanent", "sign-in"])(
+			"preserves a %s refusal across a successful state-only attach",
+			async (kind) => {
+				mocks.workspaceActive = false;
+				const refusal =
+					kind === "permanent"
+						? Object.assign(new Error("refused"), {
+								code: "hmux_authorization_denied",
+								retryDirective: "never",
+							})
+						: new HmuxSessionFailureError({
+								correlationId: "failure_0123456789abcdef",
+								sessionId: "session-a",
+								workspaceId: "workspace-a",
+								terminalEpoch: "terminal-a",
+								code: HMUX_PROVIDER_EXITED_AT_SIGN_IN,
+								phase: "conversation_identity",
+								summary: "Provider requires sign-in.",
+								exitKind: "provider_error",
+								exitCode: 1,
+								occurredUnixMs: "3000",
+								retryPosture: "never",
+							});
+				installAttachMock((index, request) => {
+					if (index === 1) return Promise.reject(refusal);
+					if (index === 2) {
+						request.onRecord(
+							viewportFrameRecord({ texts: ["ready"] }).buffer as ArrayBuffer,
+						);
+						return undefined;
+					}
+					return stateOnly;
+				});
+				const props = { paneApi, paneHealthId };
+				const view = renderTerminalView(props);
+				await flushFrames();
+				expect(status()).toBe("attach_failed");
+				const failure = paneActionSnapshot(paneId)?.error;
+				expect(failure).toContain(kind === "permanent" ? "refused" : "sign-in");
+				for (const active of [true, false]) {
+					mocks.workspaceActive = active;
+					view.rerender(terminalElement("session-a", props));
+					await flushFrames();
+				}
+				expect(mocks.attach.mock.calls.map(([r]) => r.access)).toEqual([
+					"hidden",
+					"writer",
+					"hidden",
+				]);
+				expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
+				expect(paneActionSnapshot(paneId)).toMatchObject({
+					status: "attach_failed",
+					error: failure,
+				});
+			},
+		);
 
 		it("observes an exit even when prewarmed without any screen", async () => {
 			mocks.workspaceActive = false;
@@ -2717,8 +2869,10 @@ describe("StructuredTerminalView resize transaction", () => {
 				closedRecord("hmux_transport_closed", "lost", "reconnect"),
 			);
 			expect(mocks.attach.mock.calls[2][0].access).toBe("hidden");
+			expect(status()).toBe("connecting");
 			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
 			await act(async () => resolveAttach(stateOnly));
+			expect(status()).toBe("attached");
 			expect(mocks.pullWaiters.get(structuredObserverId(3))).toHaveLength(1);
 			expect(onHmuxSessionExit).not.toHaveBeenCalled();
 			expect(visibleTerminalText(view.container)).toContain("last painted");

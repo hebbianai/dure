@@ -129,6 +129,7 @@ export interface StructuredTerminalViewportTransport {
 	readonly writable: boolean;
 	readonly replica: TerminalViewportFrameReplica<InstalledTerminalViewportFrame>;
 	readonly readLatestCompleteFrame: () => InstalledTerminalViewportFrame | null;
+	readonly stateOnlyAttached: boolean;
 	readonly presentationIsCurrent: boolean;
 	readonly error: string | undefined;
 	readonly errorMessageId: TerminalFailureMessageId | undefined;
