@@ -64,6 +64,13 @@ for (const run of runs) {
   if (run.state === "dirty") fs.writeFileSync(path.join(run.checkout, "scratch.txt"), "not committed\n");
   if (run.state === "locked") git(repo, "worktree", "lock", run.checkout);
   if (run.state === "contains_checkout") git(run.checkout, "init", "--quiet", path.join(run.checkout, "vendor", "sdk"));
+  if (run.state === "ignored_files") {
+    fs.writeFileSync(path.join(run.checkout, ".env"), "LOCAL_KEY=1\n");
+    fs.mkdirSync(path.join(run.checkout, "output"), { recursive: true });
+    fs.writeFileSync(path.join(run.checkout, "output", "shot.png"), "png\n");
+    fs.writeFileSync(path.join(run.checkout, "qa.log"), "ok\n");
+    fs.writeFileSync(path.join(run.checkout, "trace.log"), "ok\n");
+  }
   fillBuildOutput(seed, run.checkout, run.gib);
 }
 for (const hand of HAND_WORKTREES) {
@@ -158,7 +165,8 @@ function verify(phase, facts) {
   assert.deepEqual(facts.projects.map((project) => project.name), SCENE_PROJECTS[scene], `${phase}: wrong projects`);
   const reason = {
     merged: labels.merged, no_session: labels.noSession, in_use: labels.inUse, dirty: labels.dirty,
-    locked: labels.locked, contains_checkout: labels.containsCheckout, hand: labels.notCreated,
+    locked: labels.locked, contains_checkout: labels.containsCheckout,
+    ignored_files: labels.ignoredFiles, hand: labels.notCreated,
   };
   for (const project of facts.projects) {
     const specs = [
@@ -167,6 +175,7 @@ function verify(phase, facts) {
     ];
     const byBuildOutput = (left, right) => right.gib - left.gib;
     const removable = specs.filter((spec) => ["merged", "no_session"].includes(spec.state)).sort(byBuildOutput);
+    const ignored = specs.filter((spec) => spec.state === "ignored_files");
     const kept = specs.filter((spec) => !removable.includes(spec)).sort(byBuildOutput);
     const rows = project.lists.flat();
     const expected = [...removable, ...kept].map((spec) => [spec.name, reason[spec.state]]);
@@ -196,6 +205,15 @@ function verify(phase, facts) {
       const size = project.button.split(" · ")[1];
       const freed = removable.length === 1 ? `1 removable frees ${size}` : `${removable.length} removable free ${size}`;
       assert.match(project.status, new RegExp(`^Build output \\S+ · ${freed}$`, "u"), `${phase}: ${project.name} says ${project.status}`);
+    }
+    if (ignored.length === 0) {
+      assert.equal(project.ignoredButton, null, `${phase}: ${project.name} unexpectedly offers ignored removal`);
+    } else {
+      assert.match(
+        project.ignoredButton,
+        new RegExp(`^Remove ${ignored.length} with ignored files · \\S+$`, "u"),
+        `${phase}: ${project.name}'s ignored button`,
+      );
     }
   }
   if (scene === "volumes") {

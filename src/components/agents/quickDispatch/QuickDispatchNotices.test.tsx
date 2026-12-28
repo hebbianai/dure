@@ -143,6 +143,15 @@ describe("QuickDispatchNotices", () => {
 		expect(line()[0]).toContain(t("agents.quickDispatch.claudeChangedHere", { folder }).split("\n")[0]);
 	});
 
+	it.each([
+		String.raw`C:\Users\Kim Lee\My Dure\claude`,
+		String.raw`\\server\share\My Dure\claude`,
+	])("keeps %s selectable as one folder", async (folder) => {
+		const { container } = render(<QuickDispatchNotices dialogOpen={false} />);
+		await act(() => fail(t("agents.quickDispatch.claudeChangedHere", { folder })));
+		expect(container.querySelector("code[data-selectable]")?.textContent).toBe(folder);
+	});
+
 	it("says why a start failed until it is closed or New agent has it", async () => {
 		const { rerender } = render(<QuickDispatchNotices dialogOpen={false} />);
 

@@ -329,6 +329,7 @@ async function sendLocalCommandInput(
 	text: string,
 	submit: boolean,
 	draftGuardWaitMs?: number,
+	automated?: boolean,
 ): Promise<HmuxCommandInputReceipt> {
 	const binding = target.binding;
 	if (binding.source !== "local") {
@@ -353,6 +354,7 @@ async function sendLocalCommandInput(
 			text,
 			submit,
 			...(draftGuardWaitMs === undefined ? {} : { draftGuardWaitMs }),
+			...(automated ? { automated: true } : {}),
 		})
 		.catch(rethrowCommandInputFailure);
 	return receipt;
@@ -367,7 +369,12 @@ async function sendLocalCommandInput(
  */
 async function sendCommandInput<Target extends HmuxInputRecipient>(
 	resolve: () => Target,
-	input: { text: string; submit: boolean; draftGuardWaitMs?: number },
+	input: {
+		text: string;
+		submit: boolean;
+		draftGuardWaitMs?: number;
+		automated?: boolean;
+	},
 ): Promise<{ target: Target; receipt: HmuxCommandInputReceipt }> {
 	const target = resolve();
 	if (!isRemoteHmuxPaneBinding(target.binding)) {
@@ -376,6 +383,7 @@ async function sendCommandInput<Target extends HmuxInputRecipient>(
 			input.text,
 			input.submit,
 			input.draftGuardWaitMs,
+			input.automated,
 		);
 		return { target, receipt };
 	}
@@ -404,6 +412,7 @@ async function sendCommandInput<Target extends HmuxInputRecipient>(
 		...(input.draftGuardWaitMs === undefined
 			? {}
 			: { draftGuardWaitMs: input.draftGuardWaitMs }),
+		...(input.automated ? { automated: true } : {}),
 	}).catch(rethrowCommandInputFailure);
 	return { target: current, receipt };
 }
@@ -416,6 +425,7 @@ export async function sendHmuxPaneCommandInput(
 	binding: () => HmuxPaneBindingV1 | undefined,
 	text: string,
 	submit: boolean,
+	options?: { automated?: boolean },
 ): Promise<void> {
 	await sendCommandInput(
 		() => {
@@ -432,7 +442,7 @@ export async function sendHmuxPaneCommandInput(
 			}
 			return { binding: current };
 		},
-		{ text, submit },
+		{ text, submit, automated: options?.automated },
 	);
 }
 
@@ -456,6 +466,7 @@ export async function sendHmuxAgentCommandInput(
 	text: string,
 	submit: boolean,
 	draftGuardWaitMs?: number,
+	options?: { automated?: boolean },
 ): Promise<HmuxCommandInputReceipt> {
 	const observed = agent.runtimeBinding;
 	const resolve = () => {
@@ -476,8 +487,14 @@ export async function sendHmuxAgentCommandInput(
 		}
 		return current;
 	};
-	return (await sendCommandInput(resolve, { text, submit, draftGuardWaitMs }))
-		.receipt;
+	return (
+		await sendCommandInput(resolve, {
+			text,
+			submit,
+			draftGuardWaitMs,
+			automated: options?.automated,
+		})
+	).receipt;
 }
 
 /** Delivers the first managed-agent turn as one Host-admitted compound write.

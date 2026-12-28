@@ -1027,6 +1027,7 @@ impl TerminalReplay {
             AskedRequest::Is(prompt.shown_request()),
             false,
             false,
+            None,
             now,
         )
     }
