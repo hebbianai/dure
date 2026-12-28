@@ -71,7 +71,12 @@ fn continue_plain_text_preserves_inner_returns_and_defers_only_the_last_byte() {
         let mut body = String::new();
         for (i, line) in rows.iter().enumerate() {
             let marker = if i == 0 { "●" } else { " " };
-            body.push_str(&format!("│ {marker} {line:74} │\r\n"));
+            let color = if line.starts_with('▋') {
+                "\x1b[3;90m"
+            } else {
+                ""
+            };
+            body.push_str(&format!("│ {marker} {color}{line:74}\x1b[0m │\r\n"));
         }
         host.ingest_output(
             &fence(),
@@ -139,7 +144,7 @@ fn a_managed_editor_must_be_identified_before_the_first_byte() {
     let mut other = session("cline");
     let bar = "─".repeat(80);
     other.ingest_output(&fence(), format!(
-        "\x1b[H\x1b[2J\x1b[?25h{bar}\r\n❯ Ask anything...\r\n{bar}\r\n  ○ Plan ● Act (Tab)\x1b[2;3H"
+        "\x1b[H\x1b[2J\x1b[?25h{bar}\r\n❯ \x1b[38;2;131;137;140mAsk anything...\x1b[0m\r\n{bar}\r\n  ○ Plan ● Act (Tab)\x1b[2;3H"
     ).as_bytes()).unwrap();
     for (provider, mut host) in [
         ("cline", host(false)),

@@ -49,6 +49,22 @@ fn recorded(provider: &str, width: u16, empty: bool) -> Vec<u8> {
     if provider == "continue" {
         rows.push_str("\n  ◉ Continue CLI");
     }
+    if empty {
+        // The plain recordings omit OpenTUI's muted foreground, Ink's
+        // grey placeholder and Command Code's inverse cursor cell.
+        rows = match provider {
+            "cline" => rows
+                .replace("❯ What", "❯ \x1b[38;2;131;137;140mWhat")
+                .replace("you?", "you?\x1b[0m"),
+            "continue" => rows
+                .replace("▋", "\x1b[3;90m▋")
+                .replace("shell mode", "shell mode\x1b[0m"),
+            _ => rows.replace(
+                "Ask your question...",
+                "\x1b[7mA\x1b[27;38;2;138;148;168msk your question...\x1b[0m",
+            ),
+        };
+    }
     frame(provider, &rows, cursor)
 }
 
@@ -225,6 +241,10 @@ fn cline_can_take_its_process_observed_brief_after_resume_without_a_hook() {
         .take(14)
         .collect::<Vec<_>>()
         .join("\n");
+    let resumed = resumed.replace(
+        "❯ Ask anything...",
+        "❯ \x1b[38;2;131;137;140mAsk anything...\x1b[0m",
+    );
     draws(&mut replay, &frame("cline", &resumed, (10, 3)));
     assert_eq!(
         replay.agent_prompt_admission(&target),
@@ -306,4 +326,204 @@ fn continue_wraps_an_unbroken_word_against_the_right_border() {
         replay.deferred_enter(id, Instant::now() + SETTLE),
         Some(true)
     );
+}
+
+// The frames left by Escape during a held streaming response in a 40-column PTY.
+fn interrupted(provider: &str) -> Vec<u8> {
+    let bar = "─".repeat(40);
+    match provider {
+        "cline" => frame(
+            provider,
+            &format!(
+                "{bar}\n❯ \x1b[38;2;131;137;140mAsk anything...\x1b[0m\n{bar}\n gpt-4o              ○ Plan ● Act (Tab)\n ██████ (0) $0.00"
+            ),
+            (2, 3),
+        ),
+        "continue" => {
+            let edge = "─".repeat(38);
+            frame(
+                provider,
+                &format!(
+                    " Interrupted by user - Press enter to\n continue\n╭{edge}╮\n│ ●\x1b[3;90m▋Ask anything, @ for context, / for\x1b[0m │\n│   \x1b[3;90mslash commands, ! for shell mode\x1b[0m   │\n│                                      │\n╰{edge}╯\n                        ◉ Continue CLI"
+                ),
+                (9, 1),
+            )
+        }
+        _ => frame(
+            provider,
+            &format!(
+                "❯ Wait for interruption\n\n{bar}\n❯ \x1b[7mA\x1b[27;38;2;138;148;168msk your question...\x1b[0m\n{bar}\n  ? for shortcuts"
+            ),
+            (10, 1),
+        ),
+    }
+}
+
+#[test]
+fn an_interrupted_turn_leaves_an_editor_for_the_next_message() {
+    for provider in PROVIDERS {
+        let mut replay = ready(provider, 40, false);
+        draws(&mut replay, &interrupted(provider));
+        let id = reserve(&mut replay, "one\ntwo\nthree");
+        draws(&mut replay, &three_lines(provider));
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true),
+            "{provider}"
+        );
+    }
+}
+
+fn suggestion(provider: &str, text: &str) -> Vec<u8> {
+    let bar = "─".repeat(40);
+    match provider {
+        "cline" => frame(
+            provider,
+            &format!("{bar}\n❯ {text}\n{bar}\n model  ○ Entwurf ● Aktion (Tab)"),
+            (2, 3),
+        ),
+        "continue" => {
+            let edge = "─".repeat(38);
+            let visible = text.replace("\x1b[2m", "").replace("\x1b[0m", "");
+            let pad = " ".repeat(34 - visible.chars().count());
+            frame(
+                provider,
+                &format!("╭{edge}╮\n│ ● ▋{text}{pad}│\n╰{edge}╯\n ◉ Lokal"),
+                (5, 1),
+            )
+        }
+        _ => frame(
+            provider,
+            &format!("{bar}\n❯ \x1b[7mQ\x1b[27m{text}\n{bar}\n  ? Hilfe"),
+            (8, 1),
+        ),
+    }
+}
+
+#[test]
+fn only_faint_suggestions_can_follow_the_start_cursor() {
+    for provider in PROVIDERS {
+        let mut replay = ready(provider, 40, false);
+        draws(
+            &mut replay,
+            &suggestion(provider, "\x1b[2mVorschlag\x1b[0m"),
+        );
+        assert!(replay.at_empty_paste_editor(None), "{provider}");
+        for text in ["Vorschlag", "\x1b[2mVorschlag\x1b[0mx"] {
+            draws(&mut replay, &suggestion(provider, text));
+            assert!(!replay.at_empty_paste_editor(None), "{provider}");
+        }
+        draws(
+            &mut replay,
+            &suggestion(provider, "\x1b[2mVorschlag\x1b[0m"),
+        );
+        draws(&mut replay, b"\x1b[1C");
+        assert!(!replay.at_empty_paste_editor(None), "{provider}");
+    }
+}
+
+#[test]
+fn ordinary_text_spelling_a_familiar_placeholder_is_a_draft() {
+    for provider in PROVIDERS {
+        let mut replay = ready(provider, 40, false);
+        let rows = include_str!("recorded/agent-editors-40.txt")
+            .lines()
+            .collect::<Vec<_>>();
+        let screen = match provider {
+            "cline" => frame(provider, &rows[..5].join("\n"), (2, 3)),
+            "continue" => frame(
+                provider,
+                &format!("{}\n  ◉ Continue CLI", rows[12..17].join("\n")),
+                (7, 1),
+            ),
+            _ => frame(provider, &rows[22..26].join("\n"), (8, 1)),
+        };
+        draws(&mut replay, &screen);
+        assert!(!replay.at_empty_paste_editor(None), "{provider}");
+    }
+}
+
+#[test]
+fn blank_line_ends_and_tabs_match_only_at_the_drawn_columns() {
+    for provider in PROVIDERS {
+        let bar = "─".repeat(40);
+        let screen = match provider {
+            "cline" => frame(
+                provider,
+                &format!("{bar}\n❯ X  Y\n  ab  cd\n  abcd  e\n{bar}\n model  ○ Plan ● Act (Tab)"),
+                (4, 10),
+            ),
+            "continue" => {
+                // Ink counts each HT as one cell when padding. The terminal
+                // expands it to the next stop, spilling the border below.
+                let edge = "─".repeat(38);
+                frame(
+                    provider,
+                    &format!(
+                        "╭{edge}╮\n│ ● X   Y\n │\n│   ab  cd\n│\n│   abcd        e\x1b[7m \x1b[0m\n      │\n╰{edge}╯\n ◉ Continue CLI"
+                    ),
+                    (10, 1),
+                )
+            }
+            _ => frame(
+                provider,
+                &format!("{bar}\n❯ X     Y\nab      cd\nabcd    e\x1b[7m \x1b[0m\n{bar}"),
+                (10, 1),
+            ),
+        };
+        for (text, matching) in [
+            ("X\tY  \nab\tcd \nabcd\te", true),
+            ("X Y  \nab\tcd \nabcd\te", false),
+            ("X\tY  \nab\tcd \nabcd\te!", false),
+        ] {
+            let mut replay = ready(provider, 40, false);
+            draws(&mut replay, &interrupted(provider));
+            let id = reserve(&mut replay, text);
+            draws(&mut replay, &screen);
+            assert_eq!(
+                replay.deferred_enter(id, Instant::now() + SETTLE) == Some(true),
+                matching,
+                "{provider} {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_blank_at_the_cursor_is_not_a_missing_character() {
+    for provider in PROVIDERS {
+        let mut replay = ready(provider, 40, false);
+        draws(&mut replay, &interrupted(provider));
+        let id = reserve(&mut replay, "Final space ");
+        let bar = "─".repeat(40);
+        let screen = match provider {
+            "cline" => frame(
+                provider,
+                &format!("{bar}\n❯ Final space \n{bar}\n model  ○ Plan ● Act (Tab)"),
+                (2, 15),
+            ),
+            "continue" => {
+                let edge = "─".repeat(38);
+                frame(
+                    provider,
+                    &format!(
+                        "╭{edge}╮\n│ ● Final space \x1b[7m \x1b[0m{}│\n╰{edge}╯\n ◉ Continue CLI",
+                        " ".repeat(22)
+                    ),
+                    (5, 1),
+                )
+            }
+            _ => frame(
+                provider,
+                &format!("{bar}\n❯ Final space \x1b[7m \x1b[0m\n{bar}"),
+                (8, 1),
+            ),
+        };
+        draws(&mut replay, &screen);
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true),
+            "{provider}"
+        );
+    }
 }
