@@ -22,12 +22,21 @@ export function isUsageScope(value: string): value is UsageScope {
   return value === "overview" || isScannableProvider(value);
 }
 
-/** 저장된 목록이 없으면(=한 번도 끄지 않았으면) 전부 켜진 것으로 본다.
- *  기본값을 '꺼짐'으로 두면 지금까지 집계되던 사용자의 화면이 갑자기 비어
- *  버린다. 모르는 값은 버리고, 순서는 SCANNABLE_PROVIDERS를 따른다. */
-export function scanningProviders(saved: readonly string[] | undefined): ScannableProvider[] {
-  if (!saved) return [...SCANNABLE_PROVIDERS];
-  return SCANNABLE_PROVIDERS.filter((p) => saved.includes(p));
+/** An explicit list (even empty) is an allowlist, independent of installation. */
+export function scanningProviders(
+  saved: readonly string[] | undefined,
+  installed: readonly string[] = SCANNABLE_PROVIDERS,
+): ScannableProvider[] {
+  return SCANNABLE_PROVIDERS.filter((p) => installed.includes(p) && (!saved || saved.includes(p)));
+}
+
+export interface UsageLogState {
+  installedAgents: readonly string[];
+  uiPrefs: { usageScanProviders?: string[] };
+}
+
+export function usageLogProviders(state: UsageLogState) {
+  return scanningProviders(state.uiPrefs.usageScanProviders, state.installedAgents);
 }
 
 export function isScanning(saved: readonly string[] | undefined, p: ScannableProvider): boolean {

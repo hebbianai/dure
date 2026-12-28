@@ -3,11 +3,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DiffPanel } from "@/components/scm/DiffPanel";
+import { DiffPanel, DiffReview } from "@/components/scm/DiffPanel";
 import type { DiffReviewPanelParams } from "@/lib/scm/review/diffReviewTarget";
 import type { ReviewSnapshotV1, ReviewTargetRecordV1 } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
-import { useStore } from "@/store";
+import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import type { SshHostConfig } from "@/types";
 
@@ -112,7 +112,32 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } });
+});
+
+it.each([false, true])("opens the next diff with the last layout and tree (saved split: %s)", async (split) => {
+  if (split) useStore.getState().setUiPrefs({ defaultDiffView: "split", defaultDiffFileTree: "hidden" });
+  const view = render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
+  const layout = (side: boolean) => screen.getByRole("button", {
+    name: t(side ? "panels.diff.inlineView" : "panels.diff.sideBySideView"),
+  });
+  const tree = (hidden: boolean) => screen.getByRole("button", {
+    name: t(hidden ? "panels.diff.fileList.show" : "panels.diff.fileList.hide"),
+  });
+  fireEvent.click(layout(split));
+  fireEvent.click(tree(split));
+  expect(useStore.getState().uiPrefs).toMatchObject({
+    defaultDiffView: split ? "inline" : "split",
+    defaultDiffFileTree: split ? "shown" : "hidden",
+  });
+  view.unmount();
+  render(<DiffReview params={{ cwd: "/repo" }} reviewId="next" paneId="work" lineAction={() => null} />);
+  expect(layout(!split)).toBeTruthy();
+  expect(tree(!split)).toBeTruthy();
+  await waitFor(() => expect(diffReviewSnapshot).toHaveBeenCalled());
+});
 
 describe("DiffPanel durable target", () => {
   it.each(["report.ts", "report.ts "])("selects the exact patch for filename %j", async (selectedPath) => {

@@ -78,9 +78,7 @@ export interface UiPrefs {
   /** diff 창 좌측 파일 목록 패널 폭(px). 창을 다시 열어도 유지된다 — 매번
    *  다시 끌게 만들면 조절 기능이 없는 것과 크게 다르지 않다. */
   diffFileListWidth: number;
-  /** 통계 및 사용량에서 로그를 스캔할 공급자. 미지정이면 전부 스캔한다 —
-   *  기본을 꺼짐으로 두면 기존 사용자의 집계가 갑자기 사라진다.
-   *  해석 규칙은 lib/usageScope.ts. */
+  /** Optional allowlist of local logs. Installation never rewrites it. */
   usageScanProviders?: string[];
   /** 통계 및 사용량의 집계 기간(일). 미지정이면 DEFAULT_SCAN_DAYS.
    *  긴 기간은 첫 스캔이 분 단위로 걸리므로 명시적으로 고른 사람만 받는다. */
@@ -97,15 +95,13 @@ export interface UiPrefs {
   // ── 설정 > 일반 · 편집기 ────────────────────────────────────────────
   /** 잠시 후 편집·diff 변경 사항을 자동 저장 */
   autoSaveFiles: boolean;
-  /** 마지막 편집 후 자동 저장까지 기다리는 시간(ms) */
-  autoSaveDelayMs: number;
-  /** git diff 기본 표시 형식 */
+  /** Layout last chosen in a diff. */
   defaultDiffView: "inline" | "split";
   /** diff 편집기에서 긴 줄 줄바꿈 */
   diffWordWrap: boolean;
   /** Last external workspace target that completed a native launch. */
   defaultExternalOpenTargetId?: string;
-  /** 결합된 차이점 보기를 열 때 파일 트리 표시 여부 */
+  /** File tree visibility last chosen in a diff. */
   defaultDiffFileTree: "shown" | "hidden";
   /** 파일 편집 시 미니맵 개요 표시 */
   minimap: boolean;
@@ -154,7 +150,6 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   // 자동 디스크 쓰기는 기본 꺼짐 — 편집기가 사용자 몰래 파일을 쓰는 건
   // 옵트인이어야 한다 (VS Code files.autoSave: off와 같은 판단).
   autoSaveFiles: false,
-  autoSaveDelayMs: 1000,
   defaultDiffView: "inline",
   // diff 편집기는 원래 무조건 줄바꿈이었다 — 배선하면서 기존 동작을 기본으로 둔다.
   diffWordWrap: true,
@@ -202,7 +197,6 @@ export const UI_PREFS_KEYS = [
   "sessionsViewOptions",
   "confirmClosePinnedTab",
   "autoSaveFiles",
-  "autoSaveDelayMs",
   "defaultDiffView",
   "diffWordWrap",
   "defaultExternalOpenTargetId",

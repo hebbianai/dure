@@ -454,6 +454,20 @@ impl UsageScanCache {
         }
     }
 
+    // Flushing dirty entries reopens their raw logs to verify fingerprints.
+    // Drop excluded entries in memory before pruning or scheduling a flush.
+    pub(crate) fn restrict_sources(&mut self, sources: crate::usage::LogSources) {
+        if !sources.claude {
+            self.claude.clear();
+            self.dirty_claude.clear();
+        }
+        if !sources.codex {
+            self.codex.clear();
+            self.dirty_codex.clear();
+            self.codex_prune_before = None;
+        }
+    }
+
     pub(crate) fn take_write(&mut self) -> Option<UsageCacheWrite> {
         let compact_first = std::mem::take(&mut self.compact_persisted);
         if self.dirty_claude.is_empty()
@@ -1357,6 +1371,17 @@ mod tests {
         let records = again.claude_cached(&f).expect("저장한 항목이 살아 있어야 한다");
         assert_eq!(records[0].id.as_deref(), Some("msg_1"));
         assert_eq!(records[0].cache_write, 4);
+    }
+
+    #[test]
+    fn excluded_cache_entries_cannot_queue_a_fingerprint_read() {
+        let path = tmpdir("excluded").join("session.jsonl");
+        fs::write(&path, "a\n").unwrap();
+        let mut cache = UsageScanCache::empty();
+        cache.put_claude(&path, FileStamp::of(&path).unwrap(), Resume::default(), vec![]);
+        cache.restrict_sources(crate::usage::LogSources { claude: false, codex: true });
+        cache.retain_seen(&[], &[]);
+        assert!(cache.take_write().is_none());
     }
 
     #[test]

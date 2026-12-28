@@ -201,13 +201,14 @@ fn observe_scan_plan(
 }
 
 fn visit_claude_files(
-    home: &str,
+    home: Option<&str>,
     since_iso: &str,
     since: SystemTime,
     mut cache: Option<&mut UsageScanCache>,
     mut telemetry: Option<&mut UsageScanTelemetry>,
     mut visit: impl FnMut(u64, &[ClaudeRecord]),
 ) -> Vec<PathBuf> {
+    let Some(home) = home else { return Vec::new() };
     let mut files = Vec::new();
     usage_cache::recent_jsonl(&Path::new(home).join(".claude/projects"), since, &mut files);
     for f in &files {
@@ -321,14 +322,14 @@ fn claude_stats(
     since_iso: &str,
     since: SystemTime,
     cache: Option<&mut UsageScanCache>,
-) -> ProviderStats {
+) -> (ProviderStats, Vec<PathBuf>) {
     let since_epoch = epoch_seconds(since);
     let mut accumulator = ClaudeAccumulator::default();
     let home = &locations.home;
-    visit_claude_files(home, since_iso, since, cache, None, |mtime, records| {
+    let files = visit_claude_files(Some(home), since_iso, since, cache, None, |mtime, records| {
         accumulator.absorb_file(mtime, records, since_iso, since_epoch);
     });
-    accumulator.finish()
+    (accumulator.finish(), files)
 }
 
 /// Codex rate_limits 객체 → ProviderStats의 5h/weekly 사용률·리셋 시각.
@@ -621,7 +622,7 @@ fn parse_codex_file_from(
 }
 
 fn visit_codex_files(
-    home: &str,
+    home: Option<&str>,
     since: SystemTime,
     cache: &mut UsageScanCache,
     recent_floor: &str,
@@ -629,6 +630,7 @@ fn visit_codex_files(
     mut telemetry: Option<&mut UsageScanTelemetry>,
     mut visit: impl FnMut(u64, &crate::usage_cache::CodexFileTotals),
 ) -> Vec<PathBuf> {
+    let Some(home) = home else { return Vec::new() };
     let mut files = Vec::new();
     usage_cache::recent_jsonl(&Path::new(home).join(".codex/sessions"), since, &mut files);
     for f in &files {
@@ -749,7 +751,7 @@ fn codex_stats_cached(
     let mut newest: BTreeMap<String, crate::usage_cache::TimedLimit> = BTreeMap::new();
     let (recent_floor, _, _) = recent_window(SystemTime::now(), 48);
     let files = visit_codex_files(
-        home,
+        Some(home),
         since,
         cache,
         &recent_floor,
@@ -850,6 +852,17 @@ fn usage_report(
     }
 }
 
+/// The app intersects installed agents with the person's saved choices.
+/// Check before enumerating files, including on a warm cache.
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize)]
+pub struct LogSources {
+    pub claude: bool,
+    pub codex: bool,
+}
+
+#[cfg(test)]
+const BOTH: LogSources = LogSources { claude: true, codex: true };
+
 /// Where usage is read from: the provider logs under the platform home, and
 /// the app root, which keeps the scan cache and the statusLine collector's
 /// readings.
@@ -880,19 +893,27 @@ impl UsageLocations {
     }
 }
 
-pub fn usage_recent_snapshot() -> UsageRecentSnapshot {
+pub fn usage_recent_snapshot(sources: LogSources) -> UsageRecentSnapshot {
+    if !sources.claude && !sources.codex {
+        return Default::default();
+    }
     let Some(locations) = UsageLocations::current() else {
         return UsageRecentSnapshot::default();
     };
     let now = SystemTime::now();
-    let bindings = crate::session_credentials::conversation_credentials("codex");
-    usage_recent_snapshot_at(&locations, now, &bindings)
+    let bindings = if sources.codex {
+        crate::session_credentials::conversation_credentials("codex")
+    } else {
+        HashMap::new()
+    };
+    usage_recent_snapshot_at(&locations, now, &bindings, sources)
 }
 
 fn usage_recent_snapshot_at(
     locations: &UsageLocations,
     now: SystemTime,
     bindings: &HashMap<String, ConversationCredential>,
+    sources: LogSources,
 ) -> UsageRecentSnapshot {
     let started = Instant::now();
     let (since_5_iso, _, since_5_epoch) = recent_window(now, 5);
@@ -903,11 +924,12 @@ fn usage_recent_snapshot_at(
     let home = locations.home.as_str();
     let app_root = locations.app_root.as_path();
     let mut snapshot = crate::usage_cache_runtime::with_cache(app_root, |cache| {
+        cache.restrict_sources(sources);
         let mut telemetry = UsageScanTelemetry::default();
         let mut five_claude = ClaudeAccumulator::default();
         let mut day_claude = ClaudeAccumulator::default();
         visit_claude_files(
-            home,
+            sources.claude.then_some(home),
             &since_24_iso,
             since_24,
             Some(&mut *cache),
@@ -924,7 +946,7 @@ fn usage_recent_snapshot_at(
         let mut day_total = CodexAccumulator::default();
         let mut day_per = BTreeMap::new();
         visit_codex_files(
-            home,
+            sources.codex.then_some(home),
             since_24,
             &mut *cache,
             &compact_before,
@@ -970,46 +992,55 @@ fn usage_recent_snapshot_at(
     snapshot
 }
 
-/// 최근 N시간 사용량 (DesktopBar 배지용 — 시그니처 유지).
-pub fn usage_recent(hours: u64) -> UsageReport {
+/// Local usage for a recent window.
+pub fn usage_recent(hours: u64, sources: LogSources) -> UsageReport {
     if hours == 5 || hours == 24 {
-        let snapshot = usage_recent_snapshot();
+        let snapshot = usage_recent_snapshot(sources);
         return if hours == 5 { snapshot.five_hours } else { snapshot.twenty_four_hours };
     }
     let Some(locations) = UsageLocations::current() else {
         return UsageReport::default();
     };
     let (since_iso, since) = since_iso_for(hours * 3600);
-    let bindings = crate::session_credentials::conversation_credentials("codex");
-    let (codex, codex_accounts) = codex_stats_split(&locations.home, &since_iso, since, &bindings);
-    usage_report(
-        claude_stats(&locations, &since_iso, since, None),
-        codex,
-        codex_accounts,
-    )
+    let (codex, codex_accounts) = if sources.codex {
+        let bindings = crate::session_credentials::conversation_credentials("codex");
+        codex_stats_split(&locations.home, &since_iso, since, &bindings)
+    } else {
+        Default::default()
+    };
+    let claude = if sources.claude {
+        claude_stats(&locations, &since_iso, since, None).0
+    } else {
+        Default::default()
+    };
+    usage_report(claude, codex, codex_accounts)
 }
 
 /// 최근 N일 통계 (설정 '통계 및 사용량' 페이지용 — 세션·턴·일별 포함).
 ///
 /// 파일 단위 캐시를 거친다. 첫 스캔은 예전과 같은 비용이고, 이후에는 바뀐
 /// 파일만 다시 읽는다 — 이 머신 실측으로 42일 창이 6,438개 파일 3.86GB였다.
-pub fn usage_stats(days: u64) -> UsageStats {
+pub fn usage_stats(days: u64, sources: LogSources) -> UsageStats {
+    if !sources.claude && !sources.codex {
+        return Default::default();
+    }
     let Some(locations) = UsageLocations::current() else {
         return UsageStats::default();
     };
     let (since_iso, since) = since_iso_for(days * 86400);
     let since_date = date_of(&since_iso);
     crate::usage_cache_runtime::with_cache(&locations.app_root, |cache| {
-        let claude = claude_stats(&locations, &since_iso, since, Some(&mut *cache));
-        let (codex, codex_files) =
-            codex_stats_cached(&locations.home, &since_date, since, &mut *cache);
-
-        let mut claude_files = Vec::new();
-        usage_cache::recent_jsonl(
-            &Path::new(&locations.home).join(".claude/projects"),
-            since,
-            &mut claude_files,
-        );
+        cache.restrict_sources(sources);
+        let (claude, claude_files) = if sources.claude {
+            claude_stats(&locations, &since_iso, since, Some(&mut *cache))
+        } else {
+            Default::default()
+        };
+        let (codex, codex_files) = if sources.codex {
+            codex_stats_cached(&locations.home, &since_date, since, &mut *cache)
+        } else {
+            Default::default()
+        };
         cache.retain_seen(&claude_files, &codex_files);
 
         UsageStats { claude, codex }
@@ -1112,17 +1143,17 @@ mod tests {
             .unwrap_or(42);
 
         let t0 = std::time::Instant::now();
-        let cold = usage_stats(days);
+        let cold = usage_stats(days, BOTH);
         let cold_ms = t0.elapsed().as_millis();
 
         let t1 = std::time::Instant::now();
-        let warm = usage_stats(days);
+        let warm = usage_stats(days, BOTH);
         let warm_ms = t1.elapsed().as_millis();
 
         // 3회차 — 2회차가 느리다면 그건 캐시가 아니라 "1회차 도중에 바뀐
         // 파일을 다시 읽는" 비용이다. 정상 상태를 따로 재야 구별된다.
         let t2 = std::time::Instant::now();
-        let steady = usage_stats(days);
+        let steady = usage_stats(days, BOTH);
         let steady_ms = t2.elapsed().as_millis();
         println!("steady={steady_ms}ms steady_total={}", steady.claude.total + steady.codex.total);
 
@@ -1168,6 +1199,40 @@ mod tests {
     }
 
     #[test]
+    fn excluded_logs_stay_unread_in_history_and_recent_windows() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join("dure");
+        let _environment = crate::test_environment::TestEnvironment::set([
+            (dure_agent_transcripts::person_home::VARIABLE, home.as_os_str()),
+            ("DURE_HOME", root.as_os_str()),
+        ]);
+        let now = SystemTime::now();
+        let ts = format!("{}Z", epoch_to_iso(epoch_seconds(now) - 60));
+        write_claude_session(home, "a.jsonl", &[claude_line(None, &ts, 5, 0)]);
+        rollout(
+            &home.join(".codex/sessions"),
+            "019fbd88-d82c-78e0-8e29-e436f63ca126",
+            &[token_count_line(&ts, 20, 0, 0)],
+        );
+        for (claude, codex) in [(false, false), (true, false), (false, true), (true, true)] {
+            let sources = LogSources { claude, codex };
+            let history = usage_stats(7, sources);
+            assert_eq!(history.claude.input, if claude { 5 } else { 0 });
+            assert_eq!(history.codex.input, if codex { 20 } else { 0 });
+            let recent = usage_recent_snapshot(sources);
+            assert_eq!(recent.five_hours.claude.input, history.claude.input);
+            assert_eq!(recent.twenty_four_hours.codex.input, history.codex.input);
+            // Even a cache hit would have fingerprinted the file.
+            let t = recent.telemetry;
+            assert_eq!(
+                t.full_scans + t.incremental_hits + t.cache_hits,
+                claude as u64 + codex as u64
+            );
+        }
+    }
+
+    #[test]
     fn recent_snapshot_scans_once_for_exact_5h_and_24h_windows_then_tails() {
         use std::io::Write as _;
 
@@ -1197,7 +1262,7 @@ mod tests {
         );
         let locations = UsageLocations::under(home);
 
-        let cold = usage_recent_snapshot_at(&locations, now, &HashMap::new());
+        let cold = usage_recent_snapshot_at(&locations, now, &HashMap::new(), BOTH);
         assert_eq!(cold.five_hours.codex.input, 20);
         assert_eq!(cold.twenty_four_hours.codex.input, 120);
         assert_eq!(cold.five_hours.claude.input, 5);
@@ -1205,7 +1270,7 @@ mod tests {
         assert_eq!(cold.telemetry.full_scans, 2);
         assert!(cold.telemetry.bytes_read > 0);
 
-        let warm = usage_recent_snapshot_at(&locations, now, &HashMap::new());
+        let warm = usage_recent_snapshot_at(&locations, now, &HashMap::new(), BOTH);
         assert_eq!(warm.five_hours.codex.input, 20);
         assert_eq!(warm.twenty_four_hours.codex.input, 120);
         assert_eq!(warm.telemetry.cache_hits, 2);
@@ -1213,7 +1278,7 @@ mod tests {
 
         let mut file = std::fs::OpenOptions::new().append(true).open(codex).unwrap();
         writeln!(file, "{}", token_count_line(&appended, 7, 0, 0)).unwrap();
-        let tailed = usage_recent_snapshot_at(&locations, now, &HashMap::new());
+        let tailed = usage_recent_snapshot_at(&locations, now, &HashMap::new(), BOTH);
         assert_eq!(tailed.five_hours.codex.input, 27);
         assert_eq!(tailed.twenty_four_hours.codex.input, 127);
         assert_eq!(tailed.telemetry.incremental_hits, 1);
@@ -1245,7 +1310,7 @@ mod tests {
         );
         let locations = UsageLocations::under(home);
 
-        let first = usage_recent_snapshot_at(&locations, now, &HashMap::new());
+        let first = usage_recent_snapshot_at(&locations, now, &HashMap::new(), BOTH);
         let first_retained = crate::usage_cache_runtime::with_cache(&locations.app_root, |cache| {
             let recent = &cache.codex_cached(&codex).unwrap().recent;
             (
@@ -1262,7 +1327,7 @@ mod tests {
         for _ in 0..N {
             writeln!(file, "{}", token_count_line(&timestamp, 2, 0, 0)).unwrap();
         }
-        let twice_n = usage_recent_snapshot_at(&locations, now, &HashMap::new());
+        let twice_n = usage_recent_snapshot_at(&locations, now, &HashMap::new(), BOTH);
         let twice_n_retained =
             crate::usage_cache_runtime::with_cache(&locations.app_root, |cache| {
                 let recent = &cache.codex_cached(&codex).unwrap().recent;
@@ -1328,11 +1393,11 @@ mod tests {
         );
         let locations = UsageLocations::under(home);
 
-        let uncached = claude_stats(&locations, WIDE_SINCE, wide_since_time(), None);
+        let (uncached, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), None);
 
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let cold = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
-        let warm = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (cold, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (warm, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
 
         for (label, got) in [("cold", &cold), ("warm", &warm)] {
             assert_eq!(got.input, uncached.input, "{label} input");
@@ -1357,8 +1422,8 @@ mod tests {
         let locations = UsageLocations::under(home);
 
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let cold = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
-        let warm = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (cold, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (warm, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
 
         assert_eq!(cold.turns, 1, "같은 message.id는 파일이 달라도 한 번만 센다");
         assert_eq!(cold.input, 100);
@@ -1379,7 +1444,7 @@ mod tests {
         );
         let locations = UsageLocations::under(home);
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let before = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (before, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
         assert_eq!(before.input, 10);
 
         write_claude_session(
@@ -1390,7 +1455,7 @@ mod tests {
                 claude_line(Some("msg_2"), "2026-07-29T04:00:00.000Z", 40, 0),
             ],
         );
-        let after = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (after, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
         assert_eq!(after.input, 50, "덧붙은 줄이 반영돼야 한다");
     }
 
@@ -1411,8 +1476,8 @@ mod tests {
         let locations = UsageLocations::under(home);
         let mut cache = UsageScanCache::load(&locations.app_root);
 
-        let wide = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
-        let narrow = claude_stats(
+        let (wide, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (narrow, _) = claude_stats(
             &locations,
             "2026-07-15T00:00:00",
             wide_since_time(),
@@ -1437,7 +1502,7 @@ mod tests {
         );
 
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let first = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (first, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
         assert_eq!(first.input, 10);
 
         // 세션이 이어지며 두 줄이 덧붙는다.
@@ -1451,8 +1516,8 @@ mod tests {
             ],
         );
 
-        let tailed = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
-        let full = claude_stats(&locations, WIDE_SINCE, wide_since_time(), None);
+        let (tailed, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (full, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), None);
 
         assert_eq!(tailed.input, full.input, "input");
         assert_eq!(tailed.output, full.output, "output");
@@ -1477,9 +1542,9 @@ mod tests {
             ],
         );
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let a = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
-        let b = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
-        let c = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (a, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (b, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (c, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
         assert_eq!((a.input, a.turns), (16, 2));
         assert_eq!((b.input, b.turns), (a.input, a.turns));
         assert_eq!((c.input, c.turns), (a.input, a.turns));
@@ -1501,7 +1566,7 @@ mod tests {
             ],
         );
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let before = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (before, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
         assert_eq!(before.input, 200);
 
         // 회전: 같은 이름에 완전히 다른(더 짧은) 내용이 들어앉았다.
@@ -1511,7 +1576,7 @@ mod tests {
             &[claude_line(None, "2026-07-30T01:00:00.000Z", 3, 1)],
         );
 
-        let after = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
+        let (after, _) = claude_stats(&locations, WIDE_SINCE, wide_since_time(), Some(&mut cache));
         assert_eq!(after.input, 3, "사라진 200 토큰이 남아 있으면 안 된다");
     }
 
@@ -1874,7 +1939,7 @@ mod tests {
             ("DURE_HOME", app_root.as_os_str()),
         ]);
 
-        usage_stats(1);
+        usage_stats(1, BOTH);
 
         assert!(!home.join(".dure").exists());
         #[cfg(unix)]

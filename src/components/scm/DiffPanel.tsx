@@ -77,6 +77,7 @@ export function DiffReview(props: {
   const {
     legacyAgent,
     sshHostId,
+    setUiPrefs,
     storedListWidth,
     diffWordWrap,
     defaultDiffFileTree,
@@ -96,13 +97,9 @@ export function DiffReview(props: {
   const diffText = stat?.diff ?? "";
   const resolvedWorktreePath = stat?.worktreePath ?? "";
   const [selected, setSelected] = useState<string | null>(null);
-  // 파일 목록 표시 여부는 pane마다 따로 잡는다 — 설정은 "열 때의 기본값"이지
-  // 이미 열린 pane을 되돌리는 값이 아니다(설정을 바꾸는 순간 보던 목록이
-  // 사라지면 그게 더 놀랍다).
-  const [showFileList, setShowFileList] = useState(!!lineAction || defaultDiffFileTree === "shown");
-  // 인라인/나란히도 같은 규칙 — 설정은 여는 시점의 기본값이고, pane 안에서는
-  // 헤더 토글로 바꾼다.
-  const [diffView, setDiffView] = useState(lineAction ? "inline" as const : defaultDiffView);
+  // Only a new review takes the last choices. Open reviews keep their own view.
+  const [showFileList, setShowFileList] = useState(defaultDiffFileTree === "shown");
+  const [diffView, setDiffView] = useState(defaultDiffView);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
@@ -283,7 +280,11 @@ export function DiffReview(props: {
           )}
           <IconButton
             className="ml-auto size-5 rounded hover:bg-accent"
-            onClick={() => setDiffView((v) => (v === "inline" ? "split" : "inline"))}
+            onClick={() => {
+              const next = diffView === "inline" ? "split" : "inline";
+              setDiffView(next);
+              setUiPrefs({ defaultDiffView: next });
+            }}
             title={diffView === "inline" ? t("panels.diff.sideBySideView") : t("panels.diff.inlineView")}
             pressed={diffView === "split"}
           >
@@ -291,7 +292,10 @@ export function DiffReview(props: {
           </IconButton>
           <IconButton
             className="size-5 rounded hover:bg-accent"
-            onClick={() => setShowFileList((v) => !v)}
+            onClick={() => {
+              setShowFileList(!showFileList);
+              setUiPrefs({ defaultDiffFileTree: showFileList ? "hidden" : "shown" });
+            }}
             title={showFileList ? t("panels.diff.fileList.hide") : t("panels.diff.fileList.show")}
             pressed={showFileList}
           >

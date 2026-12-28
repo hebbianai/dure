@@ -14,6 +14,13 @@ describe("scanningProviders", () => {
     expect(scanningProviders(undefined)).toEqual(["claude", "codex"]);
   });
 
+  it("intersects saved choices with a successful probe, including no installations", () => {
+    expect(scanningProviders(undefined, ["codex", "gemini"])).toEqual(["codex"]);
+    expect(scanningProviders(["claude"], [])).toEqual([]);
+    expect(scanningProviders(["claude"], ["codex", "claude"])).toEqual(["claude"]);
+    expect(scanningProviders([], ["claude", "codex"])).toEqual([]);
+  });
+
   it("distinguishes an empty list from an absent one", () => {
     expect(scanningProviders([])).toEqual([]);
   });

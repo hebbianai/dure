@@ -4,7 +4,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::usage::UsageRecentSnapshot;
+use crate::usage::{LogSources, UsageRecentSnapshot};
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,78 +29,67 @@ struct RuntimeInner {
 
 #[derive(Default)]
 struct RuntimeState {
+    sources: LogSources,
     completed: Option<UsageRecentSnapshot>,
     completed_at: Option<Instant>,
 }
 
 impl UsageRecentRuntime {
-    pub fn snapshot(&self) -> UsageRecentSnapshot {
-        self.snapshot_with_freshness(Duration::from_secs(30), crate::usage::usage_recent_snapshot)
-    }
-
-    pub fn refresh(&self) -> UsageRecentSnapshot {
-        self.snapshot_with_freshness(Duration::ZERO, crate::usage::usage_recent_snapshot)
+    pub fn snapshot(&self, sources: LogSources, refresh: bool) -> UsageRecentSnapshot {
+        let age = if refresh {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(30)
+        };
+        self.snapshot_with_freshness(sources, age, || {
+            crate::usage::usage_recent_snapshot(sources)
+        })
     }
 
     #[cfg(test)]
-    fn snapshot_with<F>(&self, scan: F) -> UsageRecentSnapshot
-    where
-        F: FnOnce() -> UsageRecentSnapshot,
-    {
-        self.snapshot_with_freshness(Duration::ZERO, scan)
+    fn snapshot_with(&self, scan: impl FnOnce() -> UsageRecentSnapshot) -> UsageRecentSnapshot {
+        self.snapshot_with_freshness(LogSources::default(), Duration::ZERO, scan)
     }
 
-    fn snapshot_with_freshness<F>(&self, fresh_for: Duration, scan: F) -> UsageRecentSnapshot
-    where
-        F: FnOnce() -> UsageRecentSnapshot,
-    {
-        match self.inner.state.try_lock() {
-            Ok(mut state) => self.run_scan(&mut state, fresh_for, scan),
+    fn snapshot_with_freshness(
+        &self,
+        sources: LogSources,
+        fresh_for: Duration,
+        scan: impl FnOnce() -> UsageRecentSnapshot,
+    ) -> UsageRecentSnapshot {
+        let (mut state, waited) = match self.inner.state.try_lock() {
+            Ok(state) => (state, false),
             Err(TryLockError::WouldBlock) => {
                 self.inner
                     .coalesced_requests
                     .fetch_add(1, Ordering::Relaxed);
-                let state = self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                let Some(mut snapshot) = state.completed.clone() else {
-                    drop(state);
-                    return self.snapshot_with_freshness(fresh_for, scan);
-                };
-                self.apply_runtime_telemetry(&mut snapshot);
-                snapshot
+                (
+                    self.inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()),
+                    true,
+                )
             }
-            Err(TryLockError::Poisoned(error)) => {
-                let mut state = error.into_inner();
-                self.run_scan(&mut state, fresh_for, scan)
-            }
-        }
-    }
-
-    fn run_scan<F>(
-        &self,
-        state: &mut RuntimeState,
-        fresh_for: Duration,
-        scan: F,
-    ) -> UsageRecentSnapshot
-    where
-        F: FnOnce() -> UsageRecentSnapshot,
-    {
-        if state
-            .completed_at
-            .is_some_and(|completed_at| completed_at.elapsed() < fresh_for)
+            Err(TryLockError::Poisoned(error)) => (error.into_inner(), false),
+        };
+        if state.sources == sources
+            && state
+                .completed_at
+                .is_some_and(|at| waited || at.elapsed() < fresh_for)
         {
-            self.inner
-                .snapshot_cache_hits
-                .fetch_add(1, Ordering::Relaxed);
+            if !waited {
+                self.inner
+                    .snapshot_cache_hits
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             let mut snapshot = state.completed.clone().unwrap_or_default();
             self.apply_runtime_telemetry(&mut snapshot);
             return snapshot;
         }
         let mut snapshot = scan();
         self.apply_runtime_telemetry(&mut snapshot);
+        state.sources = sources;
         state.completed = Some(snapshot.clone());
         state.completed_at = Some(Instant::now());
         snapshot
@@ -161,36 +150,56 @@ mod tests {
         let runtime = UsageRecentRuntime::default();
         let scans = AtomicUsize::new(0);
 
-        let _ = runtime.snapshot_with_freshness(Duration::from_secs(30), || {
-            scans.fetch_add(1, Ordering::SeqCst);
-            UsageRecentSnapshot::default()
-        });
-        let reused = runtime.snapshot_with_freshness(Duration::from_secs(30), || {
-            scans.fetch_add(1, Ordering::SeqCst);
-            UsageRecentSnapshot::default()
-        });
+        let _ =
+            runtime.snapshot_with_freshness(LogSources::default(), Duration::from_secs(30), || {
+                scans.fetch_add(1, Ordering::SeqCst);
+                UsageRecentSnapshot::default()
+            });
+        let reused =
+            runtime.snapshot_with_freshness(LogSources::default(), Duration::from_secs(30), || {
+                scans.fetch_add(1, Ordering::SeqCst);
+                UsageRecentSnapshot::default()
+            });
 
         assert_eq!(scans.load(Ordering::SeqCst), 1);
         assert_eq!(reused.telemetry.snapshot_cache_hits, 1);
     }
 
     #[test]
-    fn manual_refresh_replaces_a_fresh_snapshot_for_subsequent_readers() {
+    fn a_different_set_of_logs_never_reuses_a_fresh_snapshot() {
         let runtime = UsageRecentRuntime::default();
-        let _ = runtime.snapshot_with_freshness(Duration::from_secs(30), || {
+        runtime.snapshot_with(UsageRecentSnapshot::default);
+        let sources = LogSources {
+            claude: true,
+            codex: false,
+        };
+        let next = runtime.snapshot_with_freshness(sources, Duration::from_secs(30), || {
             let mut snapshot = UsageRecentSnapshot::default();
-            snapshot.five_hours.claude.used_percent = Some(10.0);
+            snapshot.five_hours.claude.input = 7;
             snapshot
         });
+        assert_eq!(next.five_hours.claude.input, 7);
+    }
+
+    #[test]
+    fn manual_refresh_replaces_a_fresh_snapshot_for_subsequent_readers() {
+        let runtime = UsageRecentRuntime::default();
+        let _ =
+            runtime.snapshot_with_freshness(LogSources::default(), Duration::from_secs(30), || {
+                let mut snapshot = UsageRecentSnapshot::default();
+                snapshot.five_hours.claude.used_percent = Some(10.0);
+                snapshot
+            });
         let refreshed = runtime.snapshot_with(|| {
             let mut snapshot = UsageRecentSnapshot::default();
             snapshot.five_hours.claude.used_percent = Some(25.0);
             snapshot
         });
         assert_eq!(refreshed.five_hours.claude.used_percent, Some(25.0));
-        let cached = runtime.snapshot_with_freshness(Duration::from_secs(30), || {
-            panic!("the refreshed snapshot should remain cached")
-        });
+        let cached =
+            runtime.snapshot_with_freshness(LogSources::default(), Duration::from_secs(30), || {
+                panic!("the refreshed snapshot should remain cached")
+            });
         assert_eq!(cached.five_hours.claude.used_percent, Some(25.0));
     }
 }

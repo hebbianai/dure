@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
 import { servedLogin } from "@/test/loginUsageFixture";
@@ -21,7 +21,7 @@ const usageRefreshMock = vi.fn();
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
   usageRecent: (hours: number) => usageRecentMock(hours),
-  usageStats: (days: number) => usageStatsMock(days),
+  usageStats: (...args: unknown[]) => usageStatsMock(...args),
   claudeCollectorStatus: () => collectorStatusMock(),
   claudeCollectorInstall: () => Promise.resolve("installed"),
   accountUsageProfilesSync: () => Promise.resolve(),
@@ -73,6 +73,7 @@ const EMPTY_STATS = {
 };
 
 beforeEach(() => {
+  useStore.getState().setInstalledAgents(["claude", "codex"]);
   checkBehindMock.mockResolvedValue(false);
   collectorStatusMock.mockResolvedValue("installed");
   usageStatsMock.mockResolvedValue({ claude: EMPTY_STATS, codex: EMPTY_STATS });
@@ -88,7 +89,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   useStore.setState({
-    uiPrefs: { ...useStore.getState().uiPrefs, usageScanProviders: undefined, usageScanDays: undefined },
+    uiPrefs: { ...useStore.getState().uiPrefs, hiddenUsageProviders: [], usageScanProviders: undefined, usageScanDays: undefined },
   });
 });
 
@@ -222,35 +223,55 @@ describe("StatsPage", () => {
     expect(screen.getByText(t("usage.attribution.noneTotal"))).toBeTruthy();
   });
 
-  it("개요에서는 한도 상세 대신 빈 상태와 스캔 토글을 보여준다", async () => {
+  it("scans only installed supported agents and offers no switches in an empty report", async () => {
+    useStore.getState().setInstalledAgents(["claude", "gemini"]);
     render(<StatsPage />);
-    await waitFor(() => expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS));
-
-    expect(screen.getByText("토큰 추적 시작")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Claude 스캔 중" })).toBeTruthy();
+    expect(await screen.findByText("토큰 추적 시작")).toBeTruthy();
+    expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS, ["claude"]);
+    expect(screen.queryByRole("button", { name: /스캔 중|활성화/ })).toBeNull();
+    expect(useStore.getState().uiPrefs.usageScanProviders).toBeUndefined();
+    act(() => useStore.getState().setInstalledAgents(["codex"]));
+    expect(usageStatsMock).toHaveBeenLastCalledWith(DEFAULT_SCAN_DAYS, ["codex"]);
   });
 
-  it("스캔을 끄면 그 공급자가 집계 대상에서 빠진다", async () => {
+  it("keeps an exclusion through reinstall and includes it only on request beside a populated report", async () => {
+    useStore.getState().setUiPrefs({ usageScanProviders: ["claude"], hiddenUsageProviders: ["claude"] });
+    usageStatsMock.mockResolvedValue({ claude: { ...EMPTY_STATS, input: 25, total: 25 }, codex: EMPTY_STATS });
     render(<StatsPage />);
-    await waitFor(() => expect(usageStatsMock).toHaveBeenCalled());
+    expect(await screen.findByText("1 활성화됨 · 1 데이터 있음")).toBeTruthy();
+    act(() => useStore.getState().setInstalledAgents(["claude"]));
+    act(() => useStore.getState().setInstalledAgents(["claude", "codex"]));
+    expect(useStore.getState().uiPrefs.usageScanProviders).toEqual(["claude"]);
+    for (const call of usageStatsMock.mock.calls) expect(call).toEqual([DEFAULT_SCAN_DAYS, ["claude"]]);
+    expect(screen.getByText(t("settings.stats.providers.excluded", { name: "Codex" }))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("settings.stats.providers.include", { name: "Codex" }) }));
+    expect(useStore.getState().uiPrefs.usageScanProviders).toEqual(["claude", "codex"]);
+    expect(useStore.getState().uiPrefs.hiddenUsageProviders).toEqual(["claude"]);
+    expect(usageStatsMock).toHaveBeenLastCalledWith(DEFAULT_SCAN_DAYS, ["claude", "codex"]);
+    expect(screen.queryByText(t("settings.stats.providers.excluded", { name: "Codex" }))).toBeNull();
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Codex 스캔 중" }));
-
-    expect(useStore.getState().uiPrefs?.usageScanProviders).toEqual(["claude"]);
-    expect(screen.getByText("1 활성화됨 · 0 데이터 있음")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Codex 활성화" })).toBeTruthy();
+  it("keeps an empty list and restores just one provider", async () => {
+    useStore.getState().setUiPrefs({ usageScanProviders: [] });
+    render(<StatsPage />);
+    expect(usageStatsMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: t("settings.stats.providers.include", { name: "Claude" }) }));
+    expect(useStore.getState().uiPrefs.usageScanProviders).toEqual(["claude"]);
+    expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS, ["claude"]);
+    expect(await screen.findByText("1 활성화됨 · 0 데이터 있음")).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("settings.stats.providers.include", { name: "Codex" }) })).toBeTruthy();
   });
 });
 
 describe("StatsPage 스캔 기간", () => {
   it("기간을 바꾸면 그 창으로 다시 조회한다", async () => {
     render(<StatsPage />);
-    await waitFor(() => expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS));
+    await waitFor(() => expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS, ["claude", "codex"]));
 
     fireEvent.click(screen.getByRole("combobox", { name: "스캔 기간" }));
     fireEvent.click(await screen.findByRole("option", { name: "최근 14일" }));
 
-    await waitFor(() => expect(usageStatsMock).toHaveBeenCalledWith(14));
+    await waitFor(() => expect(usageStatsMock).toHaveBeenCalledWith(14, ["claude", "codex"]));
   });
 });
 
@@ -261,8 +282,8 @@ describe("StatsPage 스캔 상태", () => {
     await waitFor(() => expect(usageStatsMock).toHaveBeenCalled());
 
     expect(DEFAULT_SCAN_DAYS).toBeLessThan(42);
-    expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS);
-    expect(usageStatsMock).not.toHaveBeenCalledWith(42);
+    expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS, ["claude", "codex"]);
+    expect(usageStatsMock.mock.calls.map(([days]) => days)).not.toContain(42);
   });
 
   it("고른 기간을 저장해 다시 열어도 유지한다", async () => {
@@ -272,7 +293,7 @@ describe("StatsPage 스캔 상태", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "스캔 기간" }));
     fireEvent.click(await screen.findByRole("option", { name: /최근 30일/ }));
 
-    await waitFor(() => expect(usageStatsMock).toHaveBeenCalledWith(30));
+    await waitFor(() => expect(usageStatsMock).toHaveBeenCalledWith(30, ["claude", "codex"]));
     expect(useStore.getState().uiPrefs?.usageScanDays).toBe(30);
   });
 
