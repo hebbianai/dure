@@ -1130,6 +1130,7 @@ export const en: Record<string, string> = {
   "agents.chat.recovery.goOnWithModelFailed": "The model didn't change. Press it again to try once more.",
   "agents.chat.recovery.goOnWithModelUnconfirmed": "Dure couldn't confirm that the model changed. Press it again to try once more.",
   "agents.chat.recovery.goOnWithModelUntold": "The agent now runs {model}, but the message to go on didn't reach it.",
+  "talk.goOnUntold": "The message to go on didn't reach the agent. Tell it here to go on.",
   "agents.chat.recovery.goOnWithModelAfterWork": "{model} takes over once the agent's background work ends.",
   "agents.chat.recovery.goOnWithModelAfterInput": "{model} takes over once the text typed in the agent's terminal is sent or cleared.",
   "agents.chat.recovery.goOnWithModelAfterRest": "{model} takes over once the agent rests.",

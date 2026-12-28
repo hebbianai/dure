@@ -23,7 +23,9 @@ use std::fmt;
 const TARGET: libc::rlim_t = 4096;
 
 /// What the rest of a hosting process may hold, besides the hub's links. The
-/// desktop app held about 100 with many terminals open, and the backend about 25.
+/// desktop app held about 100 with many terminals open. The backend held
+/// about 25 before Host subscriptions, which add up to 300 more (three
+/// descriptors for each of at most 100 local Hosts).
 const REST_OF_PROCESS: usize = 1024;
 
 /// The most one phone's connection holds. An attach holds the most: its
