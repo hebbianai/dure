@@ -46,16 +46,24 @@ fn accepts(replay: &mut TerminalReplay) {
 
 const PROGRAMS: [&str; 4] = ["kimi", "oh-my-pi", "copilot", "pi"];
 
+// Linux PTY writes at 80×24 and 40×15. Omit color, animation and probes,
+// mask the temporary directory, and keep the programs' cursor movement.
+pub(super) fn recorded(name: &str) -> String {
+    let writes: std::collections::HashMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("recorded/startup-questions.json")).unwrap();
+    writes[name].concat()
+}
+
 #[test]
 fn an_answer_to_a_startup_question_is_not_a_prompt() {
     for question in [
-        "\x1b]7501;state=blocked:kind=auth\x07Trust?",
-        "❯ 1. Yes\n  2. No",
+        "\x1b]7501;state=blocked:kind=auth\x07Trust?".to_owned(),
+        recorded("copilot-40"),
     ] {
         let mut replay = ready_in_pane("copilot", 40, 15, false);
         replay.observe_direct_agent_launch();
         let now = Instant::now();
-        draw(&mut replay, question, (1, 1), now);
+        replay.ingest_output_at(question.as_bytes(), now).unwrap();
         replay
             .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
             .unwrap();
@@ -65,13 +73,66 @@ fn an_answer_to_a_startup_question_is_not_a_prompt() {
 }
 
 #[test]
-fn a_selected_choice_at_the_cursor_keeps_the_keys() {
-    let mut replay = ready_in_pane("copilot", 40, 15, false);
+fn startup_questions_keep_the_keys_where_the_program_left_the_cursor() {
     let now = Instant::now();
-    draw(&mut replay, "Trust?\n❯ 1. Yes\n  2. No", (2, 1), now);
-    replay.follow_startup_editor(now + Duration::from_secs(60));
-    assert!(replay.sender_editor_pending());
-    assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+    let mut missed = Vec::new();
+    for agent in PROGRAMS {
+        for (width, height) in [(40, 15), (80, 24)] {
+            let name = format!("{agent}-{width}");
+            let mut replay = ready_in_pane(agent, width, height, false);
+            replay
+                .ingest_output_at(recorded(&name).as_bytes(), now)
+                .unwrap();
+            replay.follow_startup_editor(now + Duration::from_secs(60));
+            if !replay.sender_editor_pending()
+                || !replay.input_reserved_within(DraftGuardScope::OverDraft)
+            {
+                missed.push(name);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_numbered_copilot_draft_allows_ignore_draft_after_startup() {
+    let mut replay = ready_in_pane("copilot", 40, 15, false);
+    replay
+        .ingest_output(recorded("ready-40").as_bytes())
+        .unwrap();
+    assert!(!replay.sender_editor_pending());
+    super::line_steps::types(&mut replay, "1. fix the bug");
+    replay
+        .ingest_output(recorded("draft-40").as_bytes())
+        .unwrap();
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+    assert!(!replay.input_reserved_within(DraftGuardScope::OverDraft));
+}
+
+#[test]
+fn a_title_and_clear_share_the_loading_wait_but_do_not_age_an_unknown_layout() {
+    let now = Instant::now();
+    for agent in PROGRAMS {
+        for (screen, end) in [("", 15), ("custom layout", 13)] {
+            let mut replay = ready_in_pane(agent, 40, 15, false);
+            replay.ingest_output_at(b"\x1b]0;title\x07", now).unwrap();
+            replay
+                .ingest_output_at(b"\x1b[2J", now + Duration::from_secs(4))
+                .unwrap();
+            assert!(replay.sender_editor_pending());
+            if !screen.is_empty() {
+                replay
+                    .ingest_output_at(screen.as_bytes(), now + Duration::from_secs(10))
+                    .unwrap();
+            }
+            let deadline = now + Duration::from_secs(end);
+            replay.follow_startup_editor(deadline - Duration::from_millis(1));
+            assert!(replay.sender_editor_pending());
+            replay.follow_startup_editor(deadline);
+            accepts(&mut replay);
+        }
+    }
 }
 
 #[test]
@@ -308,10 +369,12 @@ fn pi_keeps_a_brief_behind_a_reported_trust_question() {
     replay.observe_direct_agent_launch();
     let now = Instant::now();
     let rule = "─".repeat(40);
-    let rows = format!(
-        "\x1b]7501;state=blocked:kind=auth\x07Trust this folder?\n❯ 1. Yes\n  2. No\n{rule}\n\n{rule}\n~/project\n0.0%/128k (auto)                 model-a"
-    );
-    draw(&mut replay, &rows, (5, 1), now);
+    replay
+        .ingest_output_at(recorded("pi-40").as_bytes(), now)
+        .unwrap();
+    replay
+        .ingest_output_at(b"\x1b]7501;state=blocked:kind=auth\x07", now)
+        .unwrap();
     replay
         .expire_agent_runtime_state(now + Duration::from_secs(10))
         .unwrap();

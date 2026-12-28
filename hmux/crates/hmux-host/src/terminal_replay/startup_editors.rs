@@ -102,11 +102,22 @@ impl TerminalReplay {
             AgentProvider::Pi => self.pi_frame(row),
             _ => None,
         }
-        .unwrap_or(Frame::Unknown)
+        .unwrap_or_else(|| {
+            let screen = self.screen_contents();
+            let text = screen.trim();
+            if text.is_empty()
+                || (agent == AgentProvider::Kimi
+                    && !text.contains('\n')
+                    && text.starts_with(|c| matches!(c, '⠁'..='⣿')))
+            {
+                Frame::Loading
+            } else {
+                Frame::Unknown
+            }
+        })
     }
 
-    // Only the cursor's row can select a numbered option. Earlier rows
-    // may be a transcript, even directly above the editor.
+    // Read the active picker, never a list in the conversation above it.
     pub(super) fn editor_choice(&self) -> bool {
         let Some(PasteEditor::Startup(agent)) = self.paste_editor() else {
             return false;
@@ -116,13 +127,15 @@ impl TerminalReplay {
             return false;
         };
         let line = line.trim();
-        if let Some(option) = line.strip_prefix("❯ ") {
+        let numbered = |option: &str| {
             let label = option.trim_start_matches(|c: char| c.is_ascii_digit());
-            return label.len() < option.len()
-                && (label.starts_with(". ") || label.starts_with(") "));
+            label.len() < option.len() && (label.starts_with(". ") || label.starts_with(") "))
+        };
+        if let Some(option) = line.strip_prefix("❯ ") {
+            return numbered(option) && !self.between_rules(row);
         }
-        // Kimi leaves the cursor on the bottom rule of its picker.
-        if agent == AgentProvider::Kimi
+        // Pi and Kimi leave the cursor on the bottom rule of the picker.
+        if matches!(agent, AgentProvider::Kimi | AgentProvider::Pi)
             && line.starts_with('─')
             && line.trim_matches('─').is_empty()
         {
@@ -132,7 +145,35 @@ impl TerminalReplay {
                 .take_while(|s| !s.trim_start().starts_with('─'))
                 .any(|s| s.trim_start().starts_with("↑↓ "));
         }
-        agent == AgentProvider::Pi && line.starts_with(">  ") && line.ends_with(['?', '？'])
+        if self.terminal.cursor_visible() {
+            return false;
+        }
+        let bottom = self.terminal.size().0 - 1;
+        let above = |n| row.checked_sub(n).and_then(|r| self.editor_row(r));
+        match agent {
+            // Copilot parks the cursor on either edge of the box.
+            AgentProvider::Copilot
+                if self.editor_row(bottom).is_some_and(|s| s.starts_with("╰─")) =>
+            {
+                (0..bottom)
+                    .rev()
+                    .filter_map(|r| self.editor_row(r))
+                    .take_while(|s| s.starts_with('│'))
+                    .any(|s| s.strip_prefix("│ ❯ ").is_some_and(numbered))
+            }
+            // In a short pane Kimi replaces the choices with a question
+            // and a resize hint, both inset above the last blank row.
+            AgentProvider::Kimi if row == bottom && line.is_empty() => {
+                above(2).is_some_and(|s| s.starts_with("  ") && s.trim_end().ends_with(['?', '？']))
+                    && above(1).is_some_and(|s| s.starts_with("  ") && s.trim_end().ends_with('.'))
+            }
+            // omp's key strip sits two rows below the picker. Only its
+            // top border fits in a short pane.
+            AgentProvider::OhMyPi if row == bottom && line.matches(" · ").count() >= 2 => {
+                above(2).is_some_and(|s| s.starts_with("    ╭─ ") || s.starts_with("    ╰─"))
+            }
+            _ => false,
+        }
     }
 
     // Kimi 2.11.1 already accepts a configured first paint. Without a
@@ -140,10 +181,7 @@ impl TerminalReplay {
     fn kimi_frame(&self, row: u16) -> Option<Frame> {
         let line = self.editor_row(row)?;
         if !line.starts_with(" │ >") || !line.trim_end().ends_with('│') {
-            let screen = self.screen_contents();
-            let loading = screen.trim();
-            return (!loading.contains('\n') && loading.starts_with(|c| matches!(c, '⠁'..='⣿')))
-                .then_some(Frame::Loading);
+            return None;
         }
         let footer = self.editor_row(row.checked_add(2)?)?;
         let path = footer.trim_start();
