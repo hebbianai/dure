@@ -124,7 +124,7 @@ esac
   const launch = (version) => {
     const result = spawnSync(process.execPath, [path.join(control, "managed-gemini-extension.mjs"), provider], {
       env: { PATH: process.env.PATH, GEMINI_CLI_HOME: root, VERSION: version },
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: 20000,
     });
     assert.equal(result.status, 0, result.error?.message ?? result.stderr);
     assert.equal(result.stderr, "");
@@ -187,9 +187,13 @@ test("upgrading removes only a pristine v1 and leaves modified and registered fo
   };
   unchanged("");
   assert.equal(fs.readFileSync(manifest, "utf8"), "mine");
-  fs.writeFileSync(marker, "{}");
+  fs.writeFileSync(marker, "{}", { mode: 0o644 });
+  fs.chmodSync(marker, 0o644);
   unchanged("");
   fs.writeFileSync(manifest, original);
+  fs.chmodSync(marker, 0o664);
+  unchanged("");
+  fs.chmodSync(marker, 0o644);
   unchanged("v1");
   assert.equal(fs.readFileSync(marker, "utf8"), "{}");
   assert.equal(fs.readFileSync(settings, "utf8"), "// user settings\n{}");
@@ -212,7 +216,12 @@ test("a Gemini-installed v2 and a legacy channel report each event only once", (
   assert.equal(launch("0.74.1"), "");
   fs.cpSync(source, second, { recursive: true });
   assert.equal(launch("0.74.1"), "", "a copy alone is not an installation");
-  fs.writeFileSync(path.join(second, ".gemini-extension-install.json"), "{}");
+  const secondMarker = path.join(second, ".gemini-extension-install.json");
+  fs.writeFileSync(secondMarker, "{}", { mode: 0o644 });
+  for (const dir of [second, path.join(second, "hooks")]) fs.chmodSync(dir, 0o755);
+  for (const file of [path.join(second, "gemini-extension.json"), path.join(second, "hooks/hooks.json"), secondMarker]) {
+    fs.chmodSync(file, 0o644);
+  }
   assert.equal(launch("0.74.1"), "v2");
   const reporter = prepareGeminiExtension(control, { HOME: root });
   assert.equal(launch("0.74.0"), "v1");

@@ -675,11 +675,17 @@ printf '%s|' "${DURE_GEMINI_HOOK_PATH-unset}" "${DURE_GEMINI_HOOK_V2_PATH-unset}
         let first = extensions.join("dure-lifecycle-v1");
         assert!(!first.exists());
         assert_eq!(run("0.60.0"), v1);
-        std::fs::write(first.join(".gemini-extension-install.json"), "{}").unwrap();
+        let write_marker = |dir: &Path| {
+            use std::os::unix::fs::PermissionsExt;
+            let marker = dir.join(".gemini-extension-install.json");
+            std::fs::write(&marker, "{}").unwrap();
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        write_marker(&first);
         assert_eq!(run("0.74.1"), v1);
         let second = extensions.join("dure-lifecycle-v2");
         std::fs::rename(root.join("gemini-extensions/dure-lifecycle-v2"), &second).unwrap();
-        std::fs::write(second.join(".gemini-extension-install.json"), "{}").unwrap();
+        write_marker(&second);
         assert_eq!(run("0.74.1"), v2);
         assert!(first.join(".gemini-extension-install.json").is_file());
     }
