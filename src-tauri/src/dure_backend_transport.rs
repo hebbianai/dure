@@ -38,6 +38,7 @@ pub(crate) use dure_backend_client::*;
 pub use dure_backend_client::{
     DureBackendRouteAuthorityV1, DureBackendRouteV1, DureBackendTransportResult,
 };
+use dure_phone_hub::agent_chat::ChatHint;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
@@ -160,8 +161,7 @@ struct SupportedOperation<'a> {
     name: &'a str,
     capability: &'static str,
     durable_observation: bool,
-    /// The person's mark on the turn input it carries, if any.
-    input_origin: Option<AgentInputOriginV1>,
+    hint: Option<ChatHint>,
     /// Asked right before each time the backend gets it. None: it always is wanted.
     wanted: Option<&'a Wanted>,
 }
@@ -195,6 +195,12 @@ impl<'a> SupportedOperation<'a> {
         let declared = &selected.profile.expected.capabilities;
         let mut required =
             required_capabilities(selected, declared_form(self.capability, declared))?;
+        if let Some(selection) = self
+            .hint
+            .and_then(|hint| hint.selection_capability(self.name, declared))
+        {
+            required.push(selection);
+        }
         if let Some(progress) = schedule_progress(self.name, declared) {
             required.push(progress);
         }
@@ -219,7 +225,7 @@ impl<'a> SupportedOperation<'a> {
             name,
             capability,
             durable_observation: is_durable_agent_observation(name),
-            input_origin: None,
+            hint: None,
             wanted: None,
         })
     }
@@ -366,8 +372,14 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, DureBackendTransportError> {
-        self.request_result_while(profile_id, operation, body, input_origin, None)
-            .await
+        self.request_result_while(
+            profile_id,
+            operation,
+            body,
+            input_origin.map(ChatHint::Input),
+            None,
+        )
+        .await
     }
 
     /// [`Self::request_result`] for as long as `wanted` says so: waiting for the
@@ -377,7 +389,7 @@ impl DureBackendTransportState {
         profile_id: &str,
         operation: &str,
         body: Value,
-        input_origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         wanted: Option<&Wanted>,
     ) -> Result<Value, DureBackendTransportError> {
         let route = DureBackendRouteV1::Selected {
@@ -389,7 +401,7 @@ impl DureBackendTransportState {
             &route,
             operation,
             guarded.take(),
-            input_origin,
+            hint,
             wanted,
         )
         .await
@@ -427,8 +439,15 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        self.request_while(root, route, operation, body, input_origin, None)
-            .await
+        self.request_while(
+            root,
+            route,
+            operation,
+            body,
+            input_origin.map(ChatHint::Input),
+            None,
+        )
+        .await
     }
 
     /// Waits while this computer's backend starts, unless `route` leads to a
@@ -466,13 +485,13 @@ impl DureBackendTransportState {
         route: &DureBackendRouteV1,
         operation: &str,
         body: Value,
-        input_origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         wanted: Option<&Wanted>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
         let guarded = Wiped::request(operation, body);
         let body = &guarded.0;
         let operation = SupportedOperation {
-            input_origin,
+            hint,
             wanted,
             ..SupportedOperation::parse(operation, body)?
         };
@@ -543,7 +562,8 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        let input_origin = declared_input_origin(selected, operation.input_origin);
+        let input_origin =
+            declared_input_origin(selected, operation.hint.and_then(ChatHint::input_origin));
         let mut required_capabilities = operation.required(selected, body)?;
         if input_origin.is_some() {
             required_capabilities.push(AGENT_PERSON_INPUT_CAPABILITY_V1);

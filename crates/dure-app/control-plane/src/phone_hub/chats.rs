@@ -17,7 +17,9 @@ use crate::{
     agent_conversation_api_error, child_result_notices, execution_result, request_execution,
 };
 use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _, DomainStoreErrorV1};
-use dure_phone_hub::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges};
+use dure_phone_hub::agent_chat::{
+    BackendFailure, ChangeTeller, ChatBackend, ChatChanges, ChatHint,
+};
 use dure_phone_hub::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use dure_phone_hub::layout::{ChatAgent, SidebarLayout};
 use dure_phone_hub::permission::{Asks, ENDED};
@@ -374,7 +376,7 @@ impl ChatBackend for BackendChats {
         operation: &str,
         body: Value,
         within: Duration,
-        origin: Option<dure_app::AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         let asked = operation.to_string();
@@ -383,12 +385,18 @@ impl ChatBackend for BackendChats {
             // each kind it doesn't know by its summary; an older phone draws
             // each as the message it was. Its own sends are the person's
             // (#2239), which the hub says.
+            let origin = hint.and_then(ChatHint::input_origin);
+            let mut form = ReadForm::V10;
+            form.selection = hint
+                .and_then(|hint| {
+                    hint.selection_capability(&asked, crate::control_plane_capabilities())
+                })
+                .is_some();
             let send = Asked::of(&asked, &body, origin.as_ref());
-            let mut answer =
-                child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
-                    .await
-                    .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
-                    .map_err(agent_conversation_api_error);
+            let mut answer = child_result_notices::serve(&backend, &asked, &body, form, origin)
+                .await
+                .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
+                .map_err(agent_conversation_api_error);
             // Between providers the ordinary queue says "relaunching".
             // During a handover the request ahead of this message owns
             // that restart. Report the existing queue receipt to both

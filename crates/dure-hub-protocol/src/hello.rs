@@ -97,6 +97,9 @@ pub struct HubHello {
     /// the answer so both choose the same presentation independently.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_chat_diffs: bool,
+    /// Only a phone that displays conversation usage asks for the longer tail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_chat_context: bool,
     /// This app draws where a cloud agent left its changes
     /// ([`crate::agent_chat::AgentChatItem::CloudChanges`]). Without it the
     /// row stays out of the timeline: an older phone reads no answer behind a
@@ -606,6 +609,12 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person_views: Option<bool>,
     },
+    /// Details asks for counts without opening or marking the Chat read.
+    /// Older hubs acknowledge an unsupported request and close.
+    AgentChatContextV1 {
+        box_id: String,
+        agent_id: String,
+    },
     /// Send one message, the way the desktop's composer does: it starts a
     /// turn when none is running, steers the running turn, or waits behind
     /// it when the provider cannot be steered.
@@ -1003,6 +1012,7 @@ impl std::fmt::Debug for HubHello {
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
+            .field("shows_chat_context", &self.shows_chat_context)
             .field("shows_cloud_changes", &self.shows_cloud_changes)
             .field("answers_chat_alerts", &self.answers_chat_alerts)
             .finish()
@@ -1098,6 +1108,8 @@ fn encode_greeting(
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
+            shows_chat_context: from_the_phone_app
+                && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             agent_load_v1: (keep_during_handover
                 && matches!(request, HubRequest::AgentPromptV1 { .. }))
                 || from_the_phone_app
@@ -1214,7 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_diffs_are_opted_in_by_the_phone_greeting_only() {
+    fn chat_diffs_and_context_are_opted_in_by_the_phone_greeting_only() {
         for request in agent_chat_requests() {
             let expected = matches!(
                 request,
@@ -1222,6 +1234,7 @@ mod tests {
                     | HubRequest::AgentChatAnswerV1 { .. }
                     | HubRequest::AgentChatAlertAnswerV1 { .. }
             );
+            let timeline = matches!(request, HubRequest::AgentChatTimelineV1 { .. });
             let phone = encode_phone_hello_for("token", request.clone()).unwrap();
             let old = encode_hello_for("token", request).unwrap();
             for (frame, enabled) in [(old, false), (phone, expected)] {
@@ -1232,6 +1245,11 @@ mod tests {
                     wire.get("shows_chat_diffs")
                         .and_then(serde_json::Value::as_bool),
                     enabled.then_some(true)
+                );
+                assert_eq!(
+                    wire.get("shows_chat_context")
+                        .and_then(serde_json::Value::as_bool),
+                    (enabled && timeline).then_some(true)
                 );
             }
         }
@@ -1796,6 +1814,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_chat_context_is_not_a_timeline_even_for_an_earlier_hub() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum EarlierRequest {
+            AgentChatTimelineV1,
+            #[serde(other)]
+            Unsupported,
+        }
+        let wire = serde_json::json!({
+            "kind": "agent_chat_context_v1", "box_id": "box", "agent_id": "ada"
+        });
+        let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+        let frame = encode_phone_hello_for("token", request.clone()).unwrap();
+        let hello = read_hello(&mut frame.as_slice()).unwrap();
+        assert_eq!(hello.request, request);
+        let sent = serde_json::to_value(hello.request).unwrap();
+        assert_eq!(sent, wire);
+        assert_eq!(
+            serde_json::from_value::<EarlierRequest>(sent).unwrap(),
+            EarlierRequest::Unsupported
+        );
+    }
+
+    #[test]
     fn a_separate_request_for_alert_answers() {
         #[derive(Debug, Deserialize, PartialEq)]
         #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1897,6 +1939,10 @@ mod tests {
                     shown: None,
                 },
             },
+            HubRequest::AgentChatContextV1 {
+                box_id: "this-laptop".to_string(),
+                agent_id: "agent-1".to_string(),
+            },
             HubRequest::AgentChatWatchV1 {
                 box_id: "this-laptop".to_string(),
                 agent_id: "agent-1".to_string(),
@@ -1931,6 +1977,7 @@ mod tests {
                 "agent_chat_answer_v1",
                 "agent_chat_answer_v1",
                 "agent_chat_alert_answer_v1",
+                "agent_chat_context_v1",
                 "agent_chat_watch_v1",
             ]
         );
@@ -2272,6 +2319,7 @@ mod tests {
                 removal_notice: false,
                 tells_held_hosts: false,
                 shows_chat_diffs: false,
+                shows_chat_context: false,
                 shows_cloud_changes: false,
                 answers_chat_alerts: false,
                 agent_load_v1: false,
@@ -2321,6 +2369,7 @@ mod tests {
             removal_notice: true,
             tells_held_hosts: true,
             shows_chat_diffs: false,
+            shows_chat_context: false,
             shows_cloud_changes: false,
             answers_chat_alerts: false,
             agent_load_v1: false,
