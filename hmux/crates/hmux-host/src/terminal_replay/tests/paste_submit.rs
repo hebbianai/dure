@@ -1724,3 +1724,28 @@ fn openclaude_on_a_short_pane_needs_the_exact_tail_cursor_and_lower_rule() {
         assert!(!replay.claim_resubmit(now + LATER));
     }
 }
+
+#[test]
+fn scrolled_rows_measure_the_cursor_in_cells_even_when_the_hidden_text_is_wide() {
+    let mut replay = ready_in_pane("hermes", 40, 10, false);
+    draws(
+        &mut replay,
+        format!("\x1b[?2004h\x1b[?25h\x1b[9;1H{READY}\r\n ❯ ").as_bytes(),
+    );
+    let text = format!("{}끝", "한".repeat(17 * 12));
+    let id = replay
+        .record_deferred_paste(replay.deferred_paste(&text).unwrap())
+        .unwrap();
+    let rows = format!("   {}\r\n", "한".repeat(17)).repeat(9);
+    let frame = format!("\x1b[H\x1b[2J{rows}   끝\x1b[10;5H");
+    draws(&mut replay, frame.as_bytes());
+    assert_eq!(
+        replay.deferred_enter(id, Instant::now() + LATER),
+        Some(false)
+    );
+    draws(&mut replay, b"\x1b[10;6H");
+    assert_eq!(
+        replay.deferred_enter(id, Instant::now() + LATER),
+        Some(true)
+    );
+}
