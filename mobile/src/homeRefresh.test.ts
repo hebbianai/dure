@@ -191,7 +191,7 @@ it.each([".work-row__open", ".work-fold"])("guards %s against native selection w
   const rules = workStyles.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g);
   const declarations = [...rules]
     .filter(([, selectors]) => selectors.split(",").some((part) => part.trim() === selector))
-    .flatMap(([, body]) => body.split(";").map((part) => part.trim()));
+    .flatMap(([,, body]) => body.split(";").map((part) => part.trim()));
   expect(declarations).toEqual(expect.arrayContaining([
     "touch-action: pan-y", "user-select: none", "-webkit-user-select: none", "-webkit-touch-callout: none",
   ]));
