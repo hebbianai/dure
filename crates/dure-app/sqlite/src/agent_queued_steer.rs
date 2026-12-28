@@ -906,7 +906,7 @@ pub(crate) async fn requeue_refused_on(
         let first = AgentClientMessageIdV1::new(first)
             .map_err(|error| corrupt_identifier("requeued client_message_id", error))?;
         // The record that said so gave its place to the notice: what fails
-        // here fails this write, which is asked again.
+        // here fails this write, which leaves that record where it was.
         put_together_again_on(connection, binding, Some(&first), at_ms).await?;
     } else {
         notice_waits_on(connection, binding, &queued, at_ms).await?;
