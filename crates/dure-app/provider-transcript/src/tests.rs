@@ -432,13 +432,13 @@ fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
     let prompt = serde_json::json!({"type":"user","message":{"content":"go on"}});
     assert_eq!(
         model(&[turn("claude-fable-5-2"), limit("Fable")]),
-        Ok(SessionModel::LimitHit("Fable".into()))
+        Ok(SessionModel::Shown("Fable".into()))
     );
     // Another name is reported as Claude wrote it; the switch decides by the
     // account's windows whether it is a model.
     assert_eq!(
         model(&[turn("claude-fable-5-2"), limit("Extra usage")]),
-        Ok(SessionModel::LimitHit("Extra usage".into()))
+        Ok(SessionModel::Shown("Extra usage".into()))
     );
     // The person moved to Opus, and the first turn on it ran out of Opus.
     assert_eq!(
@@ -448,7 +448,7 @@ fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
             prompt.clone(),
             limit("Opus")
         ]),
-        Ok(SessionModel::LimitHit("Opus".into()))
+        Ok(SessionModel::Shown("Opus".into()))
     );
     // A limit over every model, or another error, says nothing of the model.
     for other in [
@@ -714,7 +714,7 @@ fn records_from_before_a_relaunch_say_nothing_of_the_model() {
             10
         )
         .0,
-        Ok(SessionModel::LimitHit("Fable".into()))
+        Ok(SessionModel::Shown("Fable".into()))
     );
     assert_eq!(
         read(

@@ -162,7 +162,7 @@ export function messageRow(
   copyText: CopyText,
   images?: HTMLElement,
   files: readonly AttachedFile[] = [],
-  replyTo?: ChatRow["replyTo"],
+  replyTo?: ChatRow["replyTo"] | HTMLElement,
   question = "",
 ): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
@@ -171,16 +171,22 @@ export function messageRow(
   // wrong (`messageLang`); the bubble's pictures, code and notes keep the
   // phone's.
   const attached = [...(images ? [images] : []), ...(files.length > 0 ? [attachedFiles(files)] : [])];
+  const quote =
+    replyTo instanceof HTMLElement
+      ? replyTo
+      : replyTo
+        ? (() => {
+            const words = replyTo.words ?? t("chat.quoteEarlier");
+            return withMessageLang(element("blockquote", "chat__quote", words), words);
+          })()
+        : undefined;
   if (role === "agent")
-    bubble.append(...markdownBlocks(text, copyText), ...attached, ...markdownBlocks(question, copyText));
+    bubble.append(...(quote ? [quote] : []), ...markdownBlocks(text, copyText), ...attached, ...markdownBlocks(question, copyText));
   else {
-    if (replyTo) {
-      const quote = replyTo.words ?? t("chat.quoteEarlier");
-      bubble.append(withMessageLang(element("blockquote", "chat__quote", quote), quote));
-    }
+    if (quote) bubble.append(quote);
     bubble.append(...attached);
     if (text.trim() !== "") bubble.append(withMessageLang(element("p", "chat__p", text), text));
-    else if (images && !replyTo) bubble.classList.add("chat__bubble--pictures");
+    else if (images && !quote) bubble.classList.add("chat__bubble--pictures");
   }
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);
