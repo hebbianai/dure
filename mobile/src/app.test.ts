@@ -5872,16 +5872,18 @@ describe("페어링한 컴퓨터", () => {
     expect(releaseHeldDetach).toBeDefined();
     const held = () => {
       const workspace = pick(root, ".workspace--detail.workspace--sliding");
-      expect(workspace.style.getPropertyValue("--work-offset")).toBe("100%");
+      expect(workspace.style.getPropertyValue("--work-progress")).toBe("1");
       return workspace;
     };
     const first = held();
+    const drawn = first.querySelector(".session");
     pick(root, ".list-back").click();
     swipe(surface, 20, 190, false);
     expect(invocations.filter(({ command }) => command === "detach_session")).toHaveLength(1);
     // A terminal read can fail while the phone is still letting go of it.
     pendingTerminalReads.get(activeAttachmentId!)!.reject(new Error("Connection lost"));
-    await vi.waitFor(() => expect(held()).not.toBe(first));
+    await vi.waitFor(() => expect(held().querySelector(".session")).not.toBe(drawn));
+    expect(held()).toBe(first);
     releaseHeldDetach?.();
     await settle();
     expect(root.querySelector(".workspace--drawer .workspace__peek")).not.toBeNull();
@@ -5913,7 +5915,7 @@ describe("페어링한 컴퓨터", () => {
     await settle();
     expect(root.querySelector(".workspace--sliding")).toBeNull();
     expect(root.querySelector(".session--connecting")).toBeNull();
-    expect(pick(root, ".workspace").style.getPropertyValue("--work-offset")).toBe("");
+    expect(pick(root, ".workspace").style.getPropertyValue("--work-progress")).toBe("");
     expect(view.classList.contains("motion-screen")).toBe(false);
     if (outcome === "superseded") {
       pick(root, ".workspace__peek").click();
@@ -5977,6 +5979,43 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter(({ command }) => command === "detach_session").length).toBeGreaterThan(detachesBefore);
   });
 
+  it("puts the reason in sight, and no terminal's picture, when a swiped reattach fails", async () => {
+    const { ipc } = await import("./ipc");
+    const root = await openConversation();
+    pick(root, '.session__view[data-view="terminal"]').click();
+    const swipe = sessionSwipe(root);
+    swipe(".session__stage", 20, 190, true);
+    await settle();
+    expect(root.querySelector(".workspace__behind .session__terminal")).not.toBeNull();
+    vi.spyOn(ipc, "attachHubSession").mockRejectedValue(new Error("this session is gone"));
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(root.querySelector(".session__terminal--picture")).toBeNull();
+    expect(root.querySelector(".session--connecting")).toBeNull();
+    expect(root.querySelector(".workspace--sliding")).toBeNull();
+    expect(pick(root, ".view").textContent).toContain("this session is gone");
+  });
+
+  it("lifts the picture when the terminal swiped back to fails before it draws a row", async () => {
+    const { ipc } = await import("./ipc");
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, '.work-row__open[data-session-id="hub-live"]').click();
+    await settle();
+    const swipe = sessionSwipe(root);
+    swipe(".session__stage", 20, 190, true);
+    await settle();
+    let fail!: (reason: Error) => void;
+    vi.spyOn(ipc, "nextTerminalRecord").mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    // Its stage was drawn twice by now: as it attached, and as opening ended.
+    expect(root.querySelector(".workspace--detail .session__terminal--picture")).not.toBeNull();
+    fail(new Error("Connection lost"));
+    await vi.waitFor(() => expect(root.querySelector(".session__terminal--picture")).toBeNull());
+    expect(root.querySelector(".workspace--detail .session__stage")).not.toBeNull();
+  });
+
   it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {
     const root = await openConversation();
     const field = root.querySelector<HTMLTextAreaElement>(".chat__input")!;
@@ -6030,7 +6069,8 @@ describe("페어링한 컴퓨터", () => {
     swipe("touchstart", 20, 0);
     const session = root.querySelector(".session");
     swipe("touchmove", 70, 150);
-    expect(pick(root, ".workspace--detail").style.getPropertyValue("--work-offset")).toBe("50px");
+    // The page starts from rest: the finger's first 10 px only said which way it goes.
+    expect(Number(pick(root, ".workspace--detail").style.getPropertyValue("--work-progress")) * window.innerWidth).toBeCloseTo(40);
     expect(root.querySelector(".session")).toBe(session);
     swipe("touchmove", 140, 300);
     swipe("touchend", 140, 300);

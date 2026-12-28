@@ -829,6 +829,7 @@ export const ko: Record<string, string> = {
   "agents.chat.recovery.goOnWithModelThenToldIfCleared": "지우면 Dure가 에이전트에게 이어가라고 전합니다.",
   "agents.chat.recovery.goOnWithModelThenTell": "그다음 이어가라고 직접 말해 주세요.",
   "agents.chat.recovery.goOnAgain": "이어가기를 다시 누르세요.",
+  "agents.chat.recovery.continuesAt": "한도가 초기화되면 {time}에 이어서 진행합니다.",
   "agentChat.permission.named": "에이전트가 {tool} 사용 허락을 구합니다.",
   "agentChat.permission.unnamed": "에이전트가 도구 사용 허락을 구합니다.",
   "agentChat.permission.files": "에이전트가 파일 변경 허락을 구합니다.",

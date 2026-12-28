@@ -970,22 +970,37 @@ pub fn usage_recent(hours: u64) -> UsageReport {
     )
 }
 
-/// 최근 N일 통계 (설정 '통계 및 사용량' 페이지용 — 세션·턴·일별 포함).
-///
-/// 파일 단위 캐시를 거친다. 첫 스캔은 예전과 같은 비용이고, 이후에는 바뀐
-/// 파일만 다시 읽는다 — 이 머신 실측으로 42일 창이 6,438개 파일 3.86GB였다.
-pub fn usage_stats(days: u64) -> UsageStats {
+/// The statistics page selects which local logs to count. Recent readings
+/// for accounts, limits and title-bar indicators always use both providers.
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct LogSources {
+    pub claude: bool,
+    pub codex: bool,
+}
+
+pub fn usage_stats(days: u64, sources: LogSources) -> UsageStats {
     let Some(locations) = UsageLocations::current() else {
         return UsageStats::default();
     };
+    usage_stats_at(&locations, days, sources)
+}
+
+fn usage_stats_at(locations: &UsageLocations, days: u64, sources: LogSources) -> UsageStats {
+    if !sources.claude && !sources.codex {
+        return UsageStats::default();
+    }
     let (since_iso, since) = since_iso_for(days * 86400);
     let since_date = date_of(&since_iso);
     crate::usage_cache_runtime::with_cache(&locations.app_root, |cache| {
-        let claude = claude_stats(&locations, &since_iso, since, Some(&mut *cache));
-        let codex = codex_stats_cached(&locations.home, &since_date, since, &mut *cache);
-        cache.retain_recent(since);
-
-        UsageStats { claude, codex }
+        let mut stats = UsageStats::default();
+        if sources.claude {
+            stats.claude = claude_stats(locations, &since_iso, since, Some(&mut *cache));
+        }
+        if sources.codex {
+            stats.codex = codex_stats_cached(&locations.home, &since_date, since, cache);
+        }
+        cache.retain_recent(since, sources);
+        stats
     })
 }
 
@@ -1085,17 +1100,17 @@ mod tests {
             .unwrap_or(42);
 
         let t0 = std::time::Instant::now();
-        let cold = usage_stats(days);
+        let cold = usage_stats(days, BOTH);
         let cold_ms = t0.elapsed().as_millis();
 
         let t1 = std::time::Instant::now();
-        let warm = usage_stats(days);
+        let warm = usage_stats(days, BOTH);
         let warm_ms = t1.elapsed().as_millis();
 
         // 3회차 — 2회차가 느리다면 그건 캐시가 아니라 "1회차 도중에 바뀐
         // 파일을 다시 읽는" 비용이다. 정상 상태를 따로 재야 구별된다.
         let t2 = std::time::Instant::now();
-        let steady = usage_stats(days);
+        let steady = usage_stats(days, BOTH);
         let steady_ms = t2.elapsed().as_millis();
         println!("steady={steady_ms}ms steady_total={}", steady.claude.total + steady.codex.total);
 
@@ -1138,6 +1153,94 @@ mod tests {
             },
         })
         .to_string()
+    }
+
+    const BOTH: LogSources = LogSources {
+        claude: true,
+        codex: true,
+    };
+    #[cfg(target_os = "linux")]
+    const CLAUDE_ONLY: LogSources = LogSources {
+        claude: true,
+        codex: false,
+    };
+
+    #[test]
+    fn excluding_codex_from_statistics_preserves_recent_readings_and_cache_hits() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let locations = UsageLocations::under(home);
+        let now = SystemTime::now();
+        let ts = format!("{}Z", epoch_to_iso(epoch_seconds(now) - 60));
+        write_claude_session(home, "a.jsonl", &[claude_line(None, &ts, 5, 0)]);
+        rollout(
+            &home.join(".codex/sessions"),
+            "019fbd88-d82c-78e0-8e29-e436f63ca126",
+            &[token_count_line(&ts, 20, 0, 0)],
+        );
+        let recent = || usage_recent_snapshot_at(&locations, now, &HashMap::new());
+        let first = recent();
+        assert_eq!(first.five_hours.codex.input, 20);
+        assert_eq!(first.telemetry.full_scans, 2);
+
+        for (claude, codex) in [(true, false), (false, true), (false, false), (true, true)] {
+            let stats = usage_stats_at(&locations, 7, LogSources { claude, codex });
+            assert_eq!(stats.claude.input, if claude { 5 } else { 0 });
+            assert_eq!(stats.codex.input, if codex { 20 } else { 0 });
+
+            let warm = recent();
+            assert_eq!(warm.five_hours.codex.input, 20);
+            assert_eq!(warm.twenty_four_hours.codex.input, 20);
+            assert_eq!(warm.five_hours.claude.input, 5);
+            assert_eq!(warm.telemetry.cache_hits, 2);
+            assert_eq!(warm.telemetry.full_scans, 0);
+            assert_eq!(warm.telemetry.bytes_read, 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn statistics_do_not_list_the_excluded_directory_or_open_its_logs() {
+        use std::ffi::CString;
+        use std::io::{ErrorKind, Read};
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let locations = UsageLocations::under(temp.path());
+        let sessions = temp.path().join(".codex/sessions");
+        let ts = format!("{}Z", epoch_to_iso(epoch_seconds(SystemTime::now()) - 60));
+        rollout(
+            &sessions,
+            "019fbd88-d82c-78e0-8e29-e436f63ca126",
+            &[token_count_line(&ts, 20, 0, 0)],
+        );
+
+        // Directory watches cover both the directory itself and its immediate files.
+        let path = CString::new(sessions.as_os_str().as_bytes()).unwrap();
+        // SAFETY: inotify_init1 takes only flags and returns a new descriptor on success.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0);
+        // SAFETY: this File takes sole ownership of the valid descriptor.
+        let mut events = unsafe { std::fs::File::from_raw_fd(fd) };
+        // SAFETY: the descriptor and NUL-terminated path are valid throughout the call.
+        let watch = unsafe {
+            libc::inotify_add_watch(
+                events.as_raw_fd(),
+                path.as_ptr(),
+                libc::IN_OPEN | libc::IN_ACCESS,
+            )
+        };
+        assert!(watch >= 0);
+        let mut buffer = [0; 4096];
+        assert_eq!(usage_stats_at(&locations, 7, CLAUDE_ONLY).codex.sessions, 0);
+        assert_eq!(
+            events.read(&mut buffer).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        // Positive control: reading this same fixture must trigger the watch.
+        assert_eq!(usage_stats_at(&locations, 7, BOTH).codex.input, 20);
+        assert!(events.read(&mut buffer).unwrap() > 0);
     }
 
     #[test]
@@ -1847,7 +1950,7 @@ mod tests {
             ("DURE_HOME", app_root.as_os_str()),
         ]);
 
-        usage_stats(1);
+        usage_stats(1, BOTH);
 
         assert!(!home.join(".dure").exists());
         #[cfg(unix)]

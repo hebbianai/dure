@@ -4,6 +4,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { nativeDictation } from "@/lib/dictation/dictationProvider";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
@@ -99,6 +100,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
 
@@ -109,6 +111,40 @@ describe("Work direct conversation @ project file picker (#3326)", () => {
 		root: "/repo",
 		source: "local",
 	};
+
+	it.each(["before", "after"])("picks a file %s speech at the typed cursor and keeps it on Escape", async (side) => {
+		let recording: number | null = null;
+		vi.spyOn(nativeDictation, "available").mockReturnValue(true);
+		vi.spyOn(nativeDictation, "start").mockImplementation(async (turn) => { recording = turn; });
+		vi.spyOn(nativeDictation, "cancel").mockResolvedValue(undefined);
+		vi.spyOn(nativeDictation, "status").mockImplementation(async () => ({
+			model: "ready", modelBytes: 1, receivedBytes: 0, onGraphicsChip: true, downloadFailure: null,
+			recording, ended: null, level: 0, words: recording ? { settled: "Check", provisional: "" } : null,
+		}));
+		mocks.runWorkspaceCommand.mockResolvedValue({ stdout: "src/index.ts\n", stderr: "", code: 0 });
+		render(
+			<TeamChannelsProvider source={makeSource()}>
+				<TeamComposer conversation={CONV_A} granted={["message.post"]} placeholder="Message Worker" fileContext={localContext} />
+			</TeamChannelsProvider>,
+		);
+		const box = screen.getByLabelText("Message Worker") as HTMLTextAreaElement;
+		const before = side === "before";
+		if (before) typeIn(box, "@index ");
+		fireEvent.click(screen.getByRole("button", { name: t("agents.chat.dictation.start") }));
+		await act(async () => vi.advanceTimersByTimeAsync(0));
+		expect(box.value).toBe(before ? "@index Check" : "Check");
+		if (before) {
+			box.setSelectionRange(6, 6);
+			fireEvent.select(box);
+		} else typeIn(box, "Check @index");
+		await act(async () => vi.advanceTimersByTimeAsync(150));
+		expect(screen.getByRole("listbox").textContent).toContain("src/index.ts");
+		fireEvent.keyDown(box, { key: "Enter" });
+		expect(box.value.trim()).toBe(before ? "src/index.ts Check" : "Check src/index.ts");
+		expect(box.selectionStart).toBe(before ? "src/index.ts".length : box.value.length);
+		fireEvent.keyDown(box, { key: "Escape" });
+		expect(box.value.trim()).toBe("src/index.ts");
+	});
 
 	it("does not scan on empty prompt, bare @, or email address", async () => {
 		render(
