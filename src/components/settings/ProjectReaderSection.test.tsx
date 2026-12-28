@@ -87,7 +87,10 @@ it("shows an ended reader, every whole path and one warning about GitHub for all
 	expect(line.className).toContain("text-status-warn");
 	expect(screen.getAllByRole("combobox")).toHaveLength(2);
 	expect(screen.getAllByText("An agent using your GitHub login can merge outside Dure.")).toHaveLength(1);
-	for (const path of paths) expect(screen.getByText(path)).toBeTruthy();
+	const shown = [...document.querySelectorAll("li code")];
+	expect(shown.map((path) => path.textContent)).toEqual(paths);
+	// A line ends only after a folder, so a hyphenated name stays whole.
+	expect(shown[0].querySelectorAll("wbr").length).toBeGreaterThan(0);
 	openSelect(screen.getByRole("combobox", { name: "Bank" }));
 	expect(screen.getAllByRole("option").map((item) => item.dataset.value)).toEqual(["", "bird-1"]);
 	fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
@@ -119,8 +122,14 @@ it("names the day of a question that was asked before today", async () => {
 	vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 6, 21, 9, 0) });
 	const sinceMs = new Date(2026, 6, 20, 14, 5).getTime();
 	request.mockResolvedValue({ result: { ...chosen, question: { number: 42, sinceMs, waiting: 0 } } });
+	const view = render(<ProjectReaderSection />);
+	expect(await screen.findByText("Finch has had the question about PR #42 since Jul 20, 2:05 PM.")).toBeTruthy();
+	view.unmount();
+	setLang("ko");
+	request.mockReset().mockResolvedValueOnce({ routeAuthority: authority, result: { project: { id: "shop" }, root: project.path } })
+		.mockResolvedValue({ result: { ...chosen, question: { number: 42, sinceMs, waiting: 0 } } });
 	render(<ProjectReaderSection />);
-	expect(await screen.findByText("Finch has had the question about PR #42 since Mon 2:05 PM.")).toBeTruthy();
+	expect(await screen.findByText(/^Finch가 7월 20일 오후 2:05에 PR #42/)).toBeTruthy();
 });
 
 it("hides the entire section when the reader capability is missing", async () => {

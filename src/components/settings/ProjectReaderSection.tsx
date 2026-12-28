@@ -1,12 +1,13 @@
 import { useState } from "react";
+import { FilePath } from "@/components/common/FilePath";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
 import { ErrorText } from "@/components/ui/error-text";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { type ProjectReader, saveProjectReader } from "@/lib/ipc/dureProjects";
 import { errorMessage } from "@/lib/payloadGuards";
 import type { readerChoices } from "@/lib/settings/readerChoices";
-import { momentLabel } from "@/lib/ui/moment";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { useProjectReaders } from "./useProjectReaders";
 
 function ReaderRow({ name, initial, choices }: {
@@ -52,15 +53,15 @@ function ReaderRow({ name, initial, choices }: {
 			{paths.length === 1 && paths[0] === "all files (no CODEOWNERS)" ? (
 				<p>{t("sidebar.files.allFiles")}</p>
 			) : (
-				<ul className="flex flex-wrap gap-x-3 gap-y-1" data-selectable>
-					{paths.map((path) => <li key={path} className="max-w-full whitespace-pre-wrap font-mono">{path}</li>)}
+				<ul className="flex flex-wrap gap-x-3 gap-y-1">
+					{paths.map((path) => <li key={path} className="max-w-full"><FilePath path={path} className="text-xs text-muted-foreground" /></li>)}
 				</ul>
 			)}
 			{reader && ended && <p className="text-status-warn">{t("settings.agents.reader.ended", { reader })}</p>}
 			{unavailable && <p>{unavailable}</p>}
 			{reader && question && (
 				<p>
-					{t("settings.agents.reader.question", { reader, number: question.number, time: momentLabel(question.sinceMs, Date.now()) })}
+					{t("settings.agents.reader.question", { reader, number: question.number, time: dayAndClockIn(currentLang(), question.sinceMs, Date.now()) })}
 					{question.waiting > 0 && " "}
 					{question.waiting === 1 && t("settings.agents.reader.one")}
 					{question.waiting > 1 && t("settings.agents.reader.more", { count: question.waiting })}
