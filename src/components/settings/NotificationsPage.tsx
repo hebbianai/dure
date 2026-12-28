@@ -259,7 +259,7 @@ export function NotificationsPage() {
 						aria-label={t("settings.notifications.sound.title")}
 						value={normalizedNotificationSoundPreference(np.sound)}
 						onValueChange={(sound) => set({ sound })}
-						className="w-[420px]"
+						className="w-[420px] max-w-full"
 					>
 						<SelectOption value={NOTIFICATION_SOUND_SYSTEM}>
 							{t("common.systemDefault")}
