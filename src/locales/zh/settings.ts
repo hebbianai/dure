@@ -1099,6 +1099,7 @@ export const settings: Record<string, string> = {
 	"settings.shortcuts.list.title": "键盘快捷键",
 	"settings.general.section.navigation": "导航",
 	"settings.general.tabOrder.title": "标签顺序",
+	"settings.shortcuts.group.composer": "消息输入框",
 	"settings.shortcuts.group.global": "全局",
 	"settings.shortcuts.group.pinpoint": "元素定位",
 	"settings.shortcuts.group.terminalEditing": "终端 · 编辑",

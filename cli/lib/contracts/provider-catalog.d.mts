@@ -73,6 +73,8 @@ export interface ProviderSpec {
   resumeCmd?: string;
   /** 특정 대화 재개 명령 (대화 목록에서 고를 때). 없으면 대화 전환 미지원. */
   resumeId?: (conversationId: string) => string;
+  /** Restrict actual launches when the CLI accepts ambiguous session IDs. */
+  resumeIdPattern?: RegExp;
   /** 정확한 대화 picker가 사용할 검증된 목록 adapter. 값은 목록의 권위가
    *  provider-owned local record인지 CLI의 structured output인지 구분한다. */
   conversationList?: "local_records" | "provider_cli";
