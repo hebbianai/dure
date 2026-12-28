@@ -175,6 +175,7 @@ describe("a full Host's own hub's rows", () => {
     const input = {
       census: [],
       hubs: [host(true, [session("s-placed"), session("s-new")]), other],
+      held,
       // The computer listed it on this account before it went off.
       arranged: new Map([[heldRowKey(HOST, "s-placed"), { from: "SHA256:laptop" }]]),
     };
@@ -327,6 +328,7 @@ describe("a computer's rows on a full Host's account", () => {
     const other = { hubId: "SHA256:other", label: "Other" };
     const accounts = {
       ...held,
+      hubs: new Map([...held.hubs, [other.hubId, other]]),
       boxes: new Map([["SHA256:laptop", new Map([[BOX, HOST], ["ssh:other", other]])]]),
     };
     const a = onBox("s-1", { presentation: offers("a") });
@@ -336,12 +338,15 @@ describe("a computer's rows on a full Host's account", () => {
       const first = host(true, [session("s-1", { session_name: "a" })]);
       const second = { ...host(true, [session("s-1", { session_name: "b" })]), hubId: other.hubId };
       const sources = { census: [], hubs: [computer, first, second], held: accounts };
-      const input = { ...sources, layout: mergeLayouts({ [computer.hubId]: layout }, sources) };
+      const layouts = { [computer.hubId]: layout };
+      const input = { ...sources, layout: mergeLayouts(layouts, sources) };
+      const restarting = { ...sources, hubs: [first], arranged: arrangementsOf(sources) };
+      expect(mergeLayouts(layouts, restarting).placements).toEqual({});
       const rows = homeRows(input).rows.map(({ row }) => row);
       expect(rows.map((row) => row.title).sort()).toEqual(["a", "b"]);
       for (const row of rows) {
         const routes = routesForRow(input, row.key);
-        expect(removableAgentOf(routes, row.title)).toMatchObject({ hubId: computer.hubId, agentId: row.title });
+        expect(removableAgentOf(routes, row.title)).toMatchObject({ hubId: computer.hubId, agentId: row.title, rowKey: row.key });
         expect(agentSettingActions(routes)).toMatchObject([{ hubId: computer.hubId, agentId: row.title }]);
         expect(accountHub(routes)).toBeUndefined();
         expect(row.hostGroup).toBeDefined();

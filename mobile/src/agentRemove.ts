@@ -23,8 +23,8 @@ export type RemovableAgent = {
   readonly agentId: string;
   readonly title: string;
 } & (
-  | { readonly sessionId: string; readonly startFailedAtMs?: never }
-  | { readonly sessionId?: never; readonly startFailedAtMs: number; readonly hideOnRemove?: WorkListChoices["hidden"] }
+  | { readonly rowKey: string; readonly startFailedAtMs?: never }
+  | { readonly rowKey?: never; readonly startFailedAtMs: number; readonly hideOnRemove?: WorkListChoices["hidden"] }
 );
 
 export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
@@ -37,12 +37,12 @@ export function removableAgentOf(
   routes: readonly RowRoute[],
   title: string,
 ): RemovableAgent | undefined {
-  for (const { hub, session } of routes) {
+  for (const { key, hub, session } of routes) {
     if (!hub.reachable) continue;
     const { presentation } = session;
     const agentId = presentation?.agentId;
     if (presentation?.removable === true && agentId) {
-      return { hubId: hub.hubId, agentId, sessionId: session.session_id, title };
+      return { hubId: hub.hubId, agentId, rowKey: key, title };
     }
   }
   return undefined;

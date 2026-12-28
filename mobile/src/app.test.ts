@@ -8543,6 +8543,92 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(row()).toBeDefined();
   });
 
+  it("keeps the open terminal's details when the Host answers after its computer", async () => {
+    const { ipc } = await import("./ipc");
+    const account = { user: "dev", host_key_fingerprints: ["key"] };
+    const host = { ...hubRow(), id: "server", account };
+    hubRows = [hubRow(), host];
+    let answer!: () => void;
+    const pending = new Promise<void>((resolve) => { answer = resolve; });
+    const reset = Date.now() + 3_600_000;
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => {
+      if (id === host.id) await pending;
+      const computer = id === HUB_ID;
+      return {
+        ...hubProbe(), id, agent_spawn: undefined,
+        boxes: computer ? [{ ...account, box_id: "build" }] : [],
+        layout: computer ? {
+          desktop_order: ["Main"],
+          placements: { shared: { desktop: "Main", project: "Tools", branch: "feature", order: 0 } },
+        } : null,
+        sessions: [{
+          ...remoteSession(), session_id: "shared", session_name: "Builder",
+          box_id: computer ? "build" : "this-laptop", box_label: "Build",
+          presentation: computer ? { displayState: "error", limitResetsAtMs: reset } : undefined,
+        }],
+      };
+    });
+    const status = vi.spyOn(ipc, "hubGitStatus").mockImplementation(() => new Promise(() => {}));
+    try {
+      const root = await openAllSessions();
+      pick(root, '[data-session-id="shared"]').click();
+      await settle();
+      const before = pick(root, ".session__detail").textContent;
+      expect(before).toContain("Main · Tools");
+      answer();
+      await settle();
+      pick(root, ".tray__toggle--history").click();
+      await settle();
+      expect(pick(root, ".session__detail").textContent).toBe(before);
+      pick(root, ".session__icon--connection").click();
+      await settle();
+      expect(status).toHaveBeenCalledWith(HUB_ID, "shared", "changes");
+      expect(pick(root, ".scm__branch-name").textContent).toBe("feature");
+    } finally {
+      answer();
+      probe.mockRestore();
+      status.mockRestore();
+    }
+  });
+
+  it("switches boxes in the sidebar and leaves the other terminal open after removal", async () => {
+    const { ipc } = await import("./ipc");
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    const boxes = ["Alpha", "Beta"].map((box_id) => ({ box_id, user: "dev", host_key_fingerprints: [box_id] }));
+    const hosts = boxes.map((account) => ({ ...hubRow(), id: account.box_id, account }));
+    hubRows = [hubRow(), ...hosts];
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, agent_spawn: undefined, boxes: id === HUB_ID ? boxes : [],
+      sessions: boxes.filter(({ box_id }) => id === HUB_ID || id === box_id).map(({ box_id }) => ({
+        ...remoteSession(), session_id: "shared", session_name: box_id, box_label: box_id,
+        box_id: id === HUB_ID ? box_id : "this-laptop",
+        presentation: id === HUB_ID ? { displayState: "working" as const, agentId: box_id, removable: true } : undefined,
+      })),
+    }));
+    try {
+      const root = await openAllSessions();
+      const row = (name: string) => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+        .find((node) => node.textContent?.includes(name));
+      row("Alpha")?.click();
+      await settle();
+      row("Beta")?.click();
+      await settle();
+      expect(pick(root, ".session .session__title").textContent).toBe("Beta");
+      await holdRow(row("Alpha"));
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+        .find((item) => item.textContent === t("agentRemove.action"))?.click();
+      await settle();
+      pick(root, CONFIRM).click();
+      await settle();
+      expect(root.querySelector(".confirm-dialog")).toBeNull();
+      expect(invocations.filter(({ command }) => command === "hub_remove_agent").pop()?.args)
+        .toMatchObject({ id: HUB_ID, input: { agentId: "Alpha" } });
+      expect(pick(root, ".session .session__title").textContent).toBe("Beta");
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it("keeps placement, reset time and attach errors with the selected Work row", async () => {
     const { ipc } = await import("./ipc");
     const server = { ...hubRow(), id: "other", account: { user: "dev", host_key_fingerprints: ["key"] } };

@@ -37,7 +37,7 @@ describe("removableAgentOf", () => {
     expect(target(hub(true, true, "agent-1"))).toEqual({
       hubId: "hub-1",
       agentId: "agent-1",
-      sessionId: "sess-1",
+      rowKey: "sess-1",
       title: "worker-1",
     });
     expect(target(hub(true, false, "agent-1"))).toBeUndefined();
@@ -56,7 +56,7 @@ describe("removableAgentOf", () => {
 });
 
 describe("createAgentRemover", () => {
-  const target = { hubId: "hub-1", agentId: "agent-1", sessionId: "sess-1", title: "worker-1" };
+  const target = { hubId: "hub-1", agentId: "agent-1", rowKey: "sess-1", title: "worker-1" };
   const removed: AgentRemoveOutcome = { removed: true, detail: null, code: null };
   const refused = (code: AgentRemoveOutcome["code"]): AgentRemoveOutcome => ({ removed: false, detail: null, code });
   const sent = vi.spyOn(agentRemoveCommands, "hubRemoveAgent");

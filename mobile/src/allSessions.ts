@@ -92,6 +92,7 @@ export function hubSessionKey(
  * with the same session ID. Only an unambiguous ID can address a request
  * that carries neither the box nor the agent. */
 export interface RowRoute {
+  readonly key: string;
   readonly hub: HubSessions;
   readonly session: HubProbeSession;
   readonly unique: boolean;
@@ -105,7 +106,7 @@ export function routesForRow(input: ListingInput, key: string): RowRoute[] {
       if (hubSessionKey(hosts, hub, session) !== key) continue;
       const unique = !hub.sessions.some((other) =>
         other.session_id === session.session_id && hubSessionKey(hosts, hub, other) !== key);
-      routes.push({ hub, session, unique });
+      routes.push({ key, hub, session, unique });
     }
   }
   return routes;
@@ -181,6 +182,15 @@ export function sessionOrigin(source: UnifiedSource): SessionSource {
     : hubSessionOrigin(source);
 }
 
+/** A Host answering after the terminal opened can change its Work key.
+ * Resolve the same endpoint again, keeping the original key if it disappeared. */
+export function currentRowKey(input: ListingInput, source: SessionSource, sessionId: string): string {
+  if (source.kind === "ssh") return rowKey(sessionId, input.held?.servers.get(source.id) ?? source.holder);
+  const hub = input.hubs.find((item) => item.hubId === source.id);
+  const session = hub?.sessions.find((item) => item.box_id === source.boxId && item.session_id === sessionId);
+  return hub && session ? hubSessionKey(hostListing(input), hub, session) : rowKey(sessionId, source.holder);
+}
+
 /** 합친 목록의 한 줄. */
 export interface UnifiedRow {
   /** What the row is kept under ([`rowKey`]): two sources with one key are
@@ -220,28 +230,7 @@ export interface UnifiedListing {
  * computer. A single placement for two distinct rows cannot name either. */
 export function mergeLayouts(layouts: Record<string, HubLayout>, input: ListingInput): HubLayout {
   const hosts = hostListing(input);
-  const owners = new Map<string, Map<string, string | null>>();
-  function record(hubId: string, id: string, key: string) {
-    const keys = owners.get(hubId) ?? new Map<string, string | null>();
-    keys.set(id, keys.has(id) && keys.get(id) !== key ? null : key);
-    owners.set(hubId, keys);
-  }
-  for (const hub of input.hubs) {
-    for (const session of hub.sessions) {
-      record(hub.hubId, session.session_id, hubSessionKey(hosts, hub, session));
-    }
-  }
-  // After a restart a computer may still be offline. Only its own remembered
-  // arrangement can associate its placement with a Host's row.
-  if (input.arranged?.size) {
-    const listed = new Set(owners.keys());
-    for (const { session, holder } of preferredSources(input, hosts)) {
-      if (!holder) continue;
-      const key = heldRowKey(holder, session.session_id);
-      const from = input.arranged.get(key)?.from;
-      if (from && !listed.has(from)) record(from, session.session_id, key);
-    }
-  }
+  const hubs = new Map(input.hubs.map((hub) => [hub.hubId, hub]));
   const placements: Record<string, HubPlacement> = {};
   const desktopOrder: string[] = [];
   for (const hubId of Object.keys(layouts).sort()) {
@@ -249,8 +238,25 @@ export function mergeLayouts(layouts: Record<string, HubLayout>, input: ListingI
     for (const name of layout.desktop_order) {
       if (!desktopOrder.includes(name)) desktopOrder.push(name);
     }
+    const hub = hubs.get(hubId);
+    const owners = new Map<string, string | null>();
+    function record(id: string, key: string) {
+      const before = owners.get(id);
+      owners.set(id, before === undefined || before === key ? key : null);
+    }
+    if (hub) {
+      for (const session of hub.sessions) record(session.session_id, hubSessionKey(hosts, hub, session));
+    }
     for (const [sessionId, seat] of Object.entries(layout.placements)) {
-      const owner = owners.get(hubId)?.get(sessionId);
+      // The computer may be offline at launch. Include every paired Host
+      // it placed, even one that has yet to answer this phone.
+      if (!owners.has(sessionId) && input.arranged?.size && input.held) {
+        for (const holder of input.held.hubs.values()) {
+          const key = heldRowKey(holder, sessionId);
+          if (input.arranged.get(key)?.from === hubId) record(sessionId, key);
+        }
+      }
+      const owner = owners.get(sessionId);
       if (owner === null) continue;
       const key = owner ?? sessionId;
       if (!placements[key]) placements[key] = seat;

@@ -25,7 +25,7 @@ import {
   flattenRows,
   hubKnowing,
   routesForRow,
-  rowKey,
+  currentRowKey,
   notificationsMutedFor,
   type SessionSource,
   sessionOrigin,
@@ -262,7 +262,7 @@ type Screen =
        */
       ask?: { serverId: string; workspaceId: string; label: string };
       sessionId: string;
-      rowKey: string;
+      source: SessionSource;
       changes: SourceControlChanges;
       /**
        * 다음 커밋에 넣으려고 고른 파일들.
@@ -1571,7 +1571,9 @@ export function startApp(root: HTMLElement): () => void {
     if (screenState.changes.kind !== "loading" && screenState.changes.branch) {
       return screenState.changes.branch;
     }
-    return homeListing().layout.placements[screenState.rowKey]?.branch ?? undefined;
+    const listing = homeListing();
+    const key = currentRowKey(listing, screenState.source, screenState.sessionId);
+    return listing.layout.placements[key]?.branch ?? undefined;
   }
 
   /**
@@ -2254,7 +2256,7 @@ export function startApp(root: HTMLElement): () => void {
     gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
-      const shown = "session" in screen && screen.session.session_id === target?.sessionId;
+      const shown = "session" in screen && currentRowKey(homeListing(), screen.source, screen.session.session_id) === target?.rowKey;
       setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
     },
   });
@@ -2451,7 +2453,7 @@ export function startApp(root: HTMLElement): () => void {
           ? t("terminal.inputUnconfirmed") : undefined,
         terminalUnavailable: undefined,
         // A watch-only attach leaves the refusal that made it one in place.
-        ...(writable ? { attachFailures: withoutAttachFailure(state.attachFailures, rowKey(session.session_id, source.holder)) } : {}),
+        ...(writable ? { attachFailures: withoutAttachFailure(state.attachFailures, currentRowKey(homeListing(), source, session.session_id)) } : {}),
         screen: {
           kind: "terminal",
           source,
@@ -2469,7 +2471,7 @@ export function startApp(root: HTMLElement): () => void {
       }
       const reason = source.kind === "hub" ? hubTerminalFailure(error) : undefined;
       const detail = reason?.detail ?? describeError(error);
-      noteAttachFailure(rowKey(session.session_id, source.holder), reason?.diagnostic ?? detail);
+      noteAttachFailure(currentRowKey(homeListing(), source, session.session_id), reason?.diagnostic ?? detail);
       const tryWatching = writable && !reason?.sameForObserver;
       if (!tryWatching || source.kind === "ssh") {
         if (reason) setState({ banner: undefined, screen: { kind: "terminal-failed", source, session, returnTo, detail } });
@@ -2501,7 +2503,8 @@ export function startApp(root: HTMLElement): () => void {
     if (write && state.opening === session.session_id) return;
     const selected = selectedTerminal(state.screen);
     if (intent !== "reconnect" && selected?.session.session_id === session.session_id &&
-      selected.source.kind === source.kind && selected.source.id === source.id) {
+      selected.source.kind === source.kind && selected.source.id === source.id &&
+      (source.kind === "ssh" || (selected.source.kind === "hub" && selected.source.boxId === source.boxId))) {
       setState({ screen: selected });
       if (intent === "terminal") switchSessionView("terminal");
       return;
@@ -2535,7 +2538,7 @@ export function startApp(root: HTMLElement): () => void {
           if (resolution.state !== "resolved") {
             const banner = resolution.state === "pending"
               ? t("terminal.reconnect.rehostPending") : t("이 세션에 닿을 수 있는 경로가 없습니다");
-            noteAttachFailure(rowKey(session.session_id, source.holder), banner);
+            noteAttachFailure(currentRowKey(homeListing(), source, session.session_id), banner);
             setState({ banner });
             return;
           }
@@ -2551,7 +2554,7 @@ export function startApp(root: HTMLElement): () => void {
       if (isCurrent()) {
         const banner = isCommandError(error) && error.code === "hmux_protocol_version_unsupported"
           ? t("terminal.reconnect.updateRequired") : describeError(error);
-        noteAttachFailure(rowKey(session.session_id, source.holder), banner);
+        noteAttachFailure(currentRowKey(homeListing(), source, session.session_id), banner);
         setState({ banner });
       }
     } finally {
@@ -3889,7 +3892,7 @@ export function startApp(root: HTMLElement): () => void {
 
     const back = () => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined }));
     const listing = homeListing();
-    const key = rowKey(session.session_id, source.holder);
+    const key = currentRowKey(listing, source, session.session_id);
     const seat = listing.layout.placements[key];
     const routes = routesForRow(listing, key);
     return swipeDrawer(renderSessionScreen(
@@ -3951,9 +3954,10 @@ export function startApp(root: HTMLElement): () => void {
         openSourceControl: () => {
           // 이 줄이 어느 목록에서 왔는지가 아니라, 이 세션을 아는 컴퓨터가
           // 누구인지로 정한다.
-          const hubId =
-            hubKnowing(routes) ??
-            (source.kind === "hub" && routes.some(({ hub, unique }) => hub.hubId === source.id && unique) ? source.id : undefined);
+          const current = homeListing();
+          const latest = routesForRow(current, currentRowKey(current, source, session.session_id));
+          const hubId = hubKnowing(latest) ??
+            (source.kind === "hub" && latest.some(({ hub, unique }) => hub.hubId === source.id && unique) ? source.id : undefined);
           // 이 줄이 아는 상자를 그대로 들고 간다.
           //
           // 허브 줄도 어느 상자인지 이미 안다 — `box_id` 는 노트북이 그 호스트에
@@ -3975,7 +3979,7 @@ export function startApp(root: HTMLElement): () => void {
             ...(hubId === undefined ? {} : { hubId }),
             ask,
             sessionId: session.session_id,
-            rowKey: key,
+            source,
             changes: { kind: "loading" },
             returnTo: state.screen,
           };
