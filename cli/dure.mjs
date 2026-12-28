@@ -18,14 +18,15 @@ import {
 import { homedir } from "node:os";
 import { basename, join, dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn, spawnSync } from "./lib/program-launch.mjs";
+import { spawn } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
 import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
-import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
+import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
+import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -241,15 +242,6 @@ async function resolveReadTarget(reg, query, opts) {
     { requestBackend: requestWithin({ deadlineMs: Number(opts.deadlineMs ?? 5_000) }) }) ?? query;
 }
 
-function run(argv, { capture = false, timeoutMs } = {}) {
-  const r = spawnSync(argv[0], argv.slice(1), {
-    encoding: "utf8",
-    stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
-    timeout: capture ? timeoutMs ?? 8000 : undefined,
-  });
-  return r;
-}
-
 async function runSystemSsh(argv) {
   const child = spawn("/usr/bin/ssh", argv, { stdio: "inherit" });
   const status = await new Promise((resolve, reject) => {
@@ -322,7 +314,7 @@ let hmuxCompatibilityInspection;
 let hmuxManagedInputInspection;
 
 function commandSucceeded(result) {
-  return result?.status === 0 || result?.kind === "success";
+  return result?.kind === "success";
 }
 
 function commandDetail(result) {
@@ -331,10 +323,9 @@ function commandDetail(result) {
   if (result?.kind === "output_limit") return "capability probe output limit exceeded";
   return (
     result?.message ||
-    result?.error?.message ||
     result?.stderr?.trim() ||
     result?.stdout?.trim() ||
-    `capability probe exited ${result?.status ?? result?.code ?? "unknown"}`
+    `capability probe exited ${result?.code ?? result?.signal ?? "unknown"}`
   );
 }
 
@@ -563,26 +554,16 @@ async function cmdBackend(opts) {
   }
 }
 
-function inspectHmuxCompatibility() {
+async function inspectHmuxCompatibility() {
   if (hmuxCompatibilityInspection) return hmuxCompatibilityInspection;
-  const command = hmuxCommand();
-  const capabilityResult = run([command, "capabilities", "--json"], {
-    capture: true,
-  });
-  const versionResult = run([command, "--version"], { capture: true });
-  hmuxCompatibilityInspection = createHmuxCompatibilityInspection(
-    command,
-    capabilityResult,
-    versionResult,
-  );
+  hmuxCompatibilityInspection = await inspectHmuxCompatibilityBounded(undefined, 8_000);
   return hmuxCompatibilityInspection;
 }
 
-function inspectManagedInputCompatibility() {
+async function inspectManagedInputCompatibility() {
   if (hmuxManagedInputInspection) return hmuxManagedInputInspection;
   const command = hmuxCommand();
-  const result = run([command, "capabilities", "--json"], {
-    capture: true,
+  const result = await runBoundedCommand([command, "capabilities", "--json"], {
     timeoutMs: MANAGED_INPUT_CAPABILITY_TIMEOUT_MS,
   });
   let payload;
@@ -609,16 +590,19 @@ function managedInputDirectCompatible(compatibility, draftGuard) {
     (!draftGuard || compatibility[draftGuard.overDraft ? "overDraftCompatible" : "draftGuardCompatible"]);
 }
 
-async function inspectHmuxCompatibilityBounded(signal) {
+async function inspectHmuxCompatibilityBounded(
+  signal,
+  timeoutMs = COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+) {
   const command = hmuxCommand();
   const [capabilityResult, versionResult] = await Promise.all([
     runBoundedCommand([command, "capabilities", "--json"], {
       signal,
-      timeoutMs: COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+      timeoutMs,
     }),
     runBoundedCommand([command, "--version"], {
       signal,
-      timeoutMs: COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+      timeoutMs,
     }),
   ]);
   return createHmuxCompatibilityInspection(
@@ -669,7 +653,7 @@ async function cmdDiagnostics(opts) {
   }
   const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
-  const hmuxInspection = inspectHmuxCompatibility();
+  const hmuxInspection = await inspectHmuxCompatibility();
   const { hub, refusals } = await inspectLocalHub(opts.rest, fail);
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
@@ -717,7 +701,7 @@ function localHmuxBinding(agent) {
     : null;
 }
 
-function sendManagedInputDirect(binding, text, enter, draftGuard) {
+async function sendManagedInputDirect(binding, text, enter, draftGuard) {
   const expectedFenceJson = managedInputFenceJson(binding);
   if (!expectedFenceJson) {
     return {
@@ -727,7 +711,7 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
       ),
     };
   }
-  const result = run(
+  const result = await runBoundedCommand(
     [
       hmuxCommand(),
       "--json",
@@ -743,9 +727,9 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
       ...(enter === false ? [] : ["--submit"]),
       ...(draftGuard ? ["--draft-guard-wait-ms", String(draftGuard.waitMs), ...(draftGuard.overDraft ? ["--over-draft"] : [])] : []),
     ],
-    { capture: true, timeoutMs: MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0) },
+    { timeoutMs: MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0) },
   );
-  if (result.status !== 0) {
+  if (result.kind !== "success") {
     let answer;
     try {
       answer = JSON.parse(result.stdout || "");
@@ -758,16 +742,18 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
           (typeof answer.error.deliveryState === "string" ? ` (deliveryState=${answer.error.deliveryState})` : "") +
           draftGuardGuidance(code, draftGuard, text),
         { deliveryState: peerDeliveryState(answer.error.deliveryState) })
-      : result.error?.code === "ETIMEDOUT"
+      : result.kind === "timeout"
         ? new SendFailure("hmux_command_input_process_timeout",
           `hmux_command_input_process_timeout: stage=process_watchdog deadlineMs=${MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0)} deliveryState=outcome_unknown. ` +
             "Hmux did not return a final receipt; the message may already have reached the terminal. " +
             "Inspect the target with dure read and dure inspect before sending again. Input was not retried.",
           { deliveryState: OUTCOME_UNKNOWN })
         : new SendFailure("hmux_command_input_failed",
-          result.stderr?.trim() ||
-            result.error?.message ||
-            `Managed Hmux input command exited with status ${result.status ?? "unknown"}`,
+          result.kind === "output_limit"
+            ? "Managed Hmux input command exceeded its output limit"
+            : result.stderr?.trim() ||
+                result.message ||
+                `Managed Hmux input command exited with status ${result.code ?? result.signal ?? "unknown"}`,
           { deliveryState: OUTCOME_UNKNOWN });
     // Only Hmux's own verdict, before anything was written, that the Session is
     // unavailable lets a caller follow the Agent elsewhere; see failDirectInput.
@@ -905,13 +891,13 @@ async function sendExactSession(sessionId, text, opts) {
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
   } catch (error) { throw sendTargetUnavailable(error.message); }
-  const compatibility = inspectManagedInputCompatibility();
+  const compatibility = await inspectManagedInputCompatibility();
   if (!compatibility.managedInputCompatible) {
     throw sendTargetUnavailable(`Exact Session input requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. Update the selected Hmux runtime.`);
   }
   // An hmux from before the guard still delivers, as input did before it.
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
-  const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
+  const direct = await sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
   if (direct.kind !== "success") throw direct.failure;
   return { ...direct.input, ...(guarded ? {} : { unguardedReason: "hmux" }), backgroundWork: binding.backgroundWork };
 }
@@ -950,12 +936,12 @@ async function sendText(
       managedInputFenceJson(binding) &&
       requestedIdempotencyKey === undefined
     ) {
-      const compatibility = inspectManagedInputCompatibility();
+      const compatibility = await inspectManagedInputCompatibility();
       // --ignore-draft through an hmux without writes over the draft goes
       // as ordinary input, as it did before them, not through the app.
       const guarded = managedInputDirectCompatible(compatibility, draftGuard);
       if (guarded || (draftGuard?.overDraft && compatibility.managedInputCompatible)) {
-        const direct = sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
+        const direct = await sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
         if (direct.kind === "success") return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
         failDirectInput(direct);
       }
@@ -971,7 +957,7 @@ async function sendText(
         throw sendTargetUnavailable("Remote Hmux input requires a Dure app server to verify the exact fence.");
       }
       if (binding.runtime === "hmux_managed_v1") {
-        const compatibility = inspectManagedInputCompatibility();
+        const compatibility = await inspectManagedInputCompatibility();
         if (!compatibility.managedInputCompatible) {
           throw sendTargetUnavailable(
             `Managed input without the app requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. ` +
@@ -985,9 +971,9 @@ async function sendText(
         draftGuard &&
         binding.runtime === "hmux_managed_v1" &&
         managedInputFenceJson(binding) &&
-        inspectManagedInputCompatibility().managedInputCompatible
+        (await inspectManagedInputCompatibility()).managedInputCompatible
       ) {
-        const direct = sendManagedInputDirect(binding, text, enter, null);
+        const direct = await sendManagedInputDirect(binding, text, enter, null);
         if (direct.kind !== "success") failDirectInput(direct);
         return { ...direct.input, unguardedReason: "hmux" };
       }
@@ -1633,12 +1619,8 @@ async function cmdAgentSpawn(sub, opts) {
       (opts.account !== undefined && !opts.account) ||
       (opts.setupCommand !== undefined &&
         (!opts.setupCommand || dedicatedWorktree?.kind !== "dedicated")) ||
-      (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
-      (opts.permissionOverride !== undefined &&
-        !["require_approvals", "auto_edit", "bypass_approvals"].includes(
-          opts.permissionOverride,
-        )) ||
-      invalidRunParentOptions(opts) ||
+      permissionProblem(opts) !== null ||
+      runParentProblem(opts) !== null ||
       invalidLaunchSelection(opts) ||
       (opts.worktree === false &&
         (opts.baseCommit !== undefined || opts.branch !== undefined)));
@@ -1734,22 +1716,6 @@ function writeAgentSpawnReport(report, opts, formatters) {
   process.exitCode = formatters.agentSpawnQueryExitCode(report);
 }
 
-/** Whether any of the parent flags a new Run takes is given. */
-function hasRunParentOptions(opts) {
-  return opts.parent !== undefined || opts.parentWorkspace !== undefined || opts.noParent === true;
-}
-
-/** The parent flags `dure run` and `dure spawn preview` share:
- * --parent AGENT, --parent SESSION_ID --parent-workspace ID, or --no-parent. */
-function invalidRunParentOptions(opts) {
-  return (
-    (opts.parent !== undefined && !opts.parent) ||
-    (opts.parentWorkspace !== undefined &&
-      (!opts.parentWorkspace || opts.parent === undefined)) ||
-    (opts.noParent === true && opts.parent !== undefined)
-  );
-}
-
 /** The parent a new Run records (run-parent.mjs), or null after writing why
  * it can't be resolved. `registry`, the app's Agent list, resolves
  * --parent AGENT. */
@@ -1795,26 +1761,8 @@ function writeCliActionError(
 }
 
 async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
-  if (
-    !opts.project ||
-    !opts.name ||
-    (Boolean(opts.prompt) && Boolean(positionalPrompt)) ||
-    (Boolean(opts.agent) && Boolean(opts.provider) && opts.agent !== opts.provider) ||
-    opts.pathSpecified === true ||
-    opts.worktreeSpecified === true ||
-    opts.spaceSpecified === true ||
-    opts.baseCommit !== undefined ||
-    opts.branch !== undefined ||
-    opts.skipPermissions === true ||
-    opts.permissionOverride !== undefined ||
-    opts.setupCommand !== undefined ||
-    opts.runtime !== undefined || opts.sendDelivery !== undefined ||
-    opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true || opts.ephemeral === true ||
-    hasLaunchSelection(opts) ||
-    hasRunParentOptions(opts)
-  ) {
-    fail(RUN_HELP);
-  }
+  const problem = spawnReuseProblem(opts, { positionalPrompt });
+  if (problem) fail(`${problem}\n${RUN_OPTIONS_HINT}`);
   const idempotencyKey =
     opts.idempotencyKey ||
     `reuse-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -1874,44 +1822,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       ? await import("./lib/lead-run-prompt.mjs")
       : null;
   const { AGENT_SPAWN_SEND_DELIVERIES } = await import("./lib/agent-spawn-query.mjs");
-  if (
-    (opts.account !== undefined && !opts.account) ||
-    (opts.listEnvironments ? Boolean(prompt || opts.environmentId !== undefined || opts.lead) : !legacySpawn && !prompt) ||
-    (opts.mergePolicy !== undefined &&
-      (opts.lead !== true ||
-        !leadRun.LEAD_MERGE_POLICIES.includes(opts.mergePolicy))) ||
-    (legacySpawn && Boolean(opts.prompt) && Boolean(positionalPrompt)) ||
-    (legacySpawn &&
-      Boolean(opts.agent) &&
-      Boolean(opts.provider) &&
-      opts.agent !== opts.provider) ||
-    (opts.projectSpecified && !opts.project) ||
-    (opts.pathSpecified && !opts.path) ||
-    (opts.projectSpecified && opts.pathSpecified) ||
-    (opts.spaceSpecified && !opts.space) ||
-    (opts.worktreeSpecified && opts.worktree !== false && !opts.worktree) ||
-    (typeof opts.worktree === "string" && !isDureSlugV1(opts.worktree)) ||
-    ((opts.baseCommit !== undefined || opts.branch !== undefined) &&
-      typeof opts.worktree !== "string") ||
-    (opts.setupCommand !== undefined &&
-      (!opts.setupCommand || typeof opts.worktree !== "string")) ||
-    (opts.runtime !== undefined && !["chat", "terminal"].includes(opts.runtime)) ||
-    (opts.runtime === "chat" && opts.setupCommand !== undefined) ||
-    (opts.sendDelivery !== undefined &&
-      (!AGENT_SPAWN_SEND_DELIVERIES.includes(opts.sendDelivery) || opts.runtime === "chat")) ||
-    (opts.baseCommit !== undefined && !opts.baseCommit) ||
-    (opts.branch !== undefined && !opts.branch) ||
-    opts.windowLabel !== undefined ||
-    invalidRunParentOptions(opts) || invalidLaunchSelection(opts) ||
-    (opts.notify !== undefined && !CHILD_RESULT_NOTIFY_MODES.includes(opts.notify)) ||
-    (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
-    (opts.permissionOverride !== undefined &&
-      !["require_approvals", "auto_edit", "bypass_approvals"].includes(
-        opts.permissionOverride,
-      ))
-  ) {
-    fail(RUN_HELP);
-  }
+  const usageProblem = runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn,
+    mergePolicies: leadRun?.LEAD_MERGE_POLICIES ?? [], sendDeliveries: AGENT_SPAWN_SEND_DELIVERIES, notifyModes: CHILD_RESULT_NOTIFY_MODES });
+  if (usageProblem) fail(`${usageProblem}\n${RUN_OPTIONS_HINT}`);
   if (opts.listEnvironments) {
     const { listCloudEnvironments } = await import("./lib/run-cloud-environments.mjs");
     const backend = await backendProfileQueryContext(opts);

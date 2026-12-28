@@ -102,6 +102,10 @@ mod exact_path;
 mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
+#[cfg(test)]
+mod fixture_files;
+#[cfg(test)]
+mod fixture_stream;
 mod folder_questions;
 mod gateway;
 mod generation_lock;
@@ -209,7 +213,6 @@ mod start_attendance;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
-mod storage_pressure;
 mod storage_warning;
 mod store_upkeep;
 mod structured_provider_composition;
@@ -4717,17 +4720,8 @@ async fn dispatch_authorized(
         agent_spawn_preview::suggest::OPERATION => {
             boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
         }
-        operation if agent_start_queue::takes(operation) => {
-            boxed_operation(|| {
-                agent_start_queue::invoke(
-                    state,
-                    &authority,
-                    operation,
-                    &request.expected.required_capabilities,
-                    &request.body,
-                )
-            })
-            .await
+        op if agent_start_queue::takes(op) => {
+            boxed_operation(|| agent_start_queue::invoke(state, &authority, request)).await
         }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {

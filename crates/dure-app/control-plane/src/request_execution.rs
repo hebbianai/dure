@@ -381,7 +381,7 @@ mod tests {
     /// still relays the answer. Only a full close means nobody is left.
     #[tokio::test]
     async fn an_operation_that_ends_with_its_client_outlives_a_half_close() {
-        let (mut client, server) = LocalStream::pair().unwrap();
+        let (mut client, server) = crate::fixture_stream::pair().await;
         let slots = Arc::new(Semaphore::new(1));
         let permit = Arc::clone(&slots).try_acquire_owned().unwrap();
         let (operation_tx, operation_rx) = oneshot::channel::<()>();
@@ -415,7 +415,7 @@ mod tests {
     /// Other requests finish even for a client that sends one and leaves.
     #[tokio::test]
     async fn an_ordinary_operation_finishes_without_its_client() {
-        let (client, server) = LocalStream::pair().unwrap();
+        let (client, server) = crate::fixture_stream::pair().await;
         drop(client);
         let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
         let policy = policy_for(

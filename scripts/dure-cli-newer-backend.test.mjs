@@ -87,6 +87,8 @@ async function fixture({
   knowsWait = true,
   // Whether a process holds the generation's lock, until `endOwner()`.
   generationRuns = false,
+  // Optional override exit code for `await-generation-stopped` (e.g. indeterminate failure).
+  generationProbeStatus = null,
 } = {}) {
   const root = realpathSync.native(mkdtempSync(join(windows ? tmpdir() : "/tmp", "dure-bc-")));
   // Windows holds a program for a moment after its process ended. Node 24's
@@ -151,6 +153,8 @@ if (serving) {
   writeFileSync(${JSON.stringify(serveExit)}, '');
   process.exit(0);
 } else if (process.argv[2] === 'await-generation-stopped') {
+  const probeOverride = ${JSON.stringify(generationProbeStatus)};
+  if (probeOverride !== null) process.exit(probeOverride);
   process.exit(existsSync(${JSON.stringify(generationHeld)}) ? ${GENERATION_RUNNING_STATUS} : 0);
 } else {
   const receipt = receipts[process.argv[2]];
@@ -1083,8 +1087,27 @@ describe("an owner that runs and refuses connections", () => {
     await waitUntil(() => probes(state));
     await state.reopenBackend();
     expect((await selection).profile.expected.generation).toBe(state.descriptor.generation);
+    const commands = readFileSync(state.log, "utf8").trim().split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line)[0]);
+    expect(commands).toEqual(["await-generation-stopped"]);
     expect(state.serveLaunches()).toEqual([]);
   }, 20_000);
+
+  it("refuses as recovering without spawning identity, preflight, or serve when generation state is indeterminate", async () => {
+    const state = await refusing({ generationRuns: false, generationProbeStatus: 9 });
+    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
+    const commands = readFileSync(state.log, "utf8").trim().split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line)[0]);
+    expect(commands).toEqual(["await-generation-stopped"]);
+    expect(state.serveLaunches()).toEqual([]);
+  });
+
+  it("rejects a missing control-plane executable instead of masking it as recovering", async () => {
+    const state = await refusing();
+    state.environment.DURE_CONTROL_PLANE_BIN = join(state.root, "missing-control-plane");
+    await expect(state.select()).rejects.toMatchObject({ code: "local_backend_executable_missing" });
+    expect(readFileSync(state.log, "utf8")).toBe("");
+  });
 
   it("gets longer than 3 s to answer a request it accepted", async () => {
     let answersAfterMs = 4_000;

@@ -214,7 +214,11 @@ there, `dure send --to-client --parent TEXT` reaches the agent that started
 you. When others wait there too, the receipt says how many messages wait for
 that agent, as you named it, and how old the oldest is; `dure send --to-client --status ENTRY_ID` says whether yours is
 waiting, was delivered or was not. One that was not isn't tried again: the answer
-lists the sends to try instead, but not the reason. Put what it needs in your answer too: a child result quotes its first
+lists the sends to try instead, but not the reason. If a send is refused because
+the outbox is full (`client_outbox_full`), pass `--wait-for-room DURATION` (such
+as `30m`, up to `2h`) with `--to-client` to retry about every 30s until room
+opens or time runs out, ending at once on any other refusal or lost reply; run
+it in the background so it does not hold your shell. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
 `dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to
 relay the message to the agent with that Agent ID on another of its backends,

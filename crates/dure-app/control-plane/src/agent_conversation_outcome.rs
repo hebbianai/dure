@@ -261,8 +261,7 @@ impl ConversationOutcome {
         self.provider_exit.as_ref().filter(|_| !self.left_ended)
     }
 
-    /// Whether the conversation is actively working: running without a reported
-    /// provider exit and not paused waiting on a person.
+    /// Whether the conversation is actively working and not waiting on a person.
     pub(crate) fn is_working(&self) -> bool {
         self.exit_to_report().is_none()
             && self.activity.working

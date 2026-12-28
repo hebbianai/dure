@@ -1,37 +1,39 @@
 //! Control-plane host adapter for the durable new-agent start queue (#4858).
 
-use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
-use std::time::Duration;
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 
-use dure_app as da;
+use dure_app::{self as da, HostPlaceError, ObservedPlace, QueueFuture, QueuedStartHost};
 pub(crate) use dure_app::{
     AGENT_START_QUEUE_START_NOW_OPERATION as START_NOW_OPERATION,
     takes_agent_start_queue_operation as takes,
 };
-use dure_app::{QueueFuture, QueuedStartHost};
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
 use hmux_local_platform::processor_load::ComputerLoad;
 #[cfg(test)]
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::{Notify, broadcast::error::RecvError};
-use tokio::time::MissedTickBehavior;
+use tokio::{
+    sync::{Notify, broadcast::error::RecvError},
+    time::MissedTickBehavior,
+};
 
-use crate::agent_conversation::AgentConversationNotificationKindV1 as ConvKind;
-use crate::agent_conversation_outcome::{ConversationOutcome, read_tail};
-use crate::agent_spawn_parent_claim::AgentSpawnParentClaimV1;
-use crate::agent_spawn_preview::{AccountChoice, AutoSettings};
-use crate::agent_spawn_worktree::AgentSpawnPreviewWorktree as Worktree;
-use crate::agent_start::place::{self, Place};
-use crate::host_pass::{HostReader, HostReading};
 use crate::{
-    BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_api,
-    agent_spawn_preview, agent_start, now_ms,
+    BackendDispatchError, BackendRequest, BackendRequestAuthority, ServiceState,
+    agent_conversation::AgentConversationNotificationKindV1 as ConvKind,
+    agent_conversation_outcome::{ConversationOutcome, read_tail},
+    agent_spawn_api,
+    agent_spawn_parent_claim::AgentSpawnParentClaimV1,
+    agent_spawn_preview::{self, AccountChoice, AutoSettings},
+    agent_spawn_worktree::AgentSpawnPreviewWorktree as Worktree,
+    agent_start::{
+        self,
+        place::{self, Place},
+    },
+    host_pass::{HostReader, HostReading},
+    now_ms,
 };
 
 #[derive(Default)]
@@ -43,19 +45,6 @@ pub(crate) struct StartQueue {
 }
 
 impl StartQueue {
-    fn read_load(&self) -> ComputerLoad {
-        #[cfg(test)]
-        {
-            let (l, m) = *self.overrides.lock().unwrap_or_else(|e| e.into_inner());
-            return ComputerLoad {
-                processor: l.unwrap_or_else(ProcessorLoad::read),
-                memory: m.unwrap_or_else(MemoryPressure::read),
-            };
-        }
-        #[cfg(not(test))]
-        ComputerLoad::read()
-    }
-
     pub(crate) fn reader(self: &Arc<Self>) -> QueueTerminalReader {
         QueueTerminalReader {
             queue: Arc::clone(self),
@@ -126,22 +115,19 @@ fn auto_settings(
 }
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
-    let mut interval = tokio::time::interval(Duration::from_secs(15));
-    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut events = state.agent_conversations.state_notifications();
-    let mut open = true;
-    let mut gate = da::QueueEventWakeGate::new(Duration::from_secs(2));
+    let mut iv = tokio::time::interval(Duration::from_secs(15));
+    iv.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut ev = state.agent_conversations.state_notifications();
+    let (mut open, mut gate) = (true, da::QueueEventWakeGate::new(Duration::from_secs(2)));
     loop {
-        let deadline = gate.pending_deadline();
+        let dl = gate.pending_deadline();
         tokio::select! {
-            _ = interval.tick() => gate.clear_pending(),
+            _ = iv.tick() => gate.clear_pending(),
             () = state.start_queue.wake.notified() => gate.clear_pending(),
-            () = async { tokio::time::sleep_until(deadline.unwrap().into()).await }, if deadline.is_some() => gate.complete_pending(),
-            msg = events.recv(), if open && state.start_queue.tracker.has_waiting() => match msg {
-                Ok(n) if n.kinds.iter().any(|k| matches!(k, ConvKind::Runtime | ConvKind::PendingRequests | ConvKind::Timeline)) => {
-                    if !gate.on_event() { continue; }
-                }
-                Err(RecvError::Lagged(_)) => if !gate.on_event() { continue; },
+            () = async { tokio::time::sleep_until(dl.unwrap().into()).await }, if dl.is_some() => gate.complete_pending(),
+            msg = ev.recv(), if open && state.start_queue.tracker.has_waiting() => match msg {
+                Ok(n) if n.kinds.iter().any(|k| matches!(k, ConvKind::Runtime | ConvKind::PendingRequests | ConvKind::Timeline)) && gate.on_event() => {}
+                Err(RecvError::Lagged(_)) if gate.on_event() => {}
                 Err(RecvError::Closed) => { open = false; continue; }
                 _ => continue,
             }
@@ -157,11 +143,15 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 pub(crate) async fn invoke(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
-    op: &str,
-    caps: &[String],
-    body: &Value,
+    req: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    da::invoke_agent_start_queue(&QueueHost { state, authority }, op, caps, body).await
+    da::invoke_agent_start_queue(
+        &QueueHost { state, authority },
+        &req.operation,
+        &req.expected.required_capabilities,
+        &req.body,
+    )
+    .await
 }
 
 pub(crate) async fn tick(state: &ServiceState, now: i64) -> Result<(), BackendDispatchError> {
@@ -169,11 +159,14 @@ pub(crate) async fn tick(state: &ServiceState, now: i64) -> Result<(), BackendDi
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
     };
-    let host = QueueHost {
-        state,
-        authority: &authority,
-    };
-    da::tick_agent_start_queue(&host, now).await
+    da::tick_agent_start_queue(
+        &QueueHost {
+            state,
+            authority: &authority,
+        },
+        now,
+    )
+    .await
 }
 
 impl QueuedStartHost for QueueHost<'_> {
@@ -200,16 +193,15 @@ impl QueuedStartHost for QueueHost<'_> {
 
     fn map_error(&self, error: da::QueueError) -> Self::Error {
         let s = error.wire_spec();
-        let mut out = if s.retry_same {
-            BackendDispatchError::retry_same(s.code, s.message.as_deref().unwrap_or(""))
-        } else if s.terminal {
+        if s.retry_same {
+            return BackendDispatchError::retry_same(s.code, s.message.as_deref().unwrap_or(""));
+        }
+        let mut out = if s.terminal {
             BackendDispatchError::terminal(s.code)
         } else {
             BackendDispatchError::from(s.code)
         };
-        if !s.retry_same
-            && let Some(m) = s.message
-        {
+        if let Some(m) = s.message {
             out = out.with_message(&m);
         }
         if let Some(d) = s.details {
@@ -232,7 +224,21 @@ impl QueuedStartHost for QueueHost<'_> {
     }
 
     fn read_computer_load(&self) -> da::ObservedComputerLoad {
-        let l = self.state.start_queue.read_load();
+        #[cfg(test)]
+        let l = {
+            let (p, m) = *self
+                .state
+                .start_queue
+                .overrides
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            ComputerLoad {
+                processor: p.unwrap_or_else(ProcessorLoad::read),
+                memory: m.unwrap_or_else(MemoryPressure::read),
+            }
+        };
+        #[cfg(not(test))]
+        let l = ComputerLoad::read();
         da::ObservedComputerLoad {
             logical_cores: l.processor.logical_cores,
             physical_memory_bytes: l.memory.physical_memory_bytes,
@@ -242,77 +248,67 @@ impl QueuedStartHost for QueueHost<'_> {
         }
     }
 
-    fn running_chat_bindings(&self) -> Vec<da::AgentInteractionBindingV1> {
-        self.state.agent_conversation_runtimes.running_bindings()
-    }
-
-    fn is_chat_working<'a>(&'a self, b: da::AgentInteractionBindingV1) -> QueueFuture<'a, bool> {
+    fn live_working_chats(&self) -> QueueFuture<'_, Vec<da::AgentIdV1>> {
         Box::pin(async move {
-            read_tail(&self.state.store, &b, 2)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|t| {
-                    ConversationOutcome::read(&t, &self.state.agent_conversation_runtimes)
-                        .is_working()
-                })
-        })
-    }
-
-    fn resolve_enqueue<'a>(
-        &'a self,
-        incoming: &'a da::QueueEnqueueBodyV1,
-        core: &'a da::QueuedStartCoreV1,
-    ) -> QueueFuture<'a, Result<(String, Option<String>), Self::Error>> {
-        Box::pin(async move {
-            let ex: Extras = serde_json::from_value(incoming.start.clone())
-                .map_err(|_| self.map_error(da::QueueError::Invalid(None)))?;
-            core.validate_for_enqueue(da::QueuedStartEnqueueFlags {
-                source: incoming.source,
-                has_cloud_worktree: matches!(ex.worktree, Some(Worktree::Cloud { .. })),
-                has_existing_workspace: matches!(
-                    ex.worktree,
-                    Some(Worktree::ExistingWorkspace { .. })
-                ),
-                has_account_choice: ex.account_choice.is_some(),
-                has_parent_claim: ex.parent_claim.is_some(),
-                known_provider: self
-                    .state
-                    .agent_providers
-                    .provider_ids()
-                    .any(|id| id == &core.provider_id),
-            })
-            .map_err(|m| self.map_error(da::QueueError::Invalid(m.map(str::to_owned))))?;
-            agent_start::validate_prompt(&core.note, &core.attachments)?;
-            if let Some(c) = &ex.parent_claim {
-                c.validate()?;
+            let rt = &self.state.agent_conversation_runtimes;
+            let mut out = Vec::new();
+            for b in rt.running_bindings() {
+                if let Ok(Some(t)) = read_tail(&self.state.store, &b, 2).await
+                    && ConversationOutcome::read(&t, rt).is_working()
+                {
+                    out.push(b.agent_id);
+                }
             }
-            let project = place::lookup(self.state, &ex.place)
-                .await?
-                .map(|r| r.project.projection().display_name.clone());
-            Ok((
-                agent_start::preview_title(core.name.as_deref(), &core.note),
-                project,
-            ))
+            out
         })
+    }
+
+    fn validate_enqueue(
+        &self,
+        incoming: &da::QueueEnqueueBodyV1,
+        core: &da::QueuedStartCoreV1,
+    ) -> Result<String, Self::Error> {
+        let bad = |m| self.map_error(da::QueueError::Invalid(m));
+        let ex: Extras = serde_json::from_value(incoming.start.clone()).map_err(|_| bad(None))?;
+        core.validate_for_enqueue(da::QueuedStartEnqueueFlags {
+            source: incoming.source,
+            has_cloud_worktree: matches!(ex.worktree, Some(Worktree::Cloud { .. })),
+            has_existing_workspace: matches!(ex.worktree, Some(Worktree::ExistingWorkspace { .. })),
+            has_account_choice: ex.account_choice.is_some(),
+            has_parent_claim: ex.parent_claim.is_some(),
+            known_provider: self
+                .state
+                .agent_providers
+                .provider_ids()
+                .any(|id| id == &core.provider_id),
+        })
+        .map_err(|m| bad(m.map(str::to_owned)))?;
+        agent_start::validate_prompt(&core.note, &core.attachments)?;
+        if let Some(c) = &ex.parent_claim {
+            c.validate()?;
+        }
+        Ok(agent_start::preview_title(core.name.as_deref(), &core.note))
     }
 
     fn lookup_place<'a>(
         &'a self,
         body: &'a Value,
-    ) -> QueueFuture<'a, Result<Option<da::ObservedPlace>, da::PlaceLookupError>> {
+    ) -> QueueFuture<'a, Result<Option<ObservedPlace>, HostPlaceError<Self::Error>>> {
         Box::pin(async move {
-            let ex: Extras = serde_json::from_value(body.clone())
-                .map_err(|_| da::PlaceLookupError::InvalidBody)?;
-            place::lookup(self.state, &ex.place)
+            let ex: Extras =
+                serde_json::from_value(body.clone()).map_err(|_| HostPlaceError::InvalidBody)?;
+            let Some(r) = place::lookup(self.state, &ex.place)
                 .await
-                .map_err(|_| da::PlaceLookupError::Unavailable)
-                .map(|o| {
-                    o.map(|r| da::ObservedPlace {
-                        project_id: r.project.projection().id.clone(),
-                        root: r.project.root().to_path_buf(),
-                    })
-                })
+                .map_err(HostPlaceError::Lookup)?
+            else {
+                return Ok(None);
+            };
+            let p = r.project.projection();
+            Ok(Some(ObservedPlace {
+                project_id: p.id.clone(),
+                display_name: p.display_name.clone(),
+                root: r.project.root().to_path_buf(),
+            }))
         })
     }
 
@@ -328,18 +324,16 @@ impl QueuedStartHost for QueueHost<'_> {
         })
     }
 
-    fn program_missing(&self, id: &da::ProviderIdV1) -> bool {
-        self.state.credential_profiles.program_missing(id)
-    }
-
     fn plan_supported(
         &self,
         id: &da::ProviderIdV1,
         p: &da::AgentExecutionProfileV1,
         c: &da::QueuedStartCoreV1,
         perm: Option<da::ProviderLaunchPermissionOverrideV1>,
-    ) -> bool {
-        agent_spawn_preview::provider_plan_supported(self.state, id, p, auto_settings(c, perm))
+    ) -> Option<bool> {
+        (!self.state.credential_profiles.program_missing(id)).then(|| {
+            agent_spawn_preview::provider_plan_supported(self.state, id, p, auto_settings(c, perm))
+        })
     }
 
     fn observe_login<'a>(
@@ -349,9 +343,8 @@ impl QueuedStartHost for QueueHost<'_> {
         now: i64,
     ) -> QueueFuture<'a, Option<da::ObservedLogin>> {
         Box::pin(async move {
-            let l = self
-                .state
-                .credential_profiles
+            let cp = &self.state.credential_profiles;
+            let l = cp
                 .observe_profile_login(&i.provider_id, &i.execution_profile, now)
                 .await?;
             Some(da::ObservedLogin {
@@ -362,73 +355,63 @@ impl QueuedStartHost for QueueHost<'_> {
         })
     }
 
-    fn has_alternative<'a>(
+    fn alternative_or_reset<'a>(
         &'a self,
         i: &'a da::AgentSpawnPreviewIntentV1,
         m: Option<&'a str>,
+        pol: Option<da::ProviderRecoveryPolicyV1>,
         now: i64,
         root: &'a Path,
-    ) -> QueueFuture<'a, bool> {
-        Box::pin(async move {
-            agent_spawn_preview::observe_alternative(self.state, i, m, now, root)
-                .await
-                .is_some()
-        })
-    }
-
-    fn observe_recovery_candidates<'a>(
-        &'a self,
-        i: &'a da::AgentSpawnPreviewIntentV1,
-        m: Option<&'a str>,
-        pol: da::ProviderRecoveryPolicyV1,
-        now: i64,
-    ) -> QueueFuture<'a, Option<Vec<da::ProviderRecoveryAccountV1>>> {
-        Box::pin(async move {
-            let term = !agent_spawn_api::starts_as_chat(&self.state.agent_providers, i);
-            let pool = self
-                .state
-                .credential_profiles
-                .observe_recovery_pool(&i.execution_profile, m, None, &pol, now, term)
-                .await
-                .ok()?;
-            Some(
-                pol.accounts
-                    .into_iter()
-                    .filter(|a| {
-                        !pool.own.contains(&a.profile)
-                            && !pool.set_aside.other_organization.contains(&a.profile)
-                    })
-                    .collect(),
-            )
-        })
-    }
-
-    fn observe_limit_reset<'a>(
-        &'a self,
-        id: &'a da::ProviderIdV1,
-        p: da::AgentExecutionProfileV1,
-        m: Option<&'a str>,
-        now: i64,
+        mut earliest: i64,
     ) -> QueueFuture<'a, Option<i64>> {
         Box::pin(async move {
-            self.state
-                .credential_profiles
-                .observe_launch_limit_reset(id, &p, m, now)
+            if agent_spawn_preview::observe_alternative(self.state, i, m, now, root)
                 .await
+                .is_some()
+            {
+                return None;
+            }
+            let Some(pol) = pol else {
+                return Some(earliest);
+            };
+            let term = !agent_spawn_api::starts_as_chat(&self.state.agent_providers, i);
+            let cp = &self.state.credential_profiles;
+            let Ok(pool) = cp
+                .observe_recovery_pool(&i.execution_profile, m, None, &pol, now, term)
+                .await
+            else {
+                return Some(earliest);
+            };
+            for a in pol.accounts {
+                let p = a.execution_profile();
+                if p == i.execution_profile
+                    || pool.own.contains(&a.profile)
+                    || pool.set_aside.other_organization.contains(&a.profile)
+                {
+                    continue;
+                }
+                if let Some(r) = cp
+                    .observe_launch_limit_reset(&i.provider_id, &p, m, now)
+                    .await
+                {
+                    earliest = earliest.min(r);
+                }
+            }
+            Some(earliest)
         })
     }
 
     fn start_agent(
         &self,
-        source: da::QueuedStartSourceV1,
+        src: da::QueuedStartSourceV1,
         body: Value,
     ) -> QueueFuture<'_, Result<Value, (String, Option<Value>)>> {
         Box::pin(async move {
-            let src = match source {
+            let s = match src {
                 da::QueuedStartSourceV1::DesktopOrCli => agent_start::Source::DesktopOrCli,
                 da::QueuedStartSourceV1::Phone => agent_start::Source::Phone,
             };
-            agent_start::start(self.state, self.authority, src, &body)
+            agent_start::start(self.state, self.authority, s, &body)
                 .await
                 .map_err(|e| (e.code, e.details))
         })

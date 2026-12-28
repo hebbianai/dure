@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AGENT_START_QUEUE_SCHEMA_VERSION_V1, AgentExecutionProfileV1,
-    AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentLifecycleModeV1,
-    AgentLifecycleStore, AgentNameInputV1, AgentProviderConversationPlanV1, AgentRecoveryStore,
+    AgentIdV1, AgentInteractionProfileV1, AgentLifecycleModeV1, AgentLifecycleStore,
+    AgentNameInputV1, AgentProviderConversationPlanV1, AgentRecoveryStore,
     AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1,
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnModelSelectionV1,
     AgentSpawnParentAgentV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
@@ -21,9 +21,9 @@ use crate::{
     AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, AgentTimelineStore, ChildResultPolicyV1,
     ComputerRoomV1, DomainStore, DomainStoreErrorV1, DomainStoreFuture, ProjectIdV1,
     ProviderAccountNameV1, ProviderCredentialProfileStore, ProviderIdV1, ProviderLaunchDefaultsV1,
-    ProviderLaunchPermissionOverrideV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyV1,
-    ProviderRecoveryStore, QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1,
-    QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
+    ProviderLaunchPermissionOverrideV1, ProviderRecoveryPolicyV1, ProviderRecoveryStore,
+    QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1, QueuedStartRecordV1,
+    QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
     WorkflowSessionPrelaunchCommandV1, classify_queued_start_error, combine_queue_wait_reason,
     parse_child_result_notify, project_queued_start_detail, project_queued_start_summary,
     project_unreadable_queued_start_detail, project_unreadable_queued_start_summary,
@@ -90,42 +90,6 @@ fn current_now_ms() -> Result<i64, QueueError> {
         .map_err(|_| QueueError::ClockUnavailable)?
         .as_millis();
     i64::try_from(millis).map_err(|_| QueueError::ClockUnavailable)
-}
-
-async fn earliest_shared_limit_reset<S, P, PFut, R, RFut>(
-    store: &S,
-    provider_id: &ProviderIdV1,
-    source: &AgentExecutionProfileV1,
-    mut earliest: i64,
-    load_skip: P,
-    mut read_reset: R,
-) -> i64
-where
-    S: ProviderRecoveryStore,
-    P: FnOnce(ProviderRecoveryPolicyV1) -> PFut,
-    PFut: Future<Output = Option<Vec<ProviderRecoveryAccountV1>>>,
-    R: FnMut(AgentExecutionProfileV1) -> RFut,
-    RFut: Future<Output = Option<i64>>,
-{
-    let Ok(Some(policy)) = store.provider_recovery_policy(provider_id).await else {
-        return earliest;
-    };
-    if !policy.enabled || !policy.shares(source) {
-        return earliest;
-    }
-    let Some(candidates) = load_skip(policy).await else {
-        return earliest;
-    };
-    for account in candidates {
-        let profile = account.execution_profile();
-        if profile == *source {
-            continue;
-        }
-        if let Some(reset) = read_reset(profile).await {
-            earliest = earliest.min(reset);
-        }
-    }
-    earliest
 }
 
 /// Durable store port for the new-agent start queue and its working limit.
@@ -613,12 +577,13 @@ struct PreparedQueuedStart {
 
 pub struct ObservedPlace {
     pub project_id: String,
+    pub display_name: String,
     pub root: PathBuf,
 }
 
-pub enum PlaceLookupError {
+pub enum HostPlaceError<E> {
     InvalidBody,
-    Unavailable,
+    Lookup(E),
 }
 
 pub struct ObservedLogin {
@@ -849,17 +814,14 @@ async fn build_prepared_queued_start<S: DomainStore + AgentStartQueueStore>(
     })
 }
 
-async fn build_computer_room<S, F, Fut>(
+async fn build_computer_room<S>(
     store: &S,
     tracker: &StartQueueTracker,
     load: ObservedComputerLoad,
-    running_chats: &[AgentInteractionBindingV1],
-    is_chat_working: F,
+    working_chats: Vec<AgentIdV1>,
 ) -> ComputerRoomV1
 where
     S: DomainStore + AgentTimelineStore + AgentStartQueueStore,
-    F: FnMut(AgentInteractionBindingV1) -> Fut,
-    Fut: Future<Output = bool>,
 {
     let auto_max =
         crate::default_max_working_agents(load.logical_cores, load.physical_memory_bytes);
@@ -869,8 +831,16 @@ where
         .ok()
         .flatten()
         .and_then(|s| s.max_working);
+    let mut working = tracker.working_terminals();
+    for agent_id in working_chats {
+        if !working.contains(&agent_id)
+            && !store.agent_runs_in_cloud(&agent_id).await.unwrap_or(false)
+        {
+            working.insert(agent_id);
+        }
+    }
     let working_agents =
-        count_working_queued_agents(store, tracker, running_chats, is_chat_working).await;
+        u32::try_from(working.len().saturating_add(tracker.in_flight())).unwrap_or(u32::MAX);
     ComputerRoomV1 {
         working_agents,
         max_working: configured.unwrap_or(auto_max),
@@ -880,34 +850,6 @@ where
         memory_level: load.memory_level,
         computer_busy: load.is_busy,
     }
-}
-
-async fn count_working_queued_agents<S, F, Fut>(
-    store: &S,
-    tracker: &StartQueueTracker,
-    running_chats: &[AgentInteractionBindingV1],
-    mut is_chat_working: F,
-) -> u32
-where
-    S: AgentTimelineStore,
-    F: FnMut(AgentInteractionBindingV1) -> Fut,
-    Fut: Future<Output = bool>,
-{
-    let mut working = tracker.working_terminals();
-    for binding in running_chats {
-        if working.contains(&binding.agent_id)
-            || store
-                .agent_runs_in_cloud(&binding.agent_id)
-                .await
-                .unwrap_or(false)
-        {
-            continue;
-        }
-        if is_chat_working(binding.clone()).await {
-            working.insert(binding.agent_id.clone());
-        }
-    }
-    u32::try_from(working.len().saturating_add(tracker.in_flight())).unwrap_or(u32::MAX)
 }
 
 pub struct QueueHostStaticConfig<'a> {
@@ -944,34 +886,33 @@ pub trait QueuedStartHost: Sync {
     fn is_login_failure_code(&self, code: &str) -> bool;
 
     fn read_computer_load(&self) -> ObservedComputerLoad;
-    fn running_chat_bindings(&self) -> Vec<AgentInteractionBindingV1>;
-    fn is_chat_working<'a>(&'a self, binding: AgentInteractionBindingV1) -> QueueFuture<'a, bool>;
+    fn live_working_chats(&self) -> QueueFuture<'_, Vec<AgentIdV1>>;
 
-    fn resolve_enqueue<'a>(
-        &'a self,
-        incoming: &'a QueueEnqueueBodyV1,
-        core: &'a QueuedStartCoreV1,
-    ) -> QueueFuture<'a, Result<(String, Option<String>), Self::Error>>;
+    fn validate_enqueue(
+        &self,
+        incoming: &QueueEnqueueBodyV1,
+        core: &QueuedStartCoreV1,
+    ) -> Result<String, Self::Error>;
 
     fn lookup_place<'a>(
         &'a self,
         start_body: &'a Value,
-    ) -> QueueFuture<'a, Result<Option<ObservedPlace>, PlaceLookupError>>;
+    ) -> QueueFuture<'a, Result<Option<ObservedPlace>, HostPlaceError<Self::Error>>>;
 
     fn check_auto_room<'a>(
         &'a self,
         core: &'a QueuedStartCoreV1,
     ) -> QueueFuture<'a, Result<(), (String, Option<Value>)>>;
 
-    fn program_missing(&self, provider_id: &ProviderIdV1) -> bool;
-
+    /// Returns `None` when the provider CLI is not installed, `Some(true)` when
+    /// supported, or `Some(false)` when the plan/settings are unsupported.
     fn plan_supported(
         &self,
         provider_id: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
         core: &QueuedStartCoreV1,
         permission_override: Option<ProviderLaunchPermissionOverrideV1>,
-    ) -> bool;
+    ) -> Option<bool>;
 
     fn observe_login<'a>(
         &'a self,
@@ -980,28 +921,16 @@ pub trait QueuedStartHost: Sync {
         now_ms: i64,
     ) -> QueueFuture<'a, Option<ObservedLogin>>;
 
-    fn has_alternative<'a>(
+    /// Returns `None` when an alternative login is available right now;
+    /// otherwise returns the earliest reset timestamp across the shared pool.
+    fn alternative_or_reset<'a>(
         &'a self,
         intent: &'a AgentSpawnPreviewIntentV1,
         model: Option<&'a str>,
+        policy: Option<ProviderRecoveryPolicyV1>,
         now_ms: i64,
         root: &'a Path,
-    ) -> QueueFuture<'a, bool>;
-
-    fn observe_recovery_candidates<'a>(
-        &'a self,
-        intent: &'a AgentSpawnPreviewIntentV1,
-        model: Option<&'a str>,
-        policy: ProviderRecoveryPolicyV1,
-        now_ms: i64,
-    ) -> QueueFuture<'a, Option<Vec<ProviderRecoveryAccountV1>>>;
-
-    fn observe_limit_reset<'a>(
-        &'a self,
-        provider_id: &'a ProviderIdV1,
-        profile: AgentExecutionProfileV1,
-        model: Option<&'a str>,
-        now_ms: i64,
+        earliest_reset_ms: i64,
     ) -> QueueFuture<'a, Option<i64>>;
 
     fn start_agent(
@@ -1013,11 +942,8 @@ pub trait QueuedStartHost: Sync {
 
 async fn computer_room<H: QueuedStartHost>(host: &H) -> ComputerRoomV1 {
     let load = host.read_computer_load();
-    let running = host.running_chat_bindings();
-    build_computer_room(host.store(), host.tracker(), load, &running, |binding| {
-        host.is_chat_working(binding)
-    })
-    .await
+    let working_chats = host.live_working_chats().await;
+    build_computer_room(host.store(), host.tracker(), load, working_chats).await
 }
 
 async fn check_item_eligibility<H: QueuedStartHost>(
@@ -1050,11 +976,11 @@ async fn check_item_eligibility<H: QueuedStartHost>(
         .lookup_place(&item.request.start_body)
         .await
         .map_err(|err| match err {
-            PlaceLookupError::InvalidBody => QueuedStartWaitReasonV1::StartBlocked {
+            HostPlaceError::InvalidBody => QueuedStartWaitReasonV1::StartBlocked {
                 code: "agent_spawn_request_invalid".into(),
                 from_launch: false,
             },
-            PlaceLookupError::Unavailable => QueuedStartWaitReasonV1::FolderUnavailable {
+            HostPlaceError::Lookup(_) => QueuedStartWaitReasonV1::FolderUnavailable {
                 trust_required: false,
                 from_launch: false,
             },
@@ -1089,26 +1015,29 @@ async fn check_item_eligibility<H: QueuedStartHost>(
         item.request.account_name.as_deref(),
     )
     .await?;
-    if host.program_missing(&core.provider_id) {
-        return Err(QueuedStartWaitReasonV1::StartBlocked {
-            code: "not_installed".into(),
-            from_launch: false,
-        });
-    }
-    if !host.plan_supported(&core.provider_id, &profile, &core, core.permission_override) {
-        let perm = matches!(
-            core.permission_override,
-            Some(
-                ProviderLaunchPermissionOverrideV1::BypassApprovals
-                    | ProviderLaunchPermissionOverrideV1::AutoEdit
-            )
-        ) && host.plan_supported(
-            &core.provider_id,
-            &profile,
-            &core,
-            Some(ProviderLaunchPermissionOverrideV1::RequireApprovals),
-        );
-        return Err(unsupported_plan_wait_reason(&core, perm));
+    match host.plan_supported(&core.provider_id, &profile, &core, core.permission_override) {
+        None => {
+            return Err(QueuedStartWaitReasonV1::StartBlocked {
+                code: "not_installed".into(),
+                from_launch: false,
+            });
+        }
+        Some(true) => {}
+        Some(false) => {
+            let perm = matches!(
+                core.permission_override,
+                Some(
+                    ProviderLaunchPermissionOverrideV1::BypassApprovals
+                        | ProviderLaunchPermissionOverrideV1::AutoEdit
+                )
+            ) && host.plan_supported(
+                &core.provider_id,
+                &profile,
+                &core,
+                Some(ProviderLaunchPermissionOverrideV1::RequireApprovals),
+            ) == Some(true);
+            return Err(unsupported_plan_wait_reason(&core, perm));
+        }
     }
     let project_id = place
         .as_ref()
@@ -1133,18 +1062,19 @@ async fn check_item_eligibility<H: QueuedStartHost>(
         return Ok(());
     };
     if !fixed && login.allows_alternative {
-        if host.has_alternative(&intent, model, now_ms, root).await {
+        let shared_policy = host
+            .store()
+            .provider_recovery_policy(&intent.provider_id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|policy| policy.enabled && policy.shares(&intent.execution_profile));
+        let Some(earliest) = host
+            .alternative_or_reset(&intent, model, shared_policy, now_ms, root, reset_ms)
+            .await
+        else {
             return Ok(());
-        }
-        let earliest = earliest_shared_limit_reset(
-            host.store(),
-            &intent.provider_id,
-            &intent.execution_profile,
-            reset_ms,
-            |policy| host.observe_recovery_candidates(&intent, model, policy, now_ms),
-            |p| host.observe_limit_reset(&intent.provider_id, p, model, now_ms),
-        )
-        .await;
+        };
         return Err(usage_limit_wait_reason(&intent.provider_id, None, earliest));
     }
     Err(usage_limit_wait_reason(
@@ -1192,7 +1122,15 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     }
     let core = QueuedStartCoreV1::parse(&incoming.start)
         .map_err(|err| host.map_error(QueueError::Invalid(err.refusal_message())))?;
-    let (title, project_name) = host.resolve_enqueue(&incoming, &core).await?;
+    let title = host.validate_enqueue(&incoming, &core)?;
+    let project_name = host
+        .lookup_place(&incoming.start)
+        .await
+        .map_err(|err| match err {
+            HostPlaceError::InvalidBody => host.map_error(QueueError::Invalid(None)),
+            HostPlaceError::Lookup(err) => err,
+        })?
+        .map(|place| place.display_name);
     let prepared = build_prepared_queued_start(host.store(), &incoming, core, title, project_name)
         .await
         .map_err(|err| host.map_error(err))?;

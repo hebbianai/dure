@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use super::event::{HelperEnd, HelperStage, SystemCode, chat_helper_gone, earlier_backend_lost};
@@ -7,8 +8,7 @@ use super::*;
 const GENERATION: &str = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn lines() -> (tempfile::TempDir, Lines) {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let log = BoundedLog::open(root.path(), LOG_FILE).unwrap();
     let mut lines = Lines::new(log);
     lines.generation = Generation::of(GENERATION);
@@ -113,6 +113,7 @@ fn more_kinds_at_once_than_the_log_follows_are_only_counted() {
 }
 
 /// The directory refuses, as a full disk does. What was lost is counted.
+#[cfg(unix)]
 #[test]
 fn a_write_that_fails_loses_the_line_and_says_how_many_later() {
     let (_root, mut lines) = lines();

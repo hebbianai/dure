@@ -261,16 +261,11 @@ pub struct AgentConversationRuntimeRegistry {
 }
 
 impl AgentConversationRuntimeRegistry {
-    /// Bindings of Chat conversations whose provider runtime is currently registered.
+    /// Bindings of Chat conversations with a registered runtime.
     pub(crate) fn running_bindings(&self) -> Vec<AgentInteractionBindingV1> {
         self.runtimes
             .read()
-            .map(|runtimes| {
-                runtimes
-                    .values()
-                    .map(|bound| bound.binding.clone())
-                    .collect()
-            })
+            .map(|r| r.values().map(|b| b.binding.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -1699,7 +1694,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_initial_snapshot_can_exceed_the_request_frame_limit() {
-        let (writer, reader) = LocalStream::pair().unwrap();
+        let (writer, reader) = crate::fixture_stream::pair().await;
         let response = json!({
             "schemaVersion": 1,
             "kind": BACKEND_RESPONSE_KIND,
