@@ -126,8 +126,26 @@ impl CliEditor {
             {
                 cline_dialog(replay, row).is_some()
             }
+            Self::Continue
+                if column == 0
+                    && row + 1 == replay.terminal.size().0
+                    && !replay.terminal.alternate_screen()
+                    && !replay.terminal.bracketed_paste() =>
+            {
+                continue_dialog(replay, row).is_some()
+            }
             _ => false,
         }
+    }
+
+    // Ink writes the status line last. Before that even a complete
+    // line break can be in the middle of a repaint of the same box.
+    pub(super) fn repainting_dialog(self, replay: &TerminalReplay) -> bool {
+        let (row, column) = replay.terminal.cursor_position();
+        self == Self::Continue
+            && !replay.terminal.cursor_visible()
+            && (row, column) != (0, 0)
+            && (column != 0 || !continue_footer(replay, row))
     }
 
     pub(super) fn read(self, replay: &TerminalReplay) -> Option<Editor> {
@@ -425,6 +443,58 @@ fn ink_bottom(
         }
     }
     None
+}
+
+fn continue_footer(replay: &TerminalReplay, cursor: u16) -> bool {
+    cursor
+        .checked_sub(1)
+        .and_then(|row| row_text(replay, row))
+        .is_some_and(|footer| {
+            footer.trim_start() == "◉ Continue CLI"
+                && footer.chars().count() + 2 == usize::from(replay.terminal.size().1)
+        })
+}
+
+// Continue 1.5.47 replaces the input box with the choices. Ink can
+// clip the top, so read up from the local status line. A narrow box
+// wraps labels and puts some shortcut hints on a continuation row.
+fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+    let width = usize::from(replay.terminal.size().1);
+    if !continue_footer(replay, cursor) || !row_text(replay, cursor)?.is_empty() {
+        return None;
+    }
+    let (bottom, edge) = ink_bottom(replay, cursor, CliEditor::Continue)?;
+    if text_of(&edge) != format!("╰{}╯", "─".repeat(width.checked_sub(2)?)) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for row in (0..bottom).rev().take(12) {
+        let line = row_text(replay, row)?;
+        let Some(body) = line.strip_prefix("│  ").and_then(|s| s.strip_suffix("  │")) else {
+            break;
+        };
+        lines.push(body.trim_end().to_owned());
+    }
+    // Both controls have an empty row above the lower border.
+    if !lines.first()?.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    let mut choices = lines.iter().filter(|s| !s.is_empty());
+    if lines.iter().rev().nth(1)?.starts_with("↑/↓ ") {
+        choices.find(|s| s.starts_with("? "))?;
+        return (choices.filter(|s| s.starts_with("  ❯ ")).count() == 1).then_some(());
+    }
+    let options = lines.iter().rposition(|s| s.ends_with("(tab)"))?;
+    let controls = &lines[options..];
+    let keys = controls.iter().filter_map(|line| {
+        line.split_whitespace()
+            .last()
+            .filter(|s| s.starts_with('('))
+    });
+    (keys.eq(["(tab)", "(shift+tab)", "(esc)"])
+        && controls.iter().filter(|s| s.starts_with("> ")).count() == 1)
+        .then_some(())
 }
 
 // Only the local chat bullet qualifies. Shell and remote modes have

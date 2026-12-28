@@ -37,7 +37,7 @@ use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
 use super::approval_dialog::text_of;
 use super::cli_editors::CliEditor;
-use super::line_reading::drawn_rule;
+use super::line_reading::{LINE_SETTLE, drawn_rule};
 use crate::local_protocol::{
     AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
     AgentRuntimeStateSource, ProgramStatusState,
@@ -50,6 +50,12 @@ use std::time::{Duration, Instant};
 /// such an approval does not first read as a plain input wait. A provider
 /// slower than the grace still replaces the wait once it reports.
 pub(super) const TERMINAL_DIALOG_GRACE: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DrawnDialog {
+    since: Instant,
+    repaint: Option<Instant>,
+}
 
 /// The confirmation a provider shows once it signed in (Claude Code's
 /// "Login successful. Press Enter to continue"), which its program status
@@ -113,7 +119,7 @@ impl TerminalReplay {
     // status or provider report owns its own waits. Do not publish a
     // transient gap while the program repaints in synchronized mode.
     pub(super) fn follow_drawn_dialog(&mut self, now: Instant) -> bool {
-        let was_open = self.drawn_dialog_since.is_some();
+        let was_open = self.drawn_dialog.is_some();
         if self.synchronized_update.is_open() {
             return false;
         }
@@ -121,12 +127,33 @@ impl TerminalReplay {
             .current_agent_provider()
             .filter(|&agent| Some(agent) == self.launch_provider)
             .and_then(CliEditor::for_provider);
-        if editor.is_some_and(|editor| self.reads_drawn_dialog() && editor.shows_dialog(self)) {
-            self.drawn_dialog_since.get_or_insert(now);
+        let editor = editor.filter(|_| self.reads_drawn_dialog());
+        self.expire_dialog_repaint(now);
+        if editor.is_some_and(|editor| editor.shows_dialog(self)) {
+            self.drawn_dialog
+                .get_or_insert(DrawnDialog {
+                    since: now,
+                    repaint: None,
+                })
+                .repaint = None;
+        } else if editor.is_some_and(|editor| editor.repainting_dialog(self))
+            && let Some(dialog) = &mut self.drawn_dialog
+        {
+            // Ink clears and redraws the entire box on each spinner tick.
+            // A partial repaint cannot start a wait or reset its grace.
+            dialog.repaint.get_or_insert(now);
         } else {
-            self.drawn_dialog_since = None;
+            self.drawn_dialog = None;
         }
-        was_open != self.drawn_dialog_since.is_some()
+        was_open != self.drawn_dialog.is_some()
+    }
+
+    pub(super) fn expire_dialog_repaint(&mut self, now: Instant) {
+        if let Some(start) = self.drawn_dialog.and_then(|d| d.repaint)
+            && now.saturating_duration_since(start) >= LINE_SETTLE
+        {
+            self.drawn_dialog = None;
+        }
     }
 
     fn reads_drawn_dialog(&self) -> bool {
@@ -136,9 +163,8 @@ impl TerminalReplay {
                 .is_some_and(|state| state.source == AgentRuntimeStateSource::ControllerInput)
     }
 
-    fn drawn_dialog(&self) -> Option<Instant> {
-        self.drawn_dialog_since
-            .filter(|_| self.reads_drawn_dialog())
+    fn drawn_dialog(&self) -> Option<DrawnDialog> {
+        self.drawn_dialog.filter(|_| self.reads_drawn_dialog())
     }
 
     /// Whether the program reports (OSC 7501 `blocked`) or draws a dialog
@@ -218,10 +244,16 @@ impl TerminalReplay {
     /// When the open dialog's grace started: when the program reported it,
     /// or when a provider attention cleared after that.
     fn dialog_grace_started(&self) -> Option<Instant> {
-        let reported = self
-            .program_status
-            .blocked_since()
-            .or_else(|| self.drawn_dialog())?;
+        let reported = self.program_status.blocked_since().or_else(|| {
+            let dialog = self.drawn_dialog()?;
+            // Never first raise a wait on an incomplete repaint.
+            if let Some(start) = dialog.repaint
+                && !grace_over(Some(dialog.since), start)
+            {
+                return None;
+            }
+            Some(dialog.since)
+        })?;
         Some(
             self.provider_attention_cleared_at
                 .map_or(reported, |cleared| reported.max(cleared)),
@@ -242,8 +274,8 @@ impl TerminalReplay {
     /// it starts.
     pub(super) fn person_answered_dialog(&mut self, now: Instant) {
         self.program_status.restart_dialog(now);
-        if let Some(since) = &mut self.drawn_dialog_since {
-            *since = now;
+        if let Some(dialog) = &mut self.drawn_dialog {
+            dialog.since = now;
         }
         self.past_start_question = true;
         if self.sign_in_confirmation != SignInConfirmation::Closed {

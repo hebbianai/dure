@@ -580,6 +580,21 @@ fn check_drawn_dialog(
         AgentRuntimeAttention::None
     );
     let due = now + TERMINAL_DIALOG_GRACE;
+    if provider == AgentProvider::Continue {
+        // Ink redraws the whole box on each spinner tick. A read can
+        // end at a line break or partway through a line.
+        for (i, split) in [frame.find("\r\n").unwrap() + 2, frame.find('◉').unwrap()]
+            .into_iter()
+            .enumerate()
+        {
+            let repaint = now + Duration::from_secs(1 + i as u64);
+            let (first, last) = frame.as_bytes().split_at(split);
+            replay.ingest_output_at(first, repaint).unwrap();
+            replay
+                .ingest_output_at(last, repaint + Duration::from_millis(75))
+                .unwrap();
+        }
+    }
     replay.expire_agent_runtime_state(due).unwrap();
     let wait = replay.agent_runtime_state().unwrap();
     assert_eq!(person_wait(wait), DIALOG_WAIT, "{provider:?} {width}");
@@ -649,6 +664,23 @@ fn cline_drawn_dialog_waits_for_permission_or_a_choice() {
             width,
             (row, 3),
             0,
+            screens.next().unwrap(),
+        );
+    }
+}
+
+// Continue 1.5.47. Ink parks the cursor below the box and status line.
+#[test]
+fn continue_drawn_dialog_waits_even_when_the_top_of_the_box_is_clipped() {
+    let mut screens = include_str!("recorded/continue-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row) in [(80, 24), (40, 15), (80, 24), (40, 15)] {
+        check_drawn_dialog(
+            AgentProvider::Continue,
+            width,
+            (row, 1),
+            1,
             screens.next().unwrap(),
         );
     }

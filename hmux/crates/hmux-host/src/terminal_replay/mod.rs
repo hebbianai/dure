@@ -622,7 +622,7 @@ pub struct TerminalReplay {
     // reports then waits its grace again (see `terminal_dialog`).
     provider_attention_cleared_at: Option<Instant>,
     // A CLI without a status report has kept its controls on screen since then.
-    drawn_dialog_since: Option<Instant>,
+    drawn_dialog: Option<terminal_dialog::DrawnDialog>,
     agent_runtime_changed_at: Option<Instant>,
     agent_progress: agent_progress::ProgressTracker,
     program_status: program_status::ProgramStatus,
@@ -1080,7 +1080,7 @@ impl TerminalReplay {
             agent_runtime_state: None,
             published_agent_runtime_state: None,
             provider_attention_cleared_at: None,
-            drawn_dialog_since: None,
+            drawn_dialog: None,
             agent_runtime_changed_at: None,
             agent_progress: Default::default(),
             program_status: Default::default(),
@@ -1434,7 +1434,7 @@ impl TerminalReplay {
             self.program_status.seen_without_agent(current_until);
         }
         if self.current_agent_provider() != observation.agent {
-            self.drawn_dialog_since = None;
+            self.drawn_dialog = None;
             self.line_view.startup = Default::default();
         }
         self.launch_requires_editor = observation.requires_editor;
@@ -2285,6 +2285,7 @@ impl TerminalReplay {
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.refresh_start_obstacle(now);
+        self.expire_dialog_repaint(now);
         // Bound a lost end, without expiring the turn or its working lease.
         self.advance_compaction(now);
         // A held end waits for the program (`queued_turn`), while the rest of
@@ -2862,7 +2863,7 @@ impl TerminalReplay {
             return Ok(None);
         }
         let mutation = self.terminal.resize(prepared.rows, prepared.columns)?;
-        self.drawn_dialog_since = None;
+        self.drawn_dialog = None;
         self.terminal_state_revision = prepared.terminal_state_revision;
         self.pending_output_geometry = Some((prepared.rows, prepared.columns));
         Ok(mutation.presentation_degradation)
