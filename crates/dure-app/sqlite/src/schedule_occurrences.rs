@@ -325,7 +325,7 @@ impl SqliteDomainStore {
             r#"SELECT occurrence.operation_id AS operation_id
             FROM schedule_occurrences AS occurrence
             JOIN agent_spawn_receipts AS receipt ON receipt.operation_id = occurrence.operation_id
-            WHERE json_extract(receipt.receipt_json, '$.plan.agentId') = ?1 LIMIT 1"#,
+            WHERE receipt.planned_agent_id = ?1 LIMIT 1"#,
         )
         .bind(agent_id.as_str())
         .fetch_optional(&self.pool)
@@ -436,7 +436,13 @@ impl SqliteDomainStore {
             .map_err(|e| map_sqlx("list_schedule_occurrences", e))?;
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
-            let (mut record, _) = from_row(row)?;
+            let mut record = match from_row(row) {
+                Ok((record, _)) => record,
+                Err(error) => {
+                    log::warn!("Skipping an unreadable occurrence: {error}");
+                    continue;
+                }
+            };
             record.run = crate::schedule_runs::inspect(&self.pool, &record.idempotency_key)
                 .await?
                 .map(|(summary, _)| summary);

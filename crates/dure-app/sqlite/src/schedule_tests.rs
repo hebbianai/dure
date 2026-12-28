@@ -294,6 +294,9 @@ async fn a_damaged_spawn_receipt_does_not_block_scheduled_checkout_pages() {
         .await
         .unwrap();
     assert_eq!(next, starts[2..]);
+    let (operation, agent) = &starts[2];
+    let found = store.scheduled_spawn_for_agent(agent).await.unwrap();
+    assert_eq!(found.as_ref(), Some(operation));
 }
 
 #[tokio::test]
@@ -704,6 +707,9 @@ async fn a_damaged_past_launch_does_not_keep_the_next_launch_pending() {
             .is_empty()
     );
     assert_eq!(occurrences_kept(&store, &id).await, 2);
+    let history = store.schedule_occurrences(Some(&id), 10).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].idempotency_key, "next");
 }
 
 #[tokio::test]
