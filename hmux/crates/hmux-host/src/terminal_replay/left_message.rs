@@ -156,7 +156,7 @@ pub(super) enum PasteEditor {
 
 pub(super) enum ExpectedPaste {
     Exact(Box<str>),
-    Hermes { text: Box<str>, label: Box<str> },
+    Hermes { text: Box<str>, label: HermesLabel },
     OpenClaudeLabel { breaks: usize },
 }
 
@@ -214,7 +214,7 @@ impl PasteEditor {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             let text = text.trim_end_matches('\n');
             return Some(DeferredPaste(ExpectedPaste::Hermes {
-                label: hermes_label(text).into_boxed_str(),
+                label: hermes_label(text),
                 text: text.into(),
             }));
         }
@@ -243,8 +243,14 @@ impl PasteEditor {
 
 // Hermes ui-tui/src/lib/text.ts (edgePreview and pasteTokenLabel).
 // The head and tail are JavaScript string slices, measured in UTF-16
-// units. The English line chip uses the same compact counts as the TUI.
-fn hermes_label(text: &str) -> String {
+// units. Only the unit in the compact line count is translated.
+pub(super) struct HermesLabel {
+    pub(super) before: String,
+    pub(super) count: String,
+    pub(super) after: String,
+}
+
+fn hermes_label(text: &str) -> HermesLabel {
     let lines = text.split('\n').count();
     let count = if lines < 1000 {
         lines.to_string()
@@ -257,7 +263,6 @@ fn hermes_label(text: &str) -> String {
         let value = format!("{:.1}", lines as f64 / f64::from(scale));
         format!("{}{suffix}", value.strip_suffix(".0").unwrap_or(&value))
     };
-    let chip = format!("[{count} lines]");
     let one = text
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -273,14 +278,18 @@ fn hermes_label(text: &str) -> String {
     };
     let mut parts = preview.split(".. ");
     let head = parts.next().unwrap_or_default();
-    match parts.next() {
-        Some(tail) if !tail.is_empty() => format!(
-            "[[ {}.. {chip} .. {} ]]",
-            head.trim_end(),
-            tail.trim_start()
+    let (before, after) = match parts.next() {
+        Some(tail) if !tail.is_empty() => (
+            format!("[[ {}.. ", head.trim_end()),
+            format!(" .. {} ]]", tail.trim_start()),
         ),
-        _ if preview.is_empty() => format!("[[ {chip} ]]"),
-        _ => format!("[[ {preview} {chip} ]]"),
+        _ if preview.is_empty() => ("[[ ".into(), " ]]".into()),
+        _ => (format!("[[ {preview} "), " ]]".into()),
+    };
+    HermesLabel {
+        before,
+        count,
+        after,
     }
 }
 

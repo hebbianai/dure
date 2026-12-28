@@ -38,7 +38,8 @@ use std::time::{Duration, Instant};
 
 use super::DraftText;
 use super::choice_keys::OfferingCard;
-use super::left_message::{ExpectedPaste, PasteEditor};
+use super::left_message::{ExpectedPaste, HermesLabel, PasteEditor};
+use terminal_core_ghostty::{ProjectedColor, ProjectedStyle};
 
 /// How long after the last key the Host waits before it reads the line: a
 /// frame the program drew before the key can still arrive after it, and the
@@ -803,7 +804,7 @@ pub(super) enum Editor {
     Draft {
         width: usize,
         lines: Vec<Vec<RowCell>>,
-        paste_hint: bool,
+        hermes: Option<HermesLayout>,
     },
 }
 
@@ -812,19 +813,20 @@ impl Editor {
         let Self::Draft {
             width,
             lines,
-            paste_hint,
+            hermes,
         } = self
         else {
             return MessageLine::Empty;
         };
         let matches = match expected {
-            Some(ExpectedPaste::Hermes { text, label }) => {
-                // A token that lost its payload during session startup still
-                // looks like a label. Only a live token has the Ctrl+P row.
-                let expected = if *paste_hint { label } else { text };
-                editor_rows_match(expected, *width, lines, true)
-            }
-            Some(ExpectedPaste::Exact(text)) => editor_rows_match(text, *width, lines, false),
+            Some(ExpectedPaste::Hermes { text, label }) => hermes.as_ref().is_some_and(|layout| {
+                if layout.paste_hint {
+                    layout.label_matches(label, *width, lines)
+                } else {
+                    layout.rows_match(text, *width, lines)
+                }
+            }),
+            Some(ExpectedPaste::Exact(text)) => editor_rows_match(text, *width, lines),
             Some(ExpectedPaste::OpenClaudeLabel { breaks }) if lines.len() == 1 => {
                 let row = super::approval_dialog::text_of(&lines[0]);
                 let suffix = if *breaks == 0 {
@@ -881,127 +883,143 @@ impl super::TerminalReplay {
         ))
     }
 
-    // Goose 1.64.0 returns the terminal to canonical mode between
-    // readline calls. Its idle report can precede the next raw prompt.
-    // Never infer readiness from an echoed "> " or a transcript row.
+    // Both programs enable bracketed paste at their input line. Goose
+    // turns it off between answers. Only its empty readline has a dim
+    // suggestion at column two. A bare "> " may be a question. Hermes
+    // hides the composer for blocking dialogs and replaces it with the
+    // picker. Its own prefix, gap, cursor and hint must agree. A person's
+    // ordinary text (even after Home or focus-out) is never a suggestion.
+    // Reported dialogs and questions independently veto both writes.
     fn goose_editor(&self) -> Option<Editor> {
         let (row, column) = self.terminal.cursor_position();
         if !self.terminal.bracketed_paste() || !self.terminal.cursor_visible() || column != 2 {
             return None;
         }
         let cells = self.terminal.row_cells(row).ok()?;
-        // Readline prints the suggestion in SGR 2. Identical text typed
-        // into the line and followed by Home is a draft.
-        if !cells
-            .get(2..)?
-            .iter()
-            .all(|cell| cell.is_blank() || cell.is_faint_text())
-        {
+        let [
+            RowCell::Text { text, faint: false },
+            RowCell::Blank,
+            hint @ ..,
+        ] = cells.as_slice()
+        else {
             return None;
-        }
-        let line = super::approval_dialog::text_of(&cells);
-        let key = line
-            .trim_end()
-            .strip_prefix("> Enter to send · Ctrl+")?
-            .strip_suffix(" newline")?;
-        if !matches!(key.as_bytes(), [b'A'..=b'Z']) {
-            return None;
-        }
-        let usage = self.editor_row(row.checked_sub(1)?)?;
-        let bar = usage.strip_prefix("  ")?.split_whitespace().next()?;
-        (bar.chars().count() == 20 && bar.chars().all(|c| matches!(c, '╌' | '━')))
-            .then_some(Editor::Empty)
+        };
+        (text == ">"
+            && hint.iter().any(RowCell::is_faint_text)
+            && hint
+                .iter()
+                .all(|cell| cell.is_blank() || cell.is_faint_text()))
+        .then_some(Editor::Empty)
     }
 
-    // Hermes v1.1.2 anchors the composer to the bottom of the viewport.
-    // A hidden cursor at column zero belongs to its idle/busy suggestion.
-    // With a draft, the hardware cursor follows the last character and
-    // only the live paste's expansion hint may follow the cursor row.
     fn hermes_editor(&self) -> Option<Editor> {
-        use RowCell::{Blank, Text};
         if !self.terminal.bracketed_paste() {
             return None;
         }
         let (rows, cols) = self.terminal.size();
         let (cursor, column) = self.terminal.cursor_position();
-        let width = usize::from(cols).checked_sub(6)?;
+        let visible = self.terminal.cursor_visible();
         let bottom = rows.checked_sub(1)?;
-        let paste_hint = cursor != bottom;
-        if paste_hint
-            && (cursor.checked_add(1)? != bottom
-                || self.editor_row(bottom)?.trim_end() != "   Ctrl+P expand paste to read / edit")
-        {
+        let footer = self.editor_row(bottom)?;
+        let bar_below = footer.starts_with(" ─ ");
+        let last = bottom.checked_sub(u16::from(bar_below))?;
+        if cursor > bottom || (!visible && (cursor != bottom || column != 0)) {
             return None;
         }
-        let mut row = cursor;
+        let end = if visible { cursor } else { last };
+        if end > last {
+            return None;
+        }
+        let mut row = end;
         let mut lines = Vec::new();
-        loop {
-            let mut cells = self.terminal.row_cells(row).ok()?;
-            let first =
-                matches!(cells.get(..3)?, [Blank, Text{text, faint:false}, Blank] if text=="❯");
-            if !first && cells[..3] != [Blank, Blank, Blank] {
+        let mut styles = Vec::new();
+        let start = loop {
+            styles.clear();
+            let cells = self
+                .terminal
+                .row_cells_with_styles(row, Some(&mut styles))
+                .ok()?;
+            if cells.first()? != &RowCell::Blank {
                 return None;
             }
-            let mut body = cells.split_off(3);
-            if row == cursor && self.terminal.cursor_visible() {
-                let end = usize::from(column).checked_sub(3)?;
-                if body.get(end..)?.iter().any(|cell| *cell != Blank) {
+            let continuation = cells.get(1)? == &RowCell::Blank;
+            lines.push(cells);
+            if !continuation {
+                break hermes_prefix(lines.last()?, &styles)?;
+            }
+            if !visible || lines.last()?.get(2)? != &RowCell::Blank {
+                return None;
+            }
+            row = row.checked_sub(1)?;
+        };
+        let above = self.editor_row(row.checked_sub(1)?)?;
+        let bar = if bar_below { &footer } else { &above };
+        // Before startNewSession the status has an empty model field.
+        // The compact layout pads it up to the right-hand separator.
+        // With the status off the composer has a blank spacer instead.
+        if let Some(status) = bar.strip_prefix(" ─ ") {
+            let mut fields = status.split(" │ ");
+            let first = fields.next()?;
+            if first.starts_with(['⚡', '🔋']) && first.ends_with('%') {
+                fields.next()?; // The battery precedes the status or notice.
+            }
+            let model = fields.next()?.trim();
+            if model.is_empty() || model.starts_with(['│', '─']) {
+                return None;
+            }
+        } else if !above.trim().is_empty() {
+            return None;
+        }
+
+        let prompt = start.checked_sub(1)?;
+        let available = usize::from(cols).checked_sub(prompt)?;
+        let width = available.checked_sub(if available >= 24 { 4 } else { 2 })?;
+        let paste_hint = end < last;
+        if paste_hint {
+            // The translated expansion affordance always starts with
+            // Ctrl+P. It can wrap at narrow widths, aligned to the input.
+            for hint in end + 1..=last {
+                let cells = self.terminal.row_cells(hint).ok()?;
+                if !cells.get(..start)?.iter().all(|c| *c == RowCell::Blank) {
                     return None;
                 }
-                body.truncate(end);
-            } else {
-                while body.last() == Some(&Blank) {
-                    body.pop();
+                let text = super::approval_dialog::text_of(&cells[start..]);
+                if text.trim().is_empty()
+                    || (hint == end + 1 && !text.trim_end().starts_with("Ctrl+P "))
+                {
+                    return None;
                 }
             }
-            lines.push(body);
-            row = row.checked_sub(1)?;
-            if first {
-                break;
-            }
         }
-        let status = self.editor_row(row)?;
-        let ready = status.starts_with(" ─ ready │ ");
-        let working = status
-            .strip_prefix(" ─ ")
-            .and_then(|s| s.split_once(" │ "))
-            .and_then(|(activity, _)| activity.rsplit_once(" · "))
-            .is_some_and(|(verb, elapsed)| {
-                verb.trim_end().ends_with('…') && elapsed.starts_with(|c: char| c.is_ascii_digit())
-            });
-        if !ready && !working {
-            return None;
-        }
-        if !self.terminal.cursor_visible() {
-            if column != 0 || lines.len() != 1 || paste_hint {
+
+        let count = lines.len();
+        for (i, line) in lines.iter_mut().enumerate() {
+            if i + 1 != count && !line.get(..start)?.iter().all(|c| *c == RowCell::Blank) {
                 return None;
             }
-            let hint = super::approval_dialog::text_of(&lines[0]);
-            // The English launch hint is selected once, at random.
-            let suggestion = matches!(
-                hint.as_str(),
-                "Ask me anything…"
-                    | "Try \"explain this codebase\""
-                    | "Try \"write a test for…\""
-                    | "Try \"refactor the auth module\""
-                    | "Try \"/help\" for commands"
-                    | "Try \"fix the lint errors\""
-                    | "Try \"how does the config loader work?\""
-            );
-            // In 40 columns the single-row hint drops the last word.
-            let clipped = hint == "Try \"how does the config loader"
-                && (hint.len().."Try \"how does the config loader work?\"".len()).contains(&width);
-            return ((ready && (hint.is_empty() || suggestion || clipped))
-                || (working && hint == "Ctrl+C to interrupt…"))
-                .then_some(Editor::Empty);
+            line.drain(..start);
+            while line.last() == Some(&RowCell::Blank) {
+                line.pop();
+            }
+            if line.len() > width {
+                return None;
+            }
         }
-        if lines.len() == 1 && lines[0].is_empty() {
-            return (ready && !paste_hint).then_some(Editor::Empty);
+        if !visible {
+            return hermes_suggestion(&lines[0], styles.get(start..)?).then_some(Editor::Empty);
+        }
+        let cursor = usize::from(column).checked_sub(start)?;
+        if count == 1 && lines[0].is_empty() {
+            return (cursor == 0 && !paste_hint).then_some(Editor::Empty);
         }
         Some(Editor::Draft {
             width,
             lines,
-            paste_hint,
+            hermes: Some(HermesLayout {
+                start,
+                cursor,
+                paste_hint,
+            }),
         })
     }
 
@@ -1072,7 +1090,7 @@ impl super::TerminalReplay {
             Some(Editor::Draft {
                 width,
                 lines,
-                paste_hint: false,
+                hermes: None,
             })
         }
     }
@@ -1240,7 +1258,7 @@ impl super::TerminalReplay {
         Some(Editor::Draft {
             width,
             lines: rows,
-            paste_hint: false,
+            hermes: None,
         })
     }
 }
@@ -1528,7 +1546,7 @@ impl super::TerminalReplay {
         Some(Editor::Draft {
             width,
             lines,
-            paste_hint: false,
+            hermes: None,
         })
     }
 
@@ -1574,15 +1592,153 @@ impl super::TerminalReplay {
     }
 }
 
+// composerPromptText draws an optional profile ID and one skin glyph.
+// A second chevron typed by a person cannot make the first one a
+// profile. The "$" prompt belongs to Hermes shell mode.
+fn hermes_prefix(cells: &[RowCell], styles: &[ProjectedStyle]) -> Option<usize> {
+    use RowCell::{Blank, Text, WideTail};
+    let end = 1 + cells.get(1..)?.iter().position(|c| *c == Blank)?;
+    let prefix = super::approval_dialog::text_of(&cells[1..end]);
+    let profile = prefix.len() <= 64
+        && prefix.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && prefix
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'));
+    let marker = if profile { end + 1 } else { 1 };
+    let Text { text, faint: false } = cells.get(marker)? else {
+        return None;
+    };
+    let gap = marker + 1 + usize::from(cells.get(marker + 1) == Some(&WideTail));
+    let bold = styles.get(marker)?.flags & 1 != 0;
+    (cells.get(gap)? == &Blank && text != "$" && (bold || text == "❯")).then_some(gap + 1)
+}
+
+// Hermes textInput.tsx uses a colored block for the first glyph of
+// a placeholder. Its background becomes the foreground of the rest.
+// Do not equate an arbitrary single-color draft with a muted hint.
+fn hermes_suggestion(cells: &[RowCell], styles: &[ProjectedStyle]) -> bool {
+    if cells.iter().all(|c| c.is_blank() || c.is_faint_text()) {
+        return true;
+    }
+    let color = styles[0].background;
+    color != ProjectedColor::Default
+        && cells.iter().zip(styles).skip(1).all(|(cell, style)| {
+            cell.is_blank()
+                || (style.foreground == color && style.background == ProjectedColor::Default)
+        })
+}
+
+pub(super) struct HermesLayout {
+    start: usize,
+    cursor: usize,
+    paste_hint: bool,
+}
+
+impl HermesLayout {
+    // The preview and compact count are ours. Translation affects only
+    // the word inside the chip, with no space before it in some locales.
+    fn label_matches(&self, label: &HermesLabel, width: usize, lines: &[Vec<RowCell>]) -> bool {
+        let shown: String = lines
+            .iter()
+            .rev()
+            .map(|row| super::approval_dialog::text_of(row))
+            .collect();
+        let chip = format!("[{}", label.count);
+        shown.match_indices(&chip).any(|(at, _)| {
+            let Some((unit, _)) = shown[at + chip.len()..].split_once(']') else {
+                return false;
+            };
+            let word = unit.strip_prefix(' ').unwrap_or(unit);
+            if word.is_empty() || !word.chars().all(char::is_alphabetic) {
+                return false;
+            }
+            // A wrap can hide the separator. Only a non-ASCII unit
+            // can touch the number (otherwise 7k could match 7).
+            let spaced = format!("{}{chip} {word}]{}", label.before, label.after);
+            self.rows_match(&spaced, width, lines)
+                || (!word.starts_with(|c: char| c.is_ascii())
+                    && self.rows_match(
+                        &format!("{}{chip}{word}]{}", label.before, label.after),
+                        width,
+                        lines,
+                    ))
+        })
+    }
+
+    // The writer owned an empty composer immediately before the paste.
+    // Ink expands tabs to eight-column stops on the physical screen,
+    // while inputMetrics counts a tab as one cursor cell. Row projection
+    // loses trailing spaces, including those immediately before a wrap.
+    fn rows_match(&self, mut text: &str, width: usize, lines: &[Vec<RowCell>]) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        let mut rows = lines.iter().rev().peekable();
+        while let Some(row) = rows.next() {
+            let mut i = 0;
+            let mut extra = 0;
+            while i < row.len() {
+                if let Some(rest) = text.strip_prefix('\t') {
+                    let spaces = 8 - (self.start + i) % 8;
+                    if !row
+                        .get(i..i + spaces)
+                        .is_some_and(|cells| cells.iter().all(|c| *c == RowCell::Blank))
+                    {
+                        return false;
+                    }
+                    extra += spaces - 1;
+                    i += spaces;
+                    text = rest;
+                    continue;
+                }
+                let cell = match &row[i] {
+                    RowCell::Blank => " ",
+                    RowCell::WideTail => "",
+                    RowCell::Text { text, .. } => text.as_str(),
+                };
+                let Some(rest) = text.strip_prefix(cell) else {
+                    return false;
+                };
+                text = rest;
+                i += 1;
+            }
+            let trimmed = text.trim_start_matches([' ', '\t']);
+            let blanks = text.len() - trimmed.len();
+            let used = row.len() - extra;
+            let Some(next) = rows.peek() else {
+                return trimmed.is_empty() && self.cursor == used + blanks;
+            };
+            if let Some(rest) = trimmed.strip_prefix('\n') {
+                text = rest;
+                continue;
+            }
+            // wrap-ansi preserves spaces on both sides of a soft wrap.
+            // Consume only the invisible suffix, leaving the indentation
+            // for the next row's exact comparison.
+            let leading = next
+                .iter()
+                .take_while(|cell| **cell == RowCell::Blank)
+                .count();
+            let Some(hidden) = blanks.checked_sub(leading) else {
+                return false;
+            };
+            let first_word = next
+                .iter()
+                .take_while(|cell| **cell != RowCell::Blank)
+                .count();
+            if used + hidden > width || used + hidden + first_word < width {
+                return false;
+            }
+            text = &text[hidden..];
+        }
+        false
+    }
+}
+
 // Keep hard newlines and interior spaces. Gemini wraps before the space
 // separating words, or inside a long word at the last column that fits.
 // Count the cells Gemini actually drew, including both halves of wide text.
-fn editor_rows_match(
-    mut text: &str,
-    width: usize,
-    bottom_up: &[Vec<RowCell>],
-    hard_wrap: bool,
-) -> bool {
+fn editor_rows_match(mut text: &str, width: usize, bottom_up: &[Vec<RowCell>]) -> bool {
     if width == 0 || text.trim().is_empty() {
         return false;
     }
@@ -1599,13 +1755,6 @@ fn editor_rows_match(
         };
         text = if let Some(line) = rest.strip_prefix('\n') {
             line
-        } else if hard_wrap
-            && (row.len() == width
-                || (row.len() + 1 == width && next.get(1) == Some(&RowCell::WideTail)))
-        {
-            // Hermes preserves the leading space after a full row, even
-            // in the middle of a paste label (wrap-ansi, trim: false).
-            rest
         } else if let Some(word) = rest.strip_prefix(' ') {
             let first_word = next
                 .iter()
