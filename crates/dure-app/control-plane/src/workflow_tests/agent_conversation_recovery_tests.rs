@@ -2166,6 +2166,103 @@ async fn a_message_deleted_while_its_turn_held_it_is_not_given_again() {
     }
 }
 
+/// A message its sender deleted while a turn held it reads as deleted to a
+/// client (#5097): the conversation's read gives its row as that fact, in
+/// the message's place and without its words, and those who watch the
+/// conversation are told to read again. The conversation keeps the row as
+/// it was written.
+#[tokio::test]
+async fn a_message_deleted_while_its_turn_held_it_reads_as_deleted_to_a_client() {
+    use crate::agent_conversation_api::AgentConversationChangeV1::Changed;
+    let (_root, state, binding, _runtime, loops) = headless_chat_fixture(false).await;
+    provider_takes_a_message(&state, &binding, true).await;
+    provider_takes_a_steered_message(&state, &binding, true).await;
+    let tail = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": binding.interaction_session_id,
+        "direction": "tail",
+        "cursor": null,
+        "limit": 32,
+    });
+    // What a client reads of the steered message: each row's place, and
+    // what it says.
+    let read = async || {
+        let read = crate::child_result_notices::serve(
+            &state,
+            crate::agent_conversation_api::READ_OPERATION,
+            &tail,
+            crate::agent_conversation_api::ReadForm::V10,
+            None,
+        );
+        let read = read.await.expect("a read is the conversation's to answer");
+        let rows = read.expect("reads")["read"]["page"]["rows"].clone();
+        let rows = rows.as_array().expect("rows").clone().into_iter();
+        rows.filter(|row| row["item"]["clientMessageId"] == "message-steered")
+            .map(|row| {
+                (
+                    row["cursor"]["sequence"].clone(),
+                    row["item"]["body"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = read().await;
+    let mut watch = state.agent_conversations.subscribe(&tail).await.unwrap();
+
+    sender_deletes(&state, &binding, "message-steered").await;
+    let after = read().await;
+    let said = after.last().and_then(|(sequence, _)| sequence.as_i64());
+    let told = async {
+        loop {
+            match watch.next().await {
+                Some(Changed(change)) if Some(change.timeline_cursor.sequence) >= said => {
+                    break true;
+                }
+                Some(_) => {}
+                None => break false,
+            }
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), told).await;
+    let page = serde_json::from_value(tail.clone()).unwrap();
+    let page = state.store.read_agent_timeline(&page);
+    let dure_app::AgentTimelineReadV1::Page { page } = page.await.unwrap() else {
+        panic!("the conversation reads as a page");
+    };
+    for task in loops {
+        task.abort();
+    }
+
+    let words = "and is the build green?";
+    let words = json!({ "type": "message", "role": "user", "markdown": words });
+    assert_eq!(
+        before.iter().map(|row| &row.1).collect::<Vec<_>>(),
+        [&words]
+    );
+    let deleted = |value: Value| {
+        json!({
+            "type": "provider_evidence",
+            "namespace": "dure.delivery",
+            "kind": "deleted",
+            "value": value,
+        })
+    };
+    assert_eq!(
+        after.iter().map(|row| row.1.clone()).collect::<Vec<_>>(),
+        [
+            deleted(json!({ "clientMessageId": "message-steered", "message": true })),
+            deleted(json!({ "clientMessageId": "message-steered" })),
+        ]
+    );
+    assert_eq!(after[0].0, before[0].0, "in the message's place");
+    assert!(matches!(told, Ok(true)), "nobody was told to read again");
+    let written = page.rows.iter().map(|row| &row.item.body);
+    let written: Vec<_> = written
+        .map(|body| serde_json::to_value(body).unwrap())
+        .collect();
+    assert!(written.contains(&words), "the row as it was written");
+}
+
 /// Between the row that says the provider's process ended and the step that
 /// takes its commands out of the registry, the conversation still has a
 /// provider to call. Input that waited behind the turn was started on it
