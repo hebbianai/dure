@@ -50,7 +50,7 @@ fn clock() -> Result<i64> {
     now_ms().map_err(|_| "backend_clock_invalid".into())
 }
 
-pub(super) fn episode(job: &Action) -> String {
+fn episode(job: &Action) -> String {
     if matches!(job.step, Step::Uncertain(_)) {
         format!("{}-first", job.key)
     } else {
@@ -58,25 +58,17 @@ pub(super) fn episode(job: &Action) -> String {
     }
 }
 
-pub(super) fn phase(action: &Action) -> &'static str {
+fn status(action: &Action) -> Value {
     match &action.step {
-        Step::Waiting if !action.compact || action.waiting => "waiting",
+        Step::Waiting if !action.compact || action.waiting => json!({"state":"waiting"}),
         // The Host may hold the handover behind a question the new agent asks
         // at its start, for as long as nobody answers it.
-        Step::Starting(_) if action.terminal.is_some() => "starting",
-        Step::Uncertain(_) => "uncertain",
-        Step::Failed(_) => "failed",
-        _ if action.compact => "compacting",
-        _ => "writing",
+        Step::Starting(_) if action.terminal.is_some() => json!({"state":"starting"}),
+        Step::Uncertain(_) => json!({"state":"uncertain"}),
+        Step::Failed(reason) => json!({"state":"failed","reason":reason}),
+        _ if action.compact => json!({"state":"compacting"}),
+        _ => json!({"state":"writing"}),
     }
-}
-
-fn status(action: &Action) -> Value {
-    let mut value = json!({"state":phase(action)});
-    if let Step::Failed(reason) = &action.step {
-        value["reason"] = json!(reason);
-    }
-    value
 }
 
 pub(crate) async fn ask(state: &ServiceState, body: &Value) -> Result<Value> {
@@ -110,18 +102,8 @@ async fn request(state: &ServiceState, body: &Value) -> Result<Value> {
             "agent_runtime_transition_request_invalid",
         ));
     };
-    let _guard = state.agent_operations.acquire(&id).await;
-    request_locked(state, id, action, resend, None).await
-}
-
-pub(super) async fn request_locked(
-    state: &ServiceState,
-    id: AgentIdV1,
-    action: String,
-    resend: Option<String>,
-    press: Option<String>,
-) -> Result<Value> {
     let compact = action == "compact";
+    let _guard = state.agent_operations.acquire(&id).await;
     if !state.is_mutation_authority() {
         return Err("agent_runtime_transition_conflict".into());
     }
@@ -206,8 +188,6 @@ pub(super) async fn request_locked(
         }
         job
     } else {
-        // A phone's message on its way to the terminal arrives first.
-        let _start = state.compactions.starts.acquire(&id).await;
         let Observed::Stable {
             selection,
             authority,
@@ -235,10 +215,7 @@ pub(super) async fn request_locked(
             conversation: String::new(),
             chat: None,
             terminal: None,
-            key: match press {
-                Some(key) => key,
-                None => key(&action)?,
-            },
+            key: key(&action)?,
             compact,
             earlier: dure_app_sqlite::ContextAside {
                 unconfirmed,
@@ -283,8 +260,6 @@ pub(super) async fn request_locked(
             .keep_context_action(&job, input.as_ref())
             .await
             .map_err(|_| STORE)?;
-        // Before the announcement, whose reads could outlast the asker.
-        state.compactions.watch_action(&id, true);
         changed(state, &job).await;
         job
     };
@@ -383,7 +358,24 @@ pub(super) async fn load(
             if reconcile_prompt(state, &mut job).await? {
                 ended = true;
             } else if hide == Some(episode(&job).as_str()) {
-                ended = dismiss_locked(state, &mut job).await?;
+                match job.step {
+                    Step::Waiting if job.chat.is_some() => {
+                        ended = state
+                            .store
+                            .cancel_waiting_context_action(&job)
+                            .await
+                            .map_err(|_| STORE)?;
+                        if ended {
+                            state.compactions.watch_action(id, !job.messages.is_empty());
+                            changed(state, &job).await;
+                        }
+                    }
+                    Step::Waiting | Step::Failed(_) | Step::Uncertain(_) => {
+                        finish(state, &mut job, None).await?;
+                        ended = true;
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -398,28 +390,6 @@ pub(super) async fn load(
         handover,
         messages: messages(state, &job),
     })
-}
-
-pub(super) async fn dismiss_locked(state: &ServiceState, job: &mut Action) -> Result<bool> {
-    match job.step {
-        Step::Waiting if job.chat.is_some() => {
-            if !state
-                .store
-                .cancel_waiting_context_action(job)
-                .await
-                .map_err(|_| STORE)?
-            {
-                return Ok(false);
-            }
-            state
-                .compactions
-                .watch_action(&job.agent, !job.messages.is_empty());
-            changed(state, job).await;
-        }
-        Step::Waiting | Step::Failed(_) | Step::Uncertain(_) => finish(state, job, None).await?,
-        _ => return Ok(false),
-    }
-    Ok(true)
 }
 
 async fn changed(state: &ServiceState, job: &Action) {
@@ -454,11 +424,8 @@ async fn finish(state: &ServiceState, job: &mut Action, failure: Option<&str>) -
             .await
             .map_err(|_| STORE)?;
     }
-    // The desktop does not display a compact result. Keep a failed phone
-    // compact until dismissed, on the same inactive row as any failure.
-    let clear = failure.is_none() || (job.compact && !job.key.starts_with("compact-phone-"));
     if job.keeps_messages() {
-        if clear {
+        if job.compact || failure.is_none() {
             job.step = Step::Draining;
             save(state, job).await?;
         } else {
@@ -469,7 +436,7 @@ async fn finish(state: &ServiceState, job: &mut Action, failure: Option<&str>) -
             .watch_action(&job.agent, !job.messages.is_empty());
         return Ok(());
     }
-    if clear {
+    if job.compact || failure.is_none() {
         state
             .store
             .finish_context_action(&job.agent)
@@ -1165,15 +1132,6 @@ fn person_message(id: String, text: String) -> InboxMessage {
     }
 }
 
-/// While these are held no action starts for the agents, and none of the
-/// messages that waited is typed.
-pub(crate) async fn hold_starts(
-    state: &ServiceState,
-    agents: &[AgentIdV1],
-) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
-    state.compactions.starts.acquire_all(agents.to_vec()).await
-}
-
 /// Where an agent takes a message now.
 struct Place {
     inbox: AgentInbox,
@@ -1389,9 +1347,6 @@ async fn deliver(
     before: &Action,
     sent: Action,
 ) -> Result<Action> {
-    // From here the row counts it as sent, so another message to the terminal
-    // that doesn't take the agent's own lock has to wait for this one.
-    let _typing = state.compactions.starts.acquire(&before.agent).await;
     let mut unsure = sent.clone();
     let typed = matches!(now.inbox, AgentInbox::Terminal(_));
     if typed {

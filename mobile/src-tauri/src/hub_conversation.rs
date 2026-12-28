@@ -163,28 +163,15 @@ fn answer_on_stream<'s, S: Read, T>(
 /// act on part of a frame. Once it is, every failure — no ack, a lost ack, a
 /// silent close, a broken answer — is `Ok(unknown(..))`, because the desktop
 /// acks before it acts and the write may already have happened.
-pub(crate) fn write_on_stream<S: Read + Write, T>(
+fn write_on_stream<S: Read + Write, T>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
     read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
     unknown: impl FnOnce(String) -> T,
 ) -> Result<T, CommandError> {
-    write_greeting(
-        stream,
-        hello::encode_phone_hello_for(token, request),
-        read,
-        unknown,
-    )
-}
-
-fn write_greeting<S: Read + Write, T>(
-    stream: &mut S,
-    greeting: Result<Vec<u8>, FrameError>,
-    read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
-    unknown: impl FnOnce(String) -> T,
-) -> Result<T, CommandError> {
-    let framed = greeting.map_err(|error| command_error("hub_protocol", error.to_string()))?;
+    let framed = hello::encode_phone_hello_for(token, request)
+        .map_err(|error| command_error("hub_protocol", error.to_string()))?;
     stream
         .write_all(&framed)
         .and_then(|()| stream.flush())
@@ -646,23 +633,7 @@ pub async fn hub_agent_prompt(
     app: tauri::AppHandle,
     id: String,
     input: PromptInput,
-    keep_during_handover: Option<bool>,
 ) -> Result<HubAgentPromptResult, CommandError> {
-    if keep_during_handover == Some(true) && input.pictures.is_empty() {
-        let prompt = match prompt_request(input) {
-            Ok(p) => p,
-            Err(refused) => return Ok(refused),
-        };
-        return exchange(&app, &id, move |stream, token| {
-            write_greeting(
-                stream,
-                hello::encode_phone_hello_with_hold(token, prompt.request),
-                conversation::read_prompt,
-                HubAgentPromptResult::unknown,
-            )
-        })
-        .await;
-    }
     send_prompt(&app, &id, input).await
 }
 
@@ -713,7 +684,7 @@ pub(crate) fn agent_chat_timeline_on_stream<S: Read + Write>(
 
 /// One chat action on an open stream, with the prompt's rule
 /// ([`write_on_stream`]).
-fn agent_chat_action_on_stream<S: Read + Write>(
+pub(crate) fn agent_chat_action_on_stream<S: Read + Write>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
@@ -728,7 +699,7 @@ fn agent_chat_action_on_stream<S: Read + Write>(
 }
 
 /// Which chat-owned agent, as the catalog's `chat_sessions` entry names it.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentChatTarget {
     pub(crate) box_id: String,
@@ -739,11 +710,11 @@ pub struct AgentChatTarget {
 #[serde(rename_all = "camelCase")]
 pub struct AgentChatTimelineInput {
     #[serde(flatten)]
-    target: AgentChatTarget,
+    pub(crate) target: AgentChatTarget,
     #[serde(default)]
-    before: Option<u64>,
+    pub(crate) before: Option<u64>,
     #[serde(default)]
-    limit: Option<u32>,
+    pub(crate) limit: Option<u32>,
 }
 
 /// The chat of a chat-owned agent opened, refreshed, or paged back.
@@ -767,7 +738,7 @@ pub async fn hub_agent_chat_timeline(
 
 /// One action on a chat-owned agent. `actionId` names the press, so a retry
 /// after a lost answer finds what the first attempt did.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -790,13 +761,15 @@ pub enum AgentChatActionInput {
         #[serde(flatten)]
         target: AgentChatTarget,
         action_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_interaction_session_id: Option<String>,
         request_id: String,
         answer: AgentChatAnswer,
     },
 }
 
 /// The request for an action, normalized as the desktop will normalize it.
-fn agent_chat_action_request(
+pub(crate) fn agent_chat_action_request(
     input: AgentChatActionInput,
 ) -> Result<HubRequest, HubAgentChatActionResult> {
     let refused = |detail: String| {
@@ -839,16 +812,27 @@ fn agent_chat_action_request(
         AgentChatActionInput::Answer {
             target,
             action_id,
+            expected_interaction_session_id,
             request_id,
             answer,
         } => {
             valid(&action_id)?;
-            HubRequest::AgentChatAnswerV1 {
-                box_id: target.box_id,
-                agent_id: target.agent_id,
-                action_id,
-                request_id,
-                answer,
+            match expected_interaction_session_id {
+                Some(interaction_session_id) => HubRequest::AgentChatAlertAnswerV1 {
+                    box_id: target.box_id,
+                    agent_id: target.agent_id,
+                    action_id,
+                    interaction_session_id,
+                    request_id,
+                    answer,
+                },
+                None => HubRequest::AgentChatAnswerV1 {
+                    box_id: target.box_id,
+                    agent_id: target.agent_id,
+                    action_id,
+                    request_id,
+                    answer,
+                },
             }
         }
     })
@@ -1417,6 +1401,33 @@ pub(crate) mod tests {
         let read =
             agent_chat_action_on_stream(&mut stream, "token-1", chat_send("hi")).expect("read");
         assert_eq!(read, done);
+    }
+
+    #[test]
+    fn a_separate_request_for_alert_answers() {
+        let input: AgentChatActionInput = serde_json::from_value(serde_json::json!({
+            "kind":"answer", "boxId":"box-1", "agentId":"agent-1", "actionId":"press-1",
+            "requestId":"request-1", "expectedInteractionSessionId":"chat-1",
+            "answer":{"kind":"permission","allow":false}
+        }))
+        .unwrap();
+        let request = agent_chat_action_request(input).unwrap();
+        assert!(matches!(request, HubRequest::AgentChatAlertAnswerV1 { .. }));
+        // Without a whole receipt the answer may still have landed.
+        let mut partial = ack();
+        partial.push(0);
+        for (incoming, end) in [
+            (Vec::new(), End::Dropped),
+            (partial, End::Dropped),
+            (ack(), End::Closed),
+            (ack(), End::Dropped),
+            (ack(), End::TimedOut),
+        ] {
+            let mut stream = Duplex::new(incoming, end);
+            let result =
+                agent_chat_action_on_stream(&mut stream, "token-1", request.clone()).unwrap();
+            assert_eq!(result.state, agent_chat::AgentChatActionState::Unknown);
+        }
     }
 
     #[test]
