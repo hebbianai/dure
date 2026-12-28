@@ -130,7 +130,7 @@ export function wideWorkspace(): boolean {
 }
 
 /** A redraw while a terminal detaches must keep the same endpoint. */
-export function holdDrawer(workspace: HTMLElement, closing: boolean): void {
+function holdDrawer(workspace: HTMLElement, closing: boolean): void {
 	workspace.classList.add("workspace--sliding");
 	workspace.style.setProperty("--work-offset", closing ? "-100%" : "100%");
 }
@@ -226,7 +226,7 @@ export function mountComposer(
 }
 
 /** Build the two columns once, whether side by side or stacked. */
-export function renderWorkspace(
+function renderWorkspace(
 	list: HTMLElement, home: boolean, under: ConversationBehind | undefined, page: HTMLElement | undefined,
 ): { workspace: HTMLElement; sidebar: HTMLElement; detail: HTMLDivElement } {
 	const workspace = element("div", `workspace${home ? (under ? " workspace--drawer" : "") : " workspace--detail"}`);
