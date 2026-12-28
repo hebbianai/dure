@@ -24,15 +24,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
-use super::authority::authority_ref_path;
+use super::authority::{
+    ReclaimMembership, authority_ref_path, authority_state_revision, reclaim_membership,
+};
 use super::disposable::head_is_merged_into_default_branch;
 use super::reclaim::{
     GitCheckoutReclaimOutcome, classify, reclaim_checkout_if, repository_worktrees,
 };
 use super::storage::git_repository_identity;
 use super::{
-    GitCheckoutInstanceError, GitCheckoutInstanceV1, INSTANCE_TOKEN_FILE, observe_repository,
-    path_string,
+    GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutRegistrationV1, observe_repository,
+    path_string, reobserve_git_checkout_instance_at,
 };
 
 /// Minimum idle time since a worktree's last use before automatic removal.
@@ -395,7 +397,11 @@ fn symlink_mtime(path: &Path) -> Option<SystemTime> {
 /// Latest observed activity time for a linked worktree across its authority
 /// reference (updated when claims are acquired or released; falling back to
 /// `packed-refs` / `reftable/tables.list` if packed, and failing closed when
-/// none can be observed), its private Git admin files, and the worktree root.
+/// none can be observed), `HEAD`, `logs/HEAD`, and the worktree root.
+///
+/// The Git admin directory itself and `index` are intentionally excluded:
+/// unrelated Git operations refresh them, and staged changes already keep a
+/// worktree as uncommitted.
 pub fn checkout_last_used_at(
     repository: &Path,
     instance: &GitCheckoutInstanceV1,
@@ -412,13 +418,9 @@ pub fn checkout_last_used_at(
     let git_dir = Path::new(&instance.git_dir);
     let checkout = Path::new(&instance.canonical_path);
     let paths = [
-        git_dir.to_path_buf(),
         git_dir.join("HEAD"),
-        git_dir.join("index"),
         git_dir.join("logs").join("HEAD"),
-        git_dir.join(INSTANCE_TOKEN_FILE),
         checkout.to_path_buf(),
-        checkout.join(".git"),
     ];
     let mut latest = authority_mtime;
     for path in paths {
@@ -429,6 +431,35 @@ pub fn checkout_last_used_at(
         }
     }
     Some(latest)
+}
+
+fn time_is_idle_for(modified: SystemTime, now: SystemTime, min_age: Duration) -> bool {
+    now.duration_since(modified)
+        .is_ok_and(|elapsed| elapsed >= min_age)
+}
+
+fn checkout_files_idle_for(
+    instance: &GitCheckoutInstanceV1,
+    now: SystemTime,
+    min_age: Duration,
+) -> bool {
+    let git_dir = Path::new(&instance.git_dir);
+    let checkout = Path::new(&instance.canonical_path);
+    let Some(head_mtime) = symlink_mtime(&git_dir.join("HEAD")) else {
+        return false;
+    };
+    let Some(root_mtime) = symlink_mtime(checkout) else {
+        return false;
+    };
+    if !time_is_idle_for(head_mtime, now, min_age) || !time_is_idle_for(root_mtime, now, min_age) {
+        return false;
+    }
+    if let Some(reflog_mtime) = symlink_mtime(&git_dir.join("logs").join("HEAD"))
+        && !time_is_idle_for(reflog_mtime, now, min_age)
+    {
+        return false;
+    }
+    true
 }
 
 /// True only when a worktree's last-use time can be read and is at least
@@ -443,8 +474,7 @@ pub fn is_idle_for(
     let Some(last_used) = checkout_last_used_at(repository, instance) else {
         return false;
     };
-    now.duration_since(last_used)
-        .is_ok_and(|elapsed| elapsed >= min_age)
+    time_is_idle_for(last_used, now, min_age)
 }
 
 /// Removes up to `max_removals` finished worktrees in `repository` that meet
@@ -452,58 +482,124 @@ pub fn is_idle_for(
 /// kept worktrees' build output:
 /// 1. Dure created it, no claim or retained working directory holds it (live
 ///    agent, shell/program, or kept stopped agent), unlocked, no nested repo.
-/// 2. At least `min_age` (24 hours) has passed since its last use.
+/// 2. At least `min_age` (24 hours) has passed since its last use (checked
+///    before running `git status`).
 /// 3. Everything in it is on the default branch (squash merges included).
 /// 4. Part 1's ignored-files rule lets it go (`include_ignored` is always
 ///    empty; plain `git worktree remove` keeps branches and commits).
 ///
-/// Conditions (2) and (3) are re-verified after acquiring the authoritative
-/// removal permit (`reclaim_checkout_if`) so no commit or use can slip in
-/// between inspection and removal.
+/// Resumes right after `*cursor` (deterministic path order, wrapping around)
+/// so large repositories make steady progress across passes when the budget
+/// expires; clears `*cursor` when a full pass completes.
+///
+/// Under the authoritative removal permit (`reclaim_checkout_if`), verifies
+/// that the permit's authority revision immediately follows the pre-check
+/// revision (so no claim slipped in without treating the permit's own write as
+/// a use), that `HEAD`, `logs/HEAD` and the checkout root are still idle, and
+/// that HEAD is still merged into the default branch.
 pub fn auto_remove_repository_worktrees(
     repository: &Path,
     protected_roots: &[PathBuf],
     now: SystemTime,
     min_age: Duration,
     max_removals: usize,
+    cursor: &mut Option<String>,
     stopped: impl Fn() -> bool + Sync,
 ) -> Result<WorktreeAutoRemoveOutcome, GitCheckoutInstanceError> {
     if max_removals == 0 || stopped() {
         return Ok(WorktreeAutoRemoveOutcome::default());
     }
     let root = observe_repository(repository)?.checkout_root;
+    let root_str = path_string(&root, "repository path")?;
     let worktrees = repository_worktrees(&root)?;
     let occupants = worktrees.occupants(protected_roots);
+    let mut linked = worktrees.linked;
+    linked.sort_by(|left, right| {
+        left.path
+            .to_string_lossy()
+            .cmp(&right.path.to_string_lossy())
+    });
+    let start = cursor
+        .as_deref()
+        .map(|after| {
+            linked
+                .iter()
+                .position(|worktree| worktree.path.to_string_lossy().as_ref() > after)
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+
     let mut outcome = WorktreeAutoRemoveOutcome::default();
     let mut attempted = 0_usize;
-    for worktree in &worktrees.linked {
+    let mut last_visited: Option<String> = None;
+    let mut completed = true;
+    for index in (start..linked.len()).chain(0..start) {
         if attempted >= max_removals || stopped() {
+            completed = false;
             break;
         }
+        let worktree = &linked[index];
+        last_visited = Some(worktree.path.to_string_lossy().into_owned());
+
+        // Cheap checks first (before running `git status`): Dure membership,
+        // active claims, lock, nested checkouts, and the 24-hour idle window.
+        let Ok(instance) = reobserve_git_checkout_instance_at(&root, &worktree.path) else {
+            continue;
+        };
+        let registration = GitCheckoutRegistrationV1 {
+            repository_path: root_str.clone(),
+            instance,
+        };
+        if !matches!(
+            reclaim_membership(&registration),
+            Ok(ReclaimMembership::Idle)
+        ) {
+            continue;
+        }
+        let checkout_path = Path::new(&registration.instance.canonical_path);
+        if worktree.locked || occupants.hold(checkout_path) {
+            continue;
+        }
+        let Some(expected_revision) = authority_state_revision(&root, &registration.instance)
+        else {
+            continue;
+        };
+        if !is_idle_for(&root, &registration.instance, now, min_age) {
+            continue;
+        }
+
         let Some(candidate) = classify(&root, worktree, &occupants) else {
             continue;
         };
-        if candidate.hold.is_some() {
+        if candidate.hold.is_some() || candidate.instance != registration.instance {
             continue;
         }
-        if !is_idle_for(&root, &candidate.instance, now, min_age) {
-            continue;
-        }
-        let checkout_path = Path::new(&candidate.instance.canonical_path);
         if !head_is_merged_into_default_branch(checkout_path).unwrap_or(false) {
             continue;
         }
         attempted += 1;
         let instance = &candidate.instance;
-        if let GitCheckoutReclaimOutcome::Removed { freed_bytes } =
-            reclaim_checkout_if(&root, instance, protected_roots, &[], |admitted_path| {
-                is_idle_for(&root, instance, now, min_age)
+        let expected_permit_revision = expected_revision.checked_add(1);
+        if let GitCheckoutReclaimOutcome::Removed { freed_bytes } = reclaim_checkout_if(
+            &root,
+            instance,
+            protected_roots,
+            &[],
+            |admitted_path, permit_revision| {
+                expected_permit_revision.is_some()
+                    && permit_revision == expected_permit_revision
+                    && checkout_files_idle_for(instance, now, min_age)
                     && head_is_merged_into_default_branch(admitted_path).unwrap_or(false)
-            })
-        {
+            },
+        ) {
             outcome.removed_count = outcome.removed_count.saturating_add(1);
             outcome.freed_bytes = outcome.freed_bytes.saturating_add(freed_bytes);
         }
+    }
+    if completed {
+        *cursor = None;
+    } else if let Some(last_visited) = last_visited {
+        *cursor = Some(last_visited);
     }
     Ok(outcome)
 }

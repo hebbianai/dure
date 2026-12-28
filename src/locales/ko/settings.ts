@@ -1165,7 +1165,7 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.hold.ignoredFilesFallback": "무시된 파일",
 	"settings.storage.worktrees.hold.unavailable": "확인할 수 없음",
 	"settings.storage.worktrees.autoRemove.label": "끝난 워크트리 자동으로 지우기",
-	"settings.storage.worktrees.autoRemove.desc": "마지막 사용 후 하루가 지난 깨끗한 병합 워크트리를 지웁니다. 브랜치와 커밋은 남습니다. .env 같은 무시된 파일이 있는 워크트리는 남겨 둡니다.",
+	"settings.storage.worktrees.autoRemove.desc": "작업이 기본 브랜치에 반영된 워크트리를 마지막 사용 후 하루가 지나면 지웁니다. 브랜치와 커밋은 남습니다. 커밋하지 않은 작업이나 .env 같은 파일이 있는 워크트리는 건드리지 않습니다.",
 	"settings.storage.worktrees.autoRemove.offerOne": "끝난 워크트리 1개가 {size}를 차지하고 있습니다.",
 	"settings.storage.worktrees.autoRemove.offerMany": "끝난 워크트리 {count}개가 {size}를 차지하고 있습니다.",
 	"settings.storage.worktrees.autoRemove.notNow": "나중에",

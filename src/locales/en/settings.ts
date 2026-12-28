@@ -1168,7 +1168,7 @@ export const settingsEnglishTranslations = {
 	"settings.storage.worktrees.hold.ignoredFilesFallback": "Ignored files",
 	"settings.storage.worktrees.hold.unavailable": "Couldn't be checked",
 	"settings.storage.worktrees.autoRemove.label": "Remove finished worktrees",
-	"settings.storage.worktrees.autoRemove.desc": "Removes clean, merged worktrees a day after their last use. Branches and commits stay. Worktrees with ignored files, such as .env, are kept.",
+	"settings.storage.worktrees.autoRemove.desc": "Removes a worktree a day after its last use, once its work is on the default branch. Branches and commits stay. Worktrees with uncommitted work or files such as .env aren't touched.",
 	"settings.storage.worktrees.autoRemove.offerOne": "1 finished worktree takes {size}.",
 	"settings.storage.worktrees.autoRemove.offerMany": "{count} finished worktrees take {size}.",
 	"settings.storage.worktrees.autoRemove.notNow": "Not now",

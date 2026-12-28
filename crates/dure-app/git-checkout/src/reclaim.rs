@@ -439,20 +439,21 @@ pub fn reclaim_checkout(
         instance,
         protected_roots,
         include_ignored,
-        |_| true,
+        |_, _| true,
     )
 }
 
 /// Same authoritative removal as [`reclaim_checkout`], plus a predicate
 /// re-verified after acquiring the removal permit (fencing new claims) and
-/// right before invoking plain `git worktree remove`. If the predicate returns
+/// right before invoking plain `git worktree remove`. Receives the checkout
+/// path and the admitted permit's authority revision. If the predicate returns
 /// `false`, the permit is aborted cleanly and the worktree stays.
 pub(super) fn reclaim_checkout_if(
     repository: &Path,
     instance: &GitCheckoutInstanceV1,
     protected_roots: &[PathBuf],
     include_ignored: &[String],
-    verify_admitted: impl FnOnce(&Path) -> bool,
+    verify_admitted: impl FnOnce(&Path, Option<u64>) -> bool,
 ) -> GitCheckoutReclaimOutcome {
     reclaim(
         repository,
@@ -494,7 +495,7 @@ fn reclaim(
     instance: &GitCheckoutInstanceV1,
     protected_roots: &[PathBuf],
     include_ignored: &[String],
-    verify_admitted: impl FnOnce(&Path) -> bool,
+    verify_admitted: impl FnOnce(&Path, Option<u64>) -> bool,
 ) -> Result<GitCheckoutReclaimOutcome, GitCheckoutInstanceError> {
     let changed = || {
         GitCheckoutInstanceError::new(
@@ -557,8 +558,8 @@ fn reclaim(
         .map_err(|_| GitCheckoutInstanceError::new("worktree_request_invalid", "invalid token"))?;
     let removal = || GitCheckoutRemovalOperation::new(&request, &operation_id);
     let admitted = removal()?.admit()?;
-    if !verify_admitted(&checkout) {
-        let _ = removal().and_then(GitCheckoutRemovalOperation::abort);
+    if !verify_admitted(&checkout, admitted.permit_revision()) {
+        let _ = admitted.abort();
         return Ok(GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::Unavailable,
             ignored_files: None,

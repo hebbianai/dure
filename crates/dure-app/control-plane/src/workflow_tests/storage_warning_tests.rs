@@ -188,7 +188,8 @@ async fn receipts_go_only_while_this_backend_holds_the_store_and_then_once_a_day
 
 #[tokio::test]
 async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
-    use dure_git_checkout::auto_remove::{AUTO_REMOVE_MIN_AGE, project_states, update_pref};
+    use dure_git_checkout::auto_remove::{project_states, update_pref};
+    use std::collections::BTreeMap;
     use std::time::{Duration, SystemTime};
 
     let (root, mut state, _launcher, prompt_deliverer) =
@@ -244,7 +245,7 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
         .unwrap();
         let registration = dure_app::GitCheckoutRegistrationV1 {
             repository_path: repository_root.to_string_lossy().into_owned(),
-            instance,
+            instance: instance.clone(),
         };
         let _ = prepared.activate(&registration).unwrap();
         dure_git_checkout::release_git_checkout_registration(
@@ -253,16 +254,58 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
             &dure_app::OperationIdV1::new(format!("release-{name}")).unwrap(),
         )
         .unwrap();
-        target.canonicalize().unwrap()
+        (target.canonicalize().unwrap(), instance)
     };
 
-    let merged = make_worktree("auto-merged");
-    let kept_env = make_worktree("auto-env");
+    let (merged, merged_inst) = make_worktree("auto-merged");
+    let (kept_env, env_inst) = make_worktree("auto-env");
     std::fs::write(kept_env.join(".env"), "KEEP=1\n").unwrap();
 
-    let after_day = SystemTime::now() + AUTO_REMOVE_MIN_AGE + Duration::from_secs(60);
+    #[cfg(unix)]
+    let now = {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::time::UNIX_EPOCH;
+
+        let set_mtime = |path: &std::path::Path, when: SystemTime| {
+            let duration = when.duration_since(UNIX_EPOCH).unwrap();
+            let ts = libc::timespec {
+                tv_sec: duration.as_secs() as libc::time_t,
+                tv_nsec: duration.subsec_nanos() as libc::c_long,
+            };
+            let times = [ts, ts];
+            let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: `c_path` is NUL-terminated and `times` points to two valid timespecs.
+            let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) };
+            assert_eq!(rc, 0, "utimensat({}) failed", path.display());
+        };
+        let when = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+        let refs_dir = repository_root.join(".git/refs/dure/checkout-use/v1");
+        for entry in std::fs::read_dir(&refs_dir).unwrap() {
+            set_mtime(&entry.unwrap().path(), when);
+        }
+        for inst in [&merged_inst, &env_inst] {
+            let git_dir = std::path::Path::new(&inst.git_dir);
+            set_mtime(&git_dir.join("HEAD"), when);
+            let reflog = git_dir.join("logs").join("HEAD");
+            if reflog.exists() {
+                set_mtime(&reflog, when);
+            }
+            set_mtime(std::path::Path::new(&inst.canonical_path), when);
+        }
+        SystemTime::now()
+    };
+    #[cfg(not(unix))]
+    let now = {
+        let _ = (&merged_inst, &env_inst);
+        SystemTime::now()
+            + dure_git_checkout::auto_remove::AUTO_REMOVE_MIN_AGE
+            + Duration::from_secs(60)
+    };
+
+    let mut cursors = BTreeMap::new();
     // Off by default: removes nothing.
-    let removed = storage_warning::auto_remove_tick(&state, after_day, 1_700_000_000_000)
+    let removed = storage_warning::auto_remove_tick(&state, &mut cursors, now, 1_700_000_000_000)
         .await
         .unwrap();
     assert_eq!(removed, 0);
@@ -275,7 +318,7 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
     })
     .unwrap();
 
-    let removed = storage_warning::auto_remove_tick(&state, after_day, 1_700_000_000_000)
+    let removed = storage_warning::auto_remove_tick(&state, &mut cursors, now, 1_700_000_000_000)
         .await
         .unwrap();
     assert_eq!(removed, 1);

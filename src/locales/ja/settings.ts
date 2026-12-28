@@ -1162,7 +1162,7 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.hold.ignoredFilesFallback": "無視されたファイル",
 	"settings.storage.worktrees.hold.unavailable": "確認できませんでした",
 	"settings.storage.worktrees.autoRemove.label": "終了したワークツリーを自動で削除",
-	"settings.storage.worktrees.autoRemove.desc": "最後の使用から1日経ったマージ済みのクリーンなワークツリーを削除します。ブランチとコミットは残ります。.env などの無視されたファイルがあるワークツリーは残されます。",
+	"settings.storage.worktrees.autoRemove.desc": "作業がデフォルトブランチに取り込まれたワークツリーを、最後の使用から1日後に削除します。ブランチとコミットは残ります。未コミットの変更や .env などのファイルがあるワークツリーには触れません。",
 	"settings.storage.worktrees.autoRemove.offerOne": "終了したワークツリーが1件（{size}）あります。",
 	"settings.storage.worktrees.autoRemove.offerMany": "終了したワークツリーが{count}件（{size}）あります。",
 	"settings.storage.worktrees.autoRemove.notNow": "今はしない",

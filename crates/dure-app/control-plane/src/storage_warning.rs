@@ -77,6 +77,7 @@ const AUTO_REMOVE_MAX_PER_PROJECT: usize = 16;
 #[derive(Default)]
 struct WorktreeAutoRemove {
     last_pass: Option<Instant>,
+    cursors: BTreeMap<String, Option<String>>,
 }
 
 impl WorktreeAutoRemove {
@@ -90,16 +91,18 @@ impl WorktreeAutoRemove {
         let Ok(now_ms) = now_ms() else {
             return;
         };
-        let _ = auto_remove_tick(state, SystemTime::now(), now_ms).await;
+        let _ = auto_remove_tick(state, &mut self.cursors, SystemTime::now(), now_ms).await;
         self.last_pass = Some(Instant::now());
     }
 }
 
 /// Sweeps opted-in local projects for clean, merged finished worktrees idle
-/// for at least 24 hours. Off by default; fails closed when preferences are
-/// missing or unreadable, and sends no per-worktree notice (#4806).
+/// for at least 24 hours, resuming each project where the previous pass
+/// stopped when its scan budget runs out. Off by default; fails closed when
+/// preferences are missing or unreadable, and sends no per-worktree notice (#4806).
 pub(crate) async fn auto_remove_tick(
     state: &ServiceState,
+    cursors: &mut BTreeMap<String, Option<String>>,
     now: SystemTime,
     now_ms: i64,
 ) -> Result<u32, BackendDispatchError> {
@@ -115,8 +118,10 @@ pub(crate) async fn auto_remove_tick(
         .filter_map(|(key, pref)| pref.enabled.then_some(key))
         .collect();
     if enabled_keys.is_empty() {
+        cursors.clear();
         return Ok(0);
     }
+    cursors.retain(|key, _| enabled_keys.contains(key));
     let Some(walk) = state.storage_inspection.turn().await else {
         return Ok(0);
     };
@@ -129,7 +134,8 @@ pub(crate) async fn auto_remove_tick(
         .projects()
         .map(|project| project.root().to_path_buf())
         .collect();
-    let results = tokio::task::spawn_blocking(move || {
+    let mut pass_cursors = std::mem::take(cursors);
+    let (results, updated_cursors) = tokio::task::spawn_blocking(move || {
         let _walk = walk;
         let deadline = Instant::now() + AUTO_REMOVE_SCAN_BUDGET;
         let mut seen = BTreeSet::new();
@@ -144,22 +150,25 @@ pub(crate) async fn auto_remove_tick(
             if !enabled_keys.contains(&key) || !seen.insert(key.clone()) {
                 continue;
             }
+            let cursor = pass_cursors.entry(key.clone()).or_insert(None);
             if let Ok(outcome) = auto_remove_repository_worktrees(
                 &root,
                 &protected,
                 now,
                 AUTO_REMOVE_MIN_AGE,
                 AUTO_REMOVE_MAX_PER_PROJECT,
+                cursor,
                 || Instant::now() >= deadline,
             ) && outcome.removed_count > 0
             {
                 outcomes.push((key, outcome));
             }
         }
-        outcomes
+        (outcomes, pass_cursors)
     })
     .await
     .map_err(|_| BackendDispatchError::from("worktree_auto_remove_failed"))?;
+    *cursors = updated_cursors;
 
     let mut total_removed = 0_u32;
     if !results.is_empty() {

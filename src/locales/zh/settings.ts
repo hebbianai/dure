@@ -1162,7 +1162,7 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.hold.ignoredFilesFallback": "忽略的文件",
 	"settings.storage.worktrees.hold.unavailable": "无法检查",
 	"settings.storage.worktrees.autoRemove.label": "自动移除已完成的工作树",
-	"settings.storage.worktrees.autoRemove.desc": "在最后使用一天后移除已合并且干净的工作树。分支和提交会保留。包含 .env 等被忽略文件的工作树会保留。",
+	"settings.storage.worktrees.autoRemove.desc": "在工作已合并到默认分支且最后使用满一天后移除工作树。分支和提交会保留。包含未提交更改或 .env 等文件的工作树不会被改动。",
 	"settings.storage.worktrees.autoRemove.offerOne": "1 个已完成的工作树占用了 {size}。",
 	"settings.storage.worktrees.autoRemove.offerMany": "{count} 个已完成的工作树占用了 {size}。",
 	"settings.storage.worktrees.autoRemove.notNow": "暂不",
