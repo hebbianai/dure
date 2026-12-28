@@ -31,18 +31,22 @@ pub(crate) fn listener_name(
 
 /// An owner may still be starting. Discovery and the one send share the
 /// same deadline. Never grant ASFW_ANY (u32::MAX) or retry a timed-out send.
+/// Windows refuses the grant when this launch has no right to the foreground
+/// itself. The owner then still shows its window, and Windows decides whether
+/// it gets the focus.
 fn request<W>(
     limit: Duration,
     mut find: impl FnMut() -> Option<(W, u32)>,
-    allow: impl FnOnce(u32) -> bool,
+    allow: impl FnOnce(u32),
     send: impl FnOnce(W, u32),
 ) {
     let start = Instant::now();
     while start.elapsed() < limit {
         if let Some((window, pid)) = find() {
-            if pid == 0 || pid == u32::MAX || !allow(pid) {
+            if pid == 0 || pid == u32::MAX {
                 return;
             }
+            allow(pid);
             let remaining = limit.saturating_sub(start.elapsed()).as_millis() as u32;
             if remaining > 0 {
                 send(window, remaining);
@@ -76,11 +80,13 @@ mod native {
     static REQUESTS: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
     pub(crate) fn notify(name: &str) {
-        // SAFETY: Only the specific process ID returned for this window is passed.
-        notify_with(name, |pid| unsafe { AllowSetForegroundWindow(pid) }.is_ok());
+        notify_with(name, |pid| {
+            // SAFETY: Only the specific process ID returned for this window is passed.
+            let _ = unsafe { AllowSetForegroundWindow(pid) };
+        });
     }
 
-    fn notify_with(name: &str, allow: impl FnOnce(u32) -> bool) {
+    fn notify_with(name: &str, allow: impl FnOnce(u32)) {
         let class = HSTRING::from(name);
         request(
             Duration::from_secs(2),
@@ -167,7 +173,6 @@ mod native {
         // Exercise real lookup and delivery without changing desktop focus.
         notify_with(&name, |pid| {
             assert_eq!(pid, std::process::id());
-            true
         });
         assert_eq!(requests.try_recv(), Ok(()));
         assert!(requests.try_recv().is_err());
@@ -213,7 +218,6 @@ mod tests {
             || Some(("window", 42)),
             |pid| {
                 granted.set(Some(pid));
-                true
             },
             |window, timeout| {
                 assert_eq!(granted.get(), Some(42));
@@ -251,7 +255,7 @@ mod tests {
                 attempts += 1;
                 (attempts == 2).then_some(((), 42))
             },
-            |_| true,
+            |_| {},
             |_, remaining| {
                 assert!((1..2000).contains(&remaining));
                 sent = true;
@@ -262,16 +266,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_lookup_or_foreground_grant_cannot_wake_a_window() {
-        for pid in [0, u32::MAX, 42] {
+    fn a_window_without_an_owner_gets_no_grant_and_no_signal() {
+        for pid in [0, u32::MAX] {
             request(
                 Duration::from_secs(2),
                 || Some(((), pid)),
-                |owner| {
-                    assert_eq!(owner, 42);
-                    false
-                },
-                |_, _| panic!("no foreground grant"),
+                |_| panic!("no owner to grant"),
+                |_, _| panic!("no owner to signal"),
             );
         }
     }
