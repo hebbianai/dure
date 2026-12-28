@@ -1125,6 +1125,7 @@ fn registered_login_clears_login_expires_at_when_signed_out_report_applies() {
     let mut login = RegisteredLoginObservationV1 {
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(true),
+        first_setup_open: None,
         signed_out: None,
         login_expires_at_ms: Some((NOW_S + 86_400) * 1000),
         confirmed: true,
