@@ -67,8 +67,7 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
     }
 }
 
-/// How long a request to a provider usually waits for its answer.
-pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) use crate::json_rpc_socket_client::{REQUEST_TIMEOUT, RequestPatience};
 
 /// How long a provider that was already running has to answer an attach that
 /// serves its Chat. One that is busy with a turn can take longer than a
@@ -85,30 +84,6 @@ const RUNNING_PROVIDER_PATIENCE: Duration = Duration::from_secs(90);
 /// than counting as hung for saying nothing ([`RUNNING_PROVIDER_PATIENCE`]).
 pub(crate) fn running_provider_answered(began: Instant) -> bool {
     began.elapsed() < RUNNING_PROVIDER_PATIENCE
-}
-
-/// How long a connection's requests wait for their answers.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct RequestPatience {
-    /// Until when they wait, if longer than they usually do.
-    until: Option<Instant>,
-}
-
-impl RequestPatience {
-    /// Requests have until `until` to be answered, all of them together, and
-    /// each at least its usual time.
-    pub(crate) fn until(until: Instant) -> Self {
-        Self { until: Some(until) }
-    }
-
-    /// How long a request made now waits for its answer.
-    pub(crate) fn request_timeout(self) -> Duration {
-        self.until.map_or(REQUEST_TIMEOUT, |until| {
-            until
-                .saturating_duration_since(Instant::now())
-                .max(REQUEST_TIMEOUT)
-        })
-    }
 }
 
 /// What an attach confirms of the login its provider runs on.
