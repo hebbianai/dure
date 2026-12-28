@@ -10,7 +10,9 @@ use super::*;
 use crate::host_pass::HostPass;
 use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING, probed};
 use crate::phone_hub::local_box::NudgedConversations;
-use crate::phone_hub::test_support::{attach_as, operation, relay, turn_on};
+#[cfg(unix)]
+use crate::phone_hub::test_support::attach_as;
+use crate::phone_hub::test_support::{operation, relay, turn_on};
 use crate::phone_hub::{ALERT, ALERT_TOLD, DISABLE, PhoneHubService};
 use base64::Engine as _;
 use dure_app::{
@@ -40,12 +42,16 @@ use dure_phone_hub::conversation::{
     Refusal, SessionRequest, TranscriptRequest,
 };
 use dure_phone_hub::devices::DeviceRegistry;
-use dure_phone_hub::host::{ListedBox, LocalBox, NoAgentRecovery, NoUnplacedAgents};
+#[cfg(unix)]
+use dure_phone_hub::host::ListedBox;
+use dure_phone_hub::host::{LocalBox, NoAgentRecovery, NoUnplacedAgents};
 use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::layout::SessionPlacement;
 use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
+#[cfg(unix)]
 use dure_phone_hub::screen_link::screen::{Answers, Attachment};
 use dure_phone_hub::server::CatalogSource as _;
+#[cfg(unix)]
 use dure_phone_hub::terminal_width::Snapshot;
 use hmux_client::{
     ClientError, EndpointDescriptor, EndpointKind, LocalSessionCatalog, ProcessDescriptor,
@@ -363,6 +369,7 @@ impl Watched {
     }
 
     /// The desktop app attaches as the hub's screen.
+    #[cfg(unix)]
     async fn attach_screen(&self) -> Attachment {
         attach_as(&self.hosts.state.phone_hub, "stable", Arc::new(Quiet))
             .await
@@ -488,8 +495,10 @@ fn listed(name: &str) -> SessionDescriptor {
 }
 
 /// A screen that answers nothing.
+#[cfg(unix)]
 struct Quiet;
 
+#[cfg(unix)]
 impl Answers for Quiet {
     fn serves(&self) -> Vec<String> {
         Vec::new()
@@ -1844,11 +1853,14 @@ async fn the_watch_reads_working_agents_quickly_while_no_screen_is_attached() {
 
     watched.hosts.show("a", working("e1", 0));
     assert_eq!(watched.pass().await, []);
-    let _screen = watched.attach_screen().await;
-    let _ = watched.hosts.probes();
-    watched.hosts.show("a", approval("e1", 0, "attention-2"));
-    assert_eq!(watched.quickly().await, []);
-    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+    #[cfg(unix)]
+    {
+        let _screen = watched.attach_screen().await;
+        let _ = watched.hosts.probes();
+        watched.hosts.show("a", approval("e1", 0, "attention-2"));
+        assert_eq!(watched.quickly().await, []);
+        assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+    }
 }
 
 /// A quick read never counts as a complete pass: what was heard of the
@@ -2611,6 +2623,7 @@ async fn an_approval_stands_while_its_agents_binding_cannot_be_read() {
 /// as the rest of the row (#1246 S4): until it publishes, and on a row it
 /// does not seat, the approval the watch read is shown. The watch still
 /// reads: once the screen left, its latest reading is shown.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screens_layout_takes_an_approval_with_its_row() {
     let mut watched = Watched::new().await;

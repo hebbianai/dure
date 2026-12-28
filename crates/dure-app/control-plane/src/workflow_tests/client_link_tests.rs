@@ -3909,11 +3909,9 @@ async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
 
 /// The record's directory, made owner-only as the CLI makes it.
 fn removals_directory(home: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = home.join(dure_backend_client::profile_removals::PROFILE_REMOVALS_DIRECTORY);
     if !path.exists() {
-        std::fs::create_dir(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&path).unwrap();
     }
     path
 }

@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use super::*;
 use dure_app::{
     AgentIdV1, AgentRecordV1, AgentRuntimeTransitionAdvanceRequestV1,
@@ -28,7 +26,7 @@ async fn structured_workspace_move_prepares_and_replays_only_the_exact_destinati
 
 async fn dormant_replacement(move_workspace: bool) {
     let root = TempDir::new().unwrap();
-    let runtime_state = TempDir::new_in("/tmp").unwrap();
+    let runtime_state = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
     let runtime_state_root = runtime_state.path().to_path_buf();
@@ -40,8 +38,7 @@ async fn dormant_replacement(move_workspace: bool) {
         &host_state_root,
         &host_runtime_root,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
 

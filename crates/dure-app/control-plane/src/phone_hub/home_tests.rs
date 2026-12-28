@@ -1,5 +1,6 @@
 use super::*;
 use dure_phone_hub::identity::TEAM_SERVER_ID_FILE;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
@@ -33,6 +34,7 @@ fn hosted(home: &HubHome, lock: &HostLock) -> HostedIdentity {
     }
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -61,9 +63,15 @@ fn the_apps_identity_moves_whole_and_phones_keep_their_pin_and_token() {
     assert_eq!(record.owner_channel, "stable");
     assert!(!hosted.copied);
 
+    #[cfg(unix)]
     assert_eq!(mode(&home.directory()), 0o700);
+    #[cfg(windows)]
+    dure_private_files::assert_owner_directory(&home.directory()).unwrap();
     for file in IDENTITY_FILES.iter().chain([&RECORD]) {
+        #[cfg(unix)]
         assert_eq!(mode(&home.directory().join(file)), 0o600, "{file}");
+        #[cfg(windows)]
+        dure_private_files::assert_owner_regular_file(&home.directory().join(file)).unwrap();
         assert!(!app_data.path().join(file).exists(), "{file} stayed");
         assert!(
             app_data
@@ -209,8 +217,7 @@ fn a_copied_home_does_not_take_the_relay_route_on_its_own() {
 
     let copied_home = tempfile::tempdir().unwrap();
     let copy = HubHome::in_dure_home(copied_home.path());
-    fs::create_dir(copy.directory()).unwrap();
-    fs::set_permissions(copy.directory(), fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&copy.directory()).unwrap();
     for file in IDENTITY_FILES.iter().chain([&RECORD]) {
         fs::copy(home.directory().join(file), copy.directory().join(file)).unwrap();
     }
@@ -391,8 +398,10 @@ fn starting_over_remembers_the_identity_it_set_aside() {
     assert_eq!(home.retired(&lock), [first.as_str()]);
     // Owner-only, and kept beside the home, not in it.
     let retired = dure_home.path().join(RETIRED);
-    let mode = fs::metadata(&retired).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    assert_eq!(mode(&retired), 0o600);
+    #[cfg(windows)]
+    dure_private_files::assert_owner_regular_file(&retired).unwrap();
     // One that can't be read proves nothing.
     fs::write(&retired, b"{").unwrap();
     assert!(home.retired(&lock).is_empty());
@@ -409,33 +418,34 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
     theirs
         .create(&their_lock, &HomeOwner::App("beta".into()))
         .unwrap();
-    let their_certificate = fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap();
+    #[cfg(unix)]
+    {
+        let their_certificate = fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap();
 
-    // A link to it: not a home of its own.
-    let linked = tempfile::tempdir().unwrap();
-    let home = HubHome::in_dure_home(linked.path());
-    let lock = home.lock_host_in_test();
-    std::os::unix::fs::symlink(theirs.directory(), home.directory()).unwrap();
-    assert!(matches!(home.state(&lock), HomeState::Broken(_)));
-    home.start_over(&lock, &stable()).unwrap();
-    assert!(home.retired(&lock).is_empty());
-    assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
-    assert_eq!(
-        fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap(),
-        their_certificate
-    );
-    assert!(matches!(theirs.state(&their_lock), HomeState::Hosted(_)));
+        // A link to it: not a home of its own.
+        let linked = tempfile::tempdir().unwrap();
+        let home = HubHome::in_dure_home(linked.path());
+        let lock = home.lock_host_in_test();
+        std::os::unix::fs::symlink(theirs.directory(), home.directory()).unwrap();
+        assert!(matches!(home.state(&lock), HomeState::Broken(_)));
+        home.start_over(&lock, &stable()).unwrap();
+        assert!(home.retired(&lock).is_empty());
+        assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
+        assert_eq!(
+            fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap(),
+            their_certificate
+        );
+        assert!(matches!(theirs.state(&their_lock), HomeState::Hosted(_)));
+    }
 
     // A copy of it without its key: its record names the home it came from.
     let copied = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(copied.path());
     let lock = home.lock_host_in_test();
-    fs::create_dir(home.directory()).unwrap();
-    fs::set_permissions(home.directory(), fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&home.directory()).unwrap();
     for file in [CERTIFICATE_FILE, SERVER_ID, DEVICES, RECORD] {
         let to = home.directory().join(file);
-        fs::copy(theirs.directory().join(file), &to).unwrap();
-        fs::set_permissions(&to, fs::Permissions::from_mode(0o600)).unwrap();
+        crate::fixture_files::write_private(&to, fs::read(theirs.directory().join(file)).unwrap());
     }
     assert!(matches!(home.state(&lock), HomeState::Broken(_)));
     home.start_over(&lock, &stable()).unwrap();
@@ -446,7 +456,7 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
 /// over, and Start over makes the new home all the same.
 #[test]
 fn starting_over_never_writes_over_a_list_it_cannot_read() {
-    let dure_home = tempfile::tempdir().unwrap();
+    let dure_home = crate::fixture_files::private_root();
     let home = HubHome::in_dure_home(dure_home.path());
     let lock = home.lock_host_in_test();
     home.create(&lock, &stable()).unwrap();
@@ -457,12 +467,15 @@ fn starting_over_never_writes_over_a_list_it_cannot_read() {
     let retired = dure_home.path().join(RETIRED);
     let kept = fs::read(&retired).unwrap();
     // Loosened by something else: unreadable as a private record.
-    fs::set_permissions(&retired, fs::Permissions::from_mode(0o644)).unwrap();
+    dure_backend_client::test_support::for_everyone(&retired);
     fs::remove_file(home.directory().join(KEY)).unwrap();
     home.start_over(&lock, &stable()).unwrap();
     assert!(matches!(home.state(&lock), HomeState::Hosted(_)));
     assert_eq!(fs::read(&retired).unwrap(), kept);
+    #[cfg(unix)]
     fs::set_permissions(&retired, fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(windows)]
+    crate::private_record::write_bytes(&retired, &kept).unwrap();
     assert_eq!(home.retired(&lock), first);
 }
 

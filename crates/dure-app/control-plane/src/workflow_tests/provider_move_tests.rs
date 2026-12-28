@@ -241,8 +241,7 @@ async fn fixture(
         provider_extension::test_local_agent_provider_registry_with_chat(&["claude", "codex"]),
     );
     let folder = root.path().join("accounts/codex-work");
-    fs::create_dir(&folder).unwrap();
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&folder).unwrap();
     let registered = state
         .credential_profiles
         .register(RegisterProviderCredentialProfileBodyV1 {

@@ -278,8 +278,7 @@ async fn authority_unavailable_is_retryable_without_a_fallback_writer() {
 
 #[tokio::test]
 async fn current_resolution_projects_the_exact_source_generation() {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let request = launch_request(root.path());
     let _lock = publish_generation(
@@ -325,8 +324,7 @@ async fn current_resolution_projects_the_exact_source_generation() {
 
 #[tokio::test]
 async fn advanced_resolution_projects_and_replays_the_exact_ledger_successor() {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let request = launch_request(root.path());
     let successor_session = "workflow-session-successor";
