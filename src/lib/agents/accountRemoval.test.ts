@@ -53,7 +53,11 @@ const policyOf = (
 const defaultLogins = [login("acc-work"), login("acc-home", "home")];
 /** What the backend reads now. */
 const backendHas = (policy: RecoveryPolicy | null, profiles = defaultLogins) =>
-	get.mockResolvedValue({ providerId: "codex", policy, profiles, routeAuthority: "route" });
+	get.mockImplementation(async (providerId: string) =>
+		providerId === "codex"
+			? { providerId, policy, profiles, routeAuthority: "route" }
+			: { providerId, policy: null, profiles: [], routeAuthority: "route" },
+	);
 /** The registry as last read, which the backend still has. */
 const registryWith = (policy: RecoveryPolicy, profiles = defaultLogins) => {
 	backendHas(policy, profiles);
@@ -106,6 +110,44 @@ it("takes every ID of the login out of the policy's accounts and groups, and dro
 	// that ID (#3202).
 	expect(queued()).toEqual([{ id: "acc-work", provider: "codex" }]);
 	expect(listedWhileNameWent).toEqual([true]);
+});
+
+it("takes the login out of what another provider's agents go on with, and nothing else of theirs (#2857)", async () => {
+	const claude = {
+		providerId: "claude",
+		profiles: [],
+		policy: { ...policyOf([]), providerId: "claude", revision: 3, enabled: false },
+		goOnWith: ["acc-work-laptop", "acc-home"].map((id) => ({
+			profile: login(id, id === "acc-home" ? "home" : "work"),
+			name: id,
+		})),
+		routeAuthority: "route",
+	};
+	const codex = {
+		providerId: "codex",
+		profiles: [login("acc-work"), login("acc-work-laptop"), login("acc-home", "home")],
+		policy: null,
+		goOnWith: [],
+		routeAuthority: "route",
+	};
+	get.mockImplementation(async (providerId: string) =>
+		providerId === "claude"
+			? claude
+			: { ...codex, providerId, ...(providerId !== "codex" && { profiles: [] }) },
+	);
+	expect(accountInRecovery(work, [codex, claude])).toBe(true);
+	expect(await removeAccountFromApp(work, [codex, claude], openRemoval)).toBe("removed");
+	expect(put).toHaveBeenCalledOnce();
+	expect(put).toHaveBeenCalledWith(
+		expect.objectContaining({
+			providerId: "claude",
+			expectedRevision: 3,
+			enabled: false,
+			continueAfterReset: true,
+			goOnWith: [claude.goOnWith[1]],
+		}),
+		"route",
+	);
 });
 
 it("queues the forget even when the name could not go", async () => {

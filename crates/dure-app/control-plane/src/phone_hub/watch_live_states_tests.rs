@@ -489,6 +489,7 @@ async fn a_row_says_when_recovery_continues_its_agent() {
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: policy.groups,
+                go_on_with: None,
             },
             150,
         )

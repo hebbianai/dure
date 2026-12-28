@@ -259,7 +259,10 @@ const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
  * again, or a new conversation's `SessionStart` opening it too, changes
  * nothing. */
 export async function enrollAntigravityLaunch(environment, run, waits, sleep) {
-  await enrollManagedLaunch("DURE_ANTIGRAVITY_ORCHESTRATION", environment, run, waits, sleep);
+  const variable = !environment.DURE_ANTIGRAVITY_ORCHESTRATION && environment.DURE_ANTIGRAVITY_ORCHESTRATION_V2
+    ? "DURE_ANTIGRAVITY_ORCHESTRATION_V2"
+    : "DURE_ANTIGRAVITY_ORCHESTRATION";
+  await enrollManagedLaunch(variable, environment, run, waits, sleep);
 }
 
 /** At the start of a new conversation, open the inbox again, once: a

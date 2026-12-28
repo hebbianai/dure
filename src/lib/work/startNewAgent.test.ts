@@ -693,6 +693,8 @@ describe("New's shared start adapter", () => {
 		expect(start?.[1].place).toEqual(place);
 		expect(preview?.[1]).not.toHaveProperty("parentClient");
 		expect(start?.[1]).not.toHaveProperty("parentClient");
+		expect(preview?.[1]).not.toHaveProperty("startedByAgent");
+		expect(start?.[1]).not.toHaveProperty("startedByAgent");
 	});
 	it("passes an exact folder and explicit parent and never derives a branch from the name", async () => {
 		fixture.projects = [{ id: "app-project", path: "/work/cedar" }];
@@ -1244,6 +1246,13 @@ describe("New's shared start adapter", () => {
 		expect(started.conversation).toBe("dm-1");
 		expect(fixture.open).toHaveBeenCalledExactlyOnceWith("local", "agent-1");
 		expect(fixture.listAgent).not.toHaveBeenCalled();
+	});
+	it("cannot start on an SSH host without a backend and never falls back to local", async () => {
+		fixture.route.mockResolvedValueOnce(undefined);
+		await expect(startNewAgent(request({ hostId: "box-1", folderPath: "/repo" })))
+			.rejects.toThrow(t("work.new.backendRequired"));
+		expect(fixture.route).toHaveBeenCalledExactlyOnceWith({ kind: "ssh", sshHostId: "box-1" });
+		expect(fixture.request).not.toHaveBeenCalled();
 	});
 	it("does not call the local agent lister for remote SSH starts", async () => {
 		const remoteRoute = testDureBackendRouteAuthority(
