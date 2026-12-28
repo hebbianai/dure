@@ -187,12 +187,13 @@ impl QuickMessage {
     /// Whether the person is in the box, which is on screen. Its window says
     /// so (`focused`), except on macOS, where a panel's own word on the keys
     /// is not to be relied on and what is seen of the person decides
-    /// ([`panel`]).
+    /// ([`panel`]). A leave deferred while a microphone permission prompt is
+    /// pending still counts as in the box until the prompt settles.
     fn has_keys(&self, focused: impl FnOnce() -> bool) -> bool {
         #[cfg(all(target_os = "macos", not(test)))]
         {
             let _ = focused;
-            !self.away.load(Ordering::SeqCst)
+            !self.away.load(Ordering::SeqCst) || lock(&self.dictation_panel).has_deferred_leave()
         }
         #[cfg(not(all(target_os = "macos", not(test))))]
         focused()
@@ -290,8 +291,11 @@ fn person_back<R: Runtime>(app: &AppHandle<R>) {
     if let Ok(Some(quick)) = state.window(app) {
         if quick.is_visible().unwrap_or(false) {
             // The app that got the front back may have come over a box that
-            // had made room for the system's question.
-            float(&quick);
+            // had made room for the system's question. Keep it unfloated if a
+            // microphone permission prompt is still pending.
+            if !lock(&state.dictation_panel).defers_leave() {
+                float(&quick);
+            }
             if let Err(error) = panel::take_keys(&quick) {
                 eprintln!("[quick-message] the box did not get the keys back: {error}");
             }
@@ -303,7 +307,7 @@ fn person_back<R: Runtime>(app: &AppHandle<R>) {
 /// floats again once the question gives the front back, dictation finishes
 /// opening, or the box next shows.
 #[cfg(target_os = "macos")]
-pub(super) fn unfloat<R: Runtime>(quick: &WebviewWindow<R>) {
+fn unfloat<R: Runtime>(quick: &WebviewWindow<R>) {
     if let Err(error) = quick.set_always_on_top(false) {
         eprintln!("[quick-message] the box may cover the system's question: {error}");
     }
@@ -328,112 +332,126 @@ struct DictationOpenAction {
     emit_in_box: Option<bool>,
 }
 
-/// macOS: single owner of Quick Message panel state while `dictation_start`
-/// is opening, so a system microphone permission prompt is neither covered by
-/// nor able to dismiss the box before the person answers, while normal
-/// post-permission opens remain immediately dismissible.
+/// The active `dictation_start` turn for the box's current showing on macOS.
 #[cfg(any(target_os = "macos", test))]
-#[derive(Debug, Default)]
-struct DictationPanel {
-    opening: usize,
-    may_prompt: usize,
+#[derive(Debug, Clone, Copy)]
+struct ActiveOpening {
+    id: u64,
+    may_prompt: bool,
     prompt_seen: bool,
     unfloated: bool,
     deferred_leave: bool,
 }
 
+/// macOS: single owner of Quick Message panel state while `dictation_start`
+/// is opening, so a system microphone permission prompt is neither covered by
+/// nor able to dismiss the box before the person answers, while normal
+/// post-permission opens remain immediately dismissible. Keyed by monotonic
+/// turn token so a superseded or hidden turn can never clobber a newer one.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Default)]
+struct DictationPanel {
+    next_id: u64,
+    active: Option<ActiveOpening>,
+}
+
 #[cfg(any(target_os = "macos", test))]
 impl DictationPanel {
-    /// Starts tracking an opening turn. Returns true if the box should unfloat
-    /// now so a possible permission alert shows in front of it.
-    fn begin(&mut self, may_prompt: bool) -> bool {
-        if self.opening == 0 {
-            self.prompt_seen = false;
-            self.unfloated = false;
-            self.deferred_leave = false;
-        }
-        self.opening += 1;
-        if may_prompt {
-            self.may_prompt += 1;
-            self.unfloated = true;
-        }
-        may_prompt
+    /// Starts tracking a new opening turn and returns `(id, should_unfloat)`.
+    /// Replaces any earlier still-unwinding turn for this showing, carrying
+    /// forward its prompt, unfloat, and deferred-leave state.
+    fn begin(&mut self, may_prompt: bool) -> (u64, bool) {
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = self.next_id;
+        let prev = self.active;
+        let active = ActiveOpening {
+            id,
+            may_prompt: may_prompt || prev.is_some_and(|p| p.may_prompt),
+            prompt_seen: prev.is_some_and(|p| p.prompt_seen),
+            unfloated: may_prompt || prev.is_some_and(|p| p.unfloated),
+            deferred_leave: prev.is_some_and(|p| p.deferred_leave),
+        };
+        self.active = Some(active);
+        (id, active.unfloated)
     }
 
     fn defers_leave(&self) -> bool {
-        self.opening > 0 && (self.may_prompt > 0 || self.prompt_seen)
+        self.active.is_some_and(|a| a.may_prompt || a.prompt_seen)
+    }
+
+    fn has_deferred_leave(&self) -> bool {
+        self.active.is_some_and(|a| a.deferred_leave)
     }
 
     /// A system or own helper came to the front while dictation is opening
     /// (catches prompts even after `tccutil reset Microphone` mid-run).
     fn helper_came(&mut self) -> bool {
-        if self.opening > 0 {
-            self.prompt_seen = true;
-            self.unfloated = true;
-            true
-        } else {
-            false
-        }
+        let Some(active) = self.active.as_mut() else {
+            return false;
+        };
+        active.prompt_seen = true;
+        active.unfloated = true;
+        true
     }
 
     /// Records a `person_left` event. Returns true to emit `in-box(false)` now,
     /// or false when deferred until the permission prompt settles.
     fn on_person_left(&mut self) -> bool {
-        if self.defers_leave() {
-            self.deferred_leave = true;
-            false
-        } else {
-            true
+        if let Some(active) = self.active.as_mut() {
+            if active.may_prompt || active.prompt_seen {
+                active.deferred_leave = true;
+                return false;
+            }
         }
-    }
-
-    /// The person clicked or typed back in the box while `away` was true.
-    /// Returns `(should_float, should_emit_in_box)`.
-    fn on_person_returned(&mut self) -> (bool, bool) {
-        let was_deferred = std::mem::take(&mut self.deferred_leave);
-        (!self.defers_leave(), !was_deferred)
+        true
     }
 
     fn clear_deferred(&mut self) {
-        self.deferred_leave = false;
+        if let Some(active) = self.active.as_mut() {
+            active.deferred_leave = false;
+        }
     }
 
-    /// Finishes an opening turn. `answered` is true when `dictation_start`
-    /// settled with `Ok(())` or `MicrophoneNotAllowed`, rather than a cancel,
+    /// Invalidates the active opening when the box hides (`off_screen`), so a
+    /// stale unwinding turn can never affect a subsequent showing.
+    fn reset(&mut self) {
+        self.active = None;
+    }
+
+    /// Finishes the turn identified by `id`. Stale turns (superseded by a
+    /// newer `begin` or invalidated by `reset`) are no-ops. `answered` is true
+    /// when `dictation_start` settled after the permission check (`Ok(())`,
+    /// `MicrophoneNotAllowed`, or `MicrophoneMissing`), rather than a cancel,
     /// timeout, or other failure.
     fn finish(
         &mut self,
+        id: u64,
         visible: bool,
         away: bool,
-        may_prompt: bool,
         answered: bool,
     ) -> DictationOpenAction {
-        self.opening = self.opening.saturating_sub(1);
-        if may_prompt {
-            self.may_prompt = self.may_prompt.saturating_sub(1);
-        }
-        if self.opening > 0 {
-            // A newer `dictation_start` is still opening: let it own restoration.
+        let Some(active) = self.active else {
+            return DictationOpenAction::default();
+        };
+        if active.id != id {
             return DictationOpenAction::default();
         }
-        let prompt_seen = std::mem::take(&mut self.prompt_seen);
-        let unfloated = std::mem::take(&mut self.unfloated);
-        let deferred_leave = std::mem::take(&mut self.deferred_leave);
-        let reclaim_keys = answered && (may_prompt || prompt_seen);
+        self.active = None;
         if !visible {
             return DictationOpenAction::default();
         }
+        let reclaim_keys = answered && (active.may_prompt || active.prompt_seen);
         if away && !reclaim_keys {
             return DictationOpenAction {
-                emit_in_box: deferred_leave.then_some(false),
+                emit_in_box: active.deferred_leave.then_some(false),
                 ..DictationOpenAction::default()
             };
         }
         DictationOpenAction {
-            float: unfloated,
-            take_keys: unfloated || away,
+            float: active.unfloated,
+            take_keys: active.unfloated || away,
             clear_away: away,
-            emit_in_box: (away && !deferred_leave).then_some(true),
+            emit_in_box: (away && !active.deferred_leave).then_some(true),
         }
     }
 }
@@ -444,7 +462,7 @@ impl DictationPanel {
 /// floating, non-activating panel keys, and `away` when finished.
 pub(crate) struct DictationOpening<R: Runtime> {
     #[cfg(all(target_os = "macos", not(test)))]
-    state: Option<(AppHandle<R>, bool)>,
+    state: Option<(AppHandle<R>, u64)>,
     #[cfg(not(all(target_os = "macos", not(test))))]
     _runtime: std::marker::PhantomData<R>,
 }
@@ -460,23 +478,22 @@ pub(crate) fn dictation_opening<R: Runtime>(
     {
         let handle = app.clone();
         let entered = on_main(app, move || {
-            let Some(state) = handle.try_state::<QuickMessage>() else {
-                return false;
-            };
-            if lock(&state.dictation_panel).begin(may_prompt) {
+            let state = handle.try_state::<QuickMessage>()?;
+            let (id, should_unfloat) = lock(&state.dictation_panel).begin(may_prompt);
+            if should_unfloat {
                 if let Ok(Some(quick)) = state.window(&handle) {
                     if quick.is_visible().unwrap_or(false) {
                         unfloat(&quick);
                     }
                 }
             }
-            true
+            Some(id)
         });
         match entered {
-            Ok(true) => DictationOpening {
-                state: Some((app.clone(), may_prompt)),
+            Ok(Some(id)) => DictationOpening {
+                state: Some((app.clone(), id)),
             },
-            Ok(false) => DictationOpening { state: None },
+            Ok(None) => DictationOpening { state: None },
             Err(error) => {
                 eprintln!("[quick-message] the box may cover the system's question: {error}");
                 DictationOpening { state: None }
@@ -500,10 +517,10 @@ impl<R: Runtime> DictationOpening<R> {
         #[cfg(all(target_os = "macos", not(test)))]
         {
             let mut this = self;
-            if let Some((app, may_prompt)) = this.state.take() {
+            if let Some((app, id)) = this.state.take() {
                 let handle = app.clone();
                 if let Err(error) = on_main(&app, move || {
-                    finish_dictation_opening(&handle, may_prompt, answered);
+                    finish_dictation_opening(&handle, id, answered);
                 }) {
                     eprintln!("[quick-message] the box stayed unfloated after dictation: {error}");
                 }
@@ -519,17 +536,17 @@ impl<R: Runtime> DictationOpening<R> {
 #[cfg(all(target_os = "macos", not(test)))]
 impl<R: Runtime> Drop for DictationOpening<R> {
     fn drop(&mut self) {
-        if let Some((app, may_prompt)) = self.state.take() {
+        if let Some((app, id)) = self.state.take() {
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
-                finish_dictation_opening(&handle, may_prompt, false);
+                finish_dictation_opening(&handle, id, false);
             });
         }
     }
 }
 
 #[cfg(all(target_os = "macos", not(test)))]
-fn finish_dictation_opening<R: Runtime>(app: &AppHandle<R>, may_prompt: bool, answered: bool) {
+fn finish_dictation_opening<R: Runtime>(app: &AppHandle<R>, id: u64, answered: bool) {
     let Some(state) = app.try_state::<QuickMessage>() else {
         return;
     };
@@ -538,7 +555,7 @@ fn finish_dictation_opening<R: Runtime>(app: &AppHandle<R>, may_prompt: bool, an
         Ok(Some(quick)) if quick.is_visible().unwrap_or(false)
     );
     let away = state.away.load(Ordering::SeqCst);
-    let action = lock(&state.dictation_panel).finish(visible, away, may_prompt, answered);
+    let action = lock(&state.dictation_panel).finish(id, visible, away, answered);
     if action.float || action.take_keys {
         if let Ok(Some(quick)) = state.window(app) {
             if action.float {
@@ -561,7 +578,7 @@ fn finish_dictation_opening<R: Runtime>(app: &AppHandle<R>, may_prompt: bool, an
 
 /// macOS: a key or a press reached `window`, one of the app's own. In the
 /// box they had left, the person is back in it; a press on another of the
-/// app's own windows leaves the box even while a helper was dismissing.
+/// app's own windows leaves the box immediately (never a system prompt).
 #[cfg(all(target_os = "macos", not(test)))]
 fn person_touched<R: Runtime>(app: &AppHandle<R>, window: *mut std::ffi::c_void, pressed: bool) {
     let Some(state) = app.try_state::<QuickMessage>() else {
@@ -578,15 +595,10 @@ fn person_touched<R: Runtime>(app: &AppHandle<R>, window: *mut std::ffi::c_void,
     }
     if quick.ns_window().is_ok_and(|own| own == window) {
         if state.away.load(Ordering::SeqCst) {
-            let (should_float, should_emit) = lock(&state.dictation_panel).on_person_returned();
-            if should_float {
+            if !lock(&state.dictation_panel).defers_leave() {
                 float(&quick);
             }
-            if should_emit {
-                state.person_is(app, true);
-            } else {
-                state.away.store(false, Ordering::SeqCst);
-            }
+            state.person_is(app, true);
         }
         return;
     }
@@ -595,7 +607,7 @@ fn person_touched<R: Runtime>(app: &AppHandle<R>, window: *mut std::ffi::c_void,
             label != QUICK_MESSAGE_LABEL && other.ns_window().is_ok_and(|own| own == window)
         });
         if other_window {
-            person_left(app);
+            state.person_is(app, false);
         }
     }
 }
@@ -800,6 +812,9 @@ fn hide<R: Runtime>(
 fn off_screen<R: Runtime>(quick: &WebviewWindow<R>) -> Result<(), String> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
+        if let Some(state) = quick.app_handle().try_state::<QuickMessage>() {
+            lock(&state.dictation_panel).reset();
+        }
         let shown = quick.clone();
         on_main(quick.app_handle(), move || panel::close_files(&shown))??;
     }
@@ -1372,7 +1387,9 @@ fn show<R: Runtime>(
         eprintln!("[quick-message] the box shows on one workspace: {error}");
     }
     #[cfg(all(target_os = "macos", not(test)))]
-    float(&quick);
+    if !lock(&state.dictation_panel).defers_leave() {
+        float(&quick);
+    }
     // Last before it shows: what the person types elsewhere meanwhile is newer.
     #[cfg(all(target_os = "linux", not(test)))]
     if let Err(error) = asked_for_now(app, &quick) {
@@ -1715,10 +1732,14 @@ mod tests {
         // and on Allow/Don't Allow re-floats, reclaims keys, and clears away without
         // ever having emitted `in-box(false)` to the page.
         let mut panel = DictationPanel::default();
-        assert!(panel.begin(true));
+        let (t1, unfloat) = panel.begin(true);
+        assert!(unfloat);
+        assert!(panel.defers_leave());
+        assert!(!panel.has_deferred_leave());
         assert!(!panel.on_person_left());
+        assert!(panel.has_deferred_leave());
         assert_eq!(
-            panel.finish(true, true, true, true),
+            panel.finish(t1, true, true, true),
             DictationOpenAction {
                 float: true,
                 take_keys: true,
@@ -1726,14 +1747,17 @@ mod tests {
                 emit_in_box: None,
             }
         );
+        assert!(!panel.defers_leave());
+        assert!(!panel.has_deferred_leave());
 
         // First press, person walked away and opening timed out / cancelled (answered = false):
         // does not float or steal keys, and delivers the deferred `in-box(false)`.
         let mut panel = DictationPanel::default();
-        assert!(panel.begin(true));
+        let (t1, unfloat) = panel.begin(true);
+        assert!(unfloat);
         assert!(!panel.on_person_left());
         assert_eq!(
-            panel.finish(true, true, true, false),
+            panel.finish(t1, true, true, false),
             DictationOpenAction {
                 float: false,
                 take_keys: false,
@@ -1741,25 +1765,26 @@ mod tests {
                 emit_in_box: Some(false),
             }
         );
-        // If the box stayed open (e.g. concurrent picture/send) and the person clicked
-        // back into it, it re-floats and tells the page they returned.
-        assert_eq!(panel.on_person_returned(), (true, true));
 
         // Subsequent press (may_prompt = false, no helper): never unfloats, emits
         // `in-box(false)` immediately if the person leaves, and never steals keys back.
         let mut panel = DictationPanel::default();
-        assert!(!panel.begin(false));
+        let (t1, unfloat) = panel.begin(false);
+        assert!(!unfloat);
+        assert!(!panel.defers_leave());
         assert!(panel.on_person_left());
-        assert_eq!(panel.finish(true, true, false, true), none);
+        assert_eq!(panel.finish(t1, true, true, true), none);
 
         // Subsequent press where a helper actually activates (e.g. `tccutil reset` mid-run):
         // unfloats, defers leaves, and reclaims keys once answered.
         let mut panel = DictationPanel::default();
-        assert!(!panel.begin(false));
+        let (t1, unfloat) = panel.begin(false);
+        assert!(!unfloat);
         assert!(panel.helper_came());
+        assert!(panel.defers_leave());
         assert!(!panel.on_person_left());
         assert_eq!(
-            panel.finish(true, true, false, true),
+            panel.finish(t1, true, true, true),
             DictationOpenAction {
                 float: true,
                 take_keys: true,
@@ -1768,16 +1793,34 @@ mod tests {
             }
         );
 
-        // Overlapping cancelled Turn 1 unwinding after Turn 2 started: Turn 1's finish
-        // does not re-float or clear Turn 2's prompt/deferred state.
+        // Overlapping cancelled Turn 1 unwinding AFTER Turn 2 already finished:
+        // Turn 2 owns restoration and stale Turn 1's finish is a no-op (never closes Turn 2).
         let mut panel = DictationPanel::default();
-        assert!(panel.begin(true));
-        assert!(panel.begin(true));
+        let (t1, _) = panel.begin(true);
+        let (t2, unfloat2) = panel.begin(false);
+        assert!(unfloat2);
         assert!(!panel.on_person_left());
-        assert_eq!(panel.finish(true, false, true, false), none);
+        assert_eq!(
+            panel.finish(t2, true, true, true),
+            DictationOpenAction {
+                float: true,
+                take_keys: true,
+                clear_away: true,
+                emit_in_box: None,
+            }
+        );
+        assert_eq!(panel.finish(t1, true, true, false), none);
+
+        // Overlapping cancelled Turn 1 unwinding BEFORE Turn 2 finishes:
+        // Turn 1's finish is a no-op; Turn 2 keeps deferred state and restores on finish.
+        let mut panel = DictationPanel::default();
+        let (t1, _) = panel.begin(true);
+        let (t2, _) = panel.begin(true);
+        assert!(!panel.on_person_left());
+        assert_eq!(panel.finish(t1, true, false, false), none);
         assert!(panel.defers_leave());
         assert_eq!(
-            panel.finish(true, true, true, true),
+            panel.finish(t2, true, true, true),
             DictationOpenAction {
                 float: true,
                 take_keys: true,
@@ -1786,22 +1829,27 @@ mod tests {
             }
         );
 
-        // Hidden while opening: cleans up state and touches nothing.
+        // Hide (`reset`) + immediate re-show while old turn is still unwinding:
+        // new showing does not inherit stale hold, and old turn's finish is a no-op.
         let mut panel = DictationPanel::default();
-        assert!(panel.begin(true));
+        let (t1, _) = panel.begin(true);
         assert!(!panel.on_person_left());
-        assert_eq!(panel.finish(false, true, true, false), none);
+        panel.reset();
         assert!(!panel.defers_leave());
+        assert!(!panel.has_deferred_leave());
+        assert!(panel.on_person_left());
+        assert_eq!(panel.finish(t1, true, true, true), none);
 
-        // Clicking back into the box while a deferred leave is pending clears deferred
-        // without re-floating over the active prompt or emitting a redundant `in-box(true)`.
+        // Regaining focus clears deferred leave without unfloating over the active prompt.
         let mut panel = DictationPanel::default();
-        assert!(panel.begin(true));
+        let (t1, _) = panel.begin(true);
         assert!(!panel.on_person_left());
-        assert_eq!(panel.on_person_returned(), (false, false));
+        assert!(panel.has_deferred_leave());
         panel.clear_deferred();
+        assert!(!panel.has_deferred_leave());
+        assert!(panel.defers_leave());
         assert_eq!(
-            panel.finish(true, false, true, true),
+            panel.finish(t1, true, false, true),
             DictationOpenAction {
                 float: true,
                 take_keys: true,

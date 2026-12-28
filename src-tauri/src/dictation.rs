@@ -401,10 +401,15 @@ pub(crate) async fn dictation_model_download<R: Runtime>(app: AppHandle<R>) -> R
 /// Whether the result of `dictation_start` means the system microphone
 /// permission question has been answered (Allow or Don't Allow, or already
 /// decided), rather than cancelled, timed out, or failed before an answer.
+/// `MicrophoneMissing` only arrives after `allowed()` returned true in the
+/// macOS helper (`crates/dure-app/dictation/src/helper/program.rs`).
 fn permission_answered(result: &Result<(), String>) -> bool {
     match result {
         Ok(()) => true,
-        Err(code) => code == DictationError::MicrophoneNotAllowed.code(),
+        Err(code) => {
+            code == DictationError::MicrophoneNotAllowed.code()
+                || code == DictationError::MicrophoneMissing.code()
+        }
     }
 }
 
@@ -667,15 +672,17 @@ mod tests {
     }
 
     #[test]
-    fn only_success_and_not_allowed_count_as_a_permission_answer() {
+    fn only_success_not_allowed_and_missing_count_as_a_permission_answer() {
         assert!(permission_answered(&Ok(())));
         assert!(permission_answered(&Err(
             DictationError::MicrophoneNotAllowed.code().to_owned()
         )));
+        assert!(permission_answered(&Err(DictationError::MicrophoneMissing
+            .code()
+            .to_owned())));
         for code in [
             DictationError::NotRecording.code(),
             DictationError::AlreadyRecording.code(),
-            DictationError::MicrophoneMissing.code(),
             DictationError::MicrophoneUnavailable("timeout".into()).code(),
             DictationError::ModelMissing.code(),
         ] {
