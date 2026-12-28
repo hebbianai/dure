@@ -542,6 +542,10 @@ function checkMessageArgs(args, settings) {
   return outcome;
 }
 
+/** `--to` is what an agent reaches for first, and no option of send. */
+const NO_TO = 'dure send takes no --to: the recipient is the first word, as in dure send worker "text". Nothing was sent.';
+const unknownSendFlag = (flag, flags) => (flag === "--to" ? NO_TO : unknownMessageFlag(flag, flags, "message"));
+
 /** Whether the words the option parser left ask for the usage instead of
  * being a message. Words that can't be sent as one are refused. */
 function asksForUsage(opts, source, leadingPositionals, args) {
@@ -554,7 +558,7 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   }
   if (flag !== undefined) {
     if (flagAsRecipient || opts.rest.length > leadingPositionals + 1) {
-      throw misusedOption(unknownMessageFlag(flag, Object.keys(SEND_OPTIONS), "message"));
+      throw misusedOption(unknownSendFlag(flag, Object.keys(SEND_OPTIONS)));
     }
     throw misusedOption(`${flag} reads as an option, not a message. To send it as the message, put it after --. Nothing was sent.`);
   }
@@ -563,7 +567,7 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   const options = { ...MESSAGE_OPTIONS, "--deadline-ms": 1 };
   const { outcome, token } = classifyMessageArgs(args, { options, leadingPositionals, rejectUnknown: true });
   if (token === "--parent") throw misusedOption(PARENT_PLACEMENT);
-  if (outcome === "unknown") throw misusedOption(unknownMessageFlag(token, Object.keys(options), "message"));
+  if (outcome === "unknown") throw misusedOption(unknownSendFlag(token, Object.keys(options)));
   return false;
 }
 

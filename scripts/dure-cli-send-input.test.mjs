@@ -262,6 +262,17 @@ describe("scriptable dure send input", () => {
     expect(requests).toEqual([]);
   });
 
+  it("says where the recipient goes when a send names it with --to", async () => {
+    const { run, requests } = await fixture();
+    for (const args of [["--to", "worker", "run the tests"], ["worker", "--to", "other", "hi"]]) {
+      const result = await run([...args, "--json"]);
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(failedReport(result, "not_sent").message)
+        .toBe('dure send takes no --to: the recipient is the first word, as in dure send worker "text". Nothing was sent.');
+    }
+    expect(requests).toEqual([]);
+  });
+
   it("refuses a missing retry key before pressing Enter", async () => {
     const { enter, requests } = await fixture();
     const result = await enter(["worker", "--idempotency-key"]);

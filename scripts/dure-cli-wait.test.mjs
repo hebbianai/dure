@@ -225,6 +225,35 @@ test("task waiting keeps the exact dispatch generation separate from runtime idl
 });
 
 test.each([
+  [[], "Say what to wait for: an agent's name or ID, or --message, --children, --operation-id or --task. See dure wait --help."],
+  [["worker", "other"], "dure wait takes one agent or session, not 2."],
+  [["worker", "--until", "acknowledged"], "--until goes with dure wait --message RECEIPT_PATH, not with dure wait AGENT."],
+  [["worker", "--after", "cursor"], "--after goes with dure wait --children next|any|all, not with dure wait AGENT."],
+  [["--message", "receipt.json", "--after-turn", "3"], "--after-turn goes with dure wait AGENT, not with dure wait --message RECEIPT_PATH."],
+  [["worker", "--message", "receipt.json"], 'dure wait --message RECEIPT_PATH takes no agent: the tracking file names it. Leave out "worker".'],
+  [["--operation-id", "op-1", "worker"], 'dure wait --operation-id ID takes no agent. Leave out "worker".'],
+  [["--operation-id", "op-1", "--task", "task.a"], "A wait has one target: give one of --operation-id, --task."],
+  [["--message", "receipt.json", "--children", "next"], "A wait has one target: give one of --children, --message."],
+  [["--children", "next", "parent", "other"], "dure wait --children takes one parent at most."],
+  [["--first-prompt", "epoch-1", "--workspace", "workspace-1"],
+    "--first-prompt needs one Session ID: dure wait SESSION --workspace ID --first-prompt EPOCH."],
+])("names what is wrong with the choice of a wait's target: %j", (args, message) => {
+  let refusal;
+  try { parseWaitArguments(args); } catch (error) { refusal = error; }
+  expect(refusal).toMatchObject({ code: "wait_arguments_invalid", message });
+});
+
+test("says that a tracking file isn't there, and where its path comes from", async () => {
+  const resolveContext = vi.fn();
+  const output = vi.fn();
+  const missing = path.join(os.tmpdir(), "dure-wait-test-no-such-receipt.json");
+  expect(await runWaitCommand(["--message", missing, "--json"], { resolveContext, output })).toBe(2);
+  expect(resolveContext).not.toHaveBeenCalled();
+  expect(JSON.parse(output.mock.calls[0][0]).error).toEqual({ code: "wait_arguments_invalid",
+    message: `No tracking file at ${missing}: --message takes the receiptPath that dure send --track printed.` });
+});
+
+test.each([
   ["worker", "--after-turn", "0"], ["worker", "--timeout", "nope"],
   ["--operation-id", "op-1", "--task", "task.a"], ["--task", "task.a"],
 ])("invalid targets fail before backend or runtime selection: %j", async (...args) => {
