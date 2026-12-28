@@ -859,7 +859,6 @@ async fn a_notice_whose_turn_cannot_be_read_is_withdrawn_once_a_message_of_it_is
 #[tokio::test]
 async fn a_notice_that_cannot_be_read_is_withdrawn_with_its_first_message_too() {
     let session = session();
-    let agent = interaction_binding().agent_id;
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("unreadable-first.sqlite")).await;
     let (whole, behind) = notice_of_a_cut_waits(&store, None, false, false).await;
@@ -880,8 +879,6 @@ async fn a_notice_that_cannot_be_read_is_withdrawn_with_its_first_message_too() 
     );
     assert_eq!(not_confirmed(&store).await, ["client-message-steered"]);
     assert_eq!(said_not_confirmed(&store).await, ["client-message-steered"]);
-    let withdrawn = store.agent_input_withdrawn(&agent, &message);
-    assert!(withdrawn.await.unwrap());
 }
 
 /// The person sends one of those messages again (#5068): a new message with

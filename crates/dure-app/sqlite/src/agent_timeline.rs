@@ -4126,6 +4126,58 @@ async fn say_unconfirmed_on(
     .await
 }
 
+/// Leaves `message`, which its provider had acknowledged, as one of which
+/// nobody knows whether the agent has it, as a send that nobody answered is
+/// left: its record says so, and a row under it says so, once. Dure does that
+/// where it withdraws the notice of a cut turn that would have given the
+/// message again (#5068), so the message's sender decides whether to send it
+/// again. False for a message without an acknowledged record.
+pub(crate) async fn leave_unconfirmed_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    message: &AgentClientMessageIdV1,
+    at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let failed = |error| map_sqlx("leave_agent_input_unconfirmed", error);
+    let session = &binding.interaction_session_id;
+    let Some(effect) = turn_effect_on(connection, session, message).await? else {
+        return Ok(false);
+    };
+    if effect.state != AgentTurnEffectStateV1::Accepted {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE agent_turn_effects SET state = 'uncertain', \
+         provider_receipt_json = json_object('errorCode', ?3), \
+         updated_at_ms = MAX(updated_at_ms, ?4) \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(message.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .bind(at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(failed)?;
+    // A message that read so before, until its provider named it, has the
+    // row, which shows again now.
+    let said: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+           AND body_type = 'error' AND json_extract(body_json, '$.code') = ?3)",
+    )
+    .bind(session.as_str())
+    .bind(message.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(failed)?;
+    if !said {
+        say_unconfirmed_on(connection, binding, &effect.intent, at_ms).await?;
+    }
+    Ok(true)
+}
+
 /// Use the same user or notice row and diagnostic as an unanswered probe.
 /// The old effect is already uncertain and cannot be completed on this runtime.
 pub(crate) async fn settle_unanswered_on(
