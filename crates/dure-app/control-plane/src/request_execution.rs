@@ -116,6 +116,7 @@ pub(super) fn policy_for(
         | "agent_runtime.transition"
         | crate::pull_requests::review::REVIEW
         | crate::pull_requests::review::ANSWER
+        | crate::agent_compaction::hand_off::OPERATION
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
         | "agent_runtime.stop"

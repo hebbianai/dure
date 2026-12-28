@@ -466,6 +466,10 @@ VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-
 INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);
 
 -- step 113 -> 114
+INSERT INTO agent_hand_offs (agent_id, request_key, fingerprint, conversation_key, episode_start_ms, reserved_at_ms, reuse_id, recipient, summary, completed_at_ms, reporters_pending)
+VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, 'agent-2', 'agent-2', 'Review the tests', 100, 'agent-3');
+
+-- step 114 -> 115
 INSERT INTO pull_request_questions (slot, opening, head, request_id, revision, reader, state, review_json)
 VALUES (1, 'pull_request_events.event_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 'agent-2', 'not-yet', '{"author":"agent-1","number":12,"url":"https://github.com/example/app/pull/12","base":"main","asked":20,"backend":"work","reason":"Please check the release build.","answered":21,"previous":null,"proof":null}');
 INSERT INTO pull_request_review_messages (id, slot, state, speaker, reason, delivery, attempts, due_ms)

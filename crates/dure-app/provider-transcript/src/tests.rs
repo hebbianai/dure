@@ -1873,6 +1873,33 @@ fn pages_into_a_gap_stop_at_its_floor_and_join_both_sides() {
     );
 }
 
+#[test]
+fn an_oversized_first_record_in_a_gap_leaves_no_cursor_at_the_floor() {
+    let root = tempfile::tempdir().unwrap();
+    let large = "x".repeat(MAX_BACKEND_PAGE_OUTPUT_BYTES + 1);
+    let (_, starts) = claude_conversation_fixture(
+        root.path(),
+        &[
+            ("assistant", "above", "Earlier answer"),
+            ("user", "large", &large),
+            ("assistant", "reply", "Still readable"),
+            ("user", "below", "Next prompt"),
+        ],
+    );
+    let page = read_roots_activity_page(
+        &roots(root.path(), &root.path().join("no-codex-sessions")),
+        "claude",
+        "conversation",
+        starts[3],
+        starts[1],
+    )
+    .unwrap();
+    assert_eq!(page.transcript.entries.len(), 1);
+    assert_eq!(page.transcript.entries[0].text, "Still readable");
+    assert!(!page.transcript.history_complete);
+    assert_eq!(page.older_cursor, None);
+}
+
 /// A floor is where a record starts. One inside a record, or past the page's
 /// end, names a transcript that is not the one it was measured in.
 #[test]
@@ -2129,6 +2156,28 @@ fn a_read_counts_its_text_in_utf8_bytes() {
     let read = activity_from_file(file.path(), "claude", "test").unwrap();
     assert_eq!(read.size.unwrap().text_bytes, "한국어".len());
     assert_eq!("한국어".len(), 9);
+}
+
+/// An appended record no page can show isn't left out without a word: the
+/// reader learns that it has to read the conversation whole.
+#[test]
+fn a_read_after_the_newer_cursor_says_that_it_left_out_an_oversized_record() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    write!(file, "{}", record("prompt")).unwrap();
+    let earlier = activity_from_file(file.path(), "claude", "test").unwrap();
+    let after = earlier.newer_cursor.unwrap();
+    let large = "x".repeat(MAX_TRANSCRIPT_OUTPUT_BYTES + 1);
+    write!(file, "{}", record(&large)).unwrap();
+
+    let newer = activity_page_from_file(
+        file.path(),
+        "claude",
+        "test",
+        ActivityPage::After(after.clone()),
+    )
+    .unwrap();
+    assert!(newer.transcript.entries.is_empty() && !newer.transcript.history_complete);
+    assert_eq!(newer.older_cursor, Some(after.offset));
 }
 
 /// The records after an earlier read's newer cursor, and how the calls that

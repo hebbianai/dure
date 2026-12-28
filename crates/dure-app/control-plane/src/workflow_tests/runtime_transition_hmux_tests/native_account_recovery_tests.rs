@@ -215,6 +215,7 @@ async fn native_recovery_running(key: &str, adopted: Adopted, provider: &str) ->
                 accounts: accounts.clone(),
                 continue_after_reset: false,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             // An hour ago, so a test can stage a failure seen before now.
             now_ms().unwrap() - 60 * 60 * 1000,
@@ -341,6 +342,7 @@ pub(super) async fn continue_after_reset_only(state: &ServiceState, key: &str) {
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -2147,6 +2149,7 @@ impl ClaudeAtALimit {
                     accounts,
                     continue_after_reset: true,
                     groups: Vec::new(),
+                    go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -2244,6 +2247,7 @@ pub(super) async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtA
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             now - 60 * 60 * 1000,
         )
