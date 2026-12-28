@@ -15,6 +15,10 @@ const COMMANDS = {
     const { runStorageCommand } = await import("./storage-command.mjs");
     return runStorageCommand(args, options);
   },
+  turn: async (args, options) => {
+    const { runTurnCommand } = await import("./turn-command.mjs");
+    return runTurnCommand(args, options);
+  },
   channel: async (args, options) => {
     const { runChannelCommand } = await import("./channel-command.mjs");
     return runChannelCommand(args, options);
@@ -32,6 +36,10 @@ export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch 
                                       Free space and build output per project and worktree (Beta)
   dure storage reclaim [--project PROJECT] [--yes] [--json]
                                       List finished worktrees Dure created; --yes removes them, keeping branches
+  dure turn [--] <command> [args...]
+                                      Take turns running heavy builds and tests on this computer
+  dure turn --list | --limit <N|auto> [--json]
+                                      Show running/waiting heavy commands, or change the concurrency limit
   dure channel list [--json]
                                       List the channels of your personal workspace (Beta)
   dure channel post CHANNEL [--reply-to N] [--mention AGENT]... [--json] TEXT...

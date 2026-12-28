@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 use dure_app::{GitCheckoutRegistrationV1, OperationIdV1};
 use dure_git_checkout::{
     GitCheckoutBuildOutputCandidate, GitCheckoutInstanceError, GitCheckoutInstanceV1,
-    git_repository_identity, list_checkouts, read_git_checkout_claims,
-    read_working_directory_claims, reclaim_build_output, reclaim_checkout,
+    GitCheckoutStorage, GitCheckoutUnmeasured, git_repository_identity, list_checkouts,
+    read_git_checkout_claims, read_working_directory_claims, reclaim_build_output,
+    reclaim_checkout,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -87,6 +88,13 @@ struct Inspect {
     /// inspection is whole or fails at the response deadline.
     #[serde(default)]
     time_limit_ms: Option<u64>,
+    /// Opt in to `buildOutputIncomplete` on `checkouts` entries so checked
+    /// worktrees whose size walk did not finish stay offered (`storage.partial_build_output.v1`).
+    /// Without this opt-in, incomplete entries move into `unmeasured` and
+    /// `buildOutputIncomplete` is omitted so older clients never print exact
+    /// zero or partial totals.
+    #[serde(default)]
+    partial_build_output: bool,
 }
 
 #[derive(Deserialize)]
@@ -147,11 +155,41 @@ pub(crate) fn by_repository<T>(
         .collect()
 }
 
+/// Preserves the pre-`storage.partial_build_output.v1` response shape for
+/// callers that did not opt in: checkouts whose build-output walk did not
+/// finish move into `unmeasured` (with `build_output_at_least_bytes`) and
+/// `build_output_incomplete` is never serialized on `checkouts`.
+pub(crate) fn adapt_storage_for_caller(
+    mut storage: GitCheckoutStorage,
+    partial_build_output: bool,
+) -> GitCheckoutStorage {
+    if partial_build_output {
+        return storage;
+    }
+    let mut complete = Vec::with_capacity(storage.checkouts.len());
+    for mut entry in storage.checkouts {
+        if entry.build_output_incomplete {
+            storage.unmeasured.push(GitCheckoutUnmeasured {
+                path: entry.path,
+                branch: entry.branch,
+                main: entry.main,
+                build_output_at_least_bytes: entry.build_output_bytes,
+            });
+        } else {
+            entry.build_output_incomplete = false;
+            complete.push(entry);
+        }
+    }
+    storage.checkouts = complete;
+    storage
+}
+
 /// Every repository is listed before the first is measured, so a walk that
 /// `stopped` ends still names every checkout.
 fn inspect_repositories(
     projects: Vec<(ProjectProjection, PathBuf)>,
     protected_roots: &[PathBuf],
+    partial_build_output: bool,
     stopped: impl Fn() -> bool + Sync,
 ) -> Vec<Value> {
     let listed: Vec<_> = by_repository(projects, |root| git_repository_identity(root).ok())
@@ -162,7 +200,9 @@ fn inspect_repositories(
         .into_iter()
         .map(|(members, listing)| match listing {
             Ok(listing) => {
-                json!({ "projects": members, "storage": listing.measure(&stopped) })
+                let storage =
+                    adapt_storage_for_caller(listing.measure(&stopped), partial_build_output);
+                json!({ "projects": members, "storage": storage })
             }
             Err(error) => json!({
                 "projects": members,
@@ -213,11 +253,12 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     let database_path = state.store.database_path().to_path_buf();
+    let partial_build_output = request.partial_build_output;
     // The turn goes with the walk, so a walk still stopping after its request
     // was dropped keeps the next one waiting.
     let (mut repositories, store_backups) = tokio::task::spawn_blocking(move || {
         let _walk = walk;
-        let repositories = inspect_repositories(located, &protected, || {
+        let repositories = inspect_repositories(located, &protected, partial_build_output, || {
             cancel.load(Ordering::Relaxed) || ends.is_some_and(|ends| Instant::now() >= ends)
         });
         let store_backups = dure_app_sqlite::migration_backups_summary(&database_path);

@@ -144,6 +144,7 @@ pub(super) async fn drive_prepared(
                 )));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
+                Box::pin(left_work::keep_restart(state, &transition)).await?;
                 if !transition.permits_target_effects() {
                     return Ok(TransitionDriveOutcome::Deferred);
                 }
@@ -237,6 +238,7 @@ pub(super) async fn drive_prepared(
                             state,
                             &committed,
                             launched_at_ms.unwrap_or(transition.updated_at_ms),
+                            None,
                         ))
                         .await;
                         committed

@@ -1,6 +1,7 @@
 //! Dure-owned process routing, independent of the Hmux broker's environment.
 //! Provider authentication, user tool configuration and isolation roots survive.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Ambient launcher/build state must not select a different app or runtime in
@@ -111,6 +112,18 @@ pub struct WindowsLaunch<'a> {
 }
 
 impl<'a> WindowsLaunch<'a> {
+    /// The agent gets the current search path even without a channel directory.
+    pub fn command_path(
+        &self,
+        path: Option<OsString>,
+    ) -> Result<Option<OsString>, std::env::JoinPathsError> {
+        let Some(directory) = self.command_directory else {
+            return Ok(path);
+        };
+        let entries = path.iter().flat_map(std::env::split_paths);
+        std::env::join_paths(std::iter::once(PathBuf::from(directory)).chain(entries)).map(Some)
+    }
+
     /// Reads what follows [`WINDOWS_LAUNCH_COMMAND`]. `None` for anything the
     /// prefix does not write.
     pub fn parse(arguments: &'a [String]) -> Option<Self> {
@@ -223,6 +236,27 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn windows_launch_keeps_the_current_path_with_or_without_a_command_directory() {
+        let path = std::env::join_paths(["/system", "/installed", "/inherited"]).unwrap();
+        for directory in [None, Some("/commands")] {
+            let mut command = windows_managed_launch_prefix("dure.exe", "stable", directory);
+            command.push("agent.exe".into());
+            let launch = WindowsLaunch::parse(&command[2..]).unwrap();
+            let expected = directory
+                .into_iter()
+                .chain(["/system", "/installed", "/inherited"]);
+            assert_eq!(
+                launch.command_path(Some(path.clone())).unwrap(),
+                Some(std::env::join_paths(expected).unwrap())
+            );
+            assert_eq!(
+                launch.command_path(None).unwrap(),
+                directory.map(Into::into)
+            );
+        }
     }
 
     #[test]

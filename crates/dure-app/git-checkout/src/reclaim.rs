@@ -10,15 +10,17 @@
 //! be deleted with it. Removal keeps every branch and commit, so the checkout
 //! can be created again.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dure_app_protocol::OperationIdV1;
 use serde::Serialize;
 
-use super::authority::{ReclaimMembership, reclaim_membership};
+use super::authority::{ReclaimMembership, ReclaimSnapshot, reclaim_membership};
 use super::background::{in_background, lower_current_thread};
 use super::disk_usage::{Measure, Usage, measure};
+use super::disposable::DefaultBranchContext;
 use super::git_process::{
     CheckoutCleanliness, GIT_TIMEOUT, capture_git_output, checkout_cleanliness,
 };
@@ -26,7 +28,8 @@ use super::ignored_files::GitCheckoutIgnoredFiles;
 use super::{
     GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutRegistrationV1,
     GitCheckoutRemovalOperation, GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1,
-    git_output, observe_repository, path_string, reobserve_git_checkout_instance_at,
+    git_output, observe_repository, path_string, reobserve_checkout_in_scan,
+    reobserve_git_checkout_instance_at,
 };
 
 /// Checkouts inspected at once; see `in_parallel`.
@@ -100,8 +103,8 @@ pub enum GitCheckoutReclaimOutcome {
 #[derive(Debug, Default)]
 pub(super) struct ListedWorktree {
     pub(super) path: PathBuf,
-    head: Option<String>,
-    branch: Option<String>,
+    pub(super) head: Option<String>,
+    pub(super) branch: Option<String>,
     pub(super) locked: bool,
     prunable: bool,
     bare: bool,
@@ -139,6 +142,65 @@ impl RepositoryWorktrees {
             protected_roots: protected_roots.iter().map(canonical).collect(),
         }
     }
+
+    pub(super) fn listed_counts(&self) -> HashMap<PathBuf, usize> {
+        let mut counts = HashMap::with_capacity(self.listed_paths.len());
+        for path in &self.listed_paths {
+            if let Ok(canonical) = dunce::canonicalize(path) {
+                *counts.entry(canonical).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+}
+
+/// Per-repository facts loaded once per scan and shared by `storage.rs` and
+/// `scan_reclaimable_checkouts` so hundreds of worktrees never repeat
+/// repository observation, worktree listing, checkout-use ref reads,
+/// working-directory claim locks, or default-branch resolution (#4806).
+pub(super) struct RepositoryScanContext<'a> {
+    pub(super) root: PathBuf,
+    pub(super) git_common_dir: PathBuf,
+    pub(super) worktrees_dir: Option<PathBuf>,
+    pub(super) listed_counts: HashMap<PathBuf, usize>,
+    pub(super) occupants: &'a Occupants,
+    pub(super) snapshot: Option<ReclaimSnapshot>,
+    pub(super) default_branch: DefaultBranchContext,
+}
+
+impl<'a> RepositoryScanContext<'a> {
+    pub(super) fn load(
+        root: &Path,
+        git_common_dir: &Path,
+        worktrees: &RepositoryWorktrees,
+        occupants: &'a Occupants,
+    ) -> Self {
+        let worktrees_dir = dunce::canonicalize(git_common_dir.join("worktrees")).ok();
+        let listed_counts = worktrees.listed_counts();
+        let snapshot = ReclaimSnapshot::load(root, git_common_dir).ok();
+        let default_branch = DefaultBranchContext::load(root);
+        Self {
+            root: root.to_path_buf(),
+            git_common_dir: git_common_dir.to_path_buf(),
+            worktrees_dir,
+            listed_counts,
+            occupants,
+            snapshot,
+            default_branch,
+        }
+    }
+}
+
+/// Outcome of the cheap local/in-memory pass for one linked worktree before
+/// any `git status` or size walk runs.
+pub(super) enum CheapClassification {
+    /// Not created by Dure (foreign or adopted); retains the raw token
+    /// observation so build-output reclaim need not re-read `.git` or token.
+    NotCreated(Result<Option<GitCheckoutInstanceV1>, GitCheckoutInstanceError>),
+    /// Settled without running Git (`InUse`, `Locked`, `ContainsCheckout`).
+    Settled(GitCheckoutReclaimCandidate),
+    /// Idle, unlocked, non-containing Dure worktree; needs `git status`.
+    NeedsGitChecks(GitCheckoutInstanceV1),
 }
 
 pub(super) fn repository_worktrees(
@@ -265,29 +327,23 @@ fn listed_worktrees(repository: &Path) -> Result<Vec<ListedWorktree>, GitCheckou
 /// registered project folders. Read-only: nothing is claimed, reserved or
 /// marked, and a checkout without the product's instance token is never given
 /// one.
+///
+/// Shares `GitCheckoutListing::measure_reclaim`'s two-phase engine: checks
+/// every worktree first (cheap local checks before Git checks), then measures
+/// sizes afterwards and only for those that can go (#4806).
 pub fn scan_reclaimable_checkouts(
     repository: &Path,
     protected_roots: &[PathBuf],
 ) -> Result<GitCheckoutReclaimScan, GitCheckoutInstanceError> {
-    let root = observe_repository(repository)?.checkout_root;
-    let worktrees = repository_worktrees(&root)?;
-    let occupants = worktrees.occupants(protected_roots);
-    // The main worktree is never a candidate.
+    let storage = super::storage::list_checkouts(repository, protected_roots)?
+        .measure_worktrees_only(|| false);
     Ok(GitCheckoutReclaimScan {
-        repository_path: path_string(&root, "repository checkout root")?,
-        checkouts: in_parallel(&worktrees.linked, &|| false, |worktree| {
-            let mut candidate = classify(&root, worktree, &occupants)?;
-            if candidate.needs_whole_walk() {
-                let checkout = Path::new(&candidate.instance.canonical_path);
-                let usage = measure(checkout, Measure::Everything, || false).ok()?;
-                settle_removable(&mut candidate, &usage);
-            }
-            Some(candidate)
-        })
-        .into_iter()
-        .flatten()
-        .flatten()
-        .collect(),
+        repository_path: storage.repository_path,
+        checkouts: storage
+            .checkouts
+            .into_iter()
+            .filter_map(|entry| entry.reclaim)
+            .collect(),
     })
 }
 
@@ -317,8 +373,78 @@ pub(super) fn settle_removable(candidate: &mut GitCheckoutReclaimCandidate, usag
     }
 }
 
-/// `None` unless the checkout authority proves it created this exact
-/// checkout. Nothing is measured: `size_bytes` is left for the caller.
+/// Cheap local/in-memory phase for one linked worktree (zero Git subprocesses
+/// when the snapshot and fast `.git` observation succeed).
+pub(super) fn classify_cheap(
+    ctx: &RepositoryScanContext<'_>,
+    worktree: &ListedWorktree,
+) -> CheapClassification {
+    let observed = reobserve_checkout_in_scan(
+        &ctx.root,
+        &ctx.git_common_dir,
+        ctx.worktrees_dir.as_deref(),
+        &ctx.listed_counts,
+        &worktree.path,
+    );
+    let instance = match &observed {
+        Ok(Some(instance)) => instance.clone(),
+        _ => return CheapClassification::NotCreated(observed),
+    };
+    let membership = match ctx.snapshot.as_ref() {
+        Some(snapshot) => snapshot.reclaim_membership(&instance),
+        None => path_string(&ctx.root, "repository path").and_then(|repository_path| {
+            reclaim_membership(&GitCheckoutRegistrationV1 {
+                repository_path,
+                instance: instance.clone(),
+            })
+        }),
+    };
+    let Ok(membership) = membership else {
+        return CheapClassification::NotCreated(observed);
+    };
+    if membership == ReclaimMembership::NotCreated {
+        return CheapClassification::NotCreated(observed);
+    }
+    let checkout = Path::new(&instance.canonical_path);
+    if let Some(hold) = cheap_hold(membership, worktree, ctx.occupants, checkout) {
+        return CheapClassification::Settled(GitCheckoutReclaimCandidate {
+            size_bytes: None,
+            branch: worktree.branch_name(),
+            hold: Some(hold),
+            ignored_files: None,
+            instance,
+        });
+    }
+    CheapClassification::NeedsGitChecks(instance)
+}
+
+/// Git-based cleanliness and detached-HEAD reachability checks for an idle,
+/// unlocked, non-containing Dure worktree.
+pub(super) fn finish_classify(
+    ctx: &RepositoryScanContext<'_>,
+    worktree: &ListedWorktree,
+    instance: GitCheckoutInstanceV1,
+) -> GitCheckoutReclaimCandidate {
+    let checkout = Path::new(&instance.canonical_path);
+    let (hold, ignored_files) = git_hold(
+        &ctx.root,
+        checkout,
+        &instance.instance_token,
+        worktree,
+        Some(&ctx.default_branch),
+    )
+    .unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None));
+    GitCheckoutReclaimCandidate {
+        size_bytes: None,
+        branch: worktree.branch_name(),
+        hold,
+        ignored_files,
+        instance,
+    }
+}
+
+/// Live per-checkout classification used by `reclaim_checkout` right before
+/// destructive removal (never relies on a scan snapshot).
 pub(super) fn classify(
     repository: &Path,
     worktree: &ListedWorktree,
@@ -335,15 +461,18 @@ pub(super) fn classify(
         return None;
     }
     let checkout = PathBuf::from(&registration.instance.canonical_path);
-    let (hold, ignored_files) = first_hold(
-        repository,
-        &checkout,
-        &registration.instance.instance_token,
-        worktree,
-        membership,
-        occupants,
-    )
-    .unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None));
+    let (hold, ignored_files) = cheap_hold(membership, worktree, occupants, &checkout)
+        .map(|hold| (Some(hold), None))
+        .unwrap_or_else(|| {
+            git_hold(
+                repository,
+                &checkout,
+                &registration.instance.instance_token,
+                worktree,
+                None,
+            )
+            .unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None))
+        });
     Some(GitCheckoutReclaimCandidate {
         size_bytes: None,
         branch: worktree.branch_name(),
@@ -353,16 +482,29 @@ pub(super) fn classify(
     })
 }
 
-/// The first reason to keep it, cheapest check first. Hard holds come before
-/// `IgnoredFiles` so a checkout with unreachable commits or uncommitted changes
-/// is never offered for ignored-file opt-in removal.
-fn first_hold(
+fn cheap_hold(
+    membership: ReclaimMembership,
+    worktree: &ListedWorktree,
+    occupants: &Occupants,
+    checkout: &Path,
+) -> Option<GitCheckoutReclaimHold> {
+    if membership == ReclaimMembership::Held {
+        Some(GitCheckoutReclaimHold::InUse)
+    } else if worktree.locked {
+        Some(GitCheckoutReclaimHold::Locked)
+    } else if occupants.hold(checkout) {
+        Some(GitCheckoutReclaimHold::ContainsCheckout)
+    } else {
+        None
+    }
+}
+
+fn git_hold(
     repository: &Path,
     checkout: &Path,
     instance_token: &str,
     worktree: &ListedWorktree,
-    membership: ReclaimMembership,
-    occupants: &Occupants,
+    default_branch: Option<&DefaultBranchContext>,
 ) -> Result<
     (
         Option<GitCheckoutReclaimHold>,
@@ -370,21 +512,15 @@ fn first_hold(
     ),
     GitCheckoutInstanceError,
 > {
-    if membership == ReclaimMembership::Held {
-        return Ok((Some(GitCheckoutReclaimHold::InUse), None));
-    }
-    if worktree.locked {
-        return Ok((Some(GitCheckoutReclaimHold::Locked), None));
-    }
-    if occupants.hold(checkout) {
-        return Ok((Some(GitCheckoutReclaimHold::ContainsCheckout), None));
-    }
     let ignored_files = match checkout_cleanliness(checkout, instance_token)? {
         CheckoutCleanliness::Clean => None,
         CheckoutCleanliness::Dirty => return Ok((Some(GitCheckoutReclaimHold::Dirty), None)),
         CheckoutCleanliness::IgnoredFiles(ignored) => Some(ignored),
     };
-    if worktree.branch.is_none() && !head_is_reachable(repository, worktree.head.as_deref())? {
+    if worktree.branch.is_none()
+        && !default_branch.is_some_and(|ctx| ctx.head_is_known_merged(worktree.head.as_deref()))
+        && !head_is_reachable(repository, worktree.head.as_deref())?
+    {
         return Ok((Some(GitCheckoutReclaimHold::DetachedUnreachable), None));
     }
     if let Some(ignored) = ignored_files {
