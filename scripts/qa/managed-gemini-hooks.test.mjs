@@ -211,6 +211,12 @@ test("a headerless first model call on resume qualifies the original transcript'
   assert.equal(end.report.turn_completed, true);
 });
 
+test("a long first message in the headerless transcript is not taken for a header", (t) => {
+  const { current, normalize } = resumed(t);
+  fs.writeFileSync(current, JSON.stringify({ type: "user", content: [{ text: "한".repeat(3000) }] }) + "\n");
+  assert.equal(normalize("BeforeModel")?.report.activity, "working");
+});
+
 test("an explicit foreign or subagent header always wins over a main sibling", (t) => {
   const { current, older, normalize } = resumed(t);
   for (const header of [{ sessionId: conversation, kind: "subagent" },
@@ -265,7 +271,7 @@ test("resume bounds the directory walk even when no matching sibling is found", 
   assert(closed);
 });
 
-test("invoke_agent model hooks carry the parent path but cannot finish its turn", (t) => {
+test("a local agent's model calls carry the parent path but cannot finish its turn", (t) => {
   const { older, normalize } = resumed(t);
   const hook = (name, fields) => normalize(name, { transcript_path: older, ...fields });
   const stop = { llm_response: { candidates: [{ finishReason: "STOP" }] } };
@@ -273,7 +279,9 @@ test("invoke_agent model hooks carry the parent path but cannot finish its turn"
   hook("BeforeModel");
   hook("AfterModel", stop);
   hook("BeforeTool", tool);
-  assert.equal(hook("BeforeModel", { llm_request: { messages: [{ role: "user", content: "Respond OK." }] } }), undefined);
+  assert.equal(hook("BeforeModel").report.activity, "working");
+  assert.equal(hook("Notification", { notification_type: "ToolPermission" }).report.attention, "approval_required",
+    "its question still reaches the person");
   hook("AfterModel", stop);
   hook("AfterTool", tool);
   assert.equal(hook("AfterAgent", { prompt_response: "Interrupted" }).report.turn_completed, false);

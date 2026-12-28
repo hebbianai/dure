@@ -17,7 +17,10 @@ function mainTranscript(path, id) {
     const bytes = Buffer.alloc(4096);
     const length = fs.readSync(file, bytes, 0, bytes.length, 0);
     if (!length) return;
-    const header = JSON.parse(bytes.subarray(0, length).toString("utf8").split("\n")[0]);
+    const end = bytes.subarray(0, length).indexOf(10);
+    // Gemini's header is short: a first line that doesn't fit is a message.
+    if (end < 0 && length === bytes.length) return;
+    const header = JSON.parse(bytes.subarray(0, end < 0 ? length : end).toString("utf8"));
     if (!header || typeof header !== "object" || Array.isArray(header)) return false;
     if (!("sessionId" in header) && !("kind" in header)) return;
     return header.sessionId === id && header.kind === "main";
@@ -75,37 +78,25 @@ function modelEvidence(input, fence, directory) {
       throw new Error("Gemini model evidence must be a private regular file");
     }
     state = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!Number.isSafeInteger(state.agents ?? 0) || (state.agents ?? 0) < 0
-      || !Number.isFinite(state.observedAt) || typeof state.finished !== "boolean"
+    if (!Number.isFinite(state.observedAt) || typeof state.finished !== "boolean"
       || (state.modelStartedAt !== null && !Number.isFinite(state.modelStartedAt))) {
       throw new Error("Invalid Gemini model evidence");
     }
   } catch (error) { if (error.code !== "ENOENT") throw error; }
   const observedAt = Date.parse(input.timestamp);
   if (observedAt < state.observedAt) return { accepted: false, finished: false };
-  // The shared Gemini hook system labels a local agent's model calls
-  // with the parent's session ID and transcript. The enclosing tool is
-  // the only distinction in 0.74.1. A new turn resets interrupted tools.
-  const agents = state.agents ?? 0;
-  const invocation = input.tool_name === "invoke_agent"
-    && (input.hook_event_name === "BeforeTool" || input.hook_event_name === "AfterTool");
-  if (agents && !invocation && !["SessionStart", "SessionEnd", "BeforeAgent", "AfterAgent"].includes(input.hook_event_name)) {
-    return { accepted: false, finished: false };
-  }
   switch (input.hook_event_name) {
     case "BeforeModel":
       state = { observedAt, modelStartedAt: observedAt, finished: false };
       break;
     case "SessionStart":
     case "BeforeAgent":
-      state = { observedAt, modelStartedAt: null, finished: false };
-      break;
     case "BeforeTool":
-      state = { observedAt, modelStartedAt: null, finished: false, agents: invocation ? agents + 1 : 0 };
-      break;
+    // A tool's result always needs another model answer. A local agent runs as
+    // a tool and its model calls carry the parent's identity in 0.74.1, so its
+    // STOP must not stand for the parent's.
     case "AfterTool":
-      if (!invocation || !agents) return { accepted: true, finished: state.finished };
-      state = { ...state, observedAt, agents: agents - 1 };
+      state = { observedAt, modelStartedAt: null, finished: false };
       break;
     case "AfterModel":
       // AfterModel also fires for partial chunks. Only an explicit model STOP
