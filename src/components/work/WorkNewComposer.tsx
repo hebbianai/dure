@@ -1,4 +1,3 @@
-import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
 import {
 	AddRemoteProjectDialog,
 	AddSshHostDialog,
@@ -90,7 +89,7 @@ import {
 	subscribeRecentSessionHistory,
 } from "@/lib/sessions/recentSessionHistoryResource";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
-import { pickUntilUsed } from "@/lib/spaces/registerBackendProject";
+import { pickProjectFolder } from "@/lib/spaces/pickProjectFolder";
 import { useRowName } from "./useWorkConversations";
 import { PROVIDERS } from "@/types";
 
@@ -278,17 +277,10 @@ function NewComposer({
 		pickingFolderRef.current = true;
 		setPickingFolder(true);
 		try {
-			const project = await pickUntilUsed(
-				async () =>
-					mountedRef.current &&
-					openFolderDialog({
-						directory: true,
-						multiple: false,
-						defaultPath: state.choices.folderPath ?? state.project?.path,
-						title: t("common.chooseWorkingFolder"),
-					}),
-				state.inspectChosenFolder,
-			);
+			const project = await pickProjectFolder(state.inspectChosenFolder, {
+				defaultPath: state.choices.folderPath ?? state.project?.path,
+				wanted: () => mountedRef.current,
+			});
 			if (!mountedRef.current) return;
 			if (!project) {
 				input.current?.focus();
