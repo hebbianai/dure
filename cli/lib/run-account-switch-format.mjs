@@ -65,6 +65,25 @@ const occupiedFolderSteps = (report, reference) => {
   return steps;
 };
 
+function refusedSteps(report, reference, account) {
+  if (report.supersededBy) return [];
+  if (isOccupiedFolderRefusal(report)) return occupiedFolderSteps(report, reference);
+  if (report.error?.remoteCode === "hmux_descriptor_unavailable") {
+    return [`Check the Agent's runtime: ${runCommandLine(reference, "show")}`];
+  }
+  const retry = switchCommandLine(report, reference);
+  if (report.waited?.backendUnanswered) return [`Once Dure's backend answers: ${retry}`];
+  if (triesAgainAtOnce(report.error)) return keptSourceSteps(report.error, retry, account);
+  const idle = `Retry once the session is idle: ${retry}`;
+  if (report.asksOnce) return [idle,
+    "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.",
+    `To have this one wait, cancel that one first. Its preview: ${dureCommandLine(report.continuation.cancelPending)}`];
+  if (report.whenIdle || report.waited) return [idle];
+  const wait = switchCommandLine(report, reference, "--when-idle");
+  return report.fromSelf ? [`To schedule this switch for when this turn ends: ${wait}`]
+    : [idle, `Or wait and switch as soon as it is idle: ${wait}`];
+}
+
 /** What to run next, by state. The switch is named again while nothing was
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
@@ -73,20 +92,7 @@ const NEXT_STEPS = {
   not_agreed: (report, reference) => [`Apply and agree: ${switchCommandLine(report, reference)}`],
   not_shared: (report, reference) => ["Nothing was stopped or switched.",
     `Once that is resolved: ${switchCommandLine(report, reference)}`],
-  refused: (report, reference, account) => isOccupiedFolderRefusal(report)
-    ? occupiedFolderSteps(report, reference)
-    : report.waited?.backendUnanswered
-      ? [`Once Dure's backend answers: ${switchCommandLine(report, reference, "--when-idle")}`]
-      : triesAgainAtOnce(report.error)
-        ? keptSourceSteps(report.error, switchCommandLine(report, reference), account)
-        : report.asksOnce
-          ? [`Retry once the session is idle: ${switchCommandLine(report, reference)}`,
-            "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.",
-            `To have this one wait, cancel that one first. Its preview: ${dureCommandLine(report.continuation.cancelPending)}`]
-          : report.fromSelf
-            ? [`To schedule this switch for when this turn ends: ${switchCommandLine(report, reference, "--when-idle")}`]
-            : [`Retry once the session is idle: ${switchCommandLine(report, reference)}`,
-              `Or wait and switch as soon as it is idle: ${switchCommandLine(report, reference, "--when-idle")}`],
+  refused: refusedSteps,
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed.",
     ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],
