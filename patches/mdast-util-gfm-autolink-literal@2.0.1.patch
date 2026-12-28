@@ -1,8 +1,8 @@
 diff --git a/lib/index.js b/lib/index.js
-index c5ca771c24dd914e342f791716a822431ee32b3a..f0640058dae554d256f8c32831bc008d6b673a96 100644
+index c5ca771c24dd914e342f791716a822431ee32b3a..2e699d570783aaa85d5e46bbae092f8e4e13aa57 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -132,12 +132,25 @@ function transformGfmAutolinkLiterals(tree) {
+@@ -132,12 +132,26 @@ function transformGfmAutolinkLiterals(tree) {
      tree,
      [
        [/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi, findUrl],
@@ -14,7 +14,8 @@ index c5ca771c24dd914e342f791716a822431ee32b3a..f0640058dae554d256f8c32831bc008d
  }
 
 +// WebKit before Safari 16.4 has no lookbehind. `findEmail` checks the character
-+// before a match itself; the lookbehind only makes long words quicker.
++// before a match itself. The lookbehind keeps long words quick; without it, the
++// 64 characters an address may have before its @ do.
 +function emailPattern() {
 +  try {
 +    return new RegExp(
@@ -22,7 +23,7 @@ index c5ca771c24dd914e342f791716a822431ee32b3a..f0640058dae554d256f8c32831bc008d
 +      'gu'
 +    )
 +  } catch {
-+    return /([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu
++    return /([-.\w+]{1,64})@([-\w]+(?:\.[-\w]+)+)/gu
 +  }
 +}
 +
