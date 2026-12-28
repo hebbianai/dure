@@ -32,6 +32,9 @@ export function cloudRunProblem(providerId, opts) {
   if (opts.whenRoom && opts.issue !== undefined) {
     return "Pass --issue without --when-room; issue assignment requires a started agent.";
   }
+  if (opts.whenRoom && opts.handOff) {
+    return "Pass --hand-off without --when-room; hand-off starts immediately.";
+  }
   if (opts.whenRoom && providerId === "auto" && opts.account !== undefined) {
     return "Omit --account with --provider auto; Dure picks the login when room opens.";
   }

@@ -466,6 +466,10 @@ VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-
 INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);
 
 -- step 113 -> 114
+INSERT INTO agent_hand_offs (agent_id, request_key, fingerprint, conversation_key, episode_start_ms, reserved_at_ms, reuse_id, recipient, summary, completed_at_ms, reporters_pending)
+VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, 'agent-2', 'agent-2', 'Review the tests', 100, 'agent-3');
+
+-- step 114 -> 115
 INSERT INTO agent_start_queue (queue_id, idempotency_key, position, created_at_ms, updated_at_ms, request_json, wait_reason_json)
 VALUES ('queue-1', 'run-queue-1', 1, 1699999980000, 1699999980000, '{"schemaVersion":1,"startBody":{"schemaVersion":1,"idempotencyKey":"run-queue-1","note":"Review auth","place":{"kind":"no_project"},"providerId":"claude","permissionOverride":"require_approvals"},"source":"desktop_or_cli","title":"Review auth"}', '{"kind":"computer_busy","workingAgents":4,"maxWorking":4}');
 INSERT INTO agent_start_queue_settings (singleton, max_working, updated_at_ms)

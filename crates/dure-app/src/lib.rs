@@ -28,6 +28,7 @@ mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_start_queue;
 mod agent_timeline;
+pub mod app_sign_in;
 mod backend_observation;
 mod browser_profile;
 mod child_result_notice;

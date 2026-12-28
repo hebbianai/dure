@@ -98,6 +98,21 @@ function parseAccount(value: unknown): RecoveryAccount | undefined {
 		: undefined;
 }
 
+/** Accounts of other providers than `providerId`, which its agents may go on
+ * with at a limit (#2857). */
+export function parseGoOnAccounts(
+	value: unknown,
+	providerId: string,
+): RecoveryAccount[] | undefined {
+	if (!Array.isArray(value)) return;
+	const accounts = value.map(parseAccount);
+	return accounts.every(
+		(account) => account && account.profile.providerId !== providerId,
+	)
+		? (accounts as RecoveryAccount[])
+		: undefined;
+}
+
 export function parseRecoveryPolicy(
 	value: unknown,
 ): RecoveryPolicy | undefined {
@@ -314,6 +329,10 @@ export interface RecoveryWaits {
 	 * app's card (#4740). `attentionId` is the failed item. Absent or
 	 * empty from a backend that predates the list, and while it lists none. */
 	chatLimitsReached?: RecoveryLimitReached[];
+	/** The limit episode each waiting terminal Agent stopped at, while its
+	 * recovery waits for that limit's reset (#4621). Absent from a backend
+	 * that predates the list, and while it lists none. */
+	waitedLimits?: RecoveryLimitReached[];
 	faults?: RecoveryFault[];
 	faultsOver?: RecoveryFaultOver[];
 	/** The providers whose agents it continues after a passing fault. */

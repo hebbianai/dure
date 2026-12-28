@@ -22,6 +22,7 @@ import { spawn } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { writeCliActionError } from "./lib/cli-action-error.mjs";
 import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
@@ -1736,30 +1737,6 @@ async function resolveCliRunParent(opts, backend, registry, errorKind) {
   }
 }
 
-function writeCliActionError(
-  error,
-  opts,
-  apiVersion,
-  kind,
-  fallbackCode = "client_action_failed",
-) {
-  const code = typeof error?.code === "string" ? error.code : fallbackCode;
-  const message = error instanceof Error ? error.message : String(error);
-  if (opts.json) {
-    process.stderr.write(
-      `${JSON.stringify({
-        schemaVersion: 1,
-        apiVersion,
-        kind,
-        error: { code, message },
-      })}\n`,
-    );
-  } else {
-    process.stderr.write(`\x1b[31m${code}: ${message}\x1b[0m\n`);
-  }
-  process.exitCode = 2;
-}
-
 async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
   const problem = spawnReuseProblem(opts, { positionalPrompt });
   if (problem) fail(`${problem}\n${RUN_OPTIONS_HINT}`);
@@ -1862,10 +1839,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     writeCliActionError(error, opts, "dure.run-presentation/v1", "dure.run.error", "client_presentation_failed");
     return;
   }
-  const idempotencyKey =
+  let idempotencyKey =
     opts.idempotencyKey ||
     `run-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  if (!opts.idempotencyKey) {
+  if (!opts.idempotencyKey && !opts.handOff) {
     process.stderr.write(`Retry key: ${idempotencyKey}\n`);
   }
   const { agentRunExitCode, collectAgentRun, runDestination, formatAgentRun,
@@ -1873,22 +1850,33 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const backend = await backendProfileQueryContext(opts);
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error");
   if (!runParent) return;
-  let notify;
-  try {
-    notify = runNotifyPolicy(opts.notify, runParent.parent);
-  } catch (error) {
-    writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
-    return;
-  }
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
   const deadlineMs =
     opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
+  let notify, handOff;
+  try {
+    notify = runNotifyPolicy(opts.notify, runParent.parent);
+    if (opts.handOff) {
+      const { planHandOff } = await import("./lib/run-hand-off.mjs");
+      handOff = await planHandOff({ opts, backend, registry: clientRegistry, caller: runParent.parent,
+        brief: runPrompt, retryKey: idempotencyKey, projectPath });
+      if (!handOff.key) {
+        process.stdout.write((opts.json ? JSON.stringify({ ok: handOff.ok, handOff: handOff.result }) : handOff.message) + "\n");
+        process.exitCode = handOff.ok ? 0 : 1;
+        return;
+      }
+      idempotencyKey = handOff.key;
+    }
+  } catch (error) {
+    writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
+    return;
+  }
   let runInterface, executionProfile, place;
   try {
     executionProfile = opts.whenRoom && providerId === "auto" ? undefined : await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
-    if (!legacySpawn && !opts.whenRoom && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
+    if (!legacySpawn && !opts.whenRoom && !handOff && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -1926,7 +1914,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
     worktree, placeChoice: place,
-    permissionOverride: opts.skipPermissions
+    permissionOverride: handOff ? "require_approvals" : opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
     setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
@@ -1956,6 +1944,16 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
+  if (handOff && report.receipt?.state === "succeeded") {
+    try {
+      const done = await handOff.finish();
+      report.handOff = done.result;
+      if (!opts.json) process.stderr.write(done.message + "\n");
+    } catch {
+      report.handOff = { state: "unconfirmed" };
+      process.stderr.write("The Run started. Repeat the same handoff command to confirm the link. Do not start another Run.\n");
+    }
+  }
   const noProject = report.place?.kind === "no_project";
   const registration = noProject ? undefined : await registerAgentRunInBackground({ report, profile: backend.profile,
     projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
@@ -1975,7 +1973,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   process.stdout.write(await runAnswer(report, {
     presentation, registration, json: opts.json, backend, hmuxCommand: hmuxCommand(),
   }));
-  process.exitCode = runCommandExitCode(runExitCode, presentation);
+  process.exitCode = report.handOff && report.handOff.state !== "handed" ? 1 : runCommandExitCode(runExitCode, presentation);
 }
 
 const WORKFLOW_DELEGATE_FIELDS = Object.freeze([

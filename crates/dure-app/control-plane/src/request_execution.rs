@@ -115,6 +115,7 @@ pub(super) fn policy_for(
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
+        | crate::agent_compaction::hand_off::OPERATION
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
         | "agent_runtime.stop"

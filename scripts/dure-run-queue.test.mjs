@@ -29,6 +29,7 @@ describe("dure run --when-room", () => {
     expect(cloudRunProblem("codex", { whenRoom: true, cloud: true })).toMatch(/--when-room.*--cloud/);
     expect(cloudRunProblem("codex", { whenRoom: true, cloudIfPossible: true })).toMatch(/--when-room.*--cloud-if-possible/);
     expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toMatch(/--issue without --when-room/);
+    expect(cloudRunProblem("codex", { whenRoom: true, handOff: true })).toMatch(/--hand-off without --when-room/);
     expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/Omit --account with --provider auto/);
   });
 
