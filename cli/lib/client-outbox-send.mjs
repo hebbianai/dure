@@ -26,7 +26,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { inboxCommandRefusal, providerCommandName } from "./provider-command.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
-import { NOT_SENT, OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
+import { NOT_SENT, OUTCOME_UNKNOWN, SendFailure, sendFailureOf } from "./send-failure.mjs";
 import { beginsWith, idBeginning, shortForm, shortId, shortIds } from "./short-id.mjs";
 
 export const CLIENT_OUTBOX_CAPABILITY = "client_outbox.v1";
@@ -336,20 +336,22 @@ export async function sendToClient({
   const scope = { backend, request, naming, transportOptions };
   let resolvedClientId = clientId;
   let clientResolved = clientId === undefined;
-  // Without --client (or --parent), pin the single linked computer before the
-  // first try so a waiting message stays with the computer it was meant for.
+  let clientsBefore;
+  // Snapshot linked computers before the first try without substituting one
+  // ahead of it, so the backend's own parent routing runs first. If the first
+  // try returns client_outbox_full, retries only proceed when the same single
+  // linked computer is confirmed before and after that first try.
   if (wait && !to.parent && resolvedClientId === undefined) {
     if (signal?.aborted) throw interrupted(NOT_SENT);
-    let clients;
     try {
-      clients = await readClients(backend, request, transportOptions);
+      clientsBefore = await readClients(backend, request, transportOptions);
     } catch (error) {
       if (signal?.aborted) throw interrupted(NOT_SENT);
-      throw error;
-    }
-    if (clients.length === 1 && typeof clients[0]?.clientId === "string") {
-      resolvedClientId = clients[0].clientId;
-      clientResolved = true;
+      const failure = sendFailureOf(error);
+      throw new SendFailure(failure.code, `${failure.message} Nothing was sent.`, {
+        deliveryState: NOT_SENT,
+        cause: error,
+      });
     }
   }
   const mapRefusal = async (error) => {
@@ -425,6 +427,25 @@ export async function sendToClient({
         lastFullRefusal = await mapRefusal(error);
         if (deadline === undefined) throw lastFullRefusal;
         if (signal?.aborted) throw interrupted(NOT_SENT);
+        // Without --client (or --parent), confirm a single stable linked
+        // computer before retrying; refuse to retry if none can be established.
+        if (!to.parent && resolvedClientId === undefined) {
+          if (clientsBefore?.length !== 1 || typeof clientsBefore[0]?.clientId !== "string") {
+            throw lastFullRefusal;
+          }
+          sendDispatched = false;
+          let clientsAfter;
+          try {
+            clientsAfter = await readClients(backend, request, transportOptions);
+          } catch {
+            if (signal?.aborted) throw interrupted(NOT_SENT);
+            throw lastFullRefusal;
+          }
+          if (clientsAfter.length !== 1 || clientsAfter[0]?.clientId !== clientsBefore[0].clientId) {
+            throw lastFullRefusal;
+          }
+          resolvedClientId = clientsBefore[0].clientId;
+        }
         const remaining = deadline - now();
         if (remaining <= 0) throw lastFullRefusal;
         if (!waiting) {

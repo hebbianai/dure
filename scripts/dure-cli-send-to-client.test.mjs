@@ -704,17 +704,18 @@ describe("dure send --to-client --wait-for-room (#4849)", () => {
   it("stays with the computer it was first meant for when another links during the wait without --client", async () => {
     const first = "4cce086b".repeat(4);
     const second = "711e9f4d".repeat(4);
-    const { now, sleep } = virtualClock();
+    const { now, sleep: baseSleep } = virtualClock();
     let linked = [{ clientId: first, label: "first" }];
+    const sleep = async (ms, signal) => {
+      // First computer leaves and second becomes the only linked one during the wait.
+      linked = [{ clientId: second, label: "second" }];
+      return baseSleep(ms, signal);
+    };
     let attempts = 0;
     const request = vi.fn(async (_profile, req) => {
       if (req.operation === "client_outbox.clients") return { result: { schemaVersion: 1, clients: linked } };
       attempts += 1;
-      if (attempts === 1) {
-        // First computer leaves and second becomes the only linked one during the wait.
-        linked = [{ clientId: second, label: "second" }];
-        throw fullError(now());
-      }
+      if (attempts === 1) throw fullError(now());
       if (!linked.some((c) => c.clientId === req.body.clientId)) throw remote("client_outbox_client_unknown");
       return { result: { ...receipt, clientId: req.body.clientId } };
     });
@@ -730,8 +731,100 @@ describe("dure send --to-client --wait-for-room (#4849)", () => {
 
     const sends = request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send");
     expect(sends).toHaveLength(2);
-    expect(sends.map(([, req]) => req.body.clientId)).toEqual([first, first]);
-    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.clients")).toHaveLength(1);
+    expect(sends.map(([, req]) => req.body.clientId)).toEqual([undefined, first]);
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.clients")).toHaveLength(2);
+  });
+
+  it("preserves the backend's parent computer choice on the first try when another computer is linked", async () => {
+    const other = "711e9f4d".repeat(4);
+    const { now, sleep, sleeps } = virtualClock();
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") {
+        return { result: { schemaVersion: 1, clients: [{ clientId: other, label: "other" }] } };
+      }
+      // Backend resolves the sender's parent computer when clientId is omitted
+      // and refuses because that computer is not linked.
+      if (req.body.clientId === undefined) throw remote("client_outbox_client_unknown");
+      return { result: { ...receipt, clientId: req.body.clientId } };
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request, now, sleep, stderr: () => {},
+    })).rejects.toMatchObject({
+      code: "client_outbox_client_unknown",
+      deliveryState: "not_sent",
+    });
+
+    const sends = request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0][1].body.clientId).toBeUndefined();
+    expect(sleeps).toEqual([]);
+  });
+
+  it.each([
+    ["zero linked computers initially", []],
+    ["multiple linked computers initially", [
+      { clientId: "4cce086b".repeat(4), label: "first" },
+      { clientId: "711e9f4d".repeat(4), label: "second" },
+    ]],
+  ])("refuses to retry when a single stable computer cannot be established (%s)", async (_label, beforeClients) => {
+    const { now, sleep, sleeps } = virtualClock();
+    let reads = 0;
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") {
+        reads += 1;
+        return { result: { schemaVersion: 1, clients: reads === 1 ? beforeClients : [{ clientId: "711e9f4d".repeat(4), label: "second" }] } };
+      }
+      throw fullError(now());
+    });
+
+    await expect(sendToClient({
+      to: { agent: "claude-1" }, text: "hello", waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request, now, sleep, stderr: () => {},
+    })).rejects.toMatchObject({
+      code: "client_outbox_full",
+      deliveryState: "not_sent",
+    });
+
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("reports not_sent when the pre-send read-only clients lookup times out", async () => {
+    const { now, sleep } = virtualClock();
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const failures = [];
+    const request = vi.fn(async (_profile, req) => {
+      if (req.operation === "client_outbox.clients") {
+        throw new BackendTransportError("backend_transport_timeout", { message: "Backend timed out" });
+      }
+      return { result: receipt };
+    });
+
+    await runSendCommand(["--to-client", "claude-1", "--wait-for-room", "30m", "--json", "hello"], {
+      parseOptions: parseOpts,
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => backend()),
+      sendToClient: (opts) => sendToClient({ ...opts, environment: insideChatAgent, request, now, sleep,
+        stderr: () => {} }),
+      fail: (message, status = 1) => { failures.push({ message, status }); },
+      signal: new AbortController().signal,
+    });
+
+    expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(0);
+    expect(failures).toHaveLength(1);
+    expect(failures[0].status).toBe(1);
+    expect(JSON.parse(output.mock.calls[0][0])).toMatchObject({
+      apiVersion: "dure.send/v1",
+      ok: false,
+      error: { code: "backend_transport_timeout", deliveryState: "not_sent" },
+    });
   });
 
   it("keeps a whole --client ID resolved after client_outbox_full even if it matches shortForm", async () => {
