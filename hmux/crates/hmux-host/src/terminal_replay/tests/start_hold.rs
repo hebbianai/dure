@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 /// A start that stands behind `obstacle` for as long as it is asked.
 pub(super) fn start_behind(obstacle: StartObstacle, ends: StartEnd) -> ExpectedStart {
     ExpectedStart {
-        provider: None,
         ends,
         obstacle: Arc::new(move || obstacle),
     }
@@ -603,7 +602,6 @@ fn reporting_provider(
     let state = Arc::new(Mutex::new(obstacle));
     let read = Arc::clone(&state);
     let (replay, started) = expecting(ExpectedStart {
-        provider: None,
         ends: StartEnd::ProgramStatusOrReport,
         obstacle: Arc::new(move || *read.lock().unwrap()),
     });
@@ -916,7 +914,6 @@ fn a_sign_in_before_the_start_leaves_the_brief_for_the_start() {
         let state = Arc::new(Mutex::new(StartObstacle::SignIn { certain: true }));
         let read = Arc::clone(&state);
         let (mut replay, started) = expecting(ExpectedStart {
-            provider: None,
             ends,
             obstacle: Arc::new(move || *read.lock().unwrap()),
         });

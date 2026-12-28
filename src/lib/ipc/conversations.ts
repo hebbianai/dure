@@ -56,9 +56,8 @@ export interface ProviderConversationActivity
 	extends ProviderConversationTranscriptV1 {
 	tools?: unknown;
 	/** Where older records begin: the cursor an older page reads `before`,
-	 * a byte offset in a transcript file or a place the provider's runtime
-	 * names (OpenCode's: a message's creation time). Absent once the read
-	 * reaches the transcript's start. */
+	 * a byte offset in the transcript file. Absent once the read reaches the
+	 * transcript's start. */
 	olderCursor?: number;
 	/** Where newer records begin: just past the last whole record of a read
 	 * that reaches the transcript's end, in the file it read, where a read

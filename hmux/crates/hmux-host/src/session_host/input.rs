@@ -1,12 +1,10 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
-use crate::local_protocol::{
-    AgentProvider, AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence,
-};
+use crate::local_protocol::{AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence};
 use crate::terminal_replay::{
     AttentionResponse, ControllerDraftEdit, DeferredPaste, DraftGuardScope, HeldAgentPrompt,
-    ProgramStatusRead, SubmitWrite,
+    ProgramStatusRead, SenderEditor, SubmitWrite,
 };
 
 impl SessionHost {
@@ -251,11 +249,12 @@ impl SessionHost {
         Ok(())
     }
 
-    /// The launch name alone can veto a combined write, even before
-    /// process inspection can identify the provider at the terminal.
-    pub fn submit_requires_editor(&self, provider: Option<AgentProvider>) -> bool {
-        matches!(&self.current, ProviderEpoch::Running { replay, .. }
-            if replay.submit_requires_editor(provider))
+    /// The rule used at admission and again before the first byte.
+    pub fn sender_editor(&self) -> Option<SenderEditor> {
+        match &self.current {
+            ProviderEpoch::Running { replay, .. } => replay.sender_editor(),
+            _ => None,
+        }
     }
 
     /// The encoded sender paste whose Enter must wait for its redraw.
@@ -267,9 +266,9 @@ impl SessionHost {
     }
 
     /// Check the frame under the same lock as the first PTY byte.
-    pub fn deferred_paste_ready(&self, provider: Option<AgentProvider>) -> bool {
+    pub fn deferred_paste_ready(&self) -> bool {
         matches!(&self.current, ProviderEpoch::Running { replay, .. }
-            if replay.at_empty_paste_editor(provider) && !replay.has_unsubmitted_controller_draft())
+            if replay.deferred_paste_ready() && !replay.has_unsubmitted_controller_draft())
     }
 
     /// Reserve the line at the first written byte of a deferred submit.
@@ -517,33 +516,22 @@ impl SessionHost {
         }
     }
 
-    /// Whether a fresh brief's one attempt was used up by something else that
-    /// was typed; see `TerminalReplay::fresh_prompt_spent`.
+    /// The terminal's reason for letting a held brief go, if any.
+    /// An ended or replaced epoch ends it too.
     #[must_use]
-    pub fn fresh_prompt_spent(
+    pub fn fresh_prompt_end(
         &self,
         expected_fence: &SessionFence,
         target: &crate::terminal_replay::AgentPromptTarget,
-    ) -> bool {
-        matches!(&self.current, ProviderEpoch::Running { replay, .. }
-            if expected_fence.ensure_matches(replay.fence()).is_ok()
-                && replay.fresh_prompt_spent(target))
-    }
-
-    /// Whether a fresh brief can no longer be admitted in this epoch; see
-    /// `TerminalReplay::fresh_prompt_attempt_over`. An ended or replaced
-    /// epoch ends it too.
-    #[must_use]
-    pub fn fresh_prompt_attempt_over(
-        &self,
-        expected_fence: &SessionFence,
-        target: &crate::terminal_replay::AgentPromptTarget,
-    ) -> bool {
-        let ProviderEpoch::Running { replay, .. } = &self.current else {
-            return true;
-        };
-        expected_fence.ensure_matches(replay.fence()).is_err()
-            || replay.fresh_prompt_attempt_over(target)
+    ) -> Option<FreshPromptLetGoReason> {
+        match &self.current {
+            ProviderEpoch::Running { replay, .. }
+                if expected_fence.ensure_matches(replay.fence()).is_ok() =>
+            {
+                replay.fresh_prompt_end(target)
+            }
+            _ => Some(FreshPromptLetGoReason::AgentExited),
+        }
     }
 
     /// Rechecks one agent prompt under the caller's serialized PTY mutation

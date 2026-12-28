@@ -51,13 +51,13 @@ fn unknown_editors_refuse_even_short_messages_without_writing_or_holding_a_perso
                     ..
                 })
             ));
+            assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
             assert!(
-                !host
-                    .input_reserved_within(
-                        &fence(),
-                        hmux_host::terminal_replay::DraftGuardScope::Whole
-                    )
-                    .unwrap()
+                host.input_reserved_within(
+                    &fence(),
+                    hmux_host::terminal_replay::DraftGuardScope::Whole
+                )
+                .unwrap()
             );
         }
     }
@@ -160,6 +160,12 @@ fn a_managed_editor_must_be_identified_before_the_first_byte() {
         // Even a readable frame must belong to the intended CLI.
         ("command-code", other),
     ] {
+        host.observe_provider_start(
+            &fence(),
+            hmux_host::local_protocol::AgentProvider::from_id(provider),
+            None,
+        )
+        .unwrap();
         let input = draft_guarded(b"hello", true);
         let admission = InputAdmission::from_validated_structured(
             input.intent.as_ref().unwrap(),

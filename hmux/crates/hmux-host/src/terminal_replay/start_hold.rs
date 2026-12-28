@@ -98,8 +98,6 @@ impl StartObstacle {
 /// A start the runtime expects its provider to report.
 #[derive(Clone)]
 pub struct ExpectedStart {
-    /// The provider named by this launch before process inspection or a hook.
-    pub provider: Option<AgentProvider>,
     pub ends: StartEnd,
     /// Reads what stands in the way now.
     pub obstacle: Arc<dyn Fn() -> StartObstacle + Send + Sync>,
@@ -127,10 +125,6 @@ pub(super) struct StartHold {
 }
 
 impl StartHold {
-    pub(super) fn provider(&self) -> Option<AgentProvider> {
-        self.expected.as_ref()?.provider
-    }
-
     fn due(&self, now: Instant) -> bool {
         self.silent_for(self.obstacle.grace(), now)
     }
@@ -171,6 +165,19 @@ impl StartHold {
 }
 
 impl TerminalReplay {
+    /// Remember the launch separately from the temporary wait for a report.
+    /// A launch alone never authorizes input.
+    pub(crate) fn observe_provider_start(
+        &mut self,
+        provider: Option<AgentProvider>,
+        expected: Option<ExpectedStart>,
+    ) {
+        self.launch_provider = provider;
+        if let Some(expected) = expected {
+            self.expect_start(Instant::now(), expected);
+        }
+    }
+
     /// The runtime launched a provider that reports its start. One already
     /// past it, by `expected.ends`, holds nothing.
     pub fn expect_start(&mut self, now: Instant, expected: ExpectedStart) {

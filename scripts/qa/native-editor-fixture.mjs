@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
+import { chatCompletionServer } from "./fixtures/chat-completions.mjs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -57,57 +57,21 @@ export async function checkEditor({ provider, binary, version, args = [], config
     }
     throw new Error("Timed out waiting for " + description);
   };
-  const server = http.createServer(async (request, response) => {
-    try {
-      if (request.method === "GET") {
-        response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ object: "list", data: [{ id: "model-a", object: "model", owned_by: "fixture" }] }));
-        return;
-      }
-      let raw = "";
-      request.setEncoding("utf8");
-      for await (const chunk of request) raw += chunk;
-      const body = JSON.parse(raw);
-      // Title generation is a separate request after the first answer.
-      const title = !body.tools?.length && (
-        (provider === "command-code" && prompt(body).startsWith("Session description:"))
-        || (provider === "continue" && !body.stream && prompt(body).startsWith("Given the following... please reply with a title"))
-      );
-      if (!title) requests.push(body);
-      const result = { id: "chatcmpl-" + requests.length, created: 1, model: body.model,
-        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } };
-      const message = { role: "assistant", content: title ? "Fixture" : "REPLY_" + requests.length };
-      if (!body.stream) {
-        assert(title, "expected a streaming conversation");
-        response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ ...result, object: "chat.completion", choices: [{ index: 0, message, finish_reason: "stop" }] }));
-        return;
-      }
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
-      // Continue treats a usage chunk as accounting only. Mixing usage
-      // into the delta leaves the next turn without the assistant's reply.
-      const chunk = (choices, usage) => response.write("data: " + JSON.stringify({
-        ...result, object: "chat.completion.chunk", choices, usage,
-      }) + "\n\n");
-      const send = (delta, reason) => chunk([{ index: 0, delta, finish_reason: reason }],
-        provider === "continue" ? undefined : result.usage);
-      send(message, null);
-      if (!title) {
-        const turn = requests.length;
-        response.on("close", () => {
-          if (!response.writableEnded) cancelled.add(turn);
-        });
-        await new Promise((resolve) => replies.push(resolve));
-        if (response.destroyed) return;
-      }
-      send({}, "stop");
-      if (provider === "continue" && body.stream_options?.include_usage) chunk([], result.usage);
-      response.end("data: [DONE]\n\n");
-    } catch (error) {
-      failure = error;
-      response.destroy();
-    }
-  });
+  const server = chatCompletionServer(provider, (body) => {
+    // Title generation is a separate request after the first answer.
+    if (!body.tools?.length && (
+      (provider === "command-code" && prompt(body).startsWith("Session description:"))
+      || (provider === "continue" && !body.stream && prompt(body).startsWith("Given the following... please reply with a title"))
+    )) return { content: "Fixture" };
+    assert(body.stream, "expected a streaming conversation");
+    const turn = requests.push(body);
+    return { content: "REPLY_" + turn, hold(response) {
+      response.on("close", () => {
+        if (!response.writableEnded) cancelled.add(turn);
+      });
+      return new Promise((resolve) => replies.push(resolve));
+    } };
+  }, (error) => { failure = error; });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   const file = (name) => path.join(workspace, name);
   try {
@@ -192,7 +156,7 @@ export async function checkEditor({ provider, binary, version, args = [], config
     fs.writeFileSync(file("src/app.py"), "# autocomplete candidate");
     fs.writeFileSync(file("bob.md"), "autocomplete candidate");
     await checkSubmittedMessages({ command, session, fence, waitFor, modelRequests: requests, prompt,
-      advanceModel, editorIdle, reportsFocus: false, multilineLong });
+      advanceModel, idleEditor: () => editorIdle(requests.length), reportsFocus: false, multilineLong });
     const examples = provider === "continue" ? ["ask @bob"] :
       ["Tell me what happens after /clear", "Tell me what happens after /quit", "review @src/app"];
     const mention = "@src/app.py\n고쳐줘";

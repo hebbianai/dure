@@ -5,7 +5,7 @@ use dure_provider_adapter::{
 };
 
 #[test]
-fn only_a_fresh_gemini_launch_carries_the_prompt() {
+fn gemini_carries_the_prompt_on_fresh_launches_and_windows_resumes() {
     let provider = ProviderIdV1::new("gemini").unwrap();
     let prompt = "Review 'quoted'\n한글";
     let plan = native_provider_launch_plan_with_initial_prompt(
@@ -30,13 +30,17 @@ fn only_a_fresh_gemini_launch_carries_the_prompt() {
         );
         assert_eq!(
             launch.prompt_target(&provider, Some("conversation-1")),
-            Some(AgentProviderPromptTargetV1::ProviderEvent)
+            Some(if cfg!(windows) {
+                AgentProviderPromptTargetV1::LaunchArgument
+            } else {
+                AgentProviderPromptTargetV1::ProviderEvent
+            })
         );
     }
 }
 
 #[test]
-fn gemini_resumes_the_exact_conversation_without_claiming_the_brief() {
+fn gemini_resumes_the_exact_conversation_with_the_runners_prompt_delivery() {
     let provider = ProviderIdV1::new("gemini").unwrap();
     let resume = |prompt| {
         native_provider_launch_plan_with_initial_prompt(
@@ -61,13 +65,35 @@ fn gemini_resumes_the_exact_conversation_without_claiming_the_brief() {
         ]
     );
     let prompt = "Review 'quoted'\n한글";
+    let prepared: Vec<_> = std::iter::once(plan.executable)
+        .chain(plan.arguments)
+        .collect();
+    if cfg!(windows) {
+        let mut expected = prepared.clone();
+        expected.extend(["--prompt-interactive".to_owned(), prompt.to_owned()]);
+        let plan = resume(Some(prompt)).unwrap().unwrap();
+        assert_eq!(
+            std::iter::once(plan.executable)
+                .chain(plan.arguments)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            native_provider_command_with_initial_prompt(
+                &provider,
+                Some("conversation-1"),
+                prepared,
+                prompt
+            )
+            .unwrap(),
+            expected
+        );
+        return;
+    }
     assert_eq!(
         resume(Some(prompt)).unwrap_err().as_str(),
         "initial_prompt_launch_unsupported"
     );
-    let prepared = std::iter::once(plan.executable)
-        .chain(plan.arguments)
-        .collect();
     assert_eq!(
         native_provider_command_with_initial_prompt(
             &provider,
@@ -125,6 +151,12 @@ fn publish_gemini_conformance_launches() {
             ProviderPermissionModeV1::Default,
             Some("__DURE_RESUME__"),
             "DURE_GEMINI_RESUME",
+        ),
+        (
+            "resume_no_hooks",
+            ProviderPermissionModeV1::Default,
+            Some("__DURE_RESUME__"),
+            "DURE_GEMINI_RESUME_NO_HOOKS",
         ),
     ] {
         let brief = NativeProviderLaunch::Managed

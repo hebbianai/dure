@@ -229,7 +229,7 @@ fn command_code_fallback_brief_waits_for_the_editor_behind_folder_trust() {
         (16, 1),
     );
     draws(&mut replay, &question);
-    assert!(!replay.at_empty_paste_editor(Some(AgentProvider::CommandCode)));
+    assert!(!replay.at_empty_paste_editor());
     assert_eq!(
         replay.agent_prompt_admission(&target),
         AgentPromptAdmission::Pending
@@ -459,17 +459,17 @@ fn only_faint_suggestions_can_follow_the_start_cursor() {
             &mut replay,
             &suggestion(provider, "\x1b[2mVorschlag\x1b[0m"),
         );
-        assert!(replay.at_empty_paste_editor(None), "{provider}");
+        assert!(replay.at_empty_paste_editor(), "{provider}");
         for text in ["Vorschlag", "\x1b[2mVorschlag\x1b[0mx"] {
             draws(&mut replay, &suggestion(provider, text));
-            assert!(!replay.at_empty_paste_editor(None), "{provider}");
+            assert!(!replay.at_empty_paste_editor(), "{provider}");
         }
         draws(
             &mut replay,
             &suggestion(provider, "\x1b[2mVorschlag\x1b[0m"),
         );
         draws(&mut replay, b"\x1b[1C");
-        assert!(!replay.at_empty_paste_editor(None), "{provider}");
+        assert!(!replay.at_empty_paste_editor(), "{provider}");
     }
 }
 
@@ -490,7 +490,7 @@ fn ordinary_text_spelling_a_familiar_placeholder_is_a_draft() {
             _ => frame(provider, &rows[22..26].join("\n"), (8, 1)),
         };
         draws(&mut replay, &screen);
-        assert!(!replay.at_empty_paste_editor(None), "{provider}");
+        assert!(!replay.at_empty_paste_editor(), "{provider}");
     }
 }
 
@@ -628,7 +628,7 @@ fn a_continue_cursor_on_a_later_row_belongs_to_a_draft() {
         " ".repeat(34)
     );
     draws(&mut replay, &frame("continue", &rows, (6, 1)));
-    assert!(!replay.at_empty_paste_editor(None));
+    assert!(!replay.at_empty_paste_editor());
 }
 
 #[test]
@@ -669,7 +669,7 @@ fn command_code_keeps_the_editor_with_modes_statusline_and_a_pull_request() {
         let mut replay = ready("command-code", 40, false);
         let empty = command_code_frame("\x1b[7mA\x1b[27;2msk your question...\x1b[0m", &footer);
         draws(&mut replay, &empty);
-        assert!(replay.at_empty_paste_editor(None), "{mode}");
+        assert!(replay.at_empty_paste_editor(), "{mode}");
         let id = reserve(&mut replay, "Second turn");
         draws(
             &mut replay,
@@ -768,7 +768,7 @@ fn continue_after_a_turn_can_wrap_the_status_below_the_box() {
         &mut replay,
         &draw(&format!("\x1b[2m▋{:34}\x1b[0m", "Next question")),
     );
-    assert!(replay.at_empty_paste_editor(None));
+    assert!(replay.at_empty_paste_editor());
     let id = reserve(&mut replay, "Second turn");
     draws(
         &mut replay,
@@ -887,7 +887,7 @@ fn whitespace_inside_a_paste_label_is_significant() {
             "\x1b[?2026h\x1b[7A\r\x1b[2K❯ \x1b[38;2;138;148;168m[xxxxxxxxxx…{gap}+1L]\x1b[39m{CARET}\r\n\x1b[1B\x1b[1B\x1b[2K\r\n\x1b[3B\x1b[?2026l"
         )
     };
-    for gap in ["  ", " "] {
+    for cancel in [false, true] {
         let mut replay = ready("command-code", 40, false);
         let empty = command_code_frame(
             "\x1b[7mA\x1b[27;38;2;138;148;168msk your question...\x1b[0m",
@@ -895,9 +895,18 @@ fn whitespace_inside_a_paste_label_is_significant() {
         );
         draws(&mut replay, &empty);
         let id = reserve(&mut replay, &"x".repeat(301));
-        if gap == " " {
-            // A PTY read can split the synchronized update inside the label.
-            let update = redraw(gap);
+        draws(&mut replay, redraw("  ").as_bytes());
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(false)
+        );
+        if cancel {
+            replay.record_controller_key_input();
+            draws(&mut replay, redraw(" ").as_bytes());
+            assert_eq!(replay.deferred_enter(id, Instant::now() + SETTLE), None);
+        } else {
+            // Only the complete matching redraw starts a new settle period.
+            let update = redraw(" ");
             let (partial, rest) = update.split_at(update.find("+1L]").unwrap());
             draws(&mut replay, partial.as_bytes());
             assert_eq!(
@@ -905,19 +914,54 @@ fn whitespace_inside_a_paste_label_is_significant() {
                 Some(false)
             );
             assert_settles_after_redraw(&mut replay, id, rest.as_bytes());
-        } else {
-            draws(&mut replay, redraw(gap).as_bytes());
-            assert_ne!(
-                replay.deferred_enter(id, Instant::now() + SETTLE),
-                Some(true)
-            );
-            // A person's key cancels the writer even if a later redraw
-            // restores the exact label. A partial redraw alone need not.
-            replay.record_controller_key_input();
-            draws(&mut replay, redraw(" ").as_bytes());
-            assert_eq!(replay.deferred_enter(id, Instant::now() + SETTLE), None);
         }
     }
+}
+
+#[test]
+fn a_persistent_mismatch_expires_without_submitting_a_later_match() {
+    let mut replay = ready("command-code", 40, false);
+    draws(&mut replay, &interrupted("command-code"));
+    let id = reserve(&mut replay, &"x".repeat(301));
+    draws(
+        &mut replay,
+        &command_code_frame(&format!("[xxxxxxxxxx…  +1L]{CARET}"), ""),
+    );
+    let deadline = id + 3 * super::super::left_message::LEFT_MESSAGE_SETTLE;
+    assert_eq!(
+        replay.deferred_enter(id, deadline - Duration::from_millis(1)),
+        Some(false)
+    );
+    assert_eq!(replay.deferred_enter(id, deadline), None);
+    draws(
+        &mut replay,
+        &command_code_frame(&format!("[xxxxxxxxxx… +1L]{CARET}"), ""),
+    );
+    assert_eq!(replay.deferred_enter(id, deadline + SETTLE), None);
+}
+
+#[test]
+fn an_unreadable_sender_editor_is_not_a_persons_draft() {
+    for provider in PROVIDERS {
+        let mut replay = ready(provider, 40, false);
+        draws(&mut replay, b"starting");
+        assert!(replay.sender_editor_pending());
+        assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+        assert!(!replay.input_reserved_for_person());
+        draws(&mut replay, &recorded(provider, 40, true));
+        assert!(!replay.sender_editor_pending());
+        assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
+    }
+}
+
+#[test]
+fn an_empty_editor_for_another_provider_cannot_admit_the_launch_message() {
+    let mut replay = ready("cline", 40, false);
+    replay.observe_provider_start(Some(AgentProvider::CommandCode), None);
+    draws(&mut replay, &recorded("cline", 40, true));
+    assert!(replay.at_empty_paste_editor());
+    assert!(replay.sender_editor_pending());
+    assert!(!replay.deferred_paste_ready());
 }
 
 #[test]

@@ -1397,3 +1397,18 @@ async fn terminal_handover_keeps_earlier_wakes_ahead_and_later_ones_behind_after
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn a_scheduled_terminal_counts_acknowledged_messages_but_not_enrollment() {
+    let root = tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let (_, context) = first_dispatch(&store, "scheduled").await;
+    assert!(!store.terminal_has_inbox_input(&session()).await.unwrap());
+    settle_history(&store, &context).await;
+    assert!(store.terminal_has_inbox_input(&session()).await.unwrap());
+    let mut other = session();
+    other.terminal_epoch = "another".into();
+    assert!(!store.terminal_has_inbox_input(&other).await.unwrap());
+}

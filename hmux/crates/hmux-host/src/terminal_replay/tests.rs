@@ -2047,6 +2047,211 @@ fn a_session_start_before_the_editor_waits_for_its_visible_input_cursor() {
 }
 
 #[test]
+fn a_report_before_the_launched_editor_does_not_admit_the_process_prompt() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let agent = AgentProvider::QwenCode;
+    let target = process_observed_fresh_agent_prompt_target(agent.as_str());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(agent))
+        .unwrap();
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            agent.as_str(),
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .ingest_output(b"Trust this folder?\r\n>  Allow?\x1b[3G")
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    replay
+        .ingest_output(format!("{}\x1b[?25h", hidden_framed_editor()).as_bytes())
+        .unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+}
+
+#[test]
+fn a_launcher_does_not_give_a_menu_the_keys_at_a_framed_prompt() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(AgentProvider::Pi))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    let target = process_observed_fresh_agent_prompt_target("pi");
+    let rule = "─".repeat(20);
+    let menu = format!(
+        "Trust this folder?\r\n{rule}\r\n\r\n{rule}\x1b[3;1H\x1b]7501;state=blocked:kind=auth\x07"
+    );
+    replay.ingest_output(menu.as_bytes()).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    replay
+        .ingest_output(b"\x1b]7501;state=working\x07")
+        .unwrap();
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+    replay.ingest_output(b"\x1b]7501;state=idle\x07").unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    replay.record_controller_input();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Refused
+    );
+}
+
+#[test]
+fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
+    use AgentProvider::*;
+    let rule = "─".repeat(20);
+    for (agent, line, column) in [
+        (QwenCode, ">   Message", 3),
+        (Pi, "", 1),
+        (Pi, "", 2),
+        (Opencode, "┃  Ask anything", 4),
+        (Claude, "❯ ", 3),
+        (Codex, "› \x1b[2mAsk anything\x1b[0m", 3),
+    ] {
+        for resumed in [false, true] {
+            let mut replay = replay_with_limits(TerminalReplayLimits::default());
+            replay.observe_direct_agent_launch();
+            replay
+                .observe_agent_identity(AgentIdentityObservation::managed_launch(agent))
+                .unwrap();
+            replay
+                .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                    AgentRuntimeStateSource::ProcessLifecycle,
+                ))
+                .unwrap();
+            if resumed {
+                replay
+                    .observe_provider_conversation_identity(
+                        ProviderConversationIdentityObservation::new(
+                            agent.as_str(),
+                            "conversation-1",
+                            ProviderConversationIdentitySource::LaunchRequest,
+                        ),
+                    )
+                    .unwrap();
+            }
+            let target = process_observed_fresh_agent_prompt_target(agent.as_str());
+            let edge = if agent == Opencode { "┃" } else { &rule };
+            let screen = format!("\x1b[?25l\x1b[H{edge}\r\n{line}\r\n{edge}\x1b[2;{column}H");
+            replay.ingest_output(screen.as_bytes()).unwrap();
+            assert_eq!(
+                replay.agent_prompt_admission(&target),
+                AgentPromptAdmission::Pending,
+                "{agent:?}"
+            );
+            replay.ingest_output(b"\x1b[?2026h\x1b[?25h").unwrap();
+            assert_eq!(replay.prepare_agent_prompt(&target), None);
+            replay.ingest_output(b"\x1b[?2026l").unwrap();
+            assert_eq!(
+                replay.agent_prompt_admission(&target),
+                AgentPromptAdmission::Eligible,
+                "{agent:?} resumed={resumed}"
+            );
+            replay
+                .ingest_output(b"\x1b[H\x1b[2JSign in\r\n>  Allow?\x1b[2;3H")
+                .unwrap();
+            assert_eq!(replay.prepare_agent_prompt(&target), None);
+        }
+    }
+}
+
+/// A person's wait or an exit must not loop or be lost while the first state
+/// stays with the Host.
+#[test]
+fn a_launch_state_is_shown_only_once_the_provider_reports_or_ends() {
+    let launched = || {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.observe_direct_agent_launch();
+        replay
+            .observe_agent_identity(AgentIdentityObservation::managed_launch(
+                AgentProvider::QwenCode,
+            ))
+            .unwrap();
+        let first = replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProcessLifecycle,
+            ))
+            .unwrap();
+        assert_eq!(first, None);
+        for output in [&b"\x1b]7501;state=blocked:kind=auth\x07"[..], b"text"] {
+            replay.ingest_output(output).unwrap();
+        }
+        replay.record_controller_input();
+        let submitted = replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+            .unwrap();
+        assert_eq!(submitted, None);
+        assert_eq!(replay.agent_runtime_state(), None);
+        assert!(!replay.is_stop_boundary());
+        let revision = replay.agent_runtime_state.as_ref().unwrap().revision;
+        assert_eq!(replay.republish_presentation(Instant::now()).unwrap(), None);
+        let unchanged = replay.agent_runtime_state.as_ref().unwrap().revision;
+        assert_eq!(unchanged, revision);
+        replay
+    };
+    for (observation, lifecycle) in [
+        (
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+            AgentRuntimeLifecycle::Running,
+        ),
+        (
+            AgentRuntimeObservation::exited(),
+            AgentRuntimeLifecycle::Exited,
+        ),
+    ] {
+        let mut replay = launched();
+        replay.observe_agent_runtime_state(observation).unwrap();
+        assert_eq!(replay.agent_runtime_state().unwrap().lifecycle, lifecycle);
+    }
+}
+
+/// Gemini CLI 0.74.1 keeps a message unsent whose Enter comes in the same
+/// write, so nothing is typed into its editor yet.
+#[test]
+fn nothing_is_typed_into_geminis_editor() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(
+            AgentProvider::Gemini,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    let target = process_observed_fresh_agent_prompt_target("gemini");
+    let (above, below) = ("▄".repeat(20), "▀".repeat(20));
+    let screen = format!("\x1b[H{above}\r\n >   Message\r\n{below}\x1b[2;4H");
+    replay.ingest_output(screen.as_bytes()).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+}
+
+#[test]
 fn identityless_fresh_prompt_bootstraps_from_the_host_observed_agent_process() {
     let mut runtime_without_agent = replay_with_limits(TerminalReplayLimits::default());
     runtime_without_agent
@@ -3220,6 +3425,7 @@ fn unseeded_session_does_not_invent_default_colors() {
 }
 
 mod agent_progress;
+mod open_menu;
 mod open_review;
 mod program_status;
 mod terminal_dialog;

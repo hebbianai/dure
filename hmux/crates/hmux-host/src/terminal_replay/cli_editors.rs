@@ -4,23 +4,13 @@ use super::approval_dialog::text_of;
 use super::left_message::{DeferredPaste, ExpectedPaste, PastePadding};
 use super::line_reading::{Editor, RowCell};
 use super::{AgentProvider, TerminalReplay};
-use terminal_state_protocol::ColorKind;
+use terminal_core_ghostty::ProjectedColor;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum CliEditor {
     Cline,
     Continue,
     CommandCode,
-}
-
-impl TerminalReplay {
-    pub(crate) fn submit_requires_editor(&self, provider: Option<AgentProvider>) -> bool {
-        provider.and_then(CliEditor::for_provider).is_some()
-            || matches!(
-                self.paste_editor(),
-                Some(super::left_message::PasteEditor::Cli(_))
-            )
-    }
 }
 
 impl CliEditor {
@@ -187,8 +177,11 @@ pub(super) fn matches_text(lines: &[Vec<RowCell>], compact: &str, close_picker: 
 // treat a muted foreground like dim text. Other providers use SGR 2 alone.
 fn painted(replay: &TerminalReplay, row: u16) -> Option<(Vec<RowCell>, Option<usize>)> {
     let mut styles = Vec::new();
-    let mut line = replay.terminal.read_row(row, Some(&mut styles)).ok()?;
-    const INVERSE: u64 = 1 << 4;
+    let mut line = replay
+        .terminal
+        .row_cells_with_styles(row, Some(&mut styles))
+        .ok()?;
+    const INVERSE: u16 = 1 << 4;
     let mut cursor = None;
     for (i, (cell, style)) in line.iter_mut().zip(styles).enumerate() {
         if style.flags & INVERSE != 0 && *cell != RowCell::WideTail {
@@ -197,15 +190,12 @@ fn painted(replay: &TerminalReplay, row: u16) -> Option<(Vec<RowCell>, Option<us
             }
             cursor = Some(i);
         }
-        if let RowCell::Text { faint, .. } = cell
-            && let Some(fg) = style.foreground
-        {
-            *faint |= match fg.kind() {
-                ColorKind::Palette => fg.value == 8,
-                ColorKind::Rgb => {
+        if let RowCell::Text { faint, .. } = cell {
+            *faint |= match style.foreground {
+                ProjectedColor::Palette(8) => true,
+                ProjectedColor::Rgb(r, g, b) => {
                     // OpenTUI blends its placeholder toward the background.
                     // Command Code uses the same muted tone as its rules.
-                    let [_, r, g, b] = fg.value.to_be_bytes();
                     let low = r.min(g).min(b);
                     let high = r.max(g).max(b);
                     low >= 80 && high <= 180 && high - low <= 40
@@ -306,6 +296,7 @@ fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
             return Some(Editor::Draft {
                 width: bar.len() - 2,
                 lines,
+                hermes: None,
             });
         }
     }
@@ -423,6 +414,7 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
             return Some(Editor::Draft {
                 width: width.checked_sub(5)?,
                 lines,
+                hermes: None,
             });
         }
         lines.push(body);
@@ -474,6 +466,7 @@ fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Ed
             return Some(Editor::Draft {
                 width: width.checked_sub(2)?,
                 lines,
+                hermes: None,
             });
         }
     }

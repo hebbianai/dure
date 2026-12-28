@@ -1765,10 +1765,10 @@ impl TerminalCore for GhosttyCoreAdapter {
         (observation.cursor_row, observation.cursor_column)
     }
 
-    fn read_row(
+    fn row_cells_with_styles(
         &self,
         row: u16,
-        styles: Option<&mut Vec<terminal_state_protocol::CellStyle>>,
+        styles: Option<&mut Vec<ProjectedStyle>>,
     ) -> Result<Vec<RowCell>, TerminalReplayError> {
         let observation = self
             .core
@@ -1788,9 +1788,7 @@ impl TerminalCore for GhosttyCoreAdapter {
             .map_err(|error| engine_error("project screen row", error.0))?;
         Ok(projection.rows.first().map_or_else(Vec::new, |row| {
             if let Some(styles) = styles {
-                styles.extend(row.cells.iter().map(|cell| {
-                    super::ghostty_state_projection::cell_style(projection.tables.style(cell), 0)
-                }));
+                styles.extend(row.cells.iter().map(|cell| *projection.tables.style(cell)));
             }
             row.cells
                 .iter()
@@ -2038,12 +2036,8 @@ impl TerminalCore for GhosttyCoreAdapter {
             .application_cursor
     }
 
-    #[cfg(test)]
     fn bracketed_paste(&self) -> bool {
-        self.core
-            .observe()
-            .expect("observe Ghostty mode")
-            .bracketed_paste
+        self.core.observe().is_ok_and(|mode| mode.bracketed_paste)
     }
 
     #[cfg(test)]

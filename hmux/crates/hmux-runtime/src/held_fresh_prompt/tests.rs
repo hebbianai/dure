@@ -758,7 +758,6 @@ fn the_end_of_a_hold_wakes_the_writes_that_wait_for_it() {
         Some(FreshPromptHold::Started)
     );
     let guarded = InputAdmission::DraftGuarded {
-        submit: None,
         wait: Duration::from_secs(1),
         scope: DraftGuardScope::Whole,
     };
@@ -807,4 +806,32 @@ fn a_hold_is_claimed_only_for_a_start_that_still_converges() {
     let spent = Runtime::new();
     spent.person_types(b"my own\r");
     assert_eq!(spent.claim(&asked, TimedOut), None);
+}
+
+#[test]
+fn a_silent_gemini_resume_without_a_process_refuses_the_hold_at_timeout() {
+    use hmux_host::local_protocol::ProviderConversationIdentitySource;
+    use hmux_host::terminal_replay::ProviderConversationIdentityObservation;
+    let runtime = Runtime::new();
+    runtime
+        .host
+        .lock()
+        .unwrap()
+        .observe_provider_conversation_identity(
+            &runtime.fence,
+            ProviderConversationIdentityObservation::new(
+                "gemini",
+                "resumed",
+                ProviderConversationIdentitySource::LaunchRequest,
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.claim(
+            &admission(&brief(BRIEF, true)),
+            AgentPromptWaitOutcome::TimedOut
+        ),
+        None
+    );
+    assert_eq!(runtime.typed(), 0);
 }

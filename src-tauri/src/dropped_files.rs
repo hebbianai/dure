@@ -502,6 +502,31 @@ pub(crate) fn save_received_file(file: DroppedFilePayload) -> Result<ReceivedFil
     Ok(ReceivedFile { path, kind })
 }
 
+/// Opens only the video this command just wrote. The page supplies neither
+/// a path nor a program. A codec the webview cannot play may work here.
+#[tauri::command(async)]
+pub(crate) fn open_received_video(
+    webview: tauri::Webview,
+    file: DroppedFilePayload,
+) -> Result<(), String> {
+    crate::full_window::caller(&webview).ok_or("Only a full window can open a video")?;
+    open_video_in(&paste_root(), file, |path| {
+        tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())
+    })
+}
+
+fn open_video_in(
+    root: &Path,
+    file: DroppedFilePayload,
+    open: impl FnOnce(String) -> Result<(), String>,
+) -> Result<(), String> {
+    let file = decode_payload(file)?;
+    if received_kind(&file) != "video" {
+        return Err("The received file is not a video".into());
+    }
+    open(save_for_viewing(root, &file)?)
+}
+
 /// Puts a file a conversation carries where the share sheet can hand it on,
 /// as [`save_received_file`] does one to view, whatever its kind.
 #[tauri::command(async)]
@@ -1378,6 +1403,29 @@ mod tests {
         };
         assert!(save_for_viewing(root.path(), &refused).is_err());
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn the_default_player_gets_only_the_received_video_in_its_private_folder() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["clip.mp4.command", "clip.app", "clip", "../clip.mp4"] {
+            assert!(open_video_in(root.path(), payload(name, b"clip"), |_| panic!()).is_err());
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        let mut opened = false;
+        open_video_in(root.path(), payload("clip.mp4", b"clip"), |path| {
+            let saved = Path::new(&path);
+            assert_eq!(saved.file_name().unwrap(), "clip.mp4");
+            assert!(saved
+                .canonicalize()
+                .unwrap()
+                .starts_with(root.path().canonicalize().unwrap()));
+            assert_eq!(fs::read(saved).unwrap(), b"clip");
+            opened = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(opened);
     }
 
     #[test]

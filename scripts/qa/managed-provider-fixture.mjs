@@ -63,7 +63,7 @@ export async function submitGuardedText(command, target, text) {
 }
 
 /** Exercise a sender's paste and Enter against the model, including a queued turn. */
-export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, editorIdle, reportsFocus = true, multilineLong = false, duringWork = "DURE_DURING_WORK" }) {
+export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, duringWork = "DURE_DURING_WORK", waitsForEditor = false, idleEditor, reportsFocus = true, multilineLong = false }) {
   const target = ["--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
   const start = modelRequests.length;
   const expected = [];
@@ -73,16 +73,23 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
   };
   const finish = async () => {
     await advanceModel();
-    if (editorIdle) {
-      await waitFor(() => editorIdle(modelRequests.length), "idle editor after the model reply");
-      return;
-    }
+    if (idleEditor) return waitFor(idleEditor, "idle editor after the model reply");
     await waitFor(async () => {
       const { agentRuntimeState } = await command(["session", "show", session.session_id]);
       return agentRuntimeState?.activity === "waiting" && agentRuntimeState.attention === "none";
     }, "idle after the model reply");
   };
 
+  // A readline provider reopens its editor only after the answer. Hold
+  // the answer across the start of the next transaction, then let it finish.
+  const sendDuringReply = async (text) => {
+    if (waitsForEditor) {
+      await Promise.all([send(text), delay(450).then(advanceModel)]);
+    } else {
+      await send(text);
+      await advanceModel();
+    }
+  };
   if (largeOnly) {
     await send(largeOnly.padEnd(3000, "x"));
     await finish();
@@ -95,8 +102,7 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
     const long = (prefix, length) => (multilineLong ? prefix + "\n2\n3\n4\n" : prefix).padEnd(length, "x");
     await send(long("DURE_LONG_", 600));
     await waitFor(() => modelRequests.length === start + expected.length, "long message held at the model");
-    await send(duringWork);
-    await advanceModel();
+    await sendDuringReply(duringWork);
     await finish();
     if (reportsFocus) await command(["send-keys", ...target, "--literal", "\x1b[O"]);
     await send("DURE_UNFOCUSED");
@@ -107,8 +113,12 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
     await finish();
     await send("DURE_ELEVEN\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11");
     await finish();
-    await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => send("DURE_PAIR_SECOND"))]);
-    await advanceModel();
+    if (waitsForEditor) {
+      await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => sendDuringReply("DURE_PAIR_SECOND"))]);
+    } else {
+      await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => send("DURE_PAIR_SECOND"))]);
+      await advanceModel();
+    }
     await finish();
   }
 
