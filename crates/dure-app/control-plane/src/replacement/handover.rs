@@ -10,10 +10,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dure_backend_client::local_stream::connect_to_own;
 use dure_backend_client::peer::{BackendProgram, Exact, bound_at, exact_peer};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 
 use crate::ServiceDescriptor;
 use crate::workflow_launch::started_hosts::Carried;
@@ -52,7 +52,7 @@ pub(crate) async fn prove(
 }
 
 async fn prove_as(socket: &Path, current: &ServiceDescriptor, backend: &Backend) -> Option<Exact> {
-    let stream = tokio::time::timeout(PROOF_TIMEOUT, UnixStream::connect(socket))
+    let stream = tokio::time::timeout(PROOF_TIMEOUT, connect_to_own(socket))
         .await
         .ok()?
         .ok()?;
@@ -76,7 +76,7 @@ pub(crate) async fn exchange(
     proven: Option<&Proven>,
     most: u64,
 ) -> io::Result<(Vec<u8>, bool)> {
-    let mut stream = UnixStream::connect(socket).await?;
+    let mut stream = connect_to_own(socket).await?;
     let proven = proven.filter(|proven| proven.socket == socket);
     let before = proven.is_some_and(|proven| {
         bound_at(&stream, socket) && exact_peer(&stream).as_ref() == Some(&proven.process)
@@ -135,7 +135,7 @@ struct Backend {
 #[cfg(target_os = "linux")]
 impl Backend {
     fn this_release(own_executable: &Path) -> Option<Self> {
-        let own = std::fs::canonicalize(own_executable).ok()?;
+        let own = dunce::canonicalize(own_executable).ok()?;
         let release = own.parent()?.parent()?;
         Some(Self {
             releases: release.parent()?.to_path_buf(),
@@ -187,7 +187,7 @@ pub(crate) mod test_support {
     /// running the binary it runs.
     pub(crate) fn served_here(root: &Path, socket: &Path) -> ServiceDescriptor {
         use std::os::unix::fs::MetadataExt as _;
-        let executable = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let executable = dunce::canonicalize(std::env::current_exe().unwrap()).unwrap();
         let file = std::fs::metadata(&executable).unwrap();
         serde_json::from_value(json!({
             "schemaVersion": crate::SERVICE_DESCRIPTOR_SCHEMA_VERSION,
@@ -577,7 +577,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("old.sock");
         let served = answering(&socket, json!({}));
-        let stream = UnixStream::connect(&socket).await.unwrap();
+        let stream = connect_to_own(&socket).await.unwrap();
         assert!(BackendProgram::ThisBuild.prove(&stream, &socket).is_some());
         assert!(BackendProgram::Release.prove(&stream, &socket).is_none());
         served.abort();

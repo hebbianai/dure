@@ -1,10 +1,14 @@
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 use super::*;
+use crate::gateway::{output_peer_closed, relay_gateway, relay_gateway_watching};
 
 const REQUEST: &[u8] = b"request\n";
 const RESPONSE: &[u8] = b"response\n";
 
 /// A backend that answers only `delay` after the gateway sent its request.
-async fn answer_after(mut backend: UnixStream, delay: Duration) -> Vec<u8> {
+async fn answer_after(mut backend: tokio::net::UnixStream, delay: Duration) -> Vec<u8> {
     tokio::time::sleep(delay).await;
     // A gateway that already gave up has closed its end; the relay result
     // is what the test asserts.
@@ -21,7 +25,7 @@ async fn the_gateway_relays_a_journaled_response_slower_than_the_default_deadlin
     // host's Run keeps starting either way, so the caller must see its answer.
     let slow = REQUEST_DEADLINE + REQUEST_IO_TIMEOUT + Duration::from_secs(10);
     assert!(slow < WORKFLOW_REQUEST_DEADLINE);
-    let (gateway, backend) = UnixStream::pair().unwrap();
+    let (gateway, backend) = tokio::net::UnixStream::pair().unwrap();
     let mut output = Vec::new();
 
     let (relayed, request) = tokio::join!(
@@ -34,9 +38,65 @@ async fn the_gateway_relays_a_journaled_response_slower_than_the_default_deadlin
     assert_eq!(output, RESPONSE);
 }
 
+/// A request, and more input once the backend has answered and hung up.
+struct LateInput {
+    request: &'static [u8],
+    answered: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+impl tokio::io::AsyncRead for LateInput {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if !self.request.is_empty() {
+            buffer.put_slice(std::mem::take(&mut self.request));
+            return Poll::Ready(Ok(()));
+        }
+        if let Some(answered) = &mut self.answered {
+            std::task::ready!(Pin::new(answered).poll(context)).unwrap();
+            self.answered = None;
+            buffer.put_slice(b"rest\n");
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn an_answer_counts_although_the_rest_of_the_input_finds_nobody() {
+    let (gateway, mut backend) = tokio::net::UnixStream::pair().unwrap();
+    let (tell, answered) = tokio::sync::oneshot::channel();
+    let input = LateInput {
+        request: REQUEST,
+        answered: Some(answered),
+    };
+    // Slow enough to take the answer after the input failed.
+    let (output, mut client) = tokio::io::duplex(1);
+
+    let (relayed, (), read) = tokio::join!(
+        relay_gateway(gateway, input, output),
+        async {
+            let mut request = [0; REQUEST.len()];
+            backend.read_exact(&mut request).await.unwrap();
+            backend.write_all(RESPONSE).await.unwrap();
+            drop(backend);
+            tell.send(()).unwrap();
+        },
+        async {
+            let mut read = Vec::new();
+            client.read_to_end(&mut read).await.unwrap();
+            read
+        },
+    );
+
+    assert_eq!(read, RESPONSE);
+    relayed.expect("the backend answered");
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_gateway_still_gives_up_on_a_backend_that_never_answers() {
-    let (gateway, _backend) = UnixStream::pair().unwrap();
+    let (gateway, _backend) = tokio::net::UnixStream::pair().unwrap();
     let started = tokio::time::Instant::now();
 
     let relayed = relay_gateway(gateway, REQUEST, Vec::new()).await;
@@ -59,7 +119,7 @@ async fn the_gateway_still_gives_up_on_a_backend_that_never_answers() {
 async fn the_gateway_relays_an_outbox_read_that_waits_its_whole_deadline() {
     let read = REQUEST_DEADLINE + crate::client_outbox::READ_WAIT;
     assert_eq!(read, Duration::from_secs(45));
-    let (gateway, backend) = UnixStream::pair().unwrap();
+    let (gateway, backend) = tokio::net::UnixStream::pair().unwrap();
     let mut output = Vec::new();
 
     let (relayed, request) = tokio::join!(
@@ -91,7 +151,7 @@ fn pipe_pair() -> (std::fs::File, std::fs::File) {
 async fn the_gateway_ends_and_closes_its_backend_socket_when_its_stdout_pipe_reader_leaves() {
     use std::os::fd::AsRawFd;
 
-    let (gateway, mut backend) = UnixStream::pair().unwrap();
+    let (gateway, mut backend) = tokio::net::UnixStream::pair().unwrap();
     let (client_read, gateway_write) = pipe_pair();
     let stdout_fd = gateway_write.as_raw_fd();
     let gateway_out = tokio::fs::File::from_std(gateway_write);
@@ -144,8 +204,8 @@ async fn the_gateway_ends_when_its_stdout_socket_peer_leaves_and_keeps_serving_o
     use std::os::fd::AsRawFd;
 
     // Socket-backed stdout (as some sshd setups use): peer close ends the gateway.
-    let (gateway, mut backend) = UnixStream::pair().unwrap();
-    let (client_read, gateway_out) = UnixStream::pair().unwrap();
+    let (gateway, mut backend) = tokio::net::UnixStream::pair().unwrap();
+    let (client_read, gateway_out) = tokio::net::UnixStream::pair().unwrap();
     let stdout_fd = gateway_out.as_raw_fd();
     let relay = tokio::spawn(async move {
         relay_gateway_watching(gateway, REQUEST, gateway_out, output_peer_closed(stdout_fd)).await
@@ -164,7 +224,7 @@ async fn the_gateway_ends_when_its_stdout_socket_peer_leaves_and_keeps_serving_o
     ));
 
     // Open stdout pipe: a response arriving after several poll intervals succeeds.
-    let (gateway, backend) = UnixStream::pair().unwrap();
+    let (gateway, backend) = tokio::net::UnixStream::pair().unwrap();
     let (client_read, gateway_write) = pipe_pair();
     let stdout_fd = gateway_write.as_raw_fd();
     let gateway_out = tokio::fs::File::from_std(gateway_write);

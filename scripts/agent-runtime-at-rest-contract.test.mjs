@@ -22,6 +22,12 @@ describe("the change an agent keeps for its rest, as its backend shows it (#3902
     expect(parseAgentRuntimeAtRest({ ...waiting, cause: "deadline_passed" })?.cause).toBe("deadline_passed");
   });
 
+  it("reads the stop its agent goes on from, and passes over one it can't read (#4621)", () => {
+    const goesOnFrom = "epoch-1:stop-1";
+    expect(parseAgentRuntimeAtRest({ ...waiting, goesOnFrom })?.goesOnFrom).toBe(goesOnFrom);
+    expect(parseAgentRuntimeAtRest({ ...waiting, goesOnFrom: true })).toEqual(waiting);
+  });
+
   it.each([
     ["no change", undefined],
     ["no choice", { ...waiting, choice: undefined }],
@@ -67,5 +73,6 @@ describe("a request that asks to wait (#3902)", () => {
     expect(agentRuntimeTransitionBody({
       ...request, atRest: { replaces: "at-rest-change-1", withinMs: 60_000 },
     }).atRest).toEqual({ replaces: "at-rest-change-1", withinMs: 60_000 });
+    expect(agentRuntimeTransitionBody({ ...request, atRest: { goesOn: true } }).atRest).toEqual({ goesOn: true });
   });
 });

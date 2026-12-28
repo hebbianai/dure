@@ -498,7 +498,10 @@ async fn a_question_nobody_answers_for_a_day_reports_the_loss_also_without_codex
     let mut chat = Cloud::new().await;
     assert_eq!(chat.send("next").await["delivery"], "queued");
     chat.lose().await;
-    let lost_at = chat.page().await.rows.last().unwrap().item.created_at_ms;
+    // Not the last row, which says that the session is ready again.
+    let page = chat.page().await;
+    let lost = crate::agent_conversation_outcome::lost_turn(&chat.binding, &page.rows);
+    let lost_at = lost.unwrap().exit.created_at_ms;
     let day = lost_at + 24 * 60 * 60 * 1000;
     assert_eq!(chat.step().await.map(|at| at < day), Some(true));
     // The CLI goes away while the question waits.
