@@ -5,7 +5,7 @@
 //! Managed Hmux input crosses this authenticated boundary and reaches the Host
 //! through the app's typed terminal-surface command path.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -728,43 +728,11 @@ pub fn cli_request_complete(
 pub(crate) use crate::random_token::gen_token;
 
 fn write_server_descriptor(dir: &Path, descriptor: &ServerDescriptor) -> std::io::Result<()> {
-    let path = dir.join("server.json");
-    let temporary_path = dir.join(format!(".server.json.{}.tmp", gen_token()?));
     let mut contents = serde_json::to_vec(descriptor).map_err(std::io::Error::other)?;
     contents.push(b'\n');
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary_path)?;
-        file.write_all(&contents)?;
-        file.sync_all()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            if path
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.file_type().is_symlink())
-            {
-                return Err(std::io::Error::other(
-                    "refusing to replace symlinked server descriptor",
-                ));
-            }
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        // Replaces an existing descriptor in one step on every platform, so a
-        // reader never finds it missing.
-        std::fs::rename(&temporary_path, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary_path);
-    }
-    result
+    // Replaces an existing descriptor in one step on every platform, so a
+    // reader never finds it missing.
+    crate::managed_hooks::write_owner_only_file(dir, &dir.join("server.json"), &contents, 0o600)
 }
 
 /// 앱 시작 시 호출. 서버 스레드를 띄우고 현재 앱 채널의 server.json에
@@ -2784,16 +2752,8 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn server_descriptor_is_published_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let directory =
-            std::env::temp_dir().join(format!("hebbian-ide-server-test-{}", gen_token().unwrap()));
-        std::fs::create_dir(&directory).unwrap();
-
-        let descriptor = ServerDescriptor {
+    fn descriptor() -> ServerDescriptor {
+        ServerDescriptor {
             app_instance_lock_version: crate::app_instance::LOCK_VERSION,
             schema_version: 1,
             api_version: CLI_API_VERSION,
@@ -2809,8 +2769,32 @@ mod tests {
             capabilities: SERVER_CAPABILITIES,
             capability_features: SERVER_CAPABILITY_FEATURES,
             local_api: None,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_descriptor_opens_for_this_account_only_also_where_a_wider_one_lay() {
+        use crate::managed_hooks::windows_tests::{
+            folder_open_to_all, opens_for_this_account_only,
         };
-        write_server_descriptor(&directory, &descriptor).unwrap();
+        let (folder, path) = folder_open_to_all("server.json");
+        write_server_descriptor(folder.path(), &descriptor()).unwrap();
+        assert!(opens_for_this_account_only(&path));
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["token"], "test-token");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn server_descriptor_is_published_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory =
+            std::env::temp_dir().join(format!("hebbian-ide-server-test-{}", gen_token().unwrap()));
+        std::fs::create_dir(&directory).unwrap();
+
+        write_server_descriptor(&directory, &descriptor()).unwrap();
 
         let path = directory.join("server.json");
         assert_eq!(

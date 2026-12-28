@@ -74,8 +74,10 @@ fn codex_notify_script_path(control_dir: &Path) -> PathBuf {
     control_dir.join(CODEX_NOTIFY_SCRIPT_FILE)
 }
 
-/// owner-only 원자 발행 — Claude settings 쓰기와 같은 계약(create_new 임시
-/// 파일, symlink 교체 거부, rename). `mode`는 unix 전용(스크립트는 0o700).
+/// Writes `path`, a file in `control_dir` that only this account may open, in
+/// one step: the new file is made private and then takes the old one's place,
+/// so an older file's wider access goes with it. A link in its place is refused
+/// on Unix. `mode` is for Unix: a script is `0o700`.
 pub(crate) fn write_owner_only_file(
     control_dir: &Path,
     path: &Path,
@@ -90,14 +92,7 @@ pub(crate) fn write_owner_only_file(
         crate::server::gen_token()?
     ));
     let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(mode);
-        }
-        let mut file = options.open(&temporary_path)?;
+        let mut file = dure_private_files::create_private_file(&temporary_path)?;
         file.write_all(contents)?;
         file.sync_all()?;
         #[cfg(unix)]
@@ -109,12 +104,12 @@ pub(crate) fn write_owner_only_file(
                 .is_ok_and(|metadata| metadata.file_type().is_symlink())
             {
                 return Err(std::io::Error::other(
-                    "refusing to replace a symlinked managed hook file",
+                    "refusing to replace a symlinked owner-only file",
                 ));
             }
             file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
-        std::fs::rename(&temporary_path, path)
+        dure_private_files::replace_file(&temporary_path, path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(temporary_path);
@@ -667,6 +662,41 @@ pub(crate) fn prepare_managed_exec_with_prefix(
         &crate::dure_cli_install::installed_companion(&channel.name, &home)?,
         |name| crate::provider_preflight::launch_program(name, context.cwd),
     )
+}
+
+#[cfg(all(test, windows))]
+pub(crate) mod windows_tests {
+    use super::*;
+
+    /// A folder that every account may read, with an older `name` in it that
+    /// took that over. Everyone goes by the number that is the same in every
+    /// language.
+    pub(crate) fn folder_open_to_all(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let granted = std::process::Command::new("icacls")
+            .arg(folder.path())
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success(), "{granted:?}");
+        let path = folder.path().join(name);
+        std::fs::write(&path, "older").unwrap();
+        assert!(!opens_for_this_account_only(&path));
+        (folder, path)
+    }
+
+    pub(crate) fn opens_for_this_account_only(path: &Path) -> bool {
+        dure_private_files::Entry::at(path).unwrap().owner_only()
+    }
+
+    #[test]
+    fn an_owner_only_file_opens_for_this_account_only_also_where_a_wider_one_lay() {
+        let (folder, path) = folder_open_to_all("settings.json");
+        write_owner_only_file(folder.path(), &path, b"newer", 0o600).unwrap();
+        assert!(opens_for_this_account_only(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
 }
 
 #[cfg(test)]
