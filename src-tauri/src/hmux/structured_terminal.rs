@@ -918,7 +918,7 @@ impl HmuxManager {
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
-                access.delivery(reservation.webview.instance_id()),
+                access,
                 pane_attachment,
                 Some(StructuredTerminalGenerationProof::new(session_descriptor)),
                 Some(session_summary),
@@ -1002,7 +1002,7 @@ impl HmuxManager {
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
-                access.delivery(reservation.webview.instance_id()),
+                access,
                 pane_attachment,
                 None,
                 None,
@@ -1020,12 +1020,13 @@ impl HmuxManager {
         &self,
         reservation: &StructuredTerminalReservation,
         fitted: (AttachedStream, Option<u32>),
-        delivery: StructuredTerminalDelivery,
+        access: RequestedTerminalSurfaceAccess,
         pane_attachment: PaneAttachmentIdentity,
         generation_proof: Option<StructuredTerminalGenerationProof>,
         session: Option<SessionSummary>,
     ) -> Result<StructuredTerminalAttachReceipt, String> {
         let (surface, cell_limit) = fitted;
+        let delivery = surface.delivery(access, reservation.webview.instance_id());
         // Kept first: the terminal is smaller now, whatever becomes of this pane.
         let max_cells = match &surface {
             AttachedStream::Viewport(view) => self

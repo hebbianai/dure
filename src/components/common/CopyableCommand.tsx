@@ -3,6 +3,7 @@ import { Check, Copy } from "lucide-react";
 import { WholeWords } from "@/components/ui/whole-words";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { t } from "@/lib/i18n";
+import { splitAfter } from "@/lib/ui/splitAfter";
 import { cn } from "@/lib/utils";
 
 /** A command to run in a terminal, on its own line: a click anywhere on it
@@ -42,7 +43,7 @@ export function CopyableCommand({
 				)}
 			>
 				{wrap
-					? command.split(/(?<=\/)/).map((part, index) => (
+					? splitAfter(command, "/").map((part, index) => (
 							// A path breaks after its slashes, never inside a name.
 							<WholeWords key={index} text={part} />
 						))

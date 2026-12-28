@@ -52,7 +52,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { useFindWorkConversation, WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { useFindWorkConversation, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -327,6 +327,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					<WorkWriteFirst
 						profile={row.agent.profile}
 						agentId={row.agent.app.id}
+						reviewAction={review.action}
 						name={name}
 						now={now}
 						fileContext={fileContext}
@@ -376,16 +377,13 @@ const runsInTerminal = (agent: Agent) => agentSessionWindowTarget(agent)?.kind =
  * when asked (About or Team). Its terminal shows in the session's place, not
  * beside it: the column may show it already, and one terminal is never drawn
  * twice here. */
-function AgentWork({
-	row,
-	agent,
-	name,
-}: {
+function AgentWork({ row, agent, name }: {
 	row: WorkRow;
 	agent: Agent;
 	name: string;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const review = useWorkReview(row, undefined, !!side?.open && side.tab === "review");
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const shell = useWorkPersonalShell(row);
@@ -455,7 +453,7 @@ function AgentWork({
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
-					firstMessage={row.agent && { profile: row.agent.profile, name }}
+					firstMessage={row.agent && { profile: row.agent.profile, name, reviewAction: review.action }}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}
@@ -471,6 +469,7 @@ function AgentWork({
 					agent={agent}
 					personalTerminalTarget={shell.target}
 					hasWork={false}
+					review={review.panel}
 					hasFiles={false}
 					onOpenShell={shell.target && shell.open}
 					tab={side.tab}
@@ -824,7 +823,7 @@ function DirectTimeline({
 				messages === undefined ? (
 					<WorkConversationWait profile={profile} onAgain={readAgain} />
 				) : (
-					<PaneEmptyState title={t("work.conversation.nothingYet")} />
+					<WorkConversationEmpty profile={profile} />
 				)
 			) : (
 				<TeamTimeline

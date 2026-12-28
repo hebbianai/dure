@@ -4,6 +4,7 @@ import { APP_BACKEND_ID } from "./app-control-location.mjs";
 import { loadBackendProfiles, resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
+import { integrationCommand } from "./integration-commands-help.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { isOlderReader, olderReaderNotices } from "./older-readers.mjs";
 import { onThisComputer, readRegisteredAccounts } from "./recovery-accounts.mjs";
@@ -13,13 +14,6 @@ import {
   inspectOrchestrationIntegrations,
   runOrchestrationIntegrationAction,
 } from "./orchestration-integration.mjs";
-
-// The app's settings page runs these commands only when they match its own
-// copies verbatim (src/lib/agents/agentEnvironment.ts), so never reword them.
-function integrationCommand(action, provider) {
-  return `dure integration ${action} --global${provider ? ` --provider ${provider}` : ""}` +
-    (action === "refresh" ? "" : " --approve-global-config");
-}
 
 /** This computer's profile catalog size: 0 without one, null when unreadable. */
 function profileCatalogBytes(environment, homeDirectory) {

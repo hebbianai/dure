@@ -135,6 +135,9 @@ export const isCloudChangesRow = (body: AgentTimelineItemBodyV1): boolean =>
  * as the backend reads it. */
 const UNPUSHED_LINE = /(?:^|\n)[ \t*`_-]*Changes not pushed\.[ \t*`_-]*\s*$/;
 
+/** An answer without the line that says its changes were not pushed. */
+export const withoutUnpushed = (markdown: string): string => markdown.replace(UNPUSHED_LINE, "");
+
 /** The rows as Chat shows them: where a turn's changes wait in the cloud, its
  * answer leaves out the line that says so, since Dure's own stands below it. */
 export function withoutUnpushedLine(
@@ -147,7 +150,7 @@ export function withoutUnpushedLine(
 		while (answer >= 0 && rows[answer].item.body.type !== "message") answer--;
 		const row = rows[answer];
 		if (row?.item.body.type !== "message" || row.item.body.role !== "assistant") continue;
-		const markdown = row.item.body.markdown.replace(UNPUSHED_LINE, "");
+		const markdown = withoutUnpushed(row.item.body.markdown);
 		if (markdown === row.item.body.markdown) continue;
 		shown ??= [...rows];
 		shown[answer] = { ...row, item: { ...row.item, body: { ...row.item.body, markdown } } };
