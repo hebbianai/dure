@@ -525,6 +525,18 @@ fn a_main_the_reopen_builds_is_main_and_one_a_page_made_is_not() {
 }
 
 #[test]
+fn reopening_twice_rebuilds_and_records_main_once() {
+    let app = test_support::app_without_windows(builder());
+    let popout = window(&app, "win-popout-desk-a");
+    super::reopen_main(app.handle());
+    super::reopen_main(app.handle());
+    assert!(app.state::<FullWindows>().admits(MAIN_WINDOW_LABEL));
+    assert!(app.get_webview_window(MAIN_WINDOW_LABEL).is_some());
+    assert!(app.get_webview_window(popout.label()).is_some());
+    assert_eq!(app.webview_windows().len(), 2);
+}
+
+#[test]
 fn a_full_window_opens_a_full_window_on_its_desktop() {
     let app = app();
     let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();

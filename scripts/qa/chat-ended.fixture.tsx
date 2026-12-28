@@ -22,6 +22,8 @@
 // `cloud_unanswered` once Dure took its question back.
 // `failed_words`, `failed_limit` and `failed_again` are a turn that failed:
 // with the provider's words alone, at a limit, and for a cause that may pass.
+// `failed_unconfirmed` is a start that nobody confirmed (#4817), and
+// `failed_refused` one its host refused.
 // `goes_on` is a turn that a passing fault cut off and Dure repairs by itself
 // (#4529): `goes_on_unreached` while the provider can't be reached,
 // `goes_on_soon` before Dure set the wait, and `goes_on_went` once the agent
@@ -35,9 +37,11 @@ import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatRepairs } from "@/components/agents/chat/useChatRepairs";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { CloudPushes } from "@/components/settings/CloudPushes";
+import { CloudUses } from "@/components/settings/CloudUses";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { beginCloudStepWait, updateCloudStepWait } from "@/lib/agents/chat/cloudStepWait";
+import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
@@ -60,7 +64,7 @@ setLang(lang);
 document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
-if (scene.startsWith("cloud_question_") || scene === "cloud_allowed") {
+if (scene.startsWith("cloud_question_") || scene === "cloud_allowed" || scene === "cloud_uses") {
 	const bridge = (
 		window as unknown as {
 			__TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> };
@@ -74,10 +78,16 @@ if (scene.startsWith("cloud_question_") || scene === "cloud_allowed") {
 				seenBy: repository === "sample/repo" ? "public" : "internal",
 				atMs: 1_798_300_000_000,
 			}));
+		if (command === "cloud_use_grants")
+			return ["sample/repo", "sample/another-repository-with-a-long-name"].map((repository) => ({
+				repository,
+				clouds: repository === "sample/repo" ? ["codex", "claude"] : ["codex"],
+				atMs: 1_798_300_000_000,
+			}));
 		const answer = await original(command, args);
 		if (command !== "app_caps") return answer;
 		const capabilities = answer as { features: string[] };
-		return { ...capabilities, features: [...capabilities.features, "cloud-push.allowed-v1"] };
+		return { ...capabilities, features: [...capabilities.features, "cloud-push.allowed-v1", "cloud-use.allowed-v1"] };
 	};
 }
 const identity = {
@@ -349,6 +359,19 @@ if (failure) {
 		ended,
 	];
 }
+const closedStart = scene === "failed_unconfirmed" || scene === "failed_refused";
+if (closedStart) {
+	const ended = row(7, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }, "qa-message");
+	ended.item.createdAtMs = Date.now() - 240_000;
+	const saysSo = row(6, { type: "error", code: "agent_conversation_turn_unconfirmed", message: DELIVERY_UNCONFIRMED_WORDS }, "qa-message");
+	const [started, asked] = unread;
+	SCENES[scene] = [
+		{ ...started, item: { ...started.item, createdAtMs: ended.item.createdAtMs - 60_000 } },
+		asked,
+		...(scene === "failed_unconfirmed" ? [saysSo] : []),
+		ended,
+	];
+}
 const goesOn = scene.startsWith("goes_on");
 if (goesOn) {
 	const cut = failedRows("server_error", null, "API Error: Connection dropped (ECONNRESET)");
@@ -504,6 +527,9 @@ const base = qaChatSessionView({
 		}),
 	...(goesOn && scene !== "goes_on_went" && {
 		latestFailure: { itemId: "qa-9", createdAtMs: Date.now(), reason: "provider_error", userInput: UNREAD },	}),
+	...(closedStart && {
+		latestFailure: { itemId: "qa-7", createdAtMs: Date.now() - 240_000, reason: "provider_error", userInput: UNREAD },
+	}),
 	...(failure && {
 		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: UNREAD },
 	}),
@@ -615,9 +641,9 @@ if (!hasTranscript || followup) {
 }
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
-		{scene === "cloud_allowed" ? (
+		{scene === "cloud_allowed" || scene === "cloud_uses" ? (
 			<div className="p-4" style={{ width: narrow ? 340 : 560 }}>
-				<CloudPushes />
+				{scene === "cloud_uses" ? <CloudUses /> : <CloudPushes />}
 			</div>
 		) : (
 			<EndedChat />

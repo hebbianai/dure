@@ -128,4 +128,26 @@ describe("storage rows", () => {
 			status: { kind: "kept", hold: "in_use" },
 		});
 	});
+
+	it("keeps ignored_files rows under Kept with their whole size and file names", () => {
+		const digest = "a".repeat(64);
+		const ignored: WorktreeReclaimCandidate = {
+			...candidate(`${REPO}/.worktrees/env`, "ignored_files", 4 * GIB),
+			ignoredFiles: { entries: [".env", "output/"], more: 2, digest },
+		};
+		const rows = storageRows({ repositoryPath: REPO, checkouts: [ignored] });
+		expect(rows).toEqual([
+			{
+				key: `${REPO}/.worktrees/env`,
+				branch: "agent/env",
+				path: null,
+				sizeBytes: 4 * GIB,
+				status: {
+					kind: "kept",
+					hold: "ignored_files",
+					ignoredFiles: { entries: [".env", "output/"], more: 2, digest },
+				},
+			},
+		]);
+	});
 });

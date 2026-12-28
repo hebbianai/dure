@@ -74,6 +74,12 @@ const paneHealthHover = {
     )),
 };
 
+const settingsStorage = {
+  page: "scripts/qa/settings-storage.fixture.html",
+  scenes: ["en", "ko", "fr"].flatMap((lang) =>
+    ["rows", "confirm-one", "confirm-many", "result"].map((state) => `${state}-${lang}`)),
+};
+
 /**
  * The pages a capture can show. `app` is the whole app over the canned
  * backend; the others are QA browser fixtures that render their components
@@ -140,13 +146,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1100, height: 760 },
     scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
-      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible, a limited account, a start that failed, and one that waits about its folder",
+      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
+      "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
-    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "changed-windows", "missing", "mode", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
   },
   "pane-health-hover": {
@@ -195,14 +202,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-cloud-question": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko"],
-    about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, and those repositories in Settings",
+    scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko", "cloud_uses", "cloud_uses-ko", "cloud_uses-narrow", "cloud_uses-narrow-ko"],
+    about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, those repositories in Settings, and the ones that use the cloud when possible",
   },
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow"],
-    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane",
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane; and a start that nobody confirmed, beside one its host refused",
   },
   "chat-goes-on": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -293,6 +300,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "An agent pane's toolbar, a form selector and the chat composer",
   },
+  "settings-storage": {
+    ...settingsStorage,
+    viewport: { width: 760, height: 760 },
+    about: "Settings → Storage worktrees with ignored files: rows, single and scrolling multi-worktree confirmations, and post-removal result line in English, Korean and French",
+  },
   "project-move": {
     page: "scripts/qa/project-move.fixture.html",
     viewport: { width: 1000, height: 800 },
@@ -331,6 +343,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["menu-empty", "menu-few", "menu-many", "settings", "settings-local", "name", "code", "paste", "failed", "finishing", "done",
       "menu-few-ko", "settings-ko", "settings-local-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
+  },
+  "sign-in-expiry-notice": {
+    page: "scripts/qa/sign-in-expiry-notice.fixture.html",
+    viewport: { width: 460, height: 360 },
+    scenes: ["one", "few", "many", "one-ko", "few-ko"],
+    about: "Bundled 3-day sign-in expiry corner notice with one, few, and many expiring logins",
   },
   "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
   "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },

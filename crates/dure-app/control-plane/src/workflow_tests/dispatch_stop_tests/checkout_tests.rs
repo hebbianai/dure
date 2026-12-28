@@ -856,3 +856,43 @@ async fn checkout_legacy_permit_recovery_requires_a_committed_stop() {
         }
     }
 }
+
+#[tokio::test]
+async fn registered_checkout_with_ignored_env_refuses_plain_removal() {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let seed =
+        seed_dispatch_stop(&state, &root, SpawnWorkspaceOwnership::RegisteredDureOwned).await;
+    let stop_count = install_runtime(&mut state, seed.provider_id.clone(), None);
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    fs::write(seed.checkout.join(".gitignore"), ".env\n").unwrap();
+    git(&seed.checkout, &["add", ".gitignore"]);
+    git(&seed.checkout, &["commit", "-m", "ignore env"]);
+    fs::write(seed.checkout.join(".env"), "SECRET=keep\n").unwrap();
+
+    let preview = preview_stop(&state, "ignored-env-remove", &seed.spawn_operation_id)
+        .await
+        .unwrap();
+    let error = call_dispatch_stop(
+        &state,
+        "ignored-env-remove-apply",
+        "dispatch.stop.apply",
+        apply_body(&preview),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "agent_dispatch_stop_checkout_unavailable");
+    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fs::read_to_string(seed.checkout.join(".env")).unwrap(),
+        "SECRET=keep\n",
+        "ignored .env must survive agent+worktree removal"
+    );
+}

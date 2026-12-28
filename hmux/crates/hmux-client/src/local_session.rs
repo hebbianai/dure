@@ -288,6 +288,7 @@ impl LocalSession {
         let mut connection = self.connect_with_options(
             ConnectionOptions::new(self.writable_attach_role(), None)
                 .with_initial_snapshot_profile(Some(ScreenSnapshotProfile::ViewportOnly))
+                .with_automated_input(true)
                 .with_handshake_deadline(deadline),
         )?;
         let request_id = next_request_id("external_input");

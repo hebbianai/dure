@@ -16,6 +16,22 @@ import { composeReturnLayout } from "@/lib/workspace/window/popoutReturnLayout";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
 import { closePopoutWindow, openPopoutWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
+import type { Space } from "@/types";
+
+/** The regular Space a popout Space's panes return to: its origin Space while
+ *  that Space still exists, otherwise the first regular Space. */
+export function popoutReturnTargetSpace(
+  spaces: readonly Space[],
+  popoutDesktopId: string,
+): Space | undefined {
+  const desktop = spaces.find((d) => d.id === popoutDesktopId);
+  if (desktop?.kind !== "popout") return undefined;
+  const origin = desktop.originSpaceId
+    ? spaces.find((d) => d.id === desktop.originSpaceId && d.kind !== "popout")
+    : undefined;
+  const target = origin ?? spaces.find((d) => d.kind !== "popout");
+  return target && target.id !== popoutDesktopId ? target : undefined;
+}
 
 /** A popout Space is named after its one pane, in full: what shows the name
  * shortens it to the room it has (#4663). */
@@ -169,13 +185,8 @@ async function returnPanels(popoutDesktopId: string): Promise<boolean> {
   const state = useStore.getState();
   const desktop = state.spaces.find((d) => d.id === popoutDesktopId);
   if (desktop?.kind !== "popout") return false;
-  const originAlive =
-    desktop.originSpaceId &&
-    state.spaces.some((d) => d.id === desktop.originSpaceId && d.kind !== "popout");
-  const targetId = originAlive
-    ? (desktop.originSpaceId as string)
-    : state.spaces.find((d) => d.kind !== "popout")?.id;
-  if (!targetId || targetId === popoutDesktopId) return false;
+  const targetId = popoutReturnTargetSpace(state.spaces, popoutDesktopId)?.id;
+  if (!targetId) return false;
 
   const api = getDockview(popoutDesktopId);
   const panelIds = api?.panels.map((panel) => panel.id) ?? [];

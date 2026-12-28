@@ -17,6 +17,7 @@ import { createValueStore } from "@/lib/state/broadcast";
 import { useStore } from "@/store";
 import {
 	type CheckoutStorage,
+	ignoredFilesWorktrees,
 	reclaimScanOf,
 	removableBytes,
 	removableWorktrees,
@@ -156,13 +157,23 @@ export function inspectProjectStorage(path: string): Promise<void> {
 	});
 }
 
-/** Remove every worktree the latest scan offered, then look again. */
-export async function reclaimProjectWorktrees(path: string): Promise<void> {
+async function reclaimSelected(
+	path: string,
+	includeIgnored: boolean,
+): Promise<void> {
 	const current = store.get().projects[path];
 	if (current?.status !== "ready") return;
-	const instances = removableWorktrees(current.scan).map(
-		(checkout) => checkout.instance,
-	);
+	const selected = includeIgnored
+		? ignoredFilesWorktrees(current.scan).filter((checkout) =>
+				Boolean(checkout.ignoredFiles?.digest),
+			)
+		: removableWorktrees(current.scan);
+	const instances = selected.map((checkout) => checkout.instance);
+	const digests = includeIgnored
+		? selected.flatMap((checkout) =>
+				checkout.ignoredFiles?.digest ? [checkout.ignoredFiles.digest] : [],
+			)
+		: [];
 	if (instances.length === 0) return;
 	setProject(path, {
 		status: "removing",
@@ -173,7 +184,12 @@ export async function reclaimProjectWorktrees(path: string): Promise<void> {
 	try {
 		summary = summarizeWorktreeReclaim(
 			instances,
-			await reclaimWorktrees(path, instances, registeredProjectRoots()),
+			await reclaimWorktrees(
+				path,
+				instances,
+				registeredProjectRoots(),
+				digests,
+			),
 		);
 	} catch (cause) {
 		setProject(path, {
@@ -187,6 +203,17 @@ export async function reclaimProjectWorktrees(path: string): Promise<void> {
 	setProject(path, { ...current, summary });
 	// Look again the way the page last looked.
 	await (current.storage ? inspectProjectStorage : scanProjectWorktrees)(path);
+}
+
+/** Remove every clean worktree the latest scan offered, then look again. */
+export function reclaimProjectWorktrees(path: string): Promise<void> {
+	return reclaimSelected(path, false);
+}
+
+/** Remove every worktree held solely for ignored files, after the person has
+ *  seen their names, then look again. */
+export function reclaimIgnoredProjectWorktrees(path: string): Promise<void> {
+	return reclaimSelected(path, true);
 }
 
 export function setLowDiskSpace(lowDisk: LowDiskSpace | null): void {

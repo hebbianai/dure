@@ -267,6 +267,32 @@ impl Listed {
         ]
         .map(|fact| row.get(fact).is_some())
     }
+
+    /// The person deletes their message `seq`, and the route passes.
+    async fn delete(&self, seq: u64) {
+        let delete = dure_team::host::Command::Delete {
+            conversation: self.dm.clone(),
+            seq,
+            signed: None,
+        };
+        let done = personal::command(&self.chat.state, None, &delete)
+            .await
+            .unwrap();
+        assert_eq!(done["reply"]["reply"], "done", "{done}");
+        pass(
+            &self.chat.state,
+            &self.opened,
+            &mut Route::default(),
+            &Runtimes,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The number of the conversation's newest message.
+    async fn newest(&self) -> u64 {
+        self.row().await["newest"]["seq"].as_u64().unwrap()
+    }
 }
 
 /// The Work list's row says so where nobody knows whether the agent has
@@ -344,6 +370,79 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
     assert_eq!(listed.says().await, [false; 3]);
     let runtimes = &chat.state.agent_conversation_runtimes;
     assert!(runtimes.retire(session, &binding.runtime).unwrap());
+    assert_eq!(listed.says().await, [true, false, false]);
+}
+
+/// What the person deleted says nothing in the list, as the conversation
+/// says nothing under it. The row read the delivery of the conversation's
+/// newest message whatever had become of that message. It kept saying that
+/// nobody knows whether it arrived, on top and counted, or that it waits,
+/// of one that was gone (#3633). One thing the row still says of such a
+/// message: that it waits, while it is still on its way to the agent.
+#[tokio::test]
+async fn the_work_list_says_nothing_of_a_message_the_person_deleted() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    // One whose hand-over got no answer.
+    listed.write("first").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    assert_eq!(listed.says().await, [true, false, false]);
+    listed.delete(listed.newest().await).await;
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One the route had not handed on is given to nobody.
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    let post = personal::post(&listed.dm, TEXT, "not-handed");
+    personal::command(&chat.state, None, &post).await.unwrap();
+    assert_eq!(listed.says().await, [false; 3]);
+    listed.delete(listed.newest().await).await;
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One in the agent's queue is still on its way there: the row says that
+    // it waits, until the agent has it.
+    listed.write("queued").await;
+    listed.delete(listed.newest().await).await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [false; 3]);
+    // A later one that is given to nobody does not hide it.
+    let post = personal::post(&listed.dm, TEXT, "behind-it");
+    personal::command(&chat.state, None, &post).await.unwrap();
+    listed.delete(listed.newest().await).await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [false; 3]);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert_eq!(listed.says().await, [false, false, true]);
+}
+
+/// What the person wrote before a message they deleted still counts: the
+/// row goes on saying that nobody knows whether the earlier one arrived.
+#[tokio::test]
+async fn the_work_list_reads_on_behind_a_message_the_person_deleted() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    listed.write("first").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    listed.write("second").await;
+    listed.delete(listed.newest().await).await;
+    assert_eq!(listed.says().await, [true, false, false]);
+    // The agent has the deleted one by now: still the earlier one's word.
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
     assert_eq!(listed.says().await, [true, false, false]);
 }
 
