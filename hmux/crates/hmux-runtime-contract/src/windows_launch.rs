@@ -1,5 +1,8 @@
 //! The argv shared by Dure's Windows launcher, its callers and the Host.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
 /// The command that starts one program with Dure's environment on Windows.
 pub const WINDOWS_LAUNCH_COMMAND: &str = "managed-launch";
 const WINDOWS_COMMAND_DIRECTORY: &str = "--commands";
@@ -97,6 +100,18 @@ impl<'a> WindowsLaunch<'a> {
             return None;
         }
         Self::parse(rest)
+    }
+
+    /// The agent gets the current search path even without a channel directory.
+    pub fn command_path(
+        &self,
+        path: Option<OsString>,
+    ) -> Result<Option<OsString>, std::env::JoinPathsError> {
+        let Some(directory) = self.command_directory else {
+            return Ok(path);
+        };
+        let entries = path.iter().flat_map(std::env::split_paths);
+        std::env::join_paths(std::iter::once(PathBuf::from(directory)).chain(entries)).map(Some)
     }
 
     /// Reads what follows [`WINDOWS_LAUNCH_COMMAND`]. `None` for anything the

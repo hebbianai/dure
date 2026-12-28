@@ -306,7 +306,8 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
       hint.hidden = text === undefined;
     },
     mount(container) {
-      if (root.parentElement === container) return;
+      // A container taken out of the document and put back lost the scroll too.
+      if (root.parentElement === container && root.isConnected) return;
       // Read before the move: the app replaced the old tree already, and the
       // field may have lost focus with it, but its selection is still its own.
       const restore = wantsFocus;

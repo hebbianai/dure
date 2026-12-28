@@ -167,6 +167,27 @@ mod tests {
     }
 
     #[test]
+    fn windows_launch_keeps_the_current_path_with_or_without_a_command_directory() {
+        let path = std::env::join_paths(["/system", "/installed", "/inherited"]).unwrap();
+        for directory in [None, Some("/commands")] {
+            let mut command = windows_managed_launch_prefix("dure.exe", "stable", directory);
+            command.push("agent.exe".into());
+            let launch = WindowsLaunch::parse(&command[2..]).unwrap();
+            let expected = directory
+                .into_iter()
+                .chain(["/system", "/installed", "/inherited"]);
+            assert_eq!(
+                launch.command_path(Some(path.clone())).unwrap(),
+                Some(std::env::join_paths(expected).unwrap())
+            );
+            assert_eq!(
+                launch.command_path(None).unwrap(),
+                directory.map(Into::into)
+            );
+        }
+    }
+
+    #[test]
     fn a_launch_on_windows_says_what_its_launcher_starts() {
         let provider = strings(&[r"C:\Program Files\claude.exe", "--", "a & b", ""]);
         for directory in [None, Some(r"C:\Users\a b\bin")] {

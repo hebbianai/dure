@@ -2933,4 +2933,5 @@ mod message_wake;
 mod restored_session;
 mod session_agents;
 mod stopped_turn;
+mod switch_processes;
 mod turn_model;

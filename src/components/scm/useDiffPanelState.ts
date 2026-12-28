@@ -27,7 +27,7 @@ export function useDiffPanelState(
   const storedListWidth = useStore(
     (state) => state.uiPrefs?.diffFileListWidth ?? DEFAULT_UI_PREFS.diffFileListWidth,
   );
-  // 설정 › 일반 › 편집기 — 긴 diff 줄을 접을지, 파일 목록을 처음부터 펼칠지.
+  const setUiPrefs = useStore((state) => state.setUiPrefs);
   const diffWordWrap = useStore(
     (state) => state.uiPrefs?.diffWordWrap ?? DEFAULT_UI_PREFS.diffWordWrap,
   );
@@ -45,6 +45,7 @@ export function useDiffPanelState(
   return {
     legacyAgent,
     sshHostId,
+    setUiPrefs,
     storedListWidth,
     diffWordWrap,
     defaultDiffFileTree,

@@ -168,12 +168,11 @@ pub enum AgentChatAnswer {
 
 /// Dure's notice a message is, in the terms the phone words itself: what
 /// became of a Chat lead's child Runs, who a message from an agent on
-/// another backend is from, or the move to another account that continues
-/// a stopped turn. The move and every later kind carry a `summary`, one
-/// English sentence that stands alone, which a phone that doesn't know the
-/// kind draws ([`Self::Other`]); a phone older than the move shows the
-/// message as it would without a notice. Today's two kinds carry none, as
-/// such a phone reads them.
+/// another backend is from, or a move to another account or provider.
+/// Moves and every later kind carry a `summary`, one English sentence a
+/// phone that doesn't know the kind can draw ([`Self::Other`]). Phones
+/// predating account moves show the message alone and expect no summary
+/// on the first two kinds.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentChatItemNotice {
@@ -187,6 +186,14 @@ pub enum AgentChatItemNotice {
     /// a stop ended (#2790): why, a `dure_app::AgentTurnFailureReasonV1`
     /// token. It names no account.
     AccountMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<String>,
+        summary: String,
+    },
+    /// A distinct kind so older phones show the summary naming the provider
+    /// instead of ignoring the provider and saying "another account".
+    ProviderMove {
+        provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stopped_by: Option<String>,
         summary: String,
@@ -1703,6 +1710,60 @@ mod tests {
             panic!("a message")
         };
         assert_eq!(notice, None);
+    }
+
+    #[test]
+    fn a_provider_move_round_trips_with_or_without_a_stop() {
+        for (stopped_by, summary) in [
+            (
+                Some("usage_limit"),
+                "Moved to Codex after a usage limit. The agent continues.",
+            ),
+            (None, "Moved to Codex. The agent continues."),
+        ] {
+            let mut wire = serde_json::to_value(message(1, "Continue.")).unwrap();
+            wire["notice"] = serde_json::json!({
+                "kind": "provider_move", "provider": "codex", "summary": summary
+            });
+            if let Some(reason) = stopped_by {
+                wire["notice"]["stopped_by"] = reason.into();
+            }
+            let read: AgentChatItem = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn an_older_reader_or_a_malformed_provider_move_keeps_the_summary() {
+        let summary = "Moved to Codex. The agent continues.";
+        let mut unknown = serde_json::to_value(AgentChatItemNotice::ProviderMove {
+            provider: "codex".to_owned(),
+            stopped_by: None,
+            summary: summary.to_owned(),
+        })
+        .unwrap();
+        // Give this reader the same unfamiliar kind an older phone sees.
+        unknown["kind"] = "later_move".into();
+        for notice in [
+            unknown,
+            serde_json::json!({"kind": "provider_move", "summary": summary}),
+            serde_json::json!({"kind": "provider_move", "provider": 7, "summary": summary}),
+            serde_json::json!({"kind": "provider_move", "provider": "codex", "stopped_by": 7, "summary": summary}),
+        ] {
+            let mut wire = serde_json::to_value(message(1, "Continue.")).unwrap();
+            wire["notice"] = notice;
+            let read: AgentChatItem = serde_json::from_value(wire).unwrap();
+            let AgentChatItem::Message { notice, text, .. } = read else {
+                panic!("a message")
+            };
+            assert_eq!(text, "Continue.");
+            assert_eq!(
+                notice,
+                Some(AgentChatItemNotice::Other {
+                    summary: summary.to_owned()
+                })
+            );
+        }
     }
 
     #[test]
