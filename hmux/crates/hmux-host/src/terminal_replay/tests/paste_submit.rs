@@ -167,8 +167,76 @@ fn neither_a_similar_label_nor_an_unrecognised_prompt_can_authorize_enter() {
             )
             .unwrap();
         assert!(!replay.input_reserved_for_person());
+        assert!(!replay.claim_resubmit(Instant::now()));
         draws(&mut replay, &openclaude(100, &[SHORT], false, false));
-        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+        assert_eq!(
+            replay.claim_resubmit(Instant::now() + LATER),
+            provider == "openclaude"
+        );
+    }
+}
+
+#[test]
+fn openclaude_can_first_show_its_editor_after_the_write() {
+    for (text, body) in [(SHORT, SHORT), (SEVEN, "[Pasted text #12 +6 lines]")] {
+        let mut replay = ready("openclaude", 40, false);
+        let empty = openclaude(40, &[""], false, false);
+        let (partial, end) = empty.split_at(empty.len() - b"\x1b[?2026l".len());
+        draws(&mut replay, partial);
+        replay
+            .record_written_submit(
+                SubmitWrite::Admitted,
+                ProgramStatusRead::Settled,
+                None,
+                Some(text),
+            )
+            .unwrap();
+        replay.settle_sent_message(Instant::now());
+        draws(&mut replay, end);
+        let shown = Instant::now();
+        let draft = openclaude(40, &[body], false, false);
+        replay.ingest_output_at(&draft, shown).unwrap();
+        assert!(!replay.claim_resubmit(shown + Duration::from_millis(149)));
+        assert!(replay.claim_resubmit(shown + Duration::from_millis(150)));
+        assert!(replay.resubmit_admitted());
+        replay.record_controller_key_input();
+        assert!(!replay.resubmit_admitted());
+    }
+}
+
+#[test]
+fn an_unseen_editor_cannot_authorize_a_stale_or_foreign_paste() {
+    let draft = openclaude(40, &[SHORT], false, false);
+    for case in [
+        "key",
+        "timeout",
+        "different",
+        "existing",
+        "command",
+        "person",
+    ] {
+        let mut replay = ready("openclaude", 40, false);
+        let body = if case == "command" { "/help" } else { SHORT };
+        if case == "existing" {
+            draws(&mut replay, &draft);
+        }
+        replay
+            .record_written_submit(
+                SubmitWrite::Admitted,
+                ProgramStatusRead::Settled,
+                (case == "person").then_some(true),
+                Some(body),
+            )
+            .unwrap();
+        draws(&mut replay, b"\x1b[H\x1b[2J");
+        match case {
+            "key" => replay.record_controller_key_input(),
+            "timeout" => replay.settle_sent_message(Instant::now() + 2 * LATER),
+            "different" => draws(&mut replay, &openclaude(40, &["mine"], false, false)),
+            _ => {}
+        }
+        draws(&mut replay, &openclaude(40, &[body], false, false));
+        assert!(!replay.claim_resubmit(Instant::now() + LATER), "{case}");
     }
 }
 

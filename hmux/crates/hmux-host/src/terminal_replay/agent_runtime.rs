@@ -1199,7 +1199,7 @@ impl TerminalReplay {
         let now = Instant::now();
         match scope {
             // --ignore-draft may join a draft only where the same write's
-            // Enter submits both. Gemini and OpenClaude need an empty line
+            // Enter submits both. Gemini and OpenClaude need the paste alone
             // for recovery. Qwen accepts short messages, while a collapsed
             // paste still requires its own empty editor before the first byte.
             DraftGuardScope::OverDraft
@@ -1949,14 +1949,12 @@ impl TerminalReplay {
     /// appears. Require that editor again when the writer takes the keys.
     pub(super) fn startup_editor_pending(&self) -> bool {
         if self.is_gemini() {
-            // Even after Ready the next frame may be opening a dialog
-            // between admission and the writer checking again.
-            return self.synchronized_update.is_open()
-                || self.line_view.gemini_brief_pending
-                || (self.provider_start != ProviderStart::Ready
-                    && (self.gemini_resume.is_some()
-                        || !self.line_view.gemini_editor_settled(Instant::now())
-                        || self.editor_holds_input()));
+            // Only follow_startup_editor may finish the settle interval.
+            // Admitting a brief a tick earlier would let finish_provider_start
+            // acknowledge it as startup input before its first redraw.
+            return self.provider_start != ProviderStart::Ready
+                || self.synchronized_update.is_open()
+                || self.line_view.gemini_brief_pending;
         }
         self.provider_conversation_identity
             .as_ref()

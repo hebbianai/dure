@@ -537,12 +537,6 @@ impl LineView {
         self.gemini_start.seen_for(empty, LINE_SETTLE, now)
     }
 
-    pub(super) fn gemini_editor_settled(&self, now: Instant) -> bool {
-        self.gemini_start
-            .since
-            .is_some_and(|since| now.saturating_duration_since(since) >= LINE_SETTLE)
-    }
-
     /// The line left an empty prompt at `anchor`, or where the Host cannot
     /// tell (a dialog takes the keys, or nothing marks the line's start).
     pub(super) fn start(&mut self, anchor: Option<LineAnchor>) {
@@ -1283,7 +1277,7 @@ impl super::TerminalReplay {
 // After CSI O, Ink leaves the cursor below the footer. Only the box
 // immediately above that footer can then be the editor.
 impl super::TerminalReplay {
-    /// A different UI disables the Host's Enter. It says nothing about a
+    /// An unknown frame cannot authorize Enter. It says nothing about a
     /// person's input. Only a draft, a queued message or a question holds it.
     pub(super) fn editor_holds_input(&self) -> bool {
         let Some(provider) = self.paste_editor() else {
