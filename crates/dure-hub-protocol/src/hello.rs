@@ -596,11 +596,16 @@ pub enum HubRequest {
         box_id: String,
         agent_id: String,
         action_id: String,
-        /// A Chat alert must still name the same interaction when the hub
-        /// reads the request again. Absent on earlier cards.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expected_interaction_session_id: Option<String>,
         /// The timeline's pending `request_id`.
+        request_id: String,
+        answer: crate::agent_chat::AgentChatAnswer,
+    },
+    /// A separate request for alert answers.
+    AgentChatAlertAnswerV1 {
+        box_id: String,
+        agent_id: String,
+        action_id: String,
+        interaction_session_id: String,
         request_id: String,
         answer: crate::agent_chat::AgentChatAnswer,
     },
@@ -1036,7 +1041,9 @@ fn encode_greeting(
             shows_chat_diffs: from_the_phone_app
                 && matches!(
                     request,
-                    HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
+                    HubRequest::AgentChatTimelineV1 { .. }
+                        | HubRequest::AgentChatAnswerV1 { .. }
+                        | HubRequest::AgentChatAlertAnswerV1 { .. }
                 ),
             token: token.to_string(),
             request,
@@ -1128,7 +1135,9 @@ mod tests {
         for request in agent_chat_requests() {
             let expected = matches!(
                 request,
-                HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
+                HubRequest::AgentChatTimelineV1 { .. }
+                    | HubRequest::AgentChatAnswerV1 { .. }
+                    | HubRequest::AgentChatAlertAnswerV1 { .. }
             );
             let phone = encode_phone_hello_for("token", request.clone()).unwrap();
             let old = encode_hello_for("token", request).unwrap();
@@ -1672,14 +1681,48 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_alert_answer_keeps_the_conversation_it_was_shown_for() {
+    fn a_separate_request_for_alert_answers() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum EarlierHubRequest {
+            AgentChatAnswerV1 {
+                box_id: String,
+                agent_id: String,
+                action_id: String,
+                request_id: String,
+                answer: crate::agent_chat::AgentChatAnswer,
+            },
+            #[serde(other)]
+            Unsupported,
+        }
+        #[derive(Deserialize)]
+        struct EarlierHello {
+            request: EarlierHubRequest,
+        }
         let wire = serde_json::json!({
-            "kind":"agent_chat_answer_v1", "box_id":"b", "agent_id":"a", "action_id":"press",
-            "request_id":"p", "expected_interaction_session_id":"chat-1",
+            "kind":"agent_chat_alert_answer_v1", "box_id":"b", "agent_id":"a", "action_id":"press",
+            "request_id":"p", "interaction_session_id":"chat-1",
             "answer":{"kind":"permission","allow":false}
         });
         let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        let framed = encode_phone_hello_for("token-1", request).unwrap();
+        let payload = frame::read_bytes(&mut framed.as_slice(), MAX_HELLO_BYTES).unwrap();
+        let earlier: EarlierHello = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(earlier.request, EarlierHubRequest::Unsupported);
+
+        let mut card = wire;
+        card.as_object_mut()
+            .unwrap()
+            .remove("interaction_session_id");
+        assert!(serde_json::from_value::<HubRequest>(card.clone()).is_err());
+        card["kind"] = "agent_chat_answer_v1".into();
+        let request: HubRequest = serde_json::from_value(card.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), card);
+        assert!(matches!(
+            serde_json::from_value::<EarlierHubRequest>(card).unwrap(),
+            EarlierHubRequest::AgentChatAnswerV1 { .. }
+        ));
     }
 
     fn agent_chat_requests() -> Vec<HubRequest> {
@@ -1703,7 +1746,6 @@ mod tests {
                 turn_id: "turn-1".to_string(),
             },
             HubRequest::AgentChatAnswerV1 {
-                expected_interaction_session_id: None,
                 box_id: "this-laptop".to_string(),
                 agent_id: "agent-1".to_string(),
                 action_id: "answer-1".to_string(),
@@ -1720,13 +1762,23 @@ mod tests {
                 },
             },
             HubRequest::AgentChatAnswerV1 {
-                expected_interaction_session_id: None,
                 box_id: "this-laptop".to_string(),
                 agent_id: "agent-1".to_string(),
                 action_id: "answer-2".to_string(),
                 request_id: "request-2".to_string(),
                 answer: crate::agent_chat::AgentChatAnswer::Question {
                     answers: [("db".to_string(), "SQLite".to_string())].into(),
+                },
+            },
+            HubRequest::AgentChatAlertAnswerV1 {
+                box_id: "this-laptop".to_string(),
+                agent_id: "agent-1".to_string(),
+                action_id: "answer-3".to_string(),
+                interaction_session_id: "interaction-1".to_string(),
+                request_id: "request-1".to_string(),
+                answer: crate::agent_chat::AgentChatAnswer::Permission {
+                    allow: false,
+                    shown: None,
                 },
             },
             HubRequest::AgentChatWatchV1 {
@@ -1762,6 +1814,7 @@ mod tests {
                 "agent_chat_interrupt_v1",
                 "agent_chat_answer_v1",
                 "agent_chat_answer_v1",
+                "agent_chat_alert_answer_v1",
                 "agent_chat_watch_v1",
             ]
         );

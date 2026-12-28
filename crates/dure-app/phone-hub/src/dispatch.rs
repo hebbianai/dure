@@ -657,13 +657,14 @@ pub(super) fn serve(
         ),
 
         // A chat-owned agent's conversation lives on this desktop's backend
-        // (`agent_chat.rs`), which owns these four kinds. An answer that never
+        // (`agent_chat.rs`), which owns these kinds. An answer that never
         // arrives would read as "refused" and invite a second send, so every
         // outcome is written.
         request @ (HubRequest::AgentChatTimelineV1 { .. }
         | HubRequest::AgentChatSendV1 { .. }
         | HubRequest::AgentChatInterruptV1 { .. }
-        | HubRequest::AgentChatAnswerV1 { .. }) => {
+        | HubRequest::AgentChatAnswerV1 { .. }
+        | HubRequest::AgentChatAlertAnswerV1 { .. }) => {
             let route = |box_id: &str| hub.box_route(box_id);
             if let Some(framed) = agent_chat::answer_request(
                 hub.agent_chats,

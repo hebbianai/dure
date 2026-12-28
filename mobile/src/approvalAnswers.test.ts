@@ -134,6 +134,7 @@ describe("the ways an approval's answer leaves the phone", () => {
 		expect(naming(shell, /\bAgentQuestionAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
 		expect(naming(shell, /\bquestion_answer_request\(/)).toEqual(["hub_conversation.rs"]);
 		expect(naming(shell, /\bAgentChatAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
+		expect(naming(shell, /\bAgentChatAlertAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
 	});
 });
 

@@ -1565,14 +1565,29 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!(result, Err(ChatNotice::Failed));
+        assert_eq!(
+            chat_press_without_receipt(Duration::from_millis(900)).await,
+            Err(ChatNotice::Unconfirmed)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_separate_request_for_alert_answers() {
+        assert_eq!(
+            chat_press_without_receipt(Duration::ZERO).await,
+            Err(ChatNotice::Failed)
+        );
+    }
+
+    async fn chat_press_without_receipt(delay: Duration) -> Result<(), ChatNotice> {
         let (relay, hub, served) =
-            crate::alert_content::tests::serve(serde_json::json!({}), 1, |request| {
+            crate::alert_content::tests::serve(serde_json::json!({}), 1, move |request| {
                 let wire = serde_json::to_value(request).unwrap();
-                assert_eq!(wire["kind"], "agent_chat_answer_v1");
-                assert_eq!(wire["expected_interaction_session_id"], "chat-1");
+                assert_eq!(wire["kind"], "agent_chat_alert_answer_v1");
+                assert_eq!(wire["interaction_session_id"], "chat-1");
                 assert_eq!(wire["request_id"], "ask-1");
                 assert_eq!(wire["answer"]["allow"], false);
-                std::thread::sleep(Duration::from_millis(900));
+                std::thread::sleep(delay);
                 ("answer".into(), Vec::new())
             });
         let mut entry = paired_with(&hub).pop().unwrap();
@@ -1598,8 +1613,8 @@ pub(super) mod tests {
             || Some(entry),
         )
         .await;
-        assert_eq!(result, Err(ChatNotice::Unconfirmed));
         assert_eq!(served.join().unwrap(), ["answer"]);
+        result
     }
 
     #[test]
@@ -1640,6 +1655,12 @@ pub(super) mod tests {
         let input = serde_json::to_value(&first).unwrap();
         assert_eq!(input["requestId"], "ask-1");
         assert_eq!(input["expectedInteractionSessionId"], "chat-1");
+        let checked: AgentChatActionInput = serde_json::from_value(input.clone()).unwrap();
+        let request = hub_conversation::agent_chat_action_request(checked).unwrap();
+        let wire = serde_json::to_value(request).unwrap();
+        assert_eq!(wire["kind"], "agent_chat_alert_answer_v1");
+        assert_eq!(wire["interaction_session_id"], "chat-1");
+        assert_eq!(wire["answer"], input["answer"]);
         assert_eq!(
             input["answer"],
             json!({"kind":"permission","allow":true,"shown":{"scope":"once"}})

@@ -228,8 +228,8 @@ async fn one_chat_alert_press_reaches_the_provider_once_even_when_the_answers_ra
                 .unwrap()
         );
         let press = |allow: bool| {
-            phone.ask::<HubAgentChatActionResult>(HubRequest::AgentChatAnswerV1 {
-                expected_interaction_session_id: page.interaction_session_id.clone(),
+            phone.ask::<HubAgentChatActionResult>(HubRequest::AgentChatAlertAnswerV1 {
+                interaction_session_id: page.interaction_session_id.clone().unwrap(),
                 box_id: THIS_BOX_ID.into(),
                 agent_id: AGENT.into(),
                 action_id: "alert-1".into(),

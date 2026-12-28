@@ -159,17 +159,17 @@ fn answer_on_stream<'s, S: Read, T>(
 
 /// One write on an open stream, read by `read`.
 ///
-/// `Err` only while the greeting is not yet fully written: the desktop cannot
-/// act on part of a frame. Once it is, every failure — no ack, a lost ack, a
-/// silent close, a broken answer — is `Ok(unknown(..))`, because the desktop
-/// acks before it acts and the write may already have happened.
-fn write_on_stream<S: Read + Write, T>(
-    stream: &mut S,
+/// The desktop cannot act on part of a greeting. Once it is fully written,
+/// failures are `unknown` except for a separate request for alert answers
+/// that gets an ack and a silent close.
+fn write_on_stream<'s, S: Read + Write, T>(
+    stream: &'s mut S,
     token: &str,
     request: HubRequest,
-    read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
+    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, DocumentError>,
     unknown: impl FnOnce(String) -> T,
 ) -> Result<T, CommandError> {
+    let alert = matches!(request, HubRequest::AgentChatAlertAnswerV1 { .. });
     let framed = hello::encode_phone_hello_for(token, request)
         .map_err(|error| command_error("hub_protocol", error.to_string()))?;
     stream
@@ -179,7 +179,17 @@ fn write_on_stream<S: Read + Write, T>(
     if let Err(error) = hello::read_ack(stream) {
         return Ok(unknown(lost(error)));
     }
-    Ok(read(stream).unwrap_or_else(|error| unknown(lost(error))))
+    let mut counted = Counted {
+        inner: stream,
+        read: 0,
+    };
+    match read(&mut counted) {
+        Ok(answer) => Ok(answer),
+        Err(DocumentError::Frame(frame)) if alert && closed_silently(&frame, counted.read) => {
+            Err(no_answer())
+        }
+        Err(error) => Ok(unknown(lost(error))),
+    }
 }
 
 /// One question on an open stream that says the rest of itself in a frame of
@@ -817,20 +827,28 @@ pub(crate) fn agent_chat_action_request(
             answer,
         } => {
             valid(&action_id)?;
-            HubRequest::AgentChatAnswerV1 {
-                box_id: target.box_id,
-                agent_id: target.agent_id,
-                action_id,
-                expected_interaction_session_id,
-                request_id,
-                answer,
+            match expected_interaction_session_id {
+                Some(interaction_session_id) => HubRequest::AgentChatAlertAnswerV1 {
+                    box_id: target.box_id,
+                    agent_id: target.agent_id,
+                    action_id,
+                    interaction_session_id,
+                    request_id,
+                    answer,
+                },
+                None => HubRequest::AgentChatAnswerV1 {
+                    box_id: target.box_id,
+                    agent_id: target.agent_id,
+                    action_id,
+                    request_id,
+                    answer,
+                },
             }
         }
     })
 }
 
-/// Send, interrupt or answer. A refusal or `unknown` is an answer; an error
-/// means nothing reached the computer.
+/// Send, interrupt or answer. See [`write_on_stream`] for the outcomes.
 #[tauri::command]
 pub async fn hub_agent_chat_action(
     app: tauri::AppHandle,
@@ -1392,6 +1410,35 @@ pub(crate) mod tests {
         let read =
             agent_chat_action_on_stream(&mut stream, "token-1", chat_send("hi")).expect("read");
         assert_eq!(read, done);
+    }
+
+    #[test]
+    fn a_separate_request_for_alert_answers() {
+        let input: AgentChatActionInput = serde_json::from_value(serde_json::json!({
+            "kind":"answer", "boxId":"box-1", "agentId":"agent-1", "actionId":"press-1",
+            "requestId":"request-1", "expectedInteractionSessionId":"chat-1",
+            "answer":{"kind":"permission","allow":false}
+        }))
+        .unwrap();
+        let request = agent_chat_action_request(input).unwrap();
+        for end in [End::Closed, End::Dropped] {
+            let mut stream = Duplex::new(ack(), end);
+            let error = agent_chat_action_on_stream(&mut stream, "token-1", request.clone())
+                .expect_err("no answer");
+            assert_eq!(error.code, NO_ANSWER);
+        }
+        let mut partial = ack();
+        partial.push(0);
+        for (incoming, end) in [
+            (Vec::new(), End::Dropped),
+            (partial, End::Dropped),
+            (ack(), End::TimedOut),
+        ] {
+            let mut stream = Duplex::new(incoming, end);
+            let result =
+                agent_chat_action_on_stream(&mut stream, "token-1", request.clone()).unwrap();
+            assert_eq!(result.state, agent_chat::AgentChatActionState::Unknown);
+        }
     }
 
     #[test]

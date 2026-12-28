@@ -1229,7 +1229,7 @@ describe("answering from home", () => {
 			more: t("notifications.push.approvalMore"),
 			failed: t("notifications.push.answer.failed"),
 			gone: t("notifications.push.answer.gone"),
-			unconfirmed: t("chat.approval.unconfirmed"),
+			unconfirmed: t("agentChat.uncertain"),
 			turnFailed: t("notifications.push.turnFailed"),
 			reply: t("home.needsYou.reply"),
 			send: t("chat.composer.send"),

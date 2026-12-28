@@ -459,7 +459,6 @@ fn answer(
     acted(
         chats,
         HubRequest::AgentChatAnswerV1 {
-            expected_interaction_session_id: None,
             box_id: "this-laptop".to_string(),
             agent_id: "agent-1".to_string(),
             action_id: "answer-1".to_string(),
@@ -3171,7 +3170,6 @@ fn file_approval(diff: &'static str, visible: bool, proof: bool) {
         !visible
     );
     let frame = serve(HubRequest::AgentChatAnswerV1 {
-        expected_interaction_session_id: None,
         box_id: "this-laptop".into(),
         agent_id: "agent-1".into(),
         action_id: "answer-1".into(),
@@ -3218,14 +3216,14 @@ fn chat_diffs_refuse_allow_even_with_a_proof_when_the_diff_was_withheld() {
 }
 
 #[test]
-fn chat_alert_checks_the_interaction_even_if_the_request_id_is_repeated() {
+fn a_separate_request_for_alert_answers() {
     let backend = backend(true, |_, _| unreachable!());
     let chats = chats(&backend);
     let page = serde_json::to_value(shown(read(&chats, "agent-1", None, Some(1)))).unwrap();
     assert_eq!(page["interaction_session_id"], "interaction-1");
-    let answer = serde_json::from_value(json!({"kind":"agent_chat_answer_v1",
+    let answer = serde_json::from_value(json!({"kind":"agent_chat_alert_answer_v1",
         "box_id":"this-laptop","agent_id":"agent-1","action_id":"answer-1",
-        "expected_interaction_session_id":"interaction-2","request_id":"request-1",
+        "interaction_session_id":"interaction-2","request_id":"request-1",
         "answer":{"kind":"permission","allow":false}}))
     .unwrap();
     assert_eq!(

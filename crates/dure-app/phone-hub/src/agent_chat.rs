@@ -326,7 +326,6 @@ pub fn answer_request(
             box_id,
             agent_id,
             action_id,
-            expected_interaction_session_id,
             request_id,
             answer,
         } => act(
@@ -334,7 +333,25 @@ pub fn answer_request(
             agent_id,
             action_id,
             ChatAction::Answer {
-                expected_interaction_session_id: expected_interaction_session_id.as_deref(),
+                expected_interaction_session_id: None,
+                request_id,
+                answer,
+                shows_chat_diffs,
+            },
+        ),
+        HubRequest::AgentChatAlertAnswerV1 {
+            box_id,
+            agent_id,
+            action_id,
+            interaction_session_id,
+            request_id,
+            answer,
+        } => act(
+            box_id,
+            agent_id,
+            action_id,
+            ChatAction::Answer {
+                expected_interaction_session_id: Some(interaction_session_id),
                 request_id,
                 answer,
                 shows_chat_diffs,

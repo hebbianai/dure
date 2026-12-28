@@ -121,15 +121,19 @@ export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTaps
 			app.say(t("notifications.push.answer.gone"));
 			return;
 		}
+		const before = app.screen();
+		const here = () => {
+			const screen = app.screen();
+			return tap === taps && screen !== undefined && (screen === before || app.shows(activation));
+		};
 		if (!app.shows(activation)) app.openAgent(row.source);
 		if (!row.source.reachable) {
 			app.say(t("notifications.push.answer.failed"));
 			return;
 		}
-		const screen = app.screen();
 		try {
 			const checked = await ipc.prepareChatAlert(activation.hub, activation.sessionId, press);
-			if (tap !== taps || app.screen() !== screen) return;
+			if (!here()) return;
 			if (
 				!checked ||
 				checked.agentId !== activation.sessionId ||
@@ -152,9 +156,9 @@ export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTaps
 			else if (result?.state === "refused") {
 				const gone = result.code === "request_not_found" || result.code === "agent_not_found";
 				app.say(t(gone ? "notifications.push.answer.gone" : "notifications.push.answer.failed"));
-			} else if (result) app.say(t("chat.approval.unconfirmed"));
+			} else if (result) app.say(t("agentChat.uncertain"));
 		} catch {
-			if (tap === taps) app.say(t("notifications.push.answer.failed"));
+			if (here()) app.say(t("notifications.push.answer.failed"));
 		}
 	}
 
