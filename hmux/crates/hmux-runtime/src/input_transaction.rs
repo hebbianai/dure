@@ -25,6 +25,9 @@ pub(crate) enum InputAdmission {
     /// (`TerminalReplay::input_reserved_within`).
     DraftGuarded {
         wait: Duration,
+        // Only a text submission needs an editor. The launch name can
+        // require waiting for identification, never authorize a write.
+        submit: Option<GuardedSubmit>,
         scope: hmux_host::terminal_replay::DraftGuardScope,
     },
     /// Keys that answer one pending attention, admitted only while that
@@ -44,6 +47,11 @@ pub(crate) enum InputAdmission {
     /// (`resubmit`), admitted only while the text still waits on that Enter
     /// alone (`SessionHost::resubmit_admitted`).
     Resubmit,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GuardedSubmit {
+    provider: Option<hmux_host::local_protocol::AgentProvider>,
 }
 
 /// The fenced writes one writable attachment may send, as the capabilities
@@ -159,6 +167,11 @@ impl InputAdmission {
                 Some(capability) => Err(capability),
                 None => Ok(Self::DraftGuarded {
                     wait: Duration::from_millis(u64::from(guarded.admission_wait_ms)),
+                    submit: (guarded.submit && !guarded.utf8.is_empty()).then(|| GuardedSubmit {
+                        provider: hmux_host::local_protocol::AgentProvider::from_id(
+                            host_provider_id,
+                        ),
+                    }),
                     scope: if guarded.over_draft {
                         DraftGuardScope::OverDraft
                     } else if let [key] = guarded.keys.as_slice()

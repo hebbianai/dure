@@ -58,6 +58,7 @@
 use std::time::{Duration, Instant};
 
 use super::agent_runtime::SubmitWrite;
+use super::cli_editors::CliEditor;
 use super::held_prompts::AgentPromptKey;
 use super::line_reading::{
     Editor, LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting,
@@ -150,6 +151,7 @@ pub(super) enum PasteEditor {
     Gemini,
     OpenClaude,
     Qwen,
+    Cli(CliEditor),
 }
 
 pub(super) enum ExpectedPaste {
@@ -157,13 +159,14 @@ pub(super) enum ExpectedPaste {
     OpenClaudeLabel { breaks: usize },
 }
 
-/// Only the label crosses the gap between planning and writing a large paste.
+/// The expected editor text or paste label, retained until the Enter is spent.
 pub struct DeferredPaste(Box<str>);
 
 impl PasteEditor {
     fn settle(self) -> Duration {
         match self {
             Self::Gemini => GEMINI_SETTLE,
+            Self::Cli(_) => Duration::from_millis(150),
             // 0.32–0.40 finish the 100 ms paste timer before drawing the
             // text (115–288 ms in a Linux PTY). Allow another full window.
             Self::OpenClaude => Duration::from_millis(150),
@@ -194,13 +197,16 @@ impl PasteEditor {
             }
             // Qwen takes a short message in the original write. A collapsed
             // paste is followed only by the writer that reserved it below.
-            Self::Qwen => return None,
+            Self::Qwen | Self::Cli(_) => return None,
             _ => text.replace("\r\n", "\n").replace('\r', "\n"),
         };
         Some(ExpectedPaste::Exact(expected.into_boxed_str()))
     }
 
     fn deferred(self, text: &str) -> Option<DeferredPaste> {
+        if let Self::Cli(editor) = self {
+            return Some(DeferredPaste(editor.expected(text)));
+        }
         if self != Self::Qwen {
             return None;
         }
@@ -240,8 +246,20 @@ impl TerminalReplay {
             AgentProvider::Gemini => Some(PasteEditor::Gemini),
             AgentProvider::Openclaude => Some(PasteEditor::OpenClaude),
             AgentProvider::QwenCode => Some(PasteEditor::Qwen),
-            _ => None,
+            other => CliEditor::for_provider(other).map(PasteEditor::Cli),
         }
+    }
+
+    pub(crate) fn at_empty_paste_editor(&self, requested: Option<AgentProvider>) -> bool {
+        let Some(editor) = self.paste_editor() else {
+            return false;
+        };
+        if let Some(expected) = requested.and_then(CliEditor::for_provider)
+            && editor != PasteEditor::Cli(expected)
+        {
+            return false;
+        }
+        matches!(editor.read(self), Some(Editor::Empty))
     }
 
     pub(crate) fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {

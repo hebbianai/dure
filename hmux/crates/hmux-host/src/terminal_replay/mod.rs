@@ -6,6 +6,7 @@ mod brief_submit;
 mod canonical_snapshot;
 mod causal_reports;
 mod choice_keys;
+mod cli_editors;
 mod cold_history;
 mod cold_history_journal;
 mod command_bridge_markers;
@@ -1648,6 +1649,12 @@ impl TerminalReplay {
     /// The admission of a prompt that no input of the person's holds back:
     /// it goes to the conversation and the provider state the Host knows.
     fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
+        if target.is_fresh()
+            && target.expected_provider_id() == Some(AgentProvider::Cline.as_str())
+            && !self.at_empty_paste_editor(Some(AgentProvider::Cline))
+        {
+            return AgentPromptAdmission::Pending;
+        }
         if target.started_by_report() && self.startup_editor_pending() {
             return AgentPromptAdmission::Pending;
         }
@@ -1739,10 +1746,19 @@ impl TerminalReplay {
     /// question to trust its folder. An Enter that answered such a question
     /// counts as work until its lease ends. Once the agent may be in another
     /// conversation, only the provider's report says which
-    /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
-    /// report.
+    /// (`launch_conversation_in_doubt`). A resumed Cline can start without
+    /// hooks. Its one process-observed brief also needs the empty editor
+    /// checked above, the named process and the normal runtime admission.
     fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
-        !target.is_fresh() && self.rests_before_its_first_report()
+        if target.is_fresh() {
+            return target.expected_provider_id() == Some(AgentProvider::Cline.as_str())
+                && !self.launch_conversation_in_doubt
+                && self.current_agent_provider() == Some(AgentProvider::Cline)
+                && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                    runtime.source == AgentRuntimeStateSource::ProcessLifecycle
+                });
+        }
+        self.rests_before_its_first_report()
     }
 
     /// Whether the program says that it rests at its prompt while the provider

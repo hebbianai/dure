@@ -1,7 +1,9 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
-use crate::local_protocol::{AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence};
+use crate::local_protocol::{
+    AgentProvider, AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence,
+};
 use crate::terminal_replay::{
     AttentionResponse, ControllerDraftEdit, DeferredPaste, DraftGuardScope, HeldAgentPrompt,
     ProgramStatusRead, SubmitWrite,
@@ -249,6 +251,13 @@ impl SessionHost {
         Ok(())
     }
 
+    /// The launch name alone can veto a combined write, even before
+    /// process inspection can identify the provider at the terminal.
+    pub fn submit_requires_editor(&self, provider: Option<AgentProvider>) -> bool {
+        matches!(&self.current, ProviderEpoch::Running { replay, .. }
+            if replay.submit_requires_editor(provider))
+    }
+
     /// The encoded sender paste whose Enter must wait for its redraw.
     pub fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
         match &self.current {
@@ -258,9 +267,9 @@ impl SessionHost {
     }
 
     /// Check the frame under the same lock as the first PTY byte.
-    pub fn deferred_paste_ready(&self) -> bool {
+    pub fn deferred_paste_ready(&self, provider: Option<AgentProvider>) -> bool {
         matches!(&self.current, ProviderEpoch::Running { replay, .. }
-            if replay.at_empty_qwen_editor() && !replay.has_unsubmitted_controller_draft())
+            if replay.at_empty_paste_editor(provider) && !replay.has_unsubmitted_controller_draft())
     }
 
     /// Reserve the line at the first written byte of a deferred submit.

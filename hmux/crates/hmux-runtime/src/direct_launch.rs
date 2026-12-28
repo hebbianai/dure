@@ -11,11 +11,20 @@ pub(crate) fn direct_launch_agent(
     provider_program: &Path,
 ) -> Option<AgentProvider> {
     let provider = AgentProvider::from_id(provider_id)?;
-    provider_program
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| stem.eq_ignore_ascii_case(provider.as_str()))
-        .map(|_| provider)
+    let stem = provider_program.file_stem()?.to_str()?;
+    let entrypoint = match provider {
+        AgentProvider::Continue => stem.eq_ignore_ascii_case("cn"),
+        // Windows' cmd.exe is a shell. Only an explicit npm shim names
+        // Command Code there, even when the request names the provider.
+        AgentProvider::CommandCode if stem.eq_ignore_ascii_case("cmd") => {
+            match provider_program.extension().and_then(|ext| ext.to_str()) {
+                Some(ext) => ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("ps1"),
+                None => !cfg!(windows),
+            }
+        }
+        _ => false,
+    };
+    (entrypoint || stem.eq_ignore_ascii_case(provider.as_str())).then_some(provider)
 }
 
 /// A managed shell starts the named provider. Unlike a direct launch,

@@ -112,17 +112,30 @@ impl<'a> PreparedInput<'a> {
     fn deferred_paste(
         &self,
         host: &SessionHost,
-    ) -> Option<hmux_host::terminal_replay::DeferredPaste> {
-        if self.written != 0
-            || !matches!(
-                self.admission,
-                InputAdmission::DraftGuarded { .. } | InputAdmission::AgentPrompt(_)
-            )
-        {
-            return None;
+        scanner: &SubmitScanner,
+    ) -> Result<Option<hmux_host::terminal_replay::DeferredPaste>, ()> {
+        if self.written != 0 {
+            return Ok(None);
         }
-        let text = WrittenPrefix::submitted_paste(&self.encoded)?;
-        host.deferred_paste(text)
+        let (provider, text_submit) = match &self.admission {
+            InputAdmission::DraftGuarded { submit, .. } => (
+                submit.as_ref().and_then(|submit| submit.provider),
+                submit.is_some(),
+            ),
+            InputAdmission::AgentPrompt(_) => (None, true),
+            _ => return Ok(None),
+        };
+        let required = text_submit && host.submit_requires_editor(provider);
+        let paste = WrittenPrefix::submitted_paste(&self.encoded, required)
+            .and_then(|text| host.deferred_paste(text));
+        // A managed launch can precede process identification. Never fall
+        // through to a combined write while waiting for its first frame.
+        if (required && paste.is_none())
+            || (paste.is_some() && (scanner.is_in_paste() || !host.deferred_paste_ready(provider)))
+        {
+            return Err(());
+        }
+        Ok(paste)
     }
 
     pub(crate) fn advance(
@@ -179,8 +192,7 @@ impl<'a> PreparedInput<'a> {
         // The same admission applies to personal and automated prompts.
         // A collapsed paste cannot be submitted safely without an empty
         // frame. Refuse while the sender can still retry the entire text.
-        let paste = self.deferred_paste(host);
-        if paste.is_some() && (scanner.is_in_paste() || !host.deferred_paste_ready()) {
+        let Ok(paste) = self.deferred_paste(host, scanner) else {
             // The guarded CLI retries UnsubmittedDraft. Chat reads that
             // reason as proof that a person typed. Use its existing runtime
             // recheck. An unreadable editor alone needs no action by the person.
@@ -198,7 +210,7 @@ impl<'a> PreparedInput<'a> {
                 runtime_state,
                 admitted_agent_runtime_revision: None,
             }));
-        }
+        };
         let enter = self.awaiting_editor();
         if enter && let SubmitTiming::Deferred(id) = self.submit {
             match id.and_then(|id| host.deferred_enter(fence, id, Instant::now())) {

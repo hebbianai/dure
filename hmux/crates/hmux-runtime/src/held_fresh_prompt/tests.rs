@@ -758,6 +758,7 @@ fn the_end_of_a_hold_wakes_the_writes_that_wait_for_it() {
         Some(FreshPromptHold::Started)
     );
     let guarded = InputAdmission::DraftGuarded {
+        submit: None,
         wait: Duration::from_secs(1),
         scope: DraftGuardScope::Whole,
     };

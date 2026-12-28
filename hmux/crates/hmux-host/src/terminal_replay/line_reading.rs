@@ -856,6 +856,7 @@ impl PasteEditor {
             Self::Gemini => replay.gemini_editor(),
             Self::OpenClaude => replay.openclaude_editor(),
             Self::Qwen => replay.qwen_editor(),
+            Self::Cli(editor) => editor.read(replay),
         }
     }
 }

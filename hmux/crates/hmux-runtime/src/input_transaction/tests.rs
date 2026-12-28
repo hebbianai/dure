@@ -2163,6 +2163,7 @@ fn a_dialog_answer_that_started_a_turn_consumes_the_fresh_brief() {
 #[test]
 fn a_write_settles_before_it_decides_on_every_pass_that_wrote_nothing() {
     let guarded = InputAdmission::DraftGuarded {
+        submit: None,
         wait: Duration::from_secs(1),
         scope: hmux_host::terminal_replay::DraftGuardScope::Whole,
     };
@@ -2180,6 +2181,7 @@ fn a_write_settles_before_it_decides_on_every_pass_that_wrote_nothing() {
 #[test]
 fn a_held_back_write_waits_only_for_what_remains_of_its_budget() {
     let guarded = InputAdmission::DraftGuarded {
+        submit: None,
         wait: Duration::from_secs(1),
         scope: hmux_host::terminal_replay::DraftGuardScope::Whole,
     };

@@ -324,15 +324,16 @@ pub(crate) struct WrittenPrefix<'a> {
 }
 
 impl<'a> WrittenPrefix<'a> {
-    /// Only split a single encoded bracketed paste and its plain Enter.
-    pub(crate) fn submitted_paste(bytes: &'a [u8]) -> Option<&'a str> {
+    /// Only a typed text submission may split an unbracketed paste.
+    /// Leave its internal line endings in the encoded body.
+    pub(crate) fn submitted_paste(bytes: &'a [u8], allow_plain: bool) -> Option<&'a str> {
         let frame = Self {
             bytes,
             continues_frame: false,
             completes_frame: true,
         };
         let text = frame.submitted_text()?;
-        (bytes.starts_with(PASTE_START) && !text.contains('\x1b')).then_some(text)
+        ((allow_plain || bytes.starts_with(PASTE_START)) && !text.contains('\x1b')).then_some(text)
     }
 
     /// Only a single complete text-and-Enter write can be compared with a
