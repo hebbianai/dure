@@ -10,7 +10,7 @@ import { ProductFigure } from "/snippets/app-capture.jsx";
 ## 接続してプロジェクトを開く
 
 1. サイドバーの **SSH** を選んで **Remote Explorer** を開き、**Add SSH host** を選択します。
-2. ホスト情報を入力するか、SSH 設定にホストがある場合は **Import from ~/.ssh/config** から選びます。**Authentication** で **Auto (ssh-agent / default key)**、**Key file**、**Password** のいずれかを選びます。
+2. ホスト情報を入力するか、SSH 設定にホストがある場合は **Import from ~/.ssh/config** から選びます。**Authentication** で **Auto (ssh-agent / default key)**、**Key file**、**Password** のいずれかを選びます。デフォルトの鍵にパスフレーズがある場合は、バックエンドに接続する前に `ssh-add` で鍵を SSH エージェントに追加してください。
 3. 接続し、リモートフォルダーを参照してプロジェクトを追加します。
 4. そこでシェルやエージェントを開始します。そのマシンにプロバイダー CLI とログインが必要です。
 

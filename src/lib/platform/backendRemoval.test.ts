@@ -29,10 +29,12 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import {
 	backendRemoval,
 	backendRemovalRefusal,
+	type BackendRemovalRun,
 	dismissKeptBackendNote,
 	folderInHome,
 	forgetNotBegunRemoval,
 	removalFreesBytes,
+	shownBackendRemoval,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
 
@@ -173,11 +175,13 @@ describe("a removal", () => {
 	});
 	const runOf = () => useBackendRemovalStore.getState().runs.build;
 	const notBegun = () => useBackendRemovalStore.getState().notBegun.build;
-	const there = (kind: string | null) =>
+	const build = { host: "build.example.test", port: 22, user: "dure" };
+	const gpu = { ...build, host: "gpu.example.test" };
+	const there = (kind: string | null, remote: typeof build | null = null) =>
 		useBackendCompatibilityStore.setState({
 			backends: (kind === null
 				? []
-				: [{ profileId: "build", remote: null, kind }]) as never,
+				: [{ profileId: "build", remote, kind }]) as never,
 		});
 	const act = (phase: "running" | "done" | "failed", action = "update") =>
 		useBackendActionStore.setState({
@@ -220,6 +224,83 @@ describe("a removal", () => {
 		await vi.waitFor(() => expect(mocks.recheck).toHaveBeenCalledOnce());
 		late("files");
 	}
+
+	describe("shownBackendRemoval", () => {
+		const backend = { profileId: "build", kind: "unreachable", remote: build } as const;
+		const runs: BackendRemovalRun[] = [
+			{ phase: "running", stage: null, lost: [] },
+			{ phase: "done", ...DONE, hostId: "ssh-1", maybeUntoldPhones: [] },
+			{
+				phase: "stopped",
+				stage: "files",
+				goesOn: true,
+				lost: [],
+				detail: "why",
+				confirmed: { hostId: "ssh-1", keptPath: null, phones: [], stays: NOTHING_STAYS },
+			},
+			{ phase: "kept", lost: [SERVICE] },
+		];
+
+		it.each(runs)("shows a $phase removal unless the SSH addresses differ", (run) => {
+			const saved = { ...run, remote: { ...build } };
+			expect(shownBackendRemoval(backend, saved)).toBe(saved);
+			expect(shownBackendRemoval(backend, run)).toBe(run);
+			expect(shownBackendRemoval({ ...backend, remote: null }, saved)).toBe(saved);
+			for (const remote of [gpu, { ...build, port: 2222 }, { ...build, user: "other" }]) {
+				expect(shownBackendRemoval({ ...backend, remote }, saved)).toBeUndefined();
+			}
+		});
+	});
+
+	it("keeps the address it started with when the profile changes during removal", async () => {
+		there("current", build);
+		const ending = run(DONE, ["settings"]);
+		const running = runOf();
+		there("current", gpu);
+		await ending;
+		expect(running).toMatchObject({ phase: "running", remote: build });
+		expect(runOf()).toMatchObject({ phase: "done", remote: build });
+	});
+
+	it("only the original server can finish its removal by itself or clear its receipt", async () => {
+		there("unreachable", build);
+		await run(failed({ step: "files" }));
+		const stopped = runOf();
+		there("gone", gpu);
+		expect(runOf()).toBe(stopped);
+		expect(stopped).toMatchObject({
+			phase: "stopped", remote: build, confirmed: { remote: build },
+		});
+		there("gone", build);
+		const done = runOf();
+		expect(done).toMatchObject({ phase: "done", remote: build });
+		there("current", gpu);
+		expect(runOf()).toBe(done);
+	});
+
+	it("only the original backend coming back can turn its stopped removal into a kept note", async () => {
+		there("unreachable", build);
+		await run(failed({ step: "service", lost: [SERVICE, SETTINGS] }));
+		const stopped = runOf();
+		there("current", gpu);
+		expect(runOf()).toBe(stopped);
+		act("running");
+		act("done");
+		expect(runOf()).toBe(stopped);
+		there("current", build);
+		expect(runOf()).toEqual({ phase: "kept", remote: build, lost: [SERVICE, SETTINGS] });
+		act("running");
+		act("done");
+		expect(runOf()).toEqual({ phase: "kept", remote: build, lost: [SETTINGS] });
+	});
+
+	it("does not count what an earlier server lost when removing its replacement", async () => {
+		there("current", build);
+		await run(failed({ step: "service", lost: [SERVICE] }));
+		there("current", gpu);
+		await run(failed({ step: "phones", lost: [SETTINGS] }));
+		expect(runOf()).toMatchObject({ remote: gpu, lost: [SETTINGS] });
+	});
 
 	it("says each step, then what stays on the server, and reads the backends anew", async () => {
 		await run(DONE, ["settings", "files"]);

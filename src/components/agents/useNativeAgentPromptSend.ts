@@ -153,10 +153,8 @@ export function useNativeAgentPromptSend({
 				)
 			: undefined;
 	const current = useStartCurrentBackend(error?.startCurrent);
-	const sendable =
-		composer.kind === "ready" &&
-		!chatDraft.moving &&
-		(draft.trim() !== "" || chatDraft.draft.attachments.length > 0);
+	const empty = !draft.trim() && !chatDraft.draft.attachments.length;
+	const canSend = composer.kind === "ready" && !chatDraft.moving;
 
 	// The prompt a send writes for the draft it takes: its files saved first
 	// where the session's program reads them and the conversation can show
@@ -268,8 +266,9 @@ export function useNativeAgentPromptSend({
 		/** Files that could not be read in or saved. */
 		attachmentError,
 		setAttachmentError,
-		/** Send is open and there is something to send. */
-		sendable,
+		/** Send readiness and draft content are checked separately while dictating. */
+		canSend,
+		empty,
 		submit,
 	};
 }

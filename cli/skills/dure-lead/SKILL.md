@@ -15,9 +15,11 @@ ordinary `dure run` Run; the brief you hand it is the only thing that makes it
 a worker.
 
 Read `dure skills get dure` and `dure skills get dure-cli` once this session
-if you have not. The guide's pages `run`, `children`, `send`, `stop` and
-`recover` (`dure skills get dure children`) own the identifiers, receipt
-shapes and failure modes this loop relies on. Run every command below with the Bash tool and parse
+if you have not. `dure run --help`, `dure wait --help` and `dure runs --help`
+own the identifiers, receipt shapes and exit codes this loop relies on; the
+guide's pages `run`, `children`, `send`, `stop` and `recover`
+(`dure skills get dure children`) say what to do when a step doesn't go as
+planned. Run every command below with the Bash tool and parse
 `--json` output; the text forms are for people.
 
 ## 1. Settle the ground

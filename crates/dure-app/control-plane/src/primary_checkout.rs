@@ -23,6 +23,7 @@ pub(crate) async fn primary_checkout_session_context(
     let output = tokio::time::timeout(
         budget,
         tokio::process::Command::new("git")
+            .envs(hebbian_bounded_process::person_launch::path_override())
             .arg("-C")
             .arg(cwd)
             .args(dure_app::PRIMARY_CHECKOUT_REV_PARSE_ARGUMENTS_V1)

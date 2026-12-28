@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use dure_provider_adapter::program_files::starting;
 use hebbian_bounded_process::person_launch;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -165,7 +166,7 @@ pub(crate) async fn read(
         body,
         chat_runtimes,
         std::env::var(crate::person_home::VARIABLE).ok().as_deref(),
-        std::env::var_os("PATH").as_deref(),
+        person_launch::search_path().as_deref(),
     )
     .await
 }
@@ -229,8 +230,11 @@ async fn read_in(
             .executable;
         resolve_on_path(&program, path)?
     };
-    let mut command = Command::new(executable);
+    let (program, script) =
+        starting(&executable, path).map_err(|_| "provider_catalog_unavailable")?;
+    let mut command = Command::new(program);
     command
+        .args(script)
         .current_dir(workspace.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

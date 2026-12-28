@@ -5,7 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dure_provider_adapter::program_files::{folders_in, programs_in};
+use dure_provider_adapter::program_files::{folders_in, programs_in, starting};
+use hebbian_bounded_process::person_launch;
 use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run_async_detailed};
 use serde_json::json;
 
@@ -112,7 +113,7 @@ pub(crate) fn recorded_program_unavailable(program: &Path) -> bool {
 pub(super) fn resolve_provider_executable(
     executable: &str,
 ) -> Result<PathBuf, BackendDispatchError> {
-    resolve_on_path(executable, std::env::var_os("PATH").as_deref())
+    resolve_on_path(executable, person_launch::search_path().as_deref())
 }
 
 pub(crate) fn resolve_on_path(
@@ -165,7 +166,7 @@ fn withheld_from_providers(names: &[String]) -> BTreeSet<String> {
 /// This backend's environment as a provider it runs gets it, before any
 /// login's own variables. A variable that is not text is left out.
 pub(crate) fn provider_environment() -> BTreeMap<String, String> {
-    provider_environment_of(std::env::vars_os())
+    provider_environment_of(person_launch::environment())
 }
 
 fn provider_environment_of(
@@ -187,6 +188,7 @@ pub(crate) fn apply_provider_environment(
     command: &mut tokio::process::Command,
     environment: &hmux_client::ProviderStateEnvironment,
 ) {
+    command.envs(person_launch::path_override());
     let names: Vec<String> = std::env::vars_os()
         .filter_map(|(name, _)| name.into_string().ok())
         .collect();
@@ -321,9 +323,14 @@ impl ProviderVersionRange {
             MoveProbe::Version.failed(ProbeFailure::Lookup).record();
             error.code
         })?;
-        let mut command = CommandSpec::new(executable);
-        command.arg("--version").clear_env();
-        if let Some(path) = std::env::var_os("PATH") {
+        let path = person_launch::search_path();
+        let (program, script) = starting(&executable, path.as_deref()).map_err(|_| {
+            MoveProbe::Version.failed(ProbeFailure::Lookup).record();
+            "provider_executable_unavailable"
+        })?;
+        let mut command = CommandSpec::new(program);
+        command.args(script).arg("--version").clear_env();
+        if let Some(path) = path {
             command.env("PATH", path);
         }
         let version = MoveProbe::Version

@@ -944,6 +944,24 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		act(() => withdraw());
 	});
 
+	it("sends the model to an agent that goes on by itself after its limit's reset, not after a passing fault (#4621)", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation;
+		const offer = { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+		let withdraw = () => {};
+		act(() => { withdraw = offerModel(agent.id, { offer, run: () => {} }); });
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "waiting" }, recoveryWaits: {}, recoveryFaults: {} }));
+		expect(sent()?.goOnWithModel).toBeUndefined();
+		act(() => useAgentAttention.setState({ recoveryWaits: { [agent.id]: 1_700_000_900_000 } }));
+		expect(sent()).toMatchObject({ goOnWithModel: offer, continuesAtMs: 1_700_000_900_000 });
+		expect(sent()?.limitResetsAtMs).toBeUndefined();
+		act(() => useAgentAttention.setState({ recoveryFaults: { [agent.id]: { attemptId: "attempt-1", unreached: false } as never } }));
+		expect(sent()?.goOnWithModel).toBeUndefined();
+		act(() => useAgentAttention.setState({ recoveryWaits: {}, recoveryFaults: {} }));
+		act(() => withdraw());
+	});
+
 	it.each(["error", "limit"] as const)("sends the model a stopped agent can go on with, only while its state says so: %s (#4621)", (stopped) => {
 		const send = vi.fn();
 		renderHook(() => useHubSidebarLayout(send));

@@ -111,6 +111,13 @@ export function recoveryText(
 		: t("home.row.continuesAt", { time });
 }
 
+/** When an agent goes on by itself after its limit's reset, as its card says it;
+ * nothing once that time has passed (#4621). */
+export function continuesAfterResetText(continuesAtMs: number | undefined, nowMs = Date.now()): string | undefined {
+	if (continuesAtMs === undefined || continuesAtMs <= nowMs) return undefined;
+	return t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLanguage(), nowMs) });
+}
+
 /** When the usage limit that stopped an agent's turn resets, as its card says
  * it under why; nothing once that time has passed (#4588). */
 export function limitResetsText(resetsAtMs: number | undefined, nowMs = Date.now()): string | undefined {

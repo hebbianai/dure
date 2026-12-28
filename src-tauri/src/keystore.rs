@@ -1,5 +1,5 @@
-//! Where this device keeps the private keys of its team organizations, and
-//! the passwords and keys the person keeps for a project (`hub/kept_values.rs`).
+//! Where this device keeps team keys, passwords and keys for a project
+//! (`hub/kept_values.rs`), and connected app sign-ins (`app_sign_in.rs`).
 //!
 //! The system's credential store holds them, except in a disposable test
 //! root, where a plain file does. How much either protects depends on the
@@ -119,6 +119,10 @@ pub(crate) enum Item<'a> {
     Seal { record: &'a str, generation: u64 },
     /// A value the person keeps for a project, by its entry's random ID.
     Kept(&'a str),
+    /// A connected app's sign-in. Only the system store may hold one.
+    Connection(&'a dure_app::app_sign_in::ConnectionIdV1),
+    /// Account labels and grants. Alternate between two add-only slots.
+    MailIndex(bool),
 }
 
 /// What the running build may use: decided when it was compiled, and by its
@@ -236,6 +240,16 @@ impl Keystore {
         self.class
     }
 
+    /// An installed but locked store may already contain grants. Only
+    /// positive evidence of absence allows a temporary account instead.
+    pub(crate) fn absent(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Place::System(platform::Store::Login(Some(path))) = &self.place {
+            return matches!(path.try_exists(), Ok(false));
+        }
+        self.class == Class::File
+    }
+
     /// Keeps a new item. It always makes one: an item that is already there
     /// keeps the access its maker gave it, so a program that made one first
     /// could read a secret written into it.
@@ -298,7 +312,9 @@ impl Keystore {
             Item::Seal { record, generation } => {
                 format!("{}.seal.{record}.{generation}", self.home)
             }
+            Item::MailIndex(slot) => format!("{}.mail-index.{}", self.home, u8::from(slot)),
             Item::Kept(entry) => format!("{}.kept.{entry}", self.home),
+            Item::Connection(id) => format!("{}.connection.{}", self.home, id.as_str()),
         }
     }
 }

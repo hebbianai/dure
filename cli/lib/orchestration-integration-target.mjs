@@ -23,8 +23,10 @@ const PROVIDERS = Object.freeze({
     hookMatcher: "startup|resume|clear",
   },
 });
+/** Providers that need an explicit installation in the provider's settings. */
+export const INSTALLABLE_PROVIDERS = Object.freeze(Object.keys(PROVIDERS));
 /** The providers with Dure's durable inbox, installed or launch-delivered. */
-export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze([...Object.keys(PROVIDERS), ...LAUNCH_ORCHESTRATION_PROVIDERS]);
+export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze([...INSTALLABLE_PROVIDERS, ...LAUNCH_ORCHESTRATION_PROVIDERS]);
 /** The file, beside the payload, that says what an install put there. */
 export const RECEIPT = "install-receipt.json";
 

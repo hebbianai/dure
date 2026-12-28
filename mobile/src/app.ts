@@ -20,11 +20,12 @@ import { createSessionCensus } from "./sessionCensus";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
+  type UnifiedRow,
   type UnifiedSource,
-  allSessionRows,
   flattenRows,
   hubKnowing,
-  mergeLayouts,
+  routesForRow,
+  currentRowKey,
   notificationsMutedFor,
   type SessionSource,
   sessionOrigin,
@@ -73,7 +74,8 @@ import {
   renderPaste,
   renderScan,
 } from "./pairingScreens";
-import { type ScanOutcome, type ScannerBridge, scanPairingCode } from "./scanner";
+import { type ScanOutcome, scanPairingCode } from "./scanner";
+import { biometricBridge, cameraBridge } from "./nativeBridges";
 import {
   type DraftFieldError,
   type ServerDraft,
@@ -91,7 +93,6 @@ import { ownerGate } from "./ownerGate";
 import { createHomeAsks } from "./homeAsks";
 import { folderCards, showFolderQuestion } from "./homeFolderQuestion";
 import {
-  type BiometricBridge,
   type BiometryKind,
   confirmOwner,
   probeBiometry,
@@ -109,6 +110,7 @@ import {
   lowerKeyboard,
   paintArmedKey,
   paintSessionState,
+  renderConnectingHeader,
   renderFailedTerminal,
   renderSessionScreen,
   showTrackpadDirection,
@@ -139,7 +141,8 @@ import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, conversationBehind, createDrawerSlide, mountComposer, mountWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
+import { createTerminalPicture } from "./terminalPicture";
+import { behindKey, conversationBehind, createDrawerSlide, createListingRedraw, createWorkspace, mountComposer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -150,8 +153,8 @@ import {
   type AttachFailures,
   sessionInfoFacts,
   sessionInfoText,
-  withAttachFailure,
-  withoutAttachFailure,
+  attachFailureFor,
+  withAttachResult,
 } from "./sessionInfo";
 import { renderSessionInfoSheet } from "./sessionInfoView";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
@@ -176,7 +179,7 @@ import {
 import { renderHostKeysScreen } from "./hostKeysView";
 import { renderConfirmDialog } from "./confirmDialog";
 import { asNotice, type Notice, renderToast } from "./toast";
-import { createKeyboardHeightRecorder } from "./keyboardHeight";
+import { createKeyboardHeightRecorder, keyboardCoverage } from "./keyboardHeight";
 import { EMPTY_LEDGER, markEntrances, type MotionLedger } from "./enterMotion";
 import {
   DEFAULT_SETTINGS_PREFERENCES,
@@ -207,13 +210,13 @@ type ScmSheet =
 
 /** One open row menu. See `State.rowMenu`. */
 interface RowMenu {
-  readonly sessionId: string;
+  readonly rowKey: string;
   readonly anchor: MenuAnchor;
 }
 
 /** The info sheet a row menu opened. See `State.rowInfo`. */
 interface RowInfo {
-  readonly sessionId: string;
+  readonly rowKey: string;
   /** The copy button has put the lines on the clipboard. */
   readonly copied?: true;
 }
@@ -261,6 +264,7 @@ type Screen =
        */
       ask?: { serverId: string; workspaceId: string; label: string };
       sessionId: string;
+      source: SessionSource;
       changes: SourceControlChanges;
       /**
        * 다음 커밋에 넣으려고 고른 파일들.
@@ -504,22 +508,22 @@ interface State {
    *
    * Identity and geometry, never a node: `render()` replaces the whole tree and
    * a census does that several times a minute, so the element the finger landed
-   * on is gone long before the menu is next drawn. The same reason `opening`
-   * carries a session id rather than a row.
+   * on is gone long before the menu is next drawn. The key distinguishes
+   * rows on different Hosts that share a session id.
    */
   rowMenu?: RowMenu;
   /**
    * The info sheet over one session row, opened from its menu (#227).
    *
-   * A session id for the same reason as `rowMenu`: the sheet is drawn from the
+   * A row key for the same reason as `rowMenu`: the sheet is drawn from the
    * current listing on every render, so its lines follow the census, and a row
    * that left the listing takes its sheet with it.
    */
   rowInfo?: RowInfo;
   failedStartKey?: string;
   /**
-   * The account sheet over one session row (#287). Held by session id like
-   * `rowInfo`, but it keeps its own title: the switch it sends may replace the
+   * The account sheet over one session row (#287). It keeps its own
+   * title and session id: the switch it sends may replace the
    * session, and its answer must still be readable afterwards.
    */
   accountSheet?: AccountSheet;
@@ -622,72 +626,14 @@ export function watchingBecause(refusal: string | undefined): string | undefined
   return t("읽기 전용 — {reason}", { reason: refusal });
 }
 
-/**
- * 카메라 플러그인은 필요할 때만 불러온다.
- *
- * 정적 import를 하지 않는 이유: 이 플러그인은 Android/iOS 전용이고, 데스크탑
- * 빌드와 jsdom 테스트에서는 존재하지 않는 명령을 가리킨다. 화면을 여는 것만으로
- * 그 모듈이 평가되면, 카메라를 쓰지도 않는 경로가 없는 것 때문에 무너진다.
- */
-async function cameraBridge(): Promise<ScannerBridge> {
-  const plugin = await import("@tauri-apps/plugin-barcode-scanner");
-  return {
-    checkPermissions: () => plugin.checkPermissions(),
-    requestPermissions: () => plugin.requestPermissions(),
-    scan: (options) =>
-      plugin.scan({
-        formats: options.formats as never,
-        windowed: options.windowed,
-      }),
-    cancel: () => plugin.cancel(),
-  };
-}
-
-/** The biometric plugin, loaded only when the screen needs it — same reason as `cameraBridge`. */
-async function biometricBridge(): Promise<BiometricBridge> {
-  const plugin = await import("@tauri-apps/plugin-biometric");
-  return {
-    checkStatus: () => plugin.checkStatus(),
-    authenticate: (reason, options) => plugin.authenticate(reason, options),
-  };
-}
-
-/**
- * Below this, the difference between the two viewports is something other than
- * a keyboard — a browser toolbar sliding, or rounding. Every software keyboard
- * on a phone is far taller.
- */
-const KEYBOARD_MIN_HEIGHT = 120;
 /** How long a plain report stays up: the desktop toast's own clock. */
 const REPORT_MS = 2500;
 /** The least time between two reconnects a lost connection starts on its own (`reconnectLostTerminal`). */
 const AUTOMATIC_RECONNECT_SPACING_MS = 10_000;
+/** What leaving a conversation or opening one writes, and the list doesn't show. */
+const OFF_THE_LIST: ReadonlySet<string> = new Set<keyof State>(["screen", "panel", "armed", "terminalRuntime", "terminalUnavailable", "banner", "report"]);
 /** The state home's list is read from (`homeListing`). */
 const HOME_LISTING_KEYS = ["reports", "serverListings", "hubSessions", "hubLayouts"] as const satisfies readonly (keyof State)[];
-
-/**
- * How much of the window the OS keyboard is covering, or 0 when it is down.
- *
- * # Why the keyboard is read from the viewport and not from focus
- *
- * Tapping the transcript raises the keyboard too — that field belongs to the
- * terminal, and it is the one somebody uses to answer an agent. Keying the
- * layout off our own input's focus left the message row standing in front of
- * the keys in exactly that case. The layout viewport does not shrink for the
- * keyboard on iOS and the visual one does, so the gap between them is the
- * keyboard, whoever put it there.
- *
- * One reader for two publishers: the viewport listener that raises the flag,
- * and the render that has to reserve room whether or not a keyboard event just
- * fired. Two would drift, and the number is what the terminal is sized from.
- */
-function keyboardCoverage(): number {
-  const viewport = window.visualViewport;
-  if (!viewport) return 0;
-  const covered = window.innerHeight - viewport.height;
-  if ((viewport.scale ?? 1) > 1.01 || covered <= KEYBOARD_MIN_HEIGHT) return 0;
-  return covered;
-}
 
 export function startApp(root: HTMLElement): () => void {
   let disposed = false;
@@ -713,7 +659,7 @@ export function startApp(root: HTMLElement): () => void {
     panel: "none",
     tray: keyTray.load(),
     computersSheet: false,
-    attachFailures: {},
+    attachFailures: [],
     homeApprovals: {},
     lastConversation: loadLastConversation(),
   };
@@ -856,7 +802,10 @@ export function startApp(root: HTMLElement): () => void {
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
   let drawnBehind: string | undefined;
-  let deferredListing = false;
+  const workspace = createWorkspace();
+  const terminalPicture = createTerminalPicture();
+  const listingRedraw = createListingRedraw(workspace.sliding,
+    (scope) => { if (disposed) return; if (scope === "screen") setState({}); else publishHome({}, true, homeVisible() || !toList(state.screen)); });
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -869,10 +818,11 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!listingRedraw.defer("screen")) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
   const homeListing = home.current;
+  const currentItems = () => workItems(projectWork(homeListing()).list);
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
-  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
+  const incoming = createIncomingBanner({ root: view, items: currentItems,
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
@@ -886,6 +836,10 @@ export function startApp(root: HTMLElement): () => void {
    */
   function writeState(next: Partial<State>): void {
     const prior = state.screen;
+    // An empty change says something the list shows changed outside the state, and an open Search closes with it.
+    const changed = Object.keys(next);
+    if (workspace.sliding() && (!changed.length || (next.screen && state.workSearch) || changed.some((key) => !OFF_THE_LIST.has(key) && next[key as keyof State] !== state[key as keyof State])))
+      listingRedraw.defer("list");
     if (next.screen && next.screen !== prior && pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
     const nextStage = prior.kind === "pair" && next.screen?.kind === "pair" && next.screen.stage.kind !== prior.stage.kind;
     if (next.screen && (next.screen.kind !== prior.kind || nextStage)) {
@@ -1062,12 +1016,14 @@ export function startApp(root: HTMLElement): () => void {
    * background update redraws the list only, keeping its scroll.
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
-    if ((!background || state.failedStartKey) && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
-      setState(patch);
-      return;
-    }
+    const home = toList(state.screen);
+    const full = home && (!background || !!state.failedStartKey);
+    // A replaced row cannot deliver the rest of its touch sequence, and a list
+    // in sight behind a sliding page would change under it.
+    if ((full || visible || workspace.sliding()) && listingRedraw.defer(full ? "screen" : "list")) { writeState(patch); return; }
+    if (full) { setState(patch); return; }
     writeState(patch);
-    const backWaiting = toList(state.screen) && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
+    const backWaiting = home
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
     if (!visible) return;
@@ -1076,10 +1032,6 @@ export function startApp(root: HTMLElement): () => void {
     // Home whose conversation behind came or went with this listing (they arrive
     // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
-    const home = state.screen.kind === "home" || state.screen.kind === "sessions";
-    // A replaced row cannot deliver the rest of its touch sequence.
-    if (home && sidebar?.closest(".workspace--sliding")) { deferredListing = true; return; }
-    deferredListing = false;
     if (sidebar && !(home && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
       preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
       bindHomeRefresh();
@@ -1139,6 +1091,9 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function render(): void {
+    // Drawn as the slide began, with nothing new to show since.
+    const listStands = workspace.sliding() && !listingRedraw.pending();
+    listingRedraw.drawn();
     nativeBack.begin();
     // Disposed only when the screen being drawn no longer holds the attach the
     // surface belongs to. A re-render of the same session keeps it.
@@ -1154,7 +1109,9 @@ export function startApp(root: HTMLElement): () => void {
       chatKey = undefined;
     }
     if (!keeping) {
-      surface?.dispose();
+      const kept = home && slide.active();
+      if (surface) terminalPicture.left(kept);
+      surface?.dispose(kept);
       surface = undefined;
       approvalGate?.reset();
       approvalGate = undefined;
@@ -1171,7 +1128,12 @@ export function startApp(root: HTMLElement): () => void {
     // new tree, below.
     if (keeping && transcriptNode?.isConnected) transcriptScroll = { scrollTop: transcriptNode.scrollTop, scrollLeft: transcriptNode.scrollLeft };
     const keptScroll = transcriptScroll;
-    view.replaceChildren();
+    // Both columns exist at every width. Only CSS changes their visibility and
+    // geometry, so fold/rotation/resize never replaces the terminal or its IME.
+    const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
+      ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
+    if (!hasWorkspace && !keeping) terminalPicture.left(false);
+    for (const child of [...view.children]) if (!hasWorkspace || child !== workspace.node) child.remove();
 
     // The camera only shows through a webview with nothing painted on it, so
     // the attribute that strips every app surface is set here — the one place
@@ -1206,16 +1168,17 @@ export function startApp(root: HTMLElement): () => void {
     for (const [key, tone] of [["banner", "destructive"], ["report", "neutral"]] as const) {
       const notice = state[key];
       if (!notice) continue;
-      view.append(
+      view.insertBefore(
         renderToast({ tone, ...asNotice(notice) }, { dismiss: () => setState({ [key]: undefined }) }),
+        workspace.node.isConnected ? workspace.node : null,
       );
     }
 
-    // Both columns exist at every width. Only CSS changes their visibility and
-    // geometry, so fold/rotation/resize never replaces the terminal or its IME.
-    const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
-      ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
-    let detail = view;
+    // The screen a swipe leaves stays under it until its navigation is done.
+    const held = slide.from(state.screen) && !home;
+    const showScreen = (...screens: HTMLElement[]) => { if (hasWorkspace) workspace.showScreen(screens, held); else view.append(...screens); };
+    let opens: SwipeAction | undefined;
+    let swipe: Omit<Parameters<typeof workspace.swipe>[0], "open" | "close"> = {};
     // A conversation behind its terminal or the Work drawer keeps its place without reading.
     const covered = (state.screen.kind === "terminal-failed" ? state.screen : chatScreen)?.returnTo;
     let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = covered?.kind === "talk" ? covered : undefined;
@@ -1225,21 +1188,23 @@ export function startApp(root: HTMLElement): () => void {
       const cancel = () => { slide.clear(); if (pendingHubAttach === sessionOpenGeneration) void leaveTerminal(); else sessionOpenGeneration += 1; setState({ opening: undefined }); };
       let page: HTMLElement | undefined;
       if (under) {
+        const waiting = waitingElsewhere(projectWork(homeListing()).list, state.lastConversation);
+        const model = { title: under.title, machine: connecting ? t("연결 중…") : under.machine, waiting };
+        const back = connecting ? nativeBack.bind(cancel) : () => {};
+        const drawChat = (container: HTMLElement) => mountComposer(container, chat, connecting);
         chatBehind = !connecting && under.chat ? { ...under.chat, returnTo: { kind: "home" } } : undefined;
-        page = chatBehind ? chatOnly.render(chatBehind, () => {}) : renderAgentChatScreen(
-          connecting ? { title: under.title, machine: t("연결 중…"), waiting: waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) } : under,
-          { back: connecting ? nativeBack.bind(cancel) : () => {}, chat: container => mountComposer(container, chat, connecting) },
-        );
+        page = chatBehind ? chatOnly.render(chatBehind, () => {}, waiting)
+          : under.terminal && terminalPicture.of(chatKeyOf(under.terminal), connecting ? renderConnectingHeader({ session: under.terminal.session, machineLabel: under.machine, waiting }, back) : undefined);
+        const pictured = page?.querySelector<HTMLElement>(".session__chat");
+        if (!chatBehind && pictured) drawChat(pictured);
+        page ??= renderAgentChatScreen(model, { back, chat: drawChat });
+        page.classList.toggle("session--connecting", connecting);
       }
-      const columns = mountWorkspace({
-        list: renderCensus(), home, under, page, connecting, holdOpen: slide.from(state.screen) && !home,
-        canClose: () => !state.opening, close: under ? afterSlide(under.open) : () => {}, cancel,
-        restore: () => { if (deferredListing) publishHome({}, true, true); },
-      });
-      deferredListing = false;
-      columns.sidebar.inert = state.screen.kind === "source-control" && (state.screen.sheet !== undefined || state.screen.busy === true);
-      detail = columns.detail;
-      view.append(columns.workspace);
+      if (!listStands) workspace.sidebar.replaceChildren(renderCensus());
+      if (connecting && page) { showScreen(page); opens = cancel; }
+      else if (home) workspace.showList(under, page);
+      workspace.sidebar.inert = state.screen.kind === "source-control" && (state.screen.sheet !== undefined || state.screen.busy === true);
+      if (!workspace.node.isConnected) view.append(workspace.node);
     }
 
     switch (state.screen.kind) {
@@ -1249,15 +1214,15 @@ export function startApp(root: HTMLElement): () => void {
         break;
       }
       case "source-control": {
-        detail.append(renderSourceControlScreen(state.screen));
+        const changes = renderSourceControlScreen(state.screen);
         // 시트는 화면 **위에** 그려진다. 아래 목록이 계속 보이는 것이 시안의
         // 요점이다 — 커밋 시트는 어떤 파일에 대한 것인지 말한다.
         const sheet = renderScmSheet(state.screen);
-        if (sheet) detail.append(sheet);
+        showScreen(changes, ...(sheet ? [sheet] : []));
         break;
       }
       case "file-diff":
-        detail.append(renderFileDiffScreen(state.screen));
+        showScreen(renderFileDiffScreen(state.screen));
         break;
       case "key-strip": {
         // The screen covers the session rather than replacing it: opened from
@@ -1470,21 +1435,44 @@ export function startApp(root: HTMLElement): () => void {
         const back = nativeBack.bind(() => setState({ screen: returnTo }));
         const retry = () => void openSession(source, session, returnTo, "reconnect");
         const model = { session, machineLabel: source.label, unavailable, opening: state.opening, waiting: listWaiting(state.screen) };
-        detail.append(swipeDrawer(renderFailedTerminal(model, back, retry), swipeToList(returnTo, back)));
+        showScreen(renderFailedTerminal(model, back, retry));
+        opens = swipeToList(returnTo, back);
         break;
       }
-      case "terminal":
-        detail.append(renderTerminal(state.screen));
+      case "terminal": {
+        const { returnTo } = state.screen, page = renderTerminal(state.screen);
+        showScreen(page);
+        terminalPicture.drawn(chatKeyOf(state.screen), page);
+        opens = swipeToList(returnTo, terminalBack(returnTo));
+        swipe = { available: () => state.panel === "none" };
         break;
+      }
       case "agent-chat":
       case "talk": {
         const screen = state.screen, back = nativeBack.bind(() => setState({ screen: screen.returnTo }));
-        detail.append(swipeDrawer(chatOnly.render(screen, back, listWaiting(screen)), swipeToList(screen.returnTo, back), {
-          lock: () => chatOnly.sync(screen, false), restore: () => chatOnly.sync(screen),
-        }));
+        showScreen(chatOnly.render(screen, back, listWaiting(screen)));
+        opens = swipeToList(screen.returnTo, back);
+        swipe = { lock: () => chatOnly.sync(screen, false), restore: () => chatOnly.sync(screen) };
         break;
       }
     }
+    workspace.swipe({
+      open: opens,
+      close: under && !opens ? afterSlide(under.open) : undefined,
+      available: home ? () => !state.opening || opens !== undefined : swipe.available,
+      lock: () => {
+        // Drawn while it is still out of sight, so nothing in it changes as the page lands.
+        if (opens) {
+          preserveHomeScroll(workspace.sidebar, () => workspace.sidebar.replaceChildren(renderCensus()));
+          listingRedraw.drawn();
+        }
+        swipe.lock?.();
+      },
+      restore: () => {
+        swipe.restore?.();
+        listingRedraw.restore();
+      },
+    });
     // Asks for the conversation only while somebody can see it; a prompt it
     // holds is delivered whichever tab is up.
     chat?.setVisible(state.screen.kind === "terminal" && state.screen.view === "chat");
@@ -1511,7 +1499,7 @@ export function startApp(root: HTMLElement): () => void {
     }
     if (state.removeConfirm || state.failedStartKey) {
       showRemoval(view, state, setState, nativeBack.bind, remover,
-        () => workItems(projectWork(homeListing()).list).find((row) => row.key === state.failedStartKey)?.failedStart);
+        () => currentItems().find((row) => row.key === state.failedStartKey)?.failedStart);
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -1564,16 +1552,6 @@ export function startApp(root: HTMLElement): () => void {
 
   // ---------------------------------------------------------------- 세션 전체
 
-  /**
-   * The branch the laptop last said this session sits on.
-   *
-   * One reader, because two would drift: the session header and the source
-   * control screen must never disagree about which branch is open.
-   */
-  function currentBranch(sessionId: string): string | undefined {
-    return allSessionRows(homeListing()).find((row) => row.sessionId === sessionId)?.branch;
-  }
-
   /** The live git read wins over the catalog's creation-time branch snapshot. */
   function sourceControlBranch(
     screenState: Extract<Screen, { kind: "source-control" }>,
@@ -1581,22 +1559,9 @@ export function startApp(root: HTMLElement): () => void {
     if (screenState.changes.kind !== "loading" && screenState.changes.branch) {
       return screenState.changes.branch;
     }
-    return currentBranch(screenState.sessionId);
-  }
-
-  /**
-   * Where a session sits in the laptop's sidebar — desktop, then project.
-   *
-   * The header's trail in 3017:81400 and its siblings. Read from the placement
-   * the laptop published rather than assembled here: the sidebar is its screen,
-   * and a second opinion about which desktop a session is on would drift the
-   * first time somebody moved one. Empty when nothing placed it, and the header
-   * then says what the phone does know instead.
-   */
-  function sessionTrail(sessionId: string): readonly string[] {
-    const seat = mergeLayouts(state.hubLayouts).placements[sessionId];
-    if (seat === undefined) return [];
-    return [seat.desktop, seat.project].filter((segment) => segment.trim() !== "");
+    const listing = homeListing();
+    const key = currentRowKey(listing, screenState.source, screenState.sessionId);
+    return listing.layout.placements[key]?.branch ?? undefined;
   }
 
   /**
@@ -2025,23 +1990,15 @@ export function startApp(root: HTMLElement): () => void {
   const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
   const swipeToList = (to: Screen, back: SwipeAction) => toList(to) ? afterSlide(back) : undefined;
 
-  /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
+  /** Every session on the home list, as the list derives them, remembered listings folded in:
    * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
   function listedRows() {
     return flattenRows(homeListing());
   }
 
-  /**
-   * The long-press menu. Figma 3356:85387 (reachable) and 3356:85535 (not).
-   *
-   * The row is looked up again from the current listing rather than captured at
-   * press time: a census can land between the press and the tap, and a menu
-   * acting on a row that no longer exists is how a phone attaches to a session
-   * that ended. If it is gone, the menu closes rather than offering an action
-   * with nothing behind it.
-   */
+  /** Resolve the pressed row and its actions together from the latest listing. */
   function rowMenu(open: RowMenu): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.sessionId === open.sessionId);
+    const row = listedRows().find((candidate) => candidate.key === open.rowKey);
     if (!row) {
       queueMicrotask(() => setState({ rowMenu: undefined }));
       return undefined;
@@ -2080,10 +2037,11 @@ export function startApp(root: HTMLElement): () => void {
     }
     // Only where a paired computer said it can switch this session's account
     // (#287) — an older computer never says so, and is never asked.
-    const switchAccount = accountSwitch(row);
+    const routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source));
+    const switchAccount = accountSwitch(row, routes);
     if (switchAccount) items.push({ id: "account", label: t("account.action"), icon: iconKey, run: switchAccount });
     items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
-    for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
+    for (const action of agentSettingActions(routes)) {
       items.push(agentSettingMenuItem(action, () => { close(); void changeAgentSetting(action); }));
     }
     // Offered whatever the row's state: a session that will not open is the
@@ -2094,9 +2052,9 @@ export function startApp(root: HTMLElement): () => void {
       icon: iconInfo,
       // One render that swaps the menu for the sheet, so nothing paints the
       // list bare in between.
-      run: () => setState({ rowMenu: undefined, rowInfo: { sessionId: row.sessionId } }),
+      run: () => setState({ rowMenu: undefined, rowInfo: { rowKey: row.key } }),
     });
-    const removeItem = removeAgentMenuItem(Object.values(state.hubSessions), row.sessionId, row.title,
+    const removeItem = removeAgentMenuItem(routes, row,
       (target) => setState({ rowMenu: undefined, removeConfirm: target }));
     if (removeItem) items.push(removeItem);
     return renderSessionRowMenu(
@@ -2116,16 +2074,17 @@ export function startApp(root: HTMLElement): () => void {
    * closes once the row is gone.
    */
   function rowInfoSheet(open: RowInfo): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.sessionId === open.sessionId);
+    const row = listedRows().find((candidate) => candidate.key === open.rowKey);
     if (!row) {
       queueMicrotask(() => setState({ rowInfo: undefined }));
       return undefined;
     }
+    const listing = homeListing();
     const facts = sessionInfoFacts({
       row,
-      hubs: Object.values(state.hubSessions),
-      seat: mergeLayouts(state.hubLayouts).placements[row.sessionId],
-      failure: state.attachFailures[row.sessionId],
+      relayed: routesForRow(listing, row.key, sessionOrigin(row.source))[0]?.session,
+      seat: listing.layout.placements[row.key],
+      failure: attachFailureFor(state.attachFailures, listing, row),
       now: Date.now(),
     });
     const close = nativeBack.bind(() => setState({ rowInfo: undefined }));
@@ -2133,7 +2092,7 @@ export function startApp(root: HTMLElement): () => void {
       { title: row.title, facts, copied: open.copied === true },
       {
         dismiss: close,
-        copy: () => void copySessionInfo(row.sessionId, sessionInfoText(row.title, facts)),
+        copy: () => void copySessionInfo(row.key, sessionInfoText(row.title, facts)),
       },
     );
   }
@@ -2153,9 +2112,9 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  async function copySessionInfo(sessionId: string, text: string): Promise<void> {
-    if (!(await copyText(text)) || state.rowInfo?.sessionId !== sessionId) return;
-    setState({ rowInfo: { sessionId, copied: true }, banner: undefined });
+  async function copySessionInfo(rowKey: string, text: string): Promise<void> {
+    if (!(await copyText(text)) || state.rowInfo?.rowKey !== rowKey) return;
+    setState({ rowInfo: { rowKey, copied: true }, banner: undefined });
   }
 
   /**
@@ -2173,7 +2132,7 @@ export function startApp(root: HTMLElement): () => void {
     const close = nativeBack.bind(() => setState({ accountSheet: undefined }));
     const confirming = open.stage.kind === "ready" && open.stage.confirm !== undefined;
     const cancelConfirm = () =>
-      updateAccountSheet(open.sessionId, (sheet) =>
+      updateAccountSheet(open, (sheet) =>
         sheet.stage.kind === "ready" ? { ...sheet, stage: { ...sheet.stage, confirm: undefined } } : sheet);
     // The confirmation is on top, so the back gesture dismisses it first.
     if (confirming) nativeBack.bind(cancelConfirm);
@@ -2181,54 +2140,53 @@ export function startApp(root: HTMLElement): () => void {
       { session: open.title, computer: hubTitle(hub), provider: open.provider, stage: open.stage },
       {
         dismiss: close,
-        reload: () => void loadSessionAccounts(open.sessionId, open.hubId),
+        reload: () => void loadSessionAccounts(open),
         choose: (choice) =>
-          updateAccountSheet(open.sessionId, (sheet) =>
+          updateAccountSheet(open, (sheet) =>
             sheet.stage.kind === "ready" && sheet.stage.switching === undefined
               ? { ...sheet, stage: { ...sheet.stage, confirm: choice } }
               : sheet),
         cancelConfirm,
-        cancelSwitch: (choice) => void switchSessionAccount(open.sessionId, choice),
-        confirm: () => void switchSessionAccount(open.sessionId),
+        cancelSwitch: (choice) => void switchSessionAccount(open, choice),
+        confirm: () => void switchSessionAccount(open),
       },
     );
   }
 
-  function updateAccountSheet(sessionId: string, next: (sheet: AccountSheet) => AccountSheet): void {
+  function currentAccountSheet(open: AccountSheet): AccountSheet | undefined {
     const sheet = state.accountSheet;
-    if (!sheet || sheet.sessionId !== sessionId) return;
-    setState({ accountSheet: next(sheet) });
+    return sheet?.hubId === open.hubId && sheet.rowKey === open.rowKey ? sheet : undefined;
+  }
+
+  function updateAccountSheet(open: AccountSheet, next: (sheet: AccountSheet) => AccountSheet): void {
+    const sheet = currentAccountSheet(open);
+    if (sheet) setState({ accountSheet: next(sheet) });
   }
 
   /** Opens a session's account switch, or nothing where no computer offers it. */
-  function accountSwitch({ sessionId, title }: { sessionId: string; title: string }): (() => void) | undefined {
-    const hub = accountHub(sessionId, Object.values(state.hubSessions));
-    return hub && (() => void openAccountSheet(sessionId, hub.hubId, title, hub.session.provider_id));
+  function accountSwitch(row: UnifiedRow, routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source))): (() => void) | undefined {
+    const route = accountHub(routes);
+    return route && (() => {
+      const open: AccountSheet = { rowKey: row.key, sessionId: row.sessionId, hubId: route.hub.hubId, title: row.title,
+        provider: route.session.provider_id, stage: { kind: "loading" } };
+      setState({ rowMenu: undefined, accountSheet: open });
+      void loadSessionAccounts(open);
+    });
   }
 
-  /** The sheet first, then the question, so a slow computer still shows the press landed. */
-  async function openAccountSheet(
-    sessionId: string,
-    hubId: string,
-    title: string,
-    provider?: string | null,
-  ): Promise<void> {
-    setState({ rowMenu: undefined, accountSheet: { sessionId, hubId, title, provider, stage: { kind: "loading" } } });
-    await loadSessionAccounts(sessionId, hubId);
-  }
-
-  async function loadSessionAccounts(sessionId: string, hubId: string): Promise<void> {
-    updateAccountSheet(sessionId, (sheet) => ({ ...sheet, stage: { kind: "loading" } }));
+  async function loadSessionAccounts(open: AccountSheet): Promise<void> {
+    if (!currentAccountSheet(open)) return;
+    if (open.stage.kind !== "loading") updateAccountSheet(open, (sheet) => ({ ...sheet, stage: { kind: "loading" } }));
     try {
-      const answer = await ipc.hubSessionAccounts(hubId, sessionId);
-      updateAccountSheet(sessionId, (sheet) => ({
+      const answer = await ipc.hubSessionAccounts(open.hubId, open.sessionId);
+      updateAccountSheet(open, (sheet) => ({
         ...sheet,
         stage: answer.outcome === "refused"
           ? { kind: "failed", message: refusalText(answer.code, answer.detail) }
           : { kind: "ready", accounts: answer.accounts },
       }));
     } catch (error) {
-      updateAccountSheet(sessionId, (sheet) => ({ ...sheet, stage: { kind: "failed", message: describeError(error) } }));
+      updateAccountSheet(open, (sheet) => ({ ...sheet, stage: { kind: "failed", message: describeError(error) } }));
     }
   }
 
@@ -2239,10 +2197,11 @@ export function startApp(root: HTMLElement): () => void {
    * list as it was with the error said, and pressing the same account again
    * reaches the computer under the same name.
    */
-  async function switchSessionAccount(sessionId: string, pressed?: SessionAccountChoice): Promise<void> {
-    const sheet = state.accountSheet;
-    const target = pressed ?? (sheet?.stage.kind === "ready" ? sheet.stage.confirm : undefined);
-    if (!sheet || sheet.sessionId !== sessionId || sheet.stage.kind !== "ready" || !target) return;
+  async function switchSessionAccount(open: AccountSheet, pressed?: SessionAccountChoice): Promise<void> {
+    const sheet = currentAccountSheet(open);
+    if (sheet?.stage.kind !== "ready") return;
+    const target = pressed ?? sheet.stage.confirm;
+    if (!target) return;
     const { accountId, key, notice } = accountPress(sheet.stage.accounts, target);
     const actionId = sheet.press?.keep === true && sheet.press.key === key
       ? sheet.press.actionId
@@ -2256,8 +2215,8 @@ export function startApp(root: HTMLElement): () => void {
       },
     });
     try {
-      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sessionId, actionId, accountId);
-      updateAccountSheet(sessionId, (current) => ({
+      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId);
+      updateAccountSheet(open, (current) => ({
         ...current,
         press: { key, actionId, keep: retryKeepsPress(answer) },
         stage: {
@@ -2269,7 +2228,7 @@ export function startApp(root: HTMLElement): () => void {
       // The row's account line comes from the catalog; ask for it again.
       if (answer.outcome !== "refused") void readHubs({ fresh: true });
     } catch (error) {
-      updateAccountSheet(sessionId, (current) => ({
+      updateAccountSheet(open, (current) => ({
         ...current,
         stage: { kind: "ready", accounts, notice: { tone: "error", text: describeError(error) } },
       }));
@@ -2285,15 +2244,17 @@ export function startApp(root: HTMLElement): () => void {
     gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
-      const shown = "session" in screen && screen.session.session_id === target?.sessionId;
+      const listing = homeListing();
+      const shown = "session" in screen && target?.source &&
+        currentRowKey(listing, screen.source, screen.session.session_id) === currentRowKey(listing, target.source, target.sessionId);
       setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
     },
   });
 
   /** Remember why this session's attach was refused, for its info sheet. */
-  function noteAttachFailure(sessionId: string, detail: string | undefined): void {
+  function noteAttachFailure(source: SessionSource, session: RemoteSession, detail: string | undefined): void {
     if (detail === undefined || detail.trim() === "") return;
-    writeState({ attachFailures: withAttachFailure(state.attachFailures, sessionId, detail, Date.now()) });
+    writeState({ attachFailures: withAttachResult(state.attachFailures, homeListing(), source, session.session_id, { detail, atUnixMs: Date.now() }) });
   }
 
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
@@ -2392,9 +2353,11 @@ export function startApp(root: HTMLElement): () => void {
         },
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
-        hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
+        pressing: listingRedraw.pressing,
+        currentItem: (item) => listingRedraw.pending() ? currentItems().find((row) => row.key === item.key) : item,
+        hold: (row, anchor) => setState({ rowMenu: { rowKey: row.key, anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
-        info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
+        info: (row) => setState({ rowInfo: { rowKey: row.key } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
@@ -2480,7 +2443,7 @@ export function startApp(root: HTMLElement): () => void {
           ? t("terminal.inputUnconfirmed") : undefined,
         terminalUnavailable: undefined,
         // A watch-only attach leaves the refusal that made it one in place.
-        ...(writable ? { attachFailures: withoutAttachFailure(state.attachFailures, session.session_id) } : {}),
+        ...(writable ? { attachFailures: withAttachResult(state.attachFailures, homeListing(), source, session.session_id) } : {}),
         screen: {
           kind: "terminal",
           source,
@@ -2498,7 +2461,7 @@ export function startApp(root: HTMLElement): () => void {
       }
       const reason = source.kind === "hub" ? hubTerminalFailure(error) : undefined;
       const detail = reason?.detail ?? describeError(error);
-      noteAttachFailure(session.session_id, reason?.diagnostic ?? detail);
+      noteAttachFailure(source, session, reason?.diagnostic ?? detail);
       const tryWatching = writable && !reason?.sameForObserver;
       if (!tryWatching || source.kind === "ssh") {
         if (reason) setState({ banner: undefined, screen: { kind: "terminal-failed", source, session, returnTo, detail } });
@@ -2530,7 +2493,8 @@ export function startApp(root: HTMLElement): () => void {
     if (write && state.opening === session.session_id) return;
     const selected = selectedTerminal(state.screen);
     if (intent !== "reconnect" && selected?.session.session_id === session.session_id &&
-      selected.source.kind === source.kind && selected.source.id === source.id) {
+      selected.source.kind === source.kind && selected.source.id === source.id &&
+      (source.kind === "ssh" || (selected.source.kind === "hub" && selected.source.boxId === source.boxId))) {
       setState({ screen: selected });
       if (intent === "terminal") switchSessionView("terminal");
       return;
@@ -2564,7 +2528,7 @@ export function startApp(root: HTMLElement): () => void {
           if (resolution.state !== "resolved") {
             const banner = resolution.state === "pending"
               ? t("terminal.reconnect.rehostPending") : t("이 세션에 닿을 수 있는 경로가 없습니다");
-            noteAttachFailure(session.session_id, banner);
+            noteAttachFailure(source, session, banner);
             setState({ banner });
             return;
           }
@@ -2580,7 +2544,7 @@ export function startApp(root: HTMLElement): () => void {
       if (isCurrent()) {
         const banner = isCommandError(error) && error.code === "hmux_protocol_version_unsupported"
           ? t("terminal.reconnect.updateRequired") : describeError(error);
-        noteAttachFailure(session.session_id, banner);
+        noteAttachFailure(source, session, banner);
         setState({ banner });
       }
     } finally {
@@ -3908,6 +3872,8 @@ export function startApp(root: HTMLElement): () => void {
     setState({ screen: { ...state.screen, view: next }, panel: "none", armed: undefined });
   }
 
+  const terminalBack = (to: Screen) => () => leaveForHomeAction(() => setState({ screen: to, panel: "none", armed: undefined }));
+
   /** 그림은 `sessionScreen`이 그리고 여기는 배선만 한다. */
   function renderTerminal(screenState: Extract<Screen, { kind: "terminal" }>): HTMLElement {
     const { source, session, attached, returnTo } = screenState;
@@ -3916,16 +3882,20 @@ export function startApp(root: HTMLElement): () => void {
       attached.role === "controller" && liveAttachment(state.screen) === attachmentId &&
       state.terminalUnavailable?.attachmentId !== attachmentId;
 
-    const back = () => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined }));
-    return swipeDrawer(renderSessionScreen(
+    const back = terminalBack(returnTo);
+    const listing = homeListing();
+    const key = currentRowKey(listing, source, session.session_id);
+    const seat = listing.layout.placements[key];
+    const routes = routesForRow(listing, key, source);
+    return renderSessionScreen(
       {
         machineLabel: source.label,
         waiting: listWaiting(screenState),
-        trail: sessionTrail(session.session_id),
-        branch: currentBranch(session.session_id),
+        trail: seat && [seat.desktop, seat.project],
+        branch: seat?.branch ?? undefined,
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
         session, attached,
-        limitResetsAtMs: sessionLimitResetMs(state.hubSessions, session.session_id),
+        limitResetsAtMs: sessionLimitResetMs(routes),
         runtime: state.terminalRuntime?.attachmentId === attachmentId
           ? state.terminalRuntime.runtime : undefined,
         unavailable: state.terminalUnavailable?.attachmentId === attachmentId
@@ -3976,9 +3946,10 @@ export function startApp(root: HTMLElement): () => void {
         openSourceControl: () => {
           // 이 줄이 어느 목록에서 왔는지가 아니라, 이 세션을 아는 컴퓨터가
           // 누구인지로 정한다.
-          const hubId =
-            hubKnowing(Object.values(state.hubSessions), session.session_id) ??
-            (source.kind === "hub" ? source.id : undefined);
+          const current = homeListing();
+          const latest = routesForRow(current, currentRowKey(current, source, session.session_id), source);
+          const hubId = hubKnowing(latest) ??
+            (source.kind === "hub" && latest.some(({ hub, unique }) => hub.hubId === source.id && unique) ? source.id : undefined);
           // 이 줄이 아는 상자를 그대로 들고 간다.
           //
           // 허브 줄도 어느 상자인지 이미 안다 — `box_id` 는 노트북이 그 호스트에
@@ -4000,6 +3971,7 @@ export function startApp(root: HTMLElement): () => void {
             ...(hubId === undefined ? {} : { hubId }),
             ask,
             sessionId: session.session_id,
+            source,
             changes: { kind: "loading" },
             returnTo: state.screen,
           };
@@ -4007,7 +3979,7 @@ export function startApp(root: HTMLElement): () => void {
           void loadChanges(screen);
         },
       },
-    ), swipeToList(returnTo, back), { available: () => state.panel === "none" });
+    );
   }
 
   /** Put the reset question away, optionally alongside the answer to it. */
@@ -4103,6 +4075,7 @@ export function startApp(root: HTMLElement): () => void {
     const id = attached.terminal.attachment_id;
     const existing = transcriptNode;
     if (existing && transcriptAttachment === id) {
+      terminalPicture.stay(stage);
       if (surface) stage.append(surface.scrollToBottomButton);
       return existing;
     }
@@ -4113,6 +4086,7 @@ export function startApp(root: HTMLElement): () => void {
     const host = element("div", "terminal session__terminal");
     transcriptNode = host;
     transcriptAttachment = id;
+    if (state.screen.kind === "terminal") terminalPicture.cover(chatKeyOf(state.screen), stage, host);
     queueMicrotask(() => mountSession(attached, session, host));
     return host;
   }
@@ -4156,6 +4130,7 @@ export function startApp(root: HTMLElement): () => void {
         onUnavailable: (detail, connectionLost, unconfirmed) => {
           if (transcriptAttachment !== terminal.attachment_id ||
             liveAttachment(state.screen) !== terminal.attachment_id) return;
+          terminalPicture.lift();
           gate.reset();
           chat?.observe(undefined);
           setState({ terminalUnavailable: { attachmentId: terminal.attachment_id, detail, connectionLost, unconfirmed } });

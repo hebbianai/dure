@@ -33,7 +33,7 @@ import {
 } from "@/components/settings/backendRowSteps";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
-import { ServerIdLine, useServerIds } from "@/components/settings/ServerIds";
+import { ServerIdLine, useServerIds } from "@/components/common/ServerIds";
 import {
 	SettingRow,
 	SettingsSection,
@@ -70,6 +70,7 @@ import {
 	type BackendRemovalRun,
 	forgetNotBegunRemoval,
 	mayFinishByItself,
+	shownBackendRemoval,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
@@ -512,7 +513,9 @@ function BackendRow({
 	// A backend being checked anew has no release to show yet.
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
-	const latest = useBackendRemovalStore((state) => state.runs[backend.profileId]);
+	const latest = useBackendRemovalStore((state) =>
+		shownBackendRemoval(backend, state.runs[backend.profileId]),
+	);
 	// A backend that goes on after a removal has its own words again.
 	const removal = latest?.phase === "kept" ? undefined : latest;
 	const step = removal
@@ -704,7 +707,7 @@ function HostRow({
 	);
 	// Its command is gone from the server, and more of it isn't yet.
 	const halfway = useBackendRemovalStore((state) =>
-		backend ? state.runs[backend.profileId] : undefined,
+		backend ? shownBackendRemoval(backend, state.runs[backend.profileId]) : undefined,
 	);
 	const stopped = halfway?.phase === "stopped" ? halfway : undefined;
 	const removal = stopped ?? (halfway?.phase === "running" ? halfway : removed);
