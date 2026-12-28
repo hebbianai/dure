@@ -2533,6 +2533,9 @@ CREATE INDEX IF NOT EXISTS pull_request_deliveries_queued_idx ON pull_request_de
 ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN goes_on_from TEXT;
 
 -- step 109 -> 110 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_runtime_closes ADD COLUMN stopped_by_json TEXT;
+
+-- step 110 -> 111 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS pull_request_review_starts (
     agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents_following_checks(agent_id) ON DELETE CASCADE,
     since_ms INTEGER NOT NULL

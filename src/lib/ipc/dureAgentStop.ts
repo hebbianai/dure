@@ -9,12 +9,34 @@ import {
 	DureBackendAuthorityFence,
 	type DureBackendInvoke,
 	DureBackendRequestError,
+	type DureBackendResponse,
+	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
 	isDureBackendProfileIdV1,
 	isDureDomainIdV1,
 } from "@/lib/ipc/dureProtocolIdentity";
+
+const STOP_CALLER_CAPABILITY = "agent_runtime.stop.caller.v1";
+
+export type DureAgentStopCallerV1 =
+	| {
+			readonly caller:
+				| { readonly agentId: string }
+				| {
+						readonly session: {
+							readonly sessionId: string;
+							readonly workspaceId: string;
+						};
+				  };
+	  }
+	| {
+			readonly callerClient: {
+				readonly clientId: string;
+				readonly agentId: string;
+			};
+	  };
 
 interface DureAgentStopObservationV1 {
 	readonly receipt: CanonicalAgentStopReceiptV1 | null;
@@ -30,6 +52,7 @@ export interface DureAgentStopClient {
 	apply(
 		receipt: CanonicalAgentStopReceiptV1,
 		routeAuthority: DureBackendRouteAuthorityV1,
+		stopCaller?: DureAgentStopCallerV1,
 	): Promise<CanonicalAgentStopReceiptV1>;
 }
 
@@ -118,20 +141,34 @@ export function createDureAgentStopClient(options: {
 			}
 			return receipt;
 		},
-		async apply(receipt, routeAuthority) {
+		async apply(receipt, routeAuthority, stopCaller) {
 			if (routeAuthority.profileId !== options.profileId) {
 				throw contractError("agent_dispatch_stop_request_invalid");
 			}
-			const response = await backendRequest(
-				"dispatch.stop.apply",
-				{
-					schemaVersion: 1,
-					operationId: receipt.operationId,
-					planToken: receipt.planToken,
-					expectedJournalRevision: expectedApplyRevision(receipt),
-				},
-				{ kind: "exact", authority: routeAuthority },
-			);
+			const body = {
+				schemaVersion: 1,
+				operationId: receipt.operationId,
+				planToken: receipt.planToken,
+				expectedJournalRevision: expectedApplyRevision(receipt),
+			};
+			const send = (withCaller: boolean) =>
+				backendRequest(
+					"dispatch.stop.apply",
+					withCaller && stopCaller ? { ...body, ...stopCaller } : body,
+					{ kind: "exact", authority: routeAuthority },
+				);
+			let response: DureBackendResponse;
+			try {
+				response = await send(Boolean(stopCaller));
+			} catch (error) {
+				if (
+					!stopCaller ||
+					!dureBackendCapabilityMissing(error, STOP_CALLER_CAPABILITY)
+				) {
+					throw error;
+				}
+				response = await send(false);
+			}
 			return appliedReceipt(response.result, receipt);
 		},
 	};

@@ -190,7 +190,7 @@ async fn pull_request_following_is_off_after_migration_and_survives_a_restart() 
 }
 
 #[tokio::test]
-async fn a_v109_check_follower_keeps_its_switch_and_receipts_and_old_sql_still_works() {
+async fn a_v110_check_follower_keeps_its_switch_and_receipts_and_old_sql_still_works() {
     let root = TempDir::new().unwrap();
     let original = store(&root).await;
     let a = agent("agent-a");
@@ -201,7 +201,7 @@ async fn a_v109_check_follower_keeps_its_switch_and_receipts_and_old_sql_still_w
     for sql in [
         "DROP TABLE IF EXISTS pull_request_review_starts",
         "INSERT INTO agents_following_checks VALUES ('agent-a')",
-        "UPDATE store_metadata SET schema_version=109",
+        "UPDATE store_metadata SET schema_version=110",
     ] {
         sqlx::query(sql).execute(&original.pool).await.unwrap();
     }
@@ -209,7 +209,7 @@ async fn a_v109_check_follower_keeps_its_switch_and_receipts_and_old_sql_still_w
     let upgraded = SqliteDomainStore::open(root.path().join("store.sqlite"))
         .await
         .unwrap();
-    assert_eq!(upgraded.schema_info().schema_version, 110);
+    assert_eq!(upgraded.schema_info().schema_version, 111);
     assert_eq!(upgraded.schema_info().min_writer_version, 53);
     assert!(upgraded.follows_checks(&a).await.unwrap());
     assert_eq!(
