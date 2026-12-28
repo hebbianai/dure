@@ -32,6 +32,8 @@ export const installFolder = path.join(LOCALAPPDATA, "Dure");
 export const appProgram = path.join(installFolder, "dure.exe");
 export const startMenuEntry = path.join(APPDATA, "Microsoft/Windows/Start Menu/Programs/Dure.lnk");
 export const UNINSTALL_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Dure`;
+/** What gets the app clicks on its notifications in the notification centre. */
+const NOTIFIES_KEY = String.raw`HKCU\Software\Classes\AppUserModelId\io.hebbian.ade`;
 
 export const run = (program, args) => execFileSync(program, args, { encoding: "utf8", timeout: 120_000 });
 export const powershell = (command) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command]).trim();
@@ -169,6 +171,7 @@ export async function uninstall(own = []) {
   // What the person made and what the app remembers.
   const kept = [dureHome, path.join(LOCALAPPDATA, "io.hebbian.ade")];
   for (const folder of kept) expect(filesIn(folder).length > 0, `The app kept nothing in ${folder}`);
+  expect(succeeds("reg.exe", ["query", NOTIFIES_KEY]), "Dure isn't registered for its notifications");
   run(path.join(installFolder, "uninstall.exe"), ["/S"]);
   // The uninstaller goes on from a copy of itself after this returns.
   await eventually("Windows no longer lists Dure", () => !listedAsInstalled(), 60);
@@ -196,6 +199,7 @@ export async function uninstall(own = []) {
   expect(terminalHosts().length === 0, "Uninstalling left a terminal running");
   expect(runningPrograms().length === 0, `Still running: ${runningPrograms().join(", ")}`);
   expect(!fs.existsSync(startMenuEntry), "The Start menu still has an entry for Dure");
+  expect(!succeeds("reg.exe", ["query", NOTIFIES_KEY]), "Uninstalling left Dure registered for notifications");
   // What the app puts elsewhere: the command line with the backend, and the
   // programs that terminals and Claude's Chat run.
   const share = path.join(USERPROFILE, ".local", "share");
