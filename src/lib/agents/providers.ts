@@ -396,6 +396,12 @@ function localDureLogin(provider: Provider, login: string, account?: AccountProf
 	return `${localAccountPrefix(provider, account)}sh -c ${shellQuote(script)}`;
 }
 
+/** Whether stopping a local sign-in halfway keeps the working login intact,
+ * so Settings → Accounts can offer "Sign in again" while the login still works. */
+export function signInKeepsWorkingLogin(provider: Provider): boolean {
+	return spec(provider).signInKeepsWorkingLogin === true;
+}
+
 /** The local login protected by Dure's Codex launcher. Null means the
  * default home. Other providers have no Codex settings to check. */
 export function codexSignInHome(provider: Provider, dir?: string) {

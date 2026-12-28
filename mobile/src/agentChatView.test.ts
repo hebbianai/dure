@@ -1739,6 +1739,99 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelector(".agent-chat__failure")?.textContent).not.toContain("Resets");
   });
 
+  it("says quietly that Dure goes on by itself, in place of the failure and Try again (#4529)", async () => {
+    let repairs: ReturnType<NonNullable<AgentChatViewOptions["repairs"]>>;
+    const choose = vi.fn();
+    const goesOn = {
+      words: "The provider was overloaded. Continues at 11:04 AM.",
+      choice: {
+        key: "attempt-1",
+        ways: [
+          { label: "Go on now", goOn: true, off: false, choose },
+          { label: "Leave it stopped", goOn: false, off: true, choose: vi.fn() },
+        ],
+      },
+    };
+    const { container, options } = open({
+      fetch: vi.fn(async () => answer(overloaded())),
+      repairs: () => repairs,
+      onRemove: vi.fn(),
+    });
+    await flush();
+    const row = () => container.querySelector(".agent-chat__failure");
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__failure-actions button")];
+    const quiet = () => row()?.classList.contains("agent-chat__failure--quiet");
+    expect(quiet()).toBe(false);
+
+    // Its computer listed no wait yet.
+    repairs = {};
+    controller?.listed?.();
+    expect(row()?.textContent).toBe(t("agents.recovery.fault.overloaded"));
+    expect(quiet()).toBe(true);
+    expect(buttons()).toEqual([]);
+
+    repairs = { goesOn };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      controller?.listed?.();
+      expect(row()?.querySelector("p")?.textContent).toBe(goesOn.words);
+      expect(buttons().map((button) => button.textContent)).toEqual(["Go on now", "Leave it stopped"]);
+      // One that just came takes no press yet.
+      expect(buttons()[0]?.disabled).toBe(true);
+      vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+      expect(buttons().map((button) => button.disabled)).toEqual([false, true]);
+      buttons()[0]?.click();
+      expect(choose).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+    repairs = { goesOn: { ...goesOn, choice: { ...goesOn.choice, problem: "Try again." } } };
+    controller?.listed?.();
+    expect(row()?.querySelector("[role=alert]")?.textContent).toBe("Try again.");
+
+    // It gave up.
+    repairs = undefined;
+    controller?.listed?.();
+    expect(quiet()).toBe(false);
+    expect(buttons().map((button) => button.textContent)).toEqual([t("chat.retry"), t("agentRemove.action")]);
+    expect(options.act).not.toHaveBeenCalled();
+  });
+
+  it("keeps the words of a failure that doesn't pass while the listing still says that it goes on", async () => {
+    const signedOut = overloaded({
+      items: [
+        { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "prompt-a" },
+        { kind: "status", sequence: 4, state: "turn_failed", reason: "authentication_failed", client_message_id: "prompt-a" },
+      ],
+    });
+    for (const page of [limited(), signedOut]) {
+      const { container } = open({ fetch: vi.fn(async () => answer(page)), repairs: () => ({ goesOn: { words: "Continues." } }) });
+      await flush();
+      expect(container.querySelector(".agent-chat__failure")).not.toBeNull();
+      expect(container.textContent).not.toContain("Continues.");
+      controller?.dispose();
+      container.remove();
+    }
+  });
+
+  it("draws only the failure that still stands in red, also of an older computer (#4529)", async () => {
+    const quiet = async (page: AgentChatTimeline) => {
+      const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+      await flush();
+      const rows = [...container.querySelectorAll(".agent-chat__failure")].map((row) => row.classList.contains("agent-chat__failure--quiet"));
+      controller?.dispose();
+      container.remove();
+      return rows;
+    };
+    expect(await quiet(limited())).toEqual([true, false]);
+    expect(await quiet(limited({ latest_failure: undefined }))).toEqual([true, false]);
+    const { items } = limited();
+    // Nothing went on after it.
+    expect(await quiet(limited({ latest_failure: undefined, queued: [{ preview: "Then" }] as never }))).toEqual([true, false]);
+    expect(await quiet(limited({ latest_failure: undefined, items: [...items, { kind: "status", sequence: 6, state: "session_exited" }] }))).toEqual([true, false]);
+    expect(await quiet(limited({ turn: { turn_id: "turn-c" } as never, latest_failure: null }))).toEqual([true, true]);
+  });
+
   it("offers nothing on a failure the computer no longer names as the latest", async () => {
     const { container } = open({ fetch: vi.fn(async () => answer(overloaded({ latest_failure: null }))) });
     await flush();

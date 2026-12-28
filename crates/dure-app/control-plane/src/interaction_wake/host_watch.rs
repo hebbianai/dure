@@ -2,11 +2,11 @@
 //!
 //! When a wake is held because its target Session was busy, had unsent text,
 //! was signed out, was held at a limit, or just moved to a new Session (#2429), this reader watches that Session
-//! through the shared [`crate::host_pass`]. Working Sessions are probed at
-//! the 5 s quick pace (and at once when nudged), and as soon as a Host
-//! reading shows the Session ready to take a prompt at a new revision, the
-//! wake retry loop flushes that Session's queued wakes immediately instead
-//! of waiting for the 15–30 s (up to 5 min) retry timer.
+//! through the shared [`crate::host_pass`]. A working Session's Host tells
+//! its changes; one that can't is probed at the 5 s quick pace. As soon as a
+//! Host reading shows the Session ready to take a prompt at a new revision,
+//! the wake retry loop flushes that Session's queued wakes immediately
+//! instead of waiting for the 15–30 s (up to 5 min) retry timer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -232,6 +232,33 @@ mod tests {
         tokio::time::timeout(Duration::ZERO, watch.flush_notified())
             .await
             .is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_subscribed_session_flushes_a_queued_wake_on_the_first_ready_revision() {
+        let mut hosts = FakeHosts::new().await;
+        let agent = hosts.add("a", OTHER).await;
+        let watch = Arc::new(QueuedWakeWatch::default());
+        let mut reader = watch.reader();
+        let target = session("a", OTHER);
+        assert!(watch.watch_session(&target));
+        let mut pass = HostPass::default();
+        let nudges = crate::host_pass::Nudges::default();
+        let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+        hosts.show("a", state("a", 1, "working", 0, Some("provider_event")));
+        pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+        assert!(!notified(&watch).await);
+        hosts.show("a", state("a", 2, "waiting", 1, Some("provider_event")));
+        change();
+        pass.read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+            .await
+            .unwrap();
+        assert!(notified(&watch).await);
+        assert_eq!(
+            watch.take_flush_due(),
+            BTreeSet::from([SessionWatchKey::of_session(&target)])
+        );
+        assert_eq!(hosts.probes(), [["a"], ["a"]]);
     }
 
     #[tokio::test]

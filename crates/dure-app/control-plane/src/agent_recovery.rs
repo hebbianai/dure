@@ -47,8 +47,9 @@ use dure_app::{
     AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
     AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
     AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
-    OperationIdV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
-    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    OperationIdV1, ProviderCredentialProfileStore, ProviderIdV1, ProviderOrganizationV1,
+    ProviderRecoveryStore, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
+    WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
 use dure_provider_profile::transcript::writes_api_errors;
@@ -233,37 +234,221 @@ async fn moved_account(
     })
 }
 
+/// The human-readable name for `login` on `provider_id`: the stored account
+/// name, else the policy name, else its reference ID or `"default"`, sanitized
+/// for one-line display.
+pub(crate) async fn display_account_name(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> String {
+    let raw = account_name(&state.store, provider_id, login)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| login.reference_id().unwrap_or("default").to_owned());
+    shown_name(&raw)
+}
+
+/// Read-only explanation of why a recovery group stopped or held `attempt_id`:
+/// which targets the group refused (`"{C} isn't in a group with {A}."`), and
+/// which accounts in the Agent's own group it could use and what each needs.
+/// Returns `None` when the attempt chose a target or no recovery group applies.
+pub(crate) async fn agent_recovery_held_detail(
+    state: &ServiceState,
+    attempt_id: &str,
+) -> Result<Option<dure_app::AgentRecoveryHeldDetailV1>, &'static str> {
+    let Some(attempt) = state
+        .store
+        .agent_recovery(attempt_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    else {
+        return Ok(None);
+    };
+    if attempt.target().is_some()
+        || matches!(attempt.stopped(), Some(AgentRecoveryStopV1::Superseded))
+    {
+        return Ok(None);
+    }
+    let held_now = state
+        .store
+        .agent_recovery_held(attempt_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    if matches!(
+        held_now,
+        Some(dure_app::AgentRecoveryHoldV1::Pinned | dure_app::AgentRecoveryHoldV1::Unlisted)
+    ) {
+        return Ok(None);
+    }
+    let provider_id = attempt.provider_id();
+    let Some(policy) = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+        .filter(|policy| policy.enabled && !policy.groups.is_empty())
+    else {
+        return Ok(None);
+    };
+    let registered = state
+        .store
+        .provider_credential_profiles(provider_id)
+        .await
+        .unwrap_or_default();
+    let source = attempt.source_login();
+    let source_name = display_account_name(state, provider_id, &source).await;
+    let mut refused = Vec::new();
+    for profile in attempt.other_organization_targets() {
+        let target = profile.execution_profile();
+        if !policy.group_allows(&registered, &source, &target) {
+            let target_name = display_account_name(state, provider_id, &target).await;
+            refused.push(dure_app::AgentRecoveryRefusedTargetV1 {
+                reason: dure_app::outside_group_refusal(&target_name, &source_name),
+                account: target_name,
+            });
+        }
+    }
+    let mates = policy.group_mates(&source, &registered);
+    let mut group_accounts = Vec::with_capacity(mates.len());
+    if !mates.is_empty() {
+        let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+        let model = state
+            .store
+            .agent_runtime_selection(attempt.agent_id())
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .and_then(|selection| selection.model);
+        let model = model.as_ref().map(|m| m.as_str());
+        let signed_out_reports = state
+            .store
+            .provider_recovery_signed_out(provider_id)
+            .await
+            .unwrap_or_default();
+        let exhausted_reports = state
+            .store
+            .provider_recovery_exhausted(provider_id, observed_at_ms)
+            .await
+            .unwrap_or_default();
+        let source_obs = state
+            .credential_profiles
+            .observe_profile_login(provider_id, &source, observed_at_ms)
+            .await
+            .unwrap_or_default();
+        let target_signed_out_stop = matches!(
+            attempt.stopped(),
+            Some(AgentRecoveryStopV1::Failed { code })
+                if code == "agent_recovery_target_signed_out"
+        );
+        for mate_id in mates {
+            let mate_login = if mate_id == dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1 {
+                AgentExecutionProfileV1::ProviderDefault
+            } else {
+                let generation = registered
+                    .iter()
+                    .find(|profile| profile.reference_id == mate_id)
+                    .map(|profile| profile.credential_generation.clone());
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: mate_id.clone(),
+                    credential_generation: generation,
+                }
+            };
+            let mate_name = display_account_name(state, provider_id, &mate_login).await;
+            let needs = if !policy.is_account_listed(&mate_id, &registered) {
+                dure_app::AgentRecoveryGroupAccountNeedV1::NotListed
+            } else {
+                let mate_obs = state
+                    .credential_profiles
+                    .observe_profile_login(provider_id, &mate_login, observed_at_ms)
+                    .await;
+                let latest_reading_ms = mate_obs
+                    .as_ref()
+                    .and_then(|obs| obs.limit_reading().map(|(_, at)| at));
+                let reported_signed_out = signed_out_reports.iter().any(|report| {
+                    report.profile.is_login(&mate_login)
+                        && latest_reading_ms.is_none_or(|at| report.signed_out_at_ms >= at)
+                });
+                let reported_exhausted = exhausted_reports
+                    .iter()
+                    .any(|profile| profile.is_login(&mate_login));
+                let claude_missing_login = provider_id.as_str() == "claude"
+                    && mate_obs.as_ref().is_some_and(|obs| obs.account.is_none());
+                let unusable = attempt
+                    .unusable_targets()
+                    .iter()
+                    .any(|profile| profile.is_login(&mate_login));
+                if mate_obs
+                    .as_ref()
+                    .is_some_and(|obs| obs.signed_in == Some(false))
+                    || reported_signed_out
+                    || claude_missing_login
+                {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::SignedOut
+                } else if mate_obs
+                    .as_ref()
+                    .is_some_and(|obs| obs.account.is_some() && obs.account == source_obs.account)
+                {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::SameLogin
+                } else if reported_exhausted
+                    || mate_obs.as_ref().is_some_and(|obs| {
+                        obs.exhausted_for_model(model)
+                            || obs.launch_limit(model, observed_at_ms).is_some()
+                    })
+                {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::Full
+                } else if unusable && target_signed_out_stop {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::SignedOut
+                } else if unusable {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::Full
+                } else {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::Available
+                }
+            };
+            group_accounts.push(dure_app::AgentRecoveryGroupAccountStatusV1 {
+                account_id: mate_id,
+                account: mate_name,
+                needs,
+            });
+        }
+    }
+    if refused.is_empty() && group_accounts.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(dure_app::AgentRecoveryHeldDetailV1 {
+        account: source_name,
+        refused,
+        group_accounts,
+    }))
+}
+
 pub(crate) async fn account_name(
     store: &dure_app_sqlite::SqliteDomainStore,
     provider_id: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> Result<Option<String>, &'static str> {
-    if let AgentExecutionProfileV1::CredentialReference {
-        credential_generation: Some(generation),
-        ..
-    } = login
-        && let Some(named) = store
+    let names = match login {
+        AgentExecutionProfileV1::CredentialReference {
+            credential_generation: Some(_),
+            ..
+        } => store
             .provider_account_names(provider_id)
             .await
-            .map_err(|_| "agent_recovery_store_failed")?
-            .into_iter()
-            .find(|entry| &entry.credential_generation == generation)
-    {
-        return Ok(Some(named.name));
+            .map_err(|_| "agent_recovery_store_failed")?,
+        _ => Vec::new(),
+    };
+    if let Some(found) = dure_app::resolve_account_name(&names, None, login) {
+        return Ok(Some(found));
     }
     let policy = store
         .provider_recovery_policy(provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let name = match login {
-        AgentExecutionProfileV1::ProviderDefault => None,
-        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
-            .iter()
-            .flat_map(|policy| &policy.accounts)
-            .find(|account| &account.profile.reference_id == reference_id)
-            .map(|account| account.name.clone()),
-    };
-    Ok(name)
+    Ok(dure_app::resolve_account_name(
+        &names,
+        policy.as_ref(),
+        login,
+    ))
 }
 
 /// What a move or restart on a new sign-in doesn't carry over, so the resumed
@@ -299,6 +484,9 @@ const NATIVE_RESET_CONTINUATION: &str = "Your previous turn stopped at a usage l
 /// How long the resumed conversation has to become ready for its prompt
 /// after the account switch committed, unless it waits for a person.
 const NATIVE_TARGET_READY_TIMEOUT_MS: i64 = 120_000;
+
+/// When recovery looks again at a terminal whose Host answered too late.
+const HOST_RECHECK_MS: i64 = 15_000;
 
 /// What automatic recovery holds for an Agent after one step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -427,7 +615,7 @@ pub(crate) async fn observe_pool(
     let pool = state
         .credential_profiles
         .observe_recovery_pool(source, model, None, policy, observed_at_ms, terminal)
-        .await;
+        .await?;
     for usage in &pool.usage {
         state
             .store
@@ -603,8 +791,8 @@ async fn may_start(
     let record = match record {
         AgentRecoveryAttemptV1::Native(_) if after_failed_target => return Ok(MayStartV1::Yes),
         AgentRecoveryAttemptV1::Native(record) => {
-            // A Host that timed out decides nothing: the attempt stays
-            // unfinished and the next wake asks again. Any other answer that
+            // A Host that answers too late decides nothing: the attempt stays
+            // unfinished and the next pass asks again. Any other answer that
             // is not this Host generation means the failure is not current.
             let Some((selection, authority, inspection)) =
                 stable_native(state, &record.agent_id).await?
@@ -613,9 +801,10 @@ async fn may_start(
             };
             let inspection = match inspection {
                 Ok(inspection) => inspection,
-                Err(HmuxSessionInspectionFailure::DescriptorTimeout) => {
-                    return Err("agent_recovery_host_unavailable");
-                }
+                Err(
+                    HmuxSessionInspectionFailure::DescriptorTimeout
+                    | HmuxSessionInspectionFailure::DescriptorUnprobed,
+                ) => return Err("agent_recovery_host_unavailable"),
                 Err(_) => return Ok(MayStartV1::Superseded),
             };
             if selection.revision != record.source_selection_revision {
@@ -945,6 +1134,16 @@ async fn advance_locked(
                 policy_revision,
             ),
             NativeObservationV1::Nothing => (None, None, false, None, None),
+            // The Host pass reports each episode once, so this looks again. An
+            // unfinished attempt is reported in every pass.
+            NativeObservationV1::Unanswered => {
+                if !resumes_attempt {
+                    return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                        observed_at_ms + HOST_RECHECK_MS,
+                    ));
+                }
+                (None, None, false, None, None)
+            }
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
@@ -1161,7 +1360,7 @@ async fn advance_attempt(
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
             if record.repairs_passing_fault() {
-                let answered = passing_fault::reaches_provider(record.provider_id()).await;
+                let answered = passing_fault::reaches_provider(state, &record).await;
                 let (epoch, episode) = match &record {
                     AgentRecoveryAttemptV1::Conversation(record) => (
                         record.source.timeline_epoch.as_str(),
@@ -1363,8 +1562,10 @@ async fn native_turn_finished_at(
 
 /// What the owner observes of a native terminal Agent's Host now.
 enum NativeObservationV1 {
-    /// No failure the owner acts on, or a Host that could not answer.
+    /// No failure the owner acts on.
     Nothing,
+    /// The Host answered too late, as on a busy computer.
+    Unanswered,
     /// The episode a usage reading decided stands as no newer reading of the
     /// account changes it: the Host was not looked at.
     Unchanged,
@@ -1454,16 +1655,16 @@ async fn observe_native_failure(
         .map_err(|_| "agent_recovery_store_failed")?
         .filter(|policy| policy.active_at(observed_at_ms));
     let reads_quota_groups = reads_quota_groups(&selection.provider_id);
-    // Claude shows its limit in a dialog no hook reports (#2662, #4592), and
-    // records passing API errors (#4529). Read it with recovery off too so
-    // `agent_recovery.waits` reports the limit while recovery does not
-    // continue it.
-    let writes_api_errors = writes_api_errors(selection.provider_id.as_str());
-    if policy.is_none() && !reads_quota_groups && !writes_api_errors {
+    // Claude shows its limit in a dialog no hook reports (#2662, #4592). Read
+    // it with recovery off too so `agent_recovery.waits` reports the limit
+    // while recovery does not continue it. A fault that passes needs no
+    // policy either (#4529).
+    let reads_limit_dialog = writes_api_errors(selection.provider_id.as_str());
+    let repairs_faults = dure_app::repairs_terminal_faults(selection.provider_id.as_str());
+    if policy.is_none() && !reads_quota_groups && !reads_limit_dialog && !repairs_faults {
         return Ok(NativeObservationV1::Nothing);
     }
     let policy_revision = policy.as_ref().map(|policy| policy.revision);
-    let reads_limit_dialog = writes_api_errors;
     let reads_usage = reads_quota_groups || reads_limit_dialog;
     let model = selection.model.as_ref().map(|model| model.as_str());
     // The stamp is taken before the reading, so a reading written in between
@@ -1500,9 +1701,16 @@ async fn observe_native_failure(
     {
         return Ok(NativeObservationV1::Unchanged);
     }
-    // A Host that cannot answer shows no failure; the next wake looks again.
-    let Some((source, authority, Ok(inspection))) = stable_native(state, agent_id).await? else {
+    let Some((source, authority, inspection)) = stable_native(state, agent_id).await? else {
         return Ok(NativeObservationV1::Nothing);
+    };
+    let inspection = match inspection {
+        Ok(inspection) => inspection,
+        Err(
+            HmuxSessionInspectionFailure::DescriptorTimeout
+            | HmuxSessionInspectionFailure::DescriptorUnprobed,
+        ) => return Ok(NativeObservationV1::Unanswered),
+        Err(_) => return Ok(NativeObservationV1::Nothing),
     };
     // The episode is the Host's attention, or, once Claude's dialog was
     // closed, the dialog's: the Host reads the turn it stood over as
@@ -1519,7 +1727,7 @@ async fn observe_native_failure(
         return Ok(NativeObservationV1::Nothing);
     };
     let (reason, reached, group, at_dialog) = match inspection.settled_turn_failure() {
-        Some(AgentTurnFailureReasonV1::ProviderError) if writes_api_errors => {
+        Some(AgentTurnFailureReasonV1::ProviderError) if repairs_faults => {
             return Ok(passing_fault::observe(
                 state,
                 &source,

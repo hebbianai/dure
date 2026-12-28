@@ -25,7 +25,7 @@ const CODEX_SCAN_CAP: usize = 500;
 
 pub fn scan_worktrees(repo: &str) -> Result<Vec<DetectedWorktree>, String> {
     let out = crate::gitx::run_git(repo, &["worktree", "list", "--porcelain"])?;
-    let home = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?);
+    let home = PathBuf::from(crate::app_home::person_home_text()?);
     let codex = scan_codex_sessions(&home);
 
     let mut wts: Vec<(String, String)> = Vec::new();
@@ -161,7 +161,7 @@ fn safe_conv_id(conv_id: &str) -> String {
 /// Copy a claude session log to another cwd's project dir, so
 /// `claude --resume <id>` works from the new worktree (fork).
 pub fn copy_claude_session(from_cwd: &str, to_cwd: &str, conv_id: &str) -> Result<(), String> {
-    let home = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?);
+    let home = PathBuf::from(crate::app_home::person_home_text()?);
     let projects = home.join(".claude").join("projects");
     let file = format!("{}.jsonl", safe_conv_id(conv_id));
     let src = projects.join(encode_claude_cwd(from_cwd)).join(&file);

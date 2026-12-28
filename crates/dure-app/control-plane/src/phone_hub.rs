@@ -225,6 +225,7 @@ fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
         features.extend([
             notices::FEATURE,
             dure_hub_protocol::notice::LIMIT_COUNT_FEATURE,
+            dure_hub_protocol::notice::LIMIT_FACTS_FEATURE,
         ]);
     }
     if switch.offered.is_some() {
@@ -276,6 +277,14 @@ const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
 /// Refused: alert choices, or whom the person allows to answer, told to a hub
 /// whose app says so itself.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
+
+/// Whether phones can come to this computer. On Windows the hub's files and its
+/// tests aren't ready yet (#1954). Only a hub that was turned on has an identity
+/// and dials the relay, so both are refused there. The person's own workspace
+/// is hosted beside it and needs neither.
+const PHONES: bool = cfg!(not(windows));
+/// Refused where [`PHONES`] can't come yet. Also Codex's answer there.
+const UNSUPPORTED_ON_WINDOWS: &str = "unsupported_on_windows";
 
 /// The operations this service answers.
 pub(crate) const OPERATIONS: [&str; 21] = [
@@ -695,6 +704,8 @@ impl Hosting {
     fn link_wanted(&self) -> bool {
         let still = |until: Option<Instant>| until.is_some_and(|until| Instant::now() < until);
         let may_come = match self.state {
+            // Also not for a home that was copied here from another computer.
+            _ if !PHONES => return false,
             HomeState::Absent => return false,
             // Nothing is started there, and it had no phone (`tend_link`).
             HomeState::Broken(_) => self.codes.any_open(),
@@ -1115,6 +1126,9 @@ impl PhoneHubService {
                 self.open_home(hosting);
                 hosting.screen.listen();
                 Ok(status(hosting, &self.push))
+            }
+            ENABLE | START_OVER if !PHONES => {
+                Err(BackendDispatchError::from(UNSUPPORTED_ON_WINDOWS))
             }
             ENABLE => self.enable(hosting, body).await,
             DISABLE => {

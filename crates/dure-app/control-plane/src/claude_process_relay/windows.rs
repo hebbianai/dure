@@ -165,11 +165,12 @@ pub(super) fn hang_up(writer: &mut HostWriter) {
 }
 
 /// Claude and what it starts, which end together: with this process at the
-/// latest.
+/// latest. Only a backend that Claude's `dure` starts goes on.
 pub(super) type ClaudeProcess = Arc<WindowsJob>;
 
 pub(super) fn claude_process(child: &Child) -> Result<ClaudeProcess, RelayError> {
     let job = WindowsJob::create(None)?;
+    job.let_leave_on_request()?;
     job.assign(child.as_handle())?;
     Ok(Arc::new(job))
 }

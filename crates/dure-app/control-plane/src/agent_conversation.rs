@@ -95,9 +95,7 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
     )
 }
 
-/// The code of a steer that left Dure and got no answer, as the bridge of
-/// a local provider names it.
-pub(crate) const STEER_UNANSWERED: &str = "steer_unanswered";
+pub(crate) use dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE as STEER_UNANSWERED;
 
 /// The error of a steer that left Dure and got no answer: its provider may
 /// have taken it. [`SteerPolicy`] says what it is recorded as.

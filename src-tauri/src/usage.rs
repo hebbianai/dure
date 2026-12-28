@@ -865,7 +865,7 @@ impl UsageLocations {
     fn current() -> Option<Self> {
         let (app_root, _) = crate::app_home::app_root_resolution().ok()?;
         Some(Self {
-            home: std::env::var("HOME").unwrap_or_default(),
+            home: crate::app_home::person_home_text().unwrap_or_default(),
             app_root,
         })
     }

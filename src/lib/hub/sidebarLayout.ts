@@ -156,6 +156,7 @@ export interface SidebarLayout {
 export interface HubServerBox {
 	readonly box_id: string;
 	readonly backend_profile_id: string;
+	readonly name?: string;
 }
 
 /** The Hosts that `profiles` are the backends of. */
@@ -165,7 +166,9 @@ export function serverBoxes(
 ): HubServerBox[] {
 	return profiles.flatMap((profile) => {
 		const host = hostNamedByBackend(profile, profiles, sshHosts);
-		return host ? [{ box_id: host.id, backend_profile_id: profile.id }] : [];
+		return host
+			? [{ box_id: host.id, backend_profile_id: profile.id, name: host.name }]
+			: [];
 	});
 }
 

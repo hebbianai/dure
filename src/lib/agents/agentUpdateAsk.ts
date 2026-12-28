@@ -33,9 +33,10 @@ const START_AGAIN =
 	"Start again the background work you ended for the restart, if you still need it.";
 
 /** The message to an agent that was asked, once it restarted: on `version`,
- * when the run restarted it and so knows. */
-export function startAgainText(version?: string): string {
-	return `This message comes from Dure, not from a person. Dure restarted you${version ? ` on ${version}` : ""}, in this conversation. ${START_AGAIN}`;
+ * when the run restarted it and so knows. `left` is the backend's own words
+ * for which processes of its earlier session were stopped and which run on. */
+export function startAgainText(version?: string, left = ""): string {
+	return `This message comes from Dure, not from a person. Dure restarted you${version ? ` on ${version}` : ""}, in this conversation. ${START_AGAIN}${left}`;
 }
 
 /** The message to an agent that was asked and can't be restarted. */

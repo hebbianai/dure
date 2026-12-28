@@ -25,8 +25,35 @@ export const CHECK_ERROR_SIGNED_OUT = Object.freeze({
   antigravity_usage_not_signed_in: "no_stored_login",
 });
 
+/** Sign-in end dates are shown once within a week (7 days). */
+export const SIGN_IN_EXPIRES_SOON_MS = 7 * 24 * 60 * 60 * 1000;
+
 function validEpochMs(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/** Parses a sign-in end timestamp (epoch milliseconds), or null when absent/invalid. */
+export function parseLoginExpiresAtMs(value) {
+  return validEpochMs(value);
+}
+
+/** Whether a sign-in end date is still ahead and within the 7-day notice window. */
+export function isLoginExpiringSoon(expiresAtMs, nowMs = Date.now()) {
+  const valid = validEpochMs(expiresAtMs);
+  return valid !== null && valid > nowMs && valid - nowMs <= SIGN_IN_EXPIRES_SOON_MS;
+}
+
+/** Formats the calendar day a sign-in ends ("January 3", "1월 3일", etc.).
+ * Providers like Claude name a span of days, so Dure names the first day. */
+export function formatLoginExpiryDate(expiresAtMs, locale) {
+  return new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(new Date(expiresAtMs));
+}
+
+/** Formats the lowercase inline row segment for `dure accounts list`:
+ * `"sign-in ends January 3"`, or null when absent, past, or over a week away. */
+export function formatLoginExpiryRow(expiresAtMs, nowMs = Date.now()) {
+  if (!isLoginExpiringSoon(expiresAtMs, nowMs)) return null;
+  return `sign-in ends ${formatLoginExpiryDate(expiresAtMs, "en-US")}`;
 }
 
 function parseSignedOutObservation(value) {

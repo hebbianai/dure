@@ -7,6 +7,10 @@ import {
   claudeStructuredRuntimeArguments,
   resolveBundledClaudeStructuredRuntime,
 } from "../cli/lib/claude-structured-runtime.mjs";
+import { realPath } from "../cli/lib/owner-file.mjs";
+
+const WINDOWS = process.platform === "win32";
+const RELAY = `dure-claude-process-relay${WINDOWS ? ".exe" : ""}`;
 
 const temporaryRoots = [];
 
@@ -37,7 +41,7 @@ function writeBundle(root) {
   const cliScriptPath = path.join(cliRoot, "dure.mjs");
   fs.writeFileSync(cliScriptPath, "#!/usr/bin/env node\n", { mode: 0o755 });
   fs.writeFileSync(
-    path.join(cliRoot, "dure-claude-process-relay"),
+    path.join(cliRoot, RELAY),
     "#!/bin/sh\nexit 0\n",
     { mode: 0o755 },
   );
@@ -79,14 +83,14 @@ describe("bundled Claude structured runtime", () => {
     expect(runtime).toEqual({
       claudeCodeVersion: "2.1.234",
       payloadDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
-      hostEntrypoint: fs.realpathSync(
+      hostEntrypoint: realPath(
         path.join(bundle.driverRoot, "shared-sdk-host-entrypoint.mjs"),
       ),
-      nodeBin: fs.realpathSync(process.execPath),
-      relayBin: fs.realpathSync(
-        path.join(bundle.cliRoot, "dure-claude-process-relay"),
+      nodeBin: realPath(process.execPath),
+      relayBin: realPath(
+        path.join(bundle.cliRoot, RELAY),
       ),
-      runtimeRoot: fs.realpathSync(
+      runtimeRoot: realPath(
         path.join(appRoot, "runtimes", "claude-code"),
       ),
       sdkVersion: "0.3.234",
@@ -101,7 +105,7 @@ describe("bundled Claude structured runtime", () => {
       "--claude-runtime-root",
       runtime.runtimeRoot,
     ]);
-    expect(fs.statSync(runtime.runtimeRoot).mode & 0o077).toBe(0);
+    if (!WINDOWS) expect(fs.statSync(runtime.runtimeRoot).mode & 0o077).toBe(0);
   });
 
   it("digests runtime payloads independently of their install path", () => {
@@ -141,7 +145,7 @@ describe("bundled Claude structured runtime", () => {
     );
     fs.mkdirSync(relayUpdatedRoot, { mode: 0o700 });
     fs.appendFileSync(
-      path.join(relayUpdatedBundle.cliRoot, "dure-claude-process-relay"),
+      path.join(relayUpdatedBundle.cliRoot, RELAY),
       "# updated\n",
     );
     const relayUpdated = resolveBundledClaudeStructuredRuntime({
@@ -174,7 +178,7 @@ describe("bundled Claude structured runtime", () => {
     fs.mkdirSync(appRoot, { mode: 0o700 });
     fs.mkdirSync(cliRoot, { recursive: true });
     fs.writeFileSync(
-      path.join(cliRoot, "dure-claude-process-relay"),
+      path.join(cliRoot, RELAY),
       "#!/bin/sh\nexit 0\n",
       { mode: 0o755 },
     );
@@ -214,7 +218,7 @@ describe("bundled Claude structured runtime", () => {
 
   // The CLI starts an older backend again where it is installed, which may be
   // a release that came with another Node.
-  it("runs a bundle made for another Node on the Node it carries", () => {
+  it.skipIf(WINDOWS)("runs a bundle made for another Node on the Node it carries", () => {
     const root = temporaryRoot();
     const bundle = writeBundle(root);
     const appRoot = path.join(root, "dure");
@@ -241,11 +245,11 @@ describe("bundled Claude structured runtime", () => {
     expect(resolve).toThrow(mismatch);
   });
 
-  it("rejects a provider executable replaced by a symlink", () => {
+  it.skipIf(WINDOWS)("rejects a provider executable replaced by a symlink", () => {
     const root = temporaryRoot();
     const bundle = writeBundle(root);
     const appRoot = path.join(root, "dure");
-    const relay = path.join(bundle.cliRoot, "dure-claude-process-relay");
+    const relay = path.join(bundle.cliRoot, RELAY);
     const replacement = path.join(root, "replacement-relay");
     fs.mkdirSync(appRoot, { mode: 0o700 });
     fs.writeFileSync(replacement, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -265,7 +269,7 @@ describe("bundled Claude structured runtime", () => {
     );
   });
 
-  it("names a provider file other users can change as its fault", () => {
+  it.skipIf(WINDOWS)("names a provider file other users can change as its fault", () => {
     const root = temporaryRoot();
     const bundle = writeBundle(root);
     const appRoot = path.join(root, "dure");
@@ -284,7 +288,7 @@ describe("bundled Claude structured runtime", () => {
       }),
     );
     fs.chmodSync(entrypoint, 0o600);
-    expect(resolve().hostEntrypoint).toBe(fs.realpathSync(entrypoint));
+    expect(resolve().hostEntrypoint).toBe(realPath(entrypoint));
 
     // The fault names only write access: a file that is wrong otherwise too has none.
     fs.writeFileSync(entrypoint, "");
@@ -299,7 +303,7 @@ describe("bundled Claude structured runtime", () => {
     expect(refusal).not.toHaveProperty("fault");
   });
 
-  it("names no bundle fault for a Node the bundle does not carry", () => {
+  it.skipIf(WINDOWS)("names no bundle fault for a Node the bundle does not carry", () => {
     const root = temporaryRoot();
     const bundle = writeBundle(root);
     const appRoot = path.join(root, "dure");

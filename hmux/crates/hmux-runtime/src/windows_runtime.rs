@@ -1526,9 +1526,10 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
         },
     )?;
-    // ConPTY may drop the program's own status (OSC 7501).
+    // ConPTY may keep the program's own status (OSC 7501) from the Host.
     if let Some(start) = provider_start::expected(
         &provider_start::Launch {
             provider_id: &packet.provider_id,

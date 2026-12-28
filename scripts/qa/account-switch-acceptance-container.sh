@@ -10,7 +10,8 @@
 # Reads DURE_QA_CLAUDE_VERSION and DURE_QA_CODEX_VERSION (npm versions or tags,
 # default latest) and DURE_QA_IMAGE (default the pinned Node image below).
 # DURE_QA_RUN names another run of scripts/qa on the same bundle, such as
-# chat-restart-smoke.mjs (default account-switch-acceptance.mjs).
+# chat-restart-smoke.mjs or lost-connection-smoke.mjs (default
+# account-switch-acceptance.mjs).
 # Needs Docker. Exits as the run does: 0 only when every case passed.
 set -euo pipefail
 umask 022

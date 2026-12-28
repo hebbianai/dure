@@ -41,6 +41,7 @@ export const PROVIDERS = {
     limitResetContinuation: true,
     loginCmd: "claude auth login",
     backendSignIn: true,
+    signInKeepsWorkingLogin: true,
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.claude/settings.json",

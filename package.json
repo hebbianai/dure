@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.3.90",
+  "version": "0.3.92",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -92,7 +92,7 @@
     "app:linux:build": "node scripts/run-with-build-storage.mjs full -- corepack pnpm app:linux:build:implementation",
     "app:linux:build:implementation": "pnpm app:linux:doctor && node scripts/linux-desktop-supply.mjs stage \"$DURE_LINUX_SUPPLY_DIR\" && pnpm tauri build --bundles deb,appimage && node scripts/linux-release-packages.mjs finish src-tauri/target/release/bundle \"$(uname -m)\"",
     "app:windows:doctor": "node scripts/qa/windows-desktop-doctor.mjs",
-    "app:windows:verify": "pnpm app:windows:doctor && pnpm git-checkout:remote:stage && pnpm hmux:runtime:stage:release && sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc -- cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime --test windows_native_runtime -- --nocapture --test-threads=1 && sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc -- cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime --test discovery_census_worker && cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-host && cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-client --test windows_named_pipe_attach && sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc -- cargo clippy --locked --manifest-path hmux/Cargo.toml --package hmux-host --package hmux-runtime --all-targets -- -D warnings && cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure && cargo clippy --locked --manifest-path src-tauri/Cargo.toml --bin dure -- -D warnings && pnpm verify:frontend",
+    "app:windows:verify": "pnpm app:windows:doctor && pnpm git-checkout:remote:stage && pnpm hmux:runtime:stage:release && sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc -- cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime --test windows_native_runtime -- --nocapture --test-threads=1 && sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc -- cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime --test discovery_census_worker && cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-host && cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-client --test windows_named_pipe_attach && sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc -- cargo clippy --locked --manifest-path hmux/Cargo.toml --package hmux-host --package hmux-runtime --all-targets -- -D warnings && cargo test --locked --manifest-path src-tauri/Cargo.toml --package dure --lib && cargo clippy --locked --manifest-path src-tauri/Cargo.toml --package dure --all-targets -- -D warnings && pnpm verify:frontend",
     "app:windows:build": "node scripts/run-with-build-storage.mjs full -- corepack pnpm app:windows:build:implementation",
     "app:windows:build:implementation": "pnpm app:windows:doctor && pnpm hmux:runtime:stage:release && pnpm tauri build --bundles nsis",
     "app:daily:start": "node scripts/daily-driver.mjs start",
@@ -145,6 +145,7 @@
     "test:hmux-claude-unattended-start": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-unattended-start-smoke.mjs",
     "test:account-switch-acceptance": "node scripts/qa/account-switch-acceptance.mjs",
     "test:chat-restart": "node scripts/qa/chat-restart-smoke.mjs",
+    "test:lost-connection": "node scripts/qa/lost-connection-smoke.mjs",
     "test:account-switch-records": "node scripts/qa/account-switch-records.mjs",
     "test:hmux-claude-dialog-answer": "node scripts/run-hmux-tests.mjs -- python3 scripts/qa/claude-dialog-answer-smoke.py",
     "test:hmux-claude-project-move": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-project-move-smoke.mjs",

@@ -303,7 +303,9 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
                 .await
                 .map(|signed_in| {
                     if signed_in {
-                        ClaudeAuthStatus::SignedIn
+                        ClaudeAuthStatus::SignedIn {
+                            login_expires_at_ms: None,
+                        }
                     } else {
                         ClaudeAuthStatus::NotSignedIn
                     }
@@ -617,7 +619,9 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
                 .await
                 .map(|signed_in| {
                     if signed_in {
-                        ClaudeAuthStatus::SignedIn
+                        ClaudeAuthStatus::SignedIn {
+                            login_expires_at_ms: None,
+                        }
                     } else {
                         ClaudeAuthStatus::NotSignedIn
                     }
@@ -1522,16 +1526,34 @@ where
         else {
             return false;
         };
-        let home = match &registration {
-            Some(registered) => registered.directory.canonical_path.as_path(),
+        self.first_setup_at(
+            provider,
+            registration
+                .as_ref()
+                .map(|r| r.directory.canonical_path.as_path()),
+        )
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Both Accounts and the launch check read the login on the host that
+    /// owns it. A registered login already has a resolved directory.
+    pub(crate) async fn first_setup_at(
+        &self,
+        provider: &ProviderIdV1,
+        directory: Option<&Path>,
+    ) -> Option<bool> {
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        if provider.as_str() != agy.provider() {
+            return None;
+        }
+        let home = match directory {
+            Some(directory) => directory,
             // The inherited launcher variable can redirect the default login.
             None if std::env::var_os(agy.state_variable()).is_some_and(|dir| !dir.is_empty()) => {
-                return false;
+                return None;
             }
-            None => match self.launch_preparer.platform_home() {
-                Some(home) => home,
-                None => return false,
-            },
+            None => self.launch_preparer.platform_home()?,
         };
         let [folder, login] = agy.login_directories(home);
         tokio::task::spawn_blocking(move || {
@@ -1541,10 +1563,11 @@ where
             // Windows files carry no user number to compare.
             #[cfg(windows)]
             let owner = None;
-            dure_provider_hooks::start::first_setup_open("antigravity", [&folder, &login], owner)
+            dure_provider_hooks::start::first_setup_status(agy.provider(), [&folder, &login], owner)
         })
         .await
-        .unwrap_or(false)
+        .ok()
+        .flatten()
     }
 
     /// A Run can check for conflicts before it acquires a workspace. This
@@ -2118,11 +2141,18 @@ where
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
         terminal: bool,
-    ) -> RecoveryPoolObservationV1 {
+    ) -> Result<RecoveryPoolObservationV1, &'static str> {
         let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();
+        let mut pool = RecoveryPoolObservationV1::default();
+        // Without the registered accounts, aliases of grouped logins cannot be
+        // recognized; fail the look rather than poisoning the attempt or
+        // risking a cross-group move.
+        if !read_registered && !policy.groups.is_empty() {
+            return Err("agent_recovery_store_failed");
+        }
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
@@ -2132,9 +2162,8 @@ where
                 .await
                 .unwrap_or_default(),
         };
-        let mut pool = RecoveryPoolObservationV1::default();
         if matching.is_some() && !source_login.allows_alternative(source) {
-            return pool;
+            return Ok(pool);
         }
         for account in &policy.accounts {
             // A forgotten account takes no Agent, though the policy may still
@@ -2155,7 +2184,8 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if !policy.may_move(
+            if !policy.may_move_with(
+                &registered,
                 ProviderRecoveryLoginV1 {
                     login: source,
                     organization: source_login.organization.as_ref(),
@@ -2205,7 +2235,7 @@ where
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }
-        pool
+        Ok(pool)
     }
 
     /// When one login's limit resets, as its provider last reported the
@@ -2481,6 +2511,9 @@ where
             observed_at_ms,
         );
         let generation = &profile.credential_generation;
+        let first_setup_open = self
+            .first_setup_at(provider_id, Some(resolved.directory()))
+            .await;
         let observation = |sign_in: &ListedSignIn| {
             let renewed_at_ms = sign_in.written_at_ms.max(login.usage.captured_at_ms);
             let check_signed_out = login.signed_out.filter(|detail| {
@@ -2497,14 +2530,19 @@ where
             let signed_out = (sign_in.signed_in == Some(false))
                 .then(|| LoginSignedOutV1::merge(sign_in.signed_out, check_signed_out))
                 .flatten();
+            let login_expires_at_ms = (sign_in.signed_in != Some(false))
+                .then_some(sign_in.login_expires_at_ms)
+                .flatten();
             let mut usage = login.usage.clone();
             if sign_in.signed_in == Some(true) || check_signed_out.is_none() {
                 usage.signed_out = None;
             }
             RegisteredLoginObservationV1 {
+                first_setup_open,
                 credential_generation: generation.clone(),
                 signed_in: sign_in.signed_in,
                 signed_out,
+                login_expires_at_ms,
                 confirmed: sign_in.confirmed,
                 renewed_at_ms,
                 usage: Some(usage).filter(|usage| !usage.is_unknown()),
@@ -2566,10 +2604,13 @@ where
         );
         ListedSignIn {
             signed_in,
-            confirmed: status == Some(ClaudeAuthStatus::SignedIn),
+            confirmed: matches!(status, Some(ClaudeAuthStatus::SignedIn { .. })),
             written_at_ms: stored.written_at_ms,
             signed_out: (signed_in == Some(false))
                 .then(|| status.and_then(ClaudeAuthStatus::signed_out_detail))
+                .flatten(),
+            login_expires_at_ms: (signed_in != Some(false))
+                .then(|| status.and_then(ClaudeAuthStatus::login_expires_at_ms))
                 .flatten(),
         }
     }

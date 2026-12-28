@@ -7,7 +7,7 @@
 
 use crate::frame::{self, FrameError};
 use crate::push::PushId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io::Read;
 
 /// The longest notice, in Unicode code points.
@@ -19,8 +19,14 @@ pub const MAX_SERVER_CODE_POINTS: usize = 64;
 /// A phone hub advertising this feature accepts a relayed group count.
 pub const LIMIT_COUNT_FEATURE: &str = "phone_hub.notify.limit_count.v1";
 
+/// A phone hub advertising this feature accepts a relayed limit's facts.
+pub const LIMIT_FACTS_FEATURE: &str = "phone_hub.notify.limit_facts.v1";
+
 /// A Work-list tap. The remaining 32 hex digits are random, as on any notice.
 pub const WORK_NOTICE_PREFIX: &str = "w.";
+
+/// How the English text about one agent at a limit begins.
+pub const STOPPED_AGENT: &str = "It stopped";
 
 /// The shared English introduction stays in the notice for older phones.
 #[must_use]
@@ -149,6 +155,155 @@ pub fn check_server_name(name: &str) -> Result<(), NoticeTextRefusal> {
     check_notice_text(name)
 }
 
+/// What the English text calls an account without a name to show.
+const UNNAMED_ACCOUNT: &str = "This account";
+/// What it calls a model whose name can't be shown.
+const UNNAMED_MODEL: &str = "this model";
+/// The last moment a date has in the clients' JavaScript.
+const LAST_RESET_MS: i64 = 8_640_000_000_000_000;
+
+/// The kind of limit an agent stopped at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LimitWindow {
+    #[serde(rename = "5h")]
+    FiveHours,
+    #[serde(rename = "weekly")]
+    Weekly,
+    /// The provider did not say which.
+    #[serde(rename = "usage")]
+    Usage,
+}
+
+/// The model, or group of models, a limit is for.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitScope {
+    /// None for a model whose name can't be shown: "this model".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// What a limit notice's English text says, as facts, so a phone can say it
+/// in its own language and by its own clock. A reader takes all of them or
+/// none: a fact it doesn't know could change what the rest mean. How many
+/// agents stopped is the answer's `limit_count`, or one without it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitFacts {
+    /// The account, by the rules of a server's name. None for one without a
+    /// name to show: "This account".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    pub window: LimitWindow,
+    /// None for a limit of every model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<LimitScope>,
+    /// When the limit resets, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
+    /// How many of the agents go on by themselves then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<u16>,
+}
+
+/// Its `Debug` leaves the names out, as a notice's leaves its text.
+impl std::fmt::Debug for LimitFacts {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LimitFacts")
+            .field("window", &self.window)
+            .field("resets_at_ms", &self.resets_at_ms)
+            .field("waiting", &self.waiting)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LimitFacts {
+    /// The facts of a notice whose text names `account` and `scope`. A name
+    /// longer than a server's may be is cut. None for an unknown kind of
+    /// limit or a name the rules refuse: the text says it alone.
+    #[must_use]
+    pub fn new(
+        account: &str,
+        window: &str,
+        scope: Option<&str>,
+        resets_at_ms: Option<i64>,
+        waiting: Option<u16>,
+    ) -> Option<Self> {
+        let window = match window {
+            "5h" => LimitWindow::FiveHours,
+            "weekly" => LimitWindow::Weekly,
+            "usage" => LimitWindow::Usage,
+            _ => return None,
+        };
+        let facts = Self {
+            account: named(account, UNNAMED_ACCOUNT),
+            window,
+            scope: scope.map(|name| LimitScope {
+                name: named(name, UNNAMED_MODEL),
+            }),
+            resets_at_ms,
+            waiting,
+        };
+        facts.names_are_shown().then_some(facts)
+    }
+
+    fn names_are_shown(&self) -> bool {
+        let model = self.scope.as_ref().and_then(|scope| scope.name.as_deref());
+        self.account
+            .as_deref()
+            .into_iter()
+            .chain(model)
+            .all(|name| check_server_name(name).is_ok())
+    }
+
+    /// Whether these can be the facts of `text` about `group` agents, or one:
+    /// it counts the same agents, and the facts agree with each other. Only
+    /// a reset has a window, a model and agents that go on.
+    fn explain(&self, text: &str, group: Option<u16>) -> bool {
+        let counted = match group {
+            Some(count) => group_detail(text, count).is_some(),
+            None => text
+                .strip_prefix(STOPPED_AGENT)
+                .is_some_and(|rest| rest.starts_with(". ")),
+        };
+        let agree = match self.resets_at_ms {
+            Some(at) => {
+                (1..=LAST_RESET_MS).contains(&at)
+                    && self.waiting.is_none_or(|n| n <= group.unwrap_or(1))
+            }
+            None => {
+                self.window == LimitWindow::Usage && self.scope.is_none() && self.waiting.is_none()
+            }
+        };
+        counted && agree && self.names_are_shown()
+    }
+}
+
+/// `name`, or None for the words that stand in for one, within the length of
+/// a server's name.
+fn named(name: &str, stand_in: &str) -> Option<String> {
+    if name == stand_in {
+        return None;
+    }
+    if name.chars().count() <= MAX_SERVER_CODE_POINTS {
+        return Some(name.to_owned());
+    }
+    let kept: String = name.chars().take(MAX_SERVER_CODE_POINTS - 1).collect();
+    Some(format!("{kept}…"))
+}
+
+/// A limit's facts, or None for any this build can't read: the text beside
+/// them says the same, so they never cost the notice.
+///
+/// # Errors
+/// When the document around them is broken.
+pub fn readable_limit_facts<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LimitFacts>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(|value| serde_json::from_value(value).ok())
+}
+
 /// What a computer answers a phone's `NoticeV1`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubNoticeAnswer {
@@ -159,6 +314,14 @@ pub struct HubNoticeAnswer {
     /// Agents stopped together. Only a paired phone reads the count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_count: Option<u16>,
+    /// What the text of a limit notice says, for the phone's own words. A
+    /// phone that can't read or word them shows the text.
+    #[serde(
+        default,
+        deserialize_with = "readable_limit_facts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub limit_facts: Option<LimitFacts>,
     #[serde(flatten)]
     pub status: NoticeStatus,
 }
@@ -210,6 +373,7 @@ impl HubNoticeAnswer {
             hub_notice_version: HUB_NOTICE_VERSION,
             summary_count: None,
             limit_count: None,
+            limit_facts: None,
             status: NoticeStatus::Found {
                 text,
                 server,
@@ -226,6 +390,7 @@ impl HubNoticeAnswer {
             hub_notice_version: HUB_NOTICE_VERSION,
             summary_count: None,
             limit_count: None,
+            limit_facts: None,
             status: NoticeStatus::Found {
                 text,
                 server: Some(server),
@@ -240,8 +405,30 @@ impl HubNoticeAnswer {
             hub_notice_version: HUB_NOTICE_VERSION,
             summary_count: None,
             limit_count: None,
+            limit_facts: None,
             status: NoticeStatus::Gone,
         }
+    }
+
+    /// This answer with the facts of its limit, unless its text and count say
+    /// something else, or no room is left for them in one frame: the notice
+    /// itself always goes out.
+    #[must_use]
+    pub fn with_limit_facts(mut self, facts: Option<LimitFacts>) -> Self {
+        self.limit_facts = facts;
+        if !self.limit_facts_hold() || encode(&self).is_err() {
+            self.limit_facts = None;
+        }
+        self
+    }
+
+    /// Whether the facts, if any, are of this answer's agents.
+    fn limit_facts_hold(&self) -> bool {
+        let Some(facts) = &self.limit_facts else {
+            return true;
+        };
+        matches!(&self.status, NoticeStatus::Found { text, key: Some(_), .. }
+            if facts.explain(text, self.limit_count))
     }
 }
 
@@ -261,7 +448,7 @@ pub fn encode(answer: &HubNoticeAnswer) -> Result<Vec<u8>, FrameError> {
 /// rules.
 pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     let payload = frame::read_bytes(reader, MAX_NOTICE_ANSWER_BYTES)?;
-    let answer: HubNoticeAnswer = serde_json::from_slice(&payload)
+    let mut answer: HubNoticeAnswer = serde_json::from_slice(&payload)
         .map_err(|_| FrameError::Malformed("Could not read the notice"))?;
     if answer.hub_notice_version != HUB_NOTICE_VERSION {
         return Err(FrameError::Malformed("Another notice version"));
@@ -289,12 +476,175 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     {
         return Err(FrameError::Malformed("The notice names nobody"));
     }
+    // The text says the same, so facts that can't be true cost only themselves.
+    if !answer.limit_facts_hold() {
+        answer.limit_facts = None;
+    }
     Ok(answer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answers a computer sends, as stored JSON, and what a phone reads:
+    /// the English text of every one, and the facts of those it can word.
+    fn stored() -> serde_json::Value {
+        serde_json::from_str(include_str!("../testdata/notice-limit-facts-v1.json")).unwrap()
+    }
+
+    fn framed(answer: &serde_json::Value) -> Vec<u8> {
+        frame::encode(answer, MAX_NOTICE_ANSWER_BYTES).unwrap()
+    }
+
+    fn text(answer: &HubNoticeAnswer) -> &str {
+        match &answer.status {
+            NoticeStatus::Found { text, .. } => text,
+            NoticeStatus::Gone => panic!("the notice is gone"),
+        }
+    }
+
+    #[test]
+    fn a_phone_reads_a_limits_facts_and_writes_them_back_as_stored() {
+        let stored = stored();
+        let cases = stored["read"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for answer in cases {
+            let read = read(&mut framed(answer).as_slice()).unwrap();
+            assert!(read.limit_facts.is_some(), "{answer}");
+            assert_eq!(&serde_json::to_value(&read).unwrap(), answer);
+        }
+    }
+
+    /// No field, one this build can't read, an unknown kind of limit, a fact
+    /// it doesn't know, or facts that don't agree with the text or with each
+    /// other: the phone has the text, and no facts.
+    #[test]
+    fn a_phone_keeps_the_text_of_an_answer_whose_facts_it_cannot_read() {
+        let stored = stored();
+        let cases = stored["text_only"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let (why, answer) = (&case[0], &case[1]);
+            let read = read(&mut framed(answer).as_slice()).unwrap();
+            assert_eq!(read.limit_facts, None, "{why}");
+            assert_eq!(answer["text"], text(&read), "{why}");
+            assert_eq!(
+                answer.get("limit_count").and_then(|n| n.as_u64()),
+                read.limit_count.map(u64::from),
+                "{why}"
+            );
+        }
+    }
+
+    /// The reader of the phones that are out has the count and no facts.
+    #[test]
+    fn a_phone_from_before_the_facts_reads_the_count_and_the_english_text() {
+        #[derive(Deserialize)]
+        struct CountAnswer {
+            hub_notice_version: u16,
+            #[serde(default)]
+            summary_count: Option<u32>,
+            #[serde(default)]
+            limit_count: Option<u16>,
+            #[serde(flatten)]
+            status: NoticeStatus,
+        }
+        for answer in stored()["read"].as_array().unwrap() {
+            let bytes = framed(answer);
+            let bytes = frame::read_bytes(&mut bytes.as_slice(), MAX_NOTICE_ANSWER_BYTES).unwrap();
+            let old: CountAnswer = serde_json::from_slice(&bytes).unwrap();
+            let new = read(&mut framed(answer).as_slice()).unwrap();
+            assert_eq!(old.hub_notice_version, 1);
+            assert_eq!(old.summary_count, None);
+            assert_eq!(old.limit_count, new.limit_count);
+            assert!(old.status == new.status);
+        }
+    }
+
+    #[test]
+    fn names_the_text_stands_in_for_are_absent_and_a_long_one_is_cut() {
+        let facts = |account: &str, scope| {
+            LimitFacts::new(account, "weekly", scope, Some(1), Some(0)).unwrap()
+        };
+        let own = facts("This account", Some("this model"));
+        assert_eq!(own.account, None);
+        assert!(own.scope == Some(LimitScope { name: None }));
+        assert!(facts("Work", None).scope.is_none());
+        let long = "계".repeat(MAX_SERVER_CODE_POINTS);
+        assert_eq!(facts(&long, None).account, Some(long));
+        // The computer shows up to 80 code points of an account's name.
+        let cut = facts(&"계".repeat(80), None).account.unwrap();
+        assert_eq!(cut, format!("{}…", "계".repeat(MAX_SERVER_CODE_POINTS - 1)));
+        assert_eq!(check_server_name(&cut), Ok(()));
+        // An unknown kind of limit, and names the rules refuse, have no facts.
+        for refused in [
+            LimitFacts::new("Work", "monthly", None, Some(1), None),
+            LimitFacts::new("a\u{200B}b", "weekly", None, Some(1), None),
+            LimitFacts::new("two\nlines", "weekly", None, Some(1), None),
+            LimitFacts::new("Work", "weekly", Some(" "), Some(1), None),
+        ] {
+            assert_eq!(refused, None);
+        }
+    }
+
+    /// The longest names the computer can write, in the widest characters,
+    /// under the longest ids, still fit beside the text that says them. Any
+    /// other text that leaves the facts no room goes out without them.
+    #[test]
+    fn the_worst_answer_with_facts_stays_inside_todays_size() {
+        let wide = |count| "\u{20000}".repeat(count);
+        let facts = LimitFacts::new(
+            &wide(80),
+            "weekly",
+            Some(&wide(64)),
+            Some(LAST_RESET_MS),
+            Some(u16::MAX - 1),
+        )
+        .unwrap();
+        let said = format!(
+            "{}. {} is at its weekly limit for {}. It resets in 60 minutes.",
+            stopped_agents(u16::MAX),
+            wide(80),
+            wide(64)
+        );
+        let held = format!(
+            " {} have messages waiting and go on then. The rest wait for work.",
+            u16::MAX - 1
+        );
+        // The computer drops the model's name before a text outgrows a notice.
+        let text = format!("{said}{held}");
+        assert!(text.chars().count() > MAX_NOTICE_CODE_POINTS);
+        let answer = |text: String| {
+            let mut answer =
+                HubNoticeAnswer::found(text, Some(wide(MAX_SERVER_CODE_POINTS)), "k".repeat(64));
+            answer.limit_count = Some(u16::MAX);
+            answer.with_limit_facts(Some(facts.clone()))
+        };
+        // Every code point a notice may have, as wide as these names leave.
+        let longest = format!("{said}{}", "x".repeat(280 - said.chars().count()));
+        assert!(check_notice_text(&longest).is_ok());
+        let fits = answer(longest);
+        assert_eq!(fits.limit_facts.as_ref(), Some(&facts));
+        let frame = encode(&fits).unwrap();
+        assert!(frame.len() <= MAX_NOTICE_ANSWER_BYTES);
+        assert_eq!(read(&mut frame.as_slice()).unwrap(), fits);
+
+        let lead = format!("{}. ", stopped_agents(u16::MAX));
+        let widest = format!("{lead}{}", wide(280 - lead.chars().count()));
+        let without = answer(widest.clone());
+        assert_eq!(without.limit_facts, None);
+        let read = read(&mut encode(&without).unwrap().as_slice()).unwrap();
+        assert_eq!(self::text(&read), widest);
+        assert_eq!(read.limit_count, Some(u16::MAX));
+    }
+
+    #[test]
+    fn a_limits_names_stay_out_of_logs() {
+        let facts = LimitFacts::new("canary-1", "5h", Some("canary-2"), Some(7), Some(1)).unwrap();
+        let shown = format!("{facts:?}");
+        assert!(!shown.contains("canary"), "{shown}");
+    }
 
     /// A command's relayed notice names its server and no sender, and reads
     /// back as it was sent.
@@ -323,6 +673,7 @@ mod tests {
             hub_notice_version: HUB_NOTICE_VERSION,
             summary_count: None,
             limit_count: None,
+            limit_facts: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,

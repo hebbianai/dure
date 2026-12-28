@@ -6,6 +6,8 @@
  * type that lists the kinds stays free of the store.
  */
 
+import type { ModelWaitAfter } from "@/lib/agents/chat/modelChangeWait";
+
 /** Every setting kind the phone's menu can change on this desktop, in the
  * catalog's words and the menu's order. A row's `presentation.agentSettings`
  * lists those it offers for its agent. */
@@ -39,6 +41,19 @@ export interface HubModelOffer {
 	/** What the last press came to. The phone reads a word it doesn't know as
 	 * `unconfirmed`. */
 	readonly failed?: "unchanged" | "unconfirmed" | "untold";
+}
+
+/** A change to another model that waits (#4621), for the card of the agent that
+ * a limit stopped. Mirrors `catalog::ModelChangeWait`. */
+export interface HubModelChangeWait {
+	/** The provider's name for the group of models whose limit is used up. */
+	readonly group: string;
+	/** What the provider calls the model that takes over. */
+	readonly name: string;
+	/** The phone reads a word it doesn't know as `rest`. */
+	readonly after: ModelWaitAfter;
+	/** This computer tells the agent to go on then. */
+	readonly told?: true;
 }
 
 /** What the hub emits. Matches `AgentSettingRequest` in `hub/agent_setting.rs`. */

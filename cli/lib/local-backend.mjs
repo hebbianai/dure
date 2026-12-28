@@ -37,10 +37,8 @@ import {
 } from "./backend-profiles.mjs";
 import { createPrivateFolder, ensureAppRoot } from "./app-control-location.mjs";
 import { requestPastAdmission } from "./backend-admission.mjs";
-import {
-  BackendTransportError,
-  performBackendProfileRequest,
-} from "./backend-transport.mjs";
+import { BackendTransportError, noAnswer } from "./backend-transport-error.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
   ClaudeStructuredRuntimeBundleError,
   claudeStructuredRuntimeArguments,
@@ -629,8 +627,8 @@ async function pingObservation(descriptor, environment, deadlineMs = SERVICE_ANS
       { deadlineMs, environment },
     );
     return response.backend;
-  } catch {
-    return null;
+  } catch (error) {
+    return noAnswer(error);
   }
 }
 

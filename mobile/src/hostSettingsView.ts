@@ -403,6 +403,7 @@ export function renderHostDetailScreen(
 			port: port.value,
 			username: username.value,
 			label: label.value,
+			labelTouched: model.draft.labelTouched === true || label.value !== initialValues[3],
 		});
 	});
 

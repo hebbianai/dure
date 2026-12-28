@@ -23,7 +23,7 @@ import {
   extractToClient, formatMessageStatus, formatToClient, messageStatus, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
-  sendTargetAgent, commandOn, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
+  sendTargetAgent, commandOn, RESTING_AGENT_HELP, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
 } from "./send-unlisted-target.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
@@ -57,8 +57,8 @@ Options:
   --ignore-draft         Write over unsubmitted user input (Enter sends it with the text); a current
                          local session still holds it for an open question, prompt or dialog,
                          or what the user's Enter opened
-  --track                Send through the durable inbox, or a Chat agent's conversation; retain
-                         a private message tracking file
+  --track                Send through the inbox or Chat and keep a private tracking file.
+                         For a waking terminal without an inbox, wait for the first prompt.
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
   --replaces KEY         Let this tracked message replace your older unread one with the same
                          KEY (up to 64 characters), such as a status you keep updating
@@ -97,13 +97,7 @@ list entry lacks its backend or conversation is read once by its Agent ID on the
 the list places it on (the app's own when it names none), and a submitted message goes
 there only if that backend runs it in a chat; a conversation the entry names must still
 be its current one.
-An agent that hibernated, in a terminal or in a chat, is woken by its backend for the
-message, with or without --track, and has it once it runs. An account at its usage limit
-wakes no terminal agent: the error says until when. Neither does an older backend, a
-Cursor terminal, a provider command such as /compact, or a message with
---no-enter, --window-label or --idempotency-key. If the agent is not woken, nothing is
-sent and the error names why and what to do next. A stopped Agent is refused. A repeated
-send with the same --idempotency-key is not delivered twice.
+${RESTING_AGENT_HELP}
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent or --backend.
@@ -177,7 +171,7 @@ none, such as /compact. Shorten it, or send the details first as a message.
 The header marks input that an agent or script sent through dure send. It is not a
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
-Tracked messages require a managed Session or a Chat agent, and support
+Inbox and Chat messages sent with --track require a managed Session or a Chat agent, and support
 'dure wait --message <receiptPath>'. A tracked message to a Chat agent is its conversation
 input, headed as without --track and sent through the backend it runs on, which the app's
 list names for an Agent it lists; nothing is sent when that backend cannot be reached or
@@ -406,9 +400,10 @@ export function formatDelivery(agent, input, opts) {
   const diagnostic = input?.receipt?.kind === "durable_message" ? deferredWake(input.receipt.deliveries) : input?.diagnostic;
   if (opts.json) {
     return `${JSON.stringify({
-      apiVersion: "dure.send/v1", ok: true,
+      apiVersion: "dure.send/v1", ok: !input.exitCode || (input.exitCode === 124 && input.firstPrompt?.state === "held"),
       target: { agentId: agent.id, sessionId: input.sessionId, workspaceId: input.workspaceId },
       receipt: input.receipt,
+      ...(input.firstPrompt ? { firstPrompt: input.firstPrompt } : {}),
       ...(diagnostic ? { diagnostic } : {}),
     })}\n`;
   }
@@ -422,6 +417,7 @@ export function formatDelivery(agent, input, opts) {
       : diagnostic?.follow ? `Track: ${diagnostic.follow}\n` : "";
     return `\x1b[32m✓\x1b[0m ${receiptName(agent)} chat · ${input.receipt.delivery}${woke}\n${diagnostic ? `${diagnostic.message}\n` : ""}${track}`;
   }
+  if (input?.firstPrompt) return `${diagnostic.message}\n${diagnostic.follow ? `Track: ${diagnostic.follow}\n` : ""}`;
   if (input?.receipt?.kind === "resting_agent") {
     return `\x1b[32m✓\x1b[0m ${receiptName(agent)} was resting · woken with your message${
       opts.trackable ? "; use --track to learn when it is read" : ""}\n`;
@@ -438,6 +434,7 @@ function printDelivery(agent, input, opts) {
   if (opts.enter && input?.backgroundWork) process.stderr.write(
     "Dure marks this agent busy with background work. It may read your message later. Use dure run for a separate task.\n");
   process.stdout.write(formatDelivery(agent, input, opts));
+  if (input?.exitCode) process.exitCode = input.exitCode;
 }
 
 /** Whether a send goes through the durable inbox: an explicit --track, or a
@@ -750,7 +747,7 @@ async function sendCommand(args, {
   const resting = async (asleep, asleepOn) => {
     if (!wakes) return null;
     requireInputSize(inbox ? message : `${header} ${message}`);
-    const input = await sendToRestingAgent(asleep, { title: header, text: message,
+    const input = await sendToRestingAgent(asleep, { title: header, text: message, followPrompt: track && !replaceKey,
       ...(inbox ? { track: ({ sessionId, workspaceId }) =>
         sendTracked(sessionId, message, { ...opts, workspace: workspaceId }, backend) } : {}) }, { backend: asleepOn, requestBackend });
     if (input && inbox) process.stderr.write(`${agentDisplayName(asleep)} was resting; Dure woke it for this message.\n`);

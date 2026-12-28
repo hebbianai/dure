@@ -21,6 +21,7 @@ import {
   type AccountNotice,
   accountName,
   limitReached,
+  loginExpiryText,
   separateLimitText,
   signedOutSwitchText,
   signedOutText,
@@ -213,6 +214,10 @@ function accountRow(
     else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage) ? "limited" : "muted"));
     for (const limit of separate) {
       copy.append(detailLine(separateLimitText(limit), limitReached(limit) ? "limited" : "muted"));
+    }
+    const expiry = loginExpiryText(choice.login_expires_at_ms);
+    if (expiry) {
+      copy.append(detailLine(expiry, choice.current ? "blocked" : "muted"));
     }
   }
   // A new session there may open on the provider's one-time notice, which

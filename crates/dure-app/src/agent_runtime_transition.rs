@@ -669,11 +669,17 @@ impl AgentRuntimeTransitionIntentV1 {
         self.target_provider_id.is_some()
     }
 
+    /// Only the backend generates this namespace, after the writing turn.
+    /// Public transition attempts always receive a hashed runtime-attempt key.
+    pub fn starts_from_handover(&self) -> bool {
+        self.idempotency_key.starts_with("handover-")
+    }
+
     /// The conversation the target resumes: the source's, except on another
     /// provider, which starts a new one. `provider_conversation_ref` stays
     /// the source's exact conversation, which its stop is fenced by.
     pub fn target_conversation_plan(&self) -> AgentProviderConversationPlanV1 {
-        if self.moves_provider() {
+        if self.moves_provider() || self.starts_from_handover() {
             AgentProviderConversationPlanV1::fresh()
         } else {
             self.provider_conversation_ref.clone()
@@ -1824,6 +1830,44 @@ mod tests {
         binding_authority
     }
 
+    #[test]
+    fn handover_keeps_the_source_fence_and_starts_without_resume() {
+        let mut plan = intent();
+        plan.idempotency_key = "handover-1234".into();
+        plan.target_execution_profile = plan.source.execution_profile.clone();
+        plan.target_interaction_profile = plan.source.interaction_profile;
+        plan.target_launch_selection = None;
+        assert!(plan.provider_conversation_ref.as_option().is_some());
+        assert_eq!(
+            plan.target_conversation_plan(),
+            AgentProviderConversationPlanV1::fresh()
+        );
+    }
+
+    /// A backend that predates handovers (v0.3.90) holds every target to the
+    /// source's conversation, so it refuses the record of a started handover
+    /// instead of resuming the conversation the agent left.
+    #[test]
+    fn a_backend_before_handovers_refuses_a_started_one() {
+        let mut plan = intent();
+        plan.idempotency_key = "handover-1234".into();
+        plan.target_execution_profile = plan.source.execution_profile.clone();
+        plan.target_interaction_profile = plan.source.interaction_profile;
+        plan.target_launch_selection = None;
+        let target = plan.target_selection_at(130).unwrap();
+        for conversation in [None, Some("conversation-2")] {
+            let started = native_authority_with_conversation(conversation);
+            started
+                .validate_for_transition_target(&target, &plan.target_conversation_plan())
+                .unwrap();
+            assert!(
+                started
+                    .validate_for_transition_target(&target, &plan.provider_conversation_ref)
+                    .is_err()
+            );
+        }
+    }
+
     fn intent() -> AgentRuntimeTransitionIntentV1 {
         AgentRuntimeTransitionIntentV1 {
             schema_version: 1,
@@ -2200,6 +2244,37 @@ mod tests {
         );
         let mut unchanged = moved.clone();
         unchanged.target_execution_profile = unchanged.source.execution_profile.clone();
+        // On the same account a limit stop goes on with another model, where
+        // its person asked for that, also over the work that held it (#4621).
+        let mut another_model = unchanged.clone();
+        another_model.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: Some(crate::AgentSpawnModelSelectionV1::parse("another-model").unwrap()),
+            effort: None,
+            permission_mode: None,
+        });
+        let limit = Some(AgentTurnFailureReasonV1::UsageLimit);
+        for policy in [
+            AgentRuntimeSourceStopPolicyV1::Preserve,
+            AgentRuntimeSourceStopPolicyV1::Discard,
+        ] {
+            another_model.source_stop_policy = policy;
+            let asked = another_model.clone().going_on_with_another_model(limit);
+            assert_eq!(asked.continues_turn_stopped_by, limit, "{policy:?}");
+            asked.validate().unwrap();
+        }
+        assert_eq!(
+            another_model
+                .continuing_turn_stopped_by(limit)
+                .continues_turn_stopped_by,
+            None
+        );
+        assert_eq!(
+            unchanged
+                .clone()
+                .going_on_with_another_model(limit)
+                .continues_turn_stopped_by,
+            None
+        );
         assert_eq!(
             unchanged
                 .continuing_turn_stopped_by(Some(AgentTurnFailureReasonV1::AuthenticationFailed))
@@ -2237,6 +2312,14 @@ mod tests {
                 AgentTurnFailureReasonV1::RateLimit,
             ),
         ] {
+            assert_eq!(
+                other
+                    .clone()
+                    .going_on_with_another_model(Some(reason))
+                    .continues_turn_stopped_by,
+                None,
+                "{case}"
+            );
             let mut forced = other.clone().continuing_turn_stopped_by(Some(reason));
             assert_eq!(forced.continues_turn_stopped_by, None, "{case}");
             forced.continues_turn_stopped_by = Some(reason);
