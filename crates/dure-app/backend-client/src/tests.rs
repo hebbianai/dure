@@ -1514,6 +1514,22 @@ fn strict_ssh_arguments_keep_forwarding_non_interactive() {
 }
 
 #[test]
+fn forwards_an_ipv6_backend_with_a_bracketed_address() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "2001:db8::1".into(),
+        port: 4681,
+    });
+    validate_profile(&selected.profile).unwrap();
+    let references = selected.ssh_references.as_ref().unwrap();
+    let arguments =
+        ssh_arguments(&selected, &references.known_hosts_file.path, None, None).unwrap();
+    assert_eq!(
+        &arguments[arguments.len() - 4..],
+        ["-W", "[2001:db8::1]:4681", "--", "build.example.test"]
+    );
+}
+
+#[test]
 fn strict_ssh_arguments_use_the_fixed_unix_gateway() {
     let selected = ssh_selected(ProfileEndpoint::UnixSocket {
         path: PathBuf::from("/srv/dure/backend/control-plane.sock"),

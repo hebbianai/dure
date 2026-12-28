@@ -21,7 +21,9 @@ use crate::SqliteDomainStore;
 use crate::agent_runtime_close::effective_close_for_agent_on;
 use crate::agent_runtime_removal::PRESENT_AGENT;
 use crate::agent_runtime_transition::{profile_name, request_replay};
-use crate::error::{corrupt_identifier, corrupt_row, identity_conflict, map_sqlx, storage};
+use crate::error::{
+    corrupt_identifier, corrupt_row, identity_conflict, map_sqlx, serialization, storage,
+};
 
 pub(crate) const CREATE_AT_REST_CHANGES: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_runtime_at_rest_changes (
@@ -51,6 +53,148 @@ pub(crate) const ADD_AT_REST_INTERACTION_PROFILE: &str =
 /// `NULL` tells it nothing.
 pub(crate) const ADD_AT_REST_GOES_ON_FROM: &str =
     "ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN goes_on_from TEXT";
+
+// Keep the original, strictly decoded request answer readable. Its row
+// outlives both the pending change and the session that dropped the work.
+pub(crate) const ADD_RESTART_OUTCOMES: &str =
+    "ALTER TABLE agent_runtime_transition_requests ADD COLUMN restart_outcomes_json TEXT";
+pub(crate) const INDEX_RESTART_OUTCOMES: &str = "CREATE INDEX IF NOT EXISTS agent_restart_outcomes ON agent_runtime_transition_requests(agent_id) \
+     WHERE restart_outcomes_json <> '{}'";
+
+/// An observation, never permission to signal a process. Only a confirmed
+/// stop needs its program name saved. Survivors are named when observed again.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct RestartProcess {
+    pub pid: u32,
+    pub start_time: u64,
+    pub stopped: Option<String>,
+}
+
+/// One entry per restart. None means the process list was unavailable.
+pub type RestartOutcomes =
+    std::collections::BTreeMap<dure_app::OperationIdV1, Option<Vec<RestartProcess>>>;
+
+const CONSUME_RESTARTS: &str = "UPDATE agent_runtime_transition_requests SET restart_outcomes_json = '{}' \
+     WHERE idempotency_key = ?1 AND restart_outcomes_json <> '{}'";
+
+impl SqliteDomainStore {
+    /// A discard starts the list. The switch's own stop can only extend
+    /// the same change, also one that had ended and that a person asks for
+    /// again. Replaying a stop cannot overwrite its observations.
+    pub async fn record_restart_outcome(
+        &self,
+        agent: &AgentIdV1,
+        operation: &dure_app::OperationIdV1,
+        requested_at_ms: i64,
+        switching: Option<&str>,
+        processes: Option<Vec<RestartProcess>>,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let json =
+            serde_json::to_string(&processes).map_err(|e| serialization("restart_outcomes", e))?;
+        sqlx::query(
+            "UPDATE agent_runtime_transition_requests \
+             SET restart_outcomes_json = json_insert(coalesce(restart_outcomes_json, '{}'), ?2, json(?3)) \
+             WHERE idempotency_key = (SELECT change_id FROM agent_runtime_at_rest_changes \
+                WHERE agent_id = ?1 AND changes_account = 1 \
+                AND (?4 IS NOT NULL OR (cause IS NULL AND deadline_ms > ?5))) \
+             AND (?4 IS NULL OR (idempotency_key = ?4 AND restart_outcomes_json <> '{}'))",
+        )
+        .bind(agent.as_str())
+        .bind(format!(r#"$."{}""#, operation.as_str()))
+        .bind(json)
+        .bind(switching)
+        .bind(requested_at_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("record_restart_outcome", e))?;
+        Ok(())
+    }
+
+    pub async fn restart_outcomes(
+        &self,
+        change: &str,
+    ) -> Result<Option<RestartOutcomes>, DomainStoreErrorV1> {
+        // Date a report by its last restart, not by an edit of the change.
+        let row: Option<(String, Option<bool>)> = sqlx::query_as(
+            "SELECT restart_outcomes_json, (SELECT MAX(t.updated_at_ms) <= unixepoch('now', '-1 day', 'subsec') * 1000 \
+             FROM json_each(r.restart_outcomes_json) o JOIN agent_runtime_transitions t ON t.operation_id = o.key \
+             WHERE t.agent_id = r.agent_id) FROM agent_runtime_transition_requests r \
+             WHERE idempotency_key = ?1 AND restart_outcomes_json IS NOT NULL",
+        )
+        .bind(change)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_restart_outcomes", e))?;
+        let Some((json, expired)) = row else {
+            return Ok(None);
+        };
+        if expired == Some(true) {
+            // An expired list says nothing about delivery of the switch
+            // notice. Leave it consumable until that notice is accepted.
+            return Ok(None);
+        }
+        serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|e| serialization("restart_outcomes", e))
+    }
+
+    /// A missing list can also mean there was never a discard. Only
+    /// log an expiry if there was still a report to remove.
+    pub async fn drop_expired_restart(&self, change: &str) -> Result<(), DomainStoreErrorV1> {
+        if self.consume_restart_outcomes(change).await? {
+            log::warn!("Dropped an undelivered restart report after one day for change {change}");
+        }
+        Ok(())
+    }
+
+    /// An empty list distinguishes a settled report from a switch without
+    /// a discard. A crash between the Host accepting the notice and this
+    /// write can repeat it. The Host and SQLite share no transaction.
+    pub async fn consume_restart_outcomes(&self, change: &str) -> Result<bool, DomainStoreErrorV1> {
+        let result = sqlx::query(CONSUME_RESTARTS)
+            .bind(change)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| map_sqlx("consume_restart_outcomes", e))?;
+        Ok(result.rows_affected() != 0)
+    }
+
+    /// Applied and withdrawn changes no longer have a waiting row. Recover
+    /// their unconsumed observations after a backend restart.
+    pub async fn settled_restart_changes(
+        &self,
+    ) -> Result<Vec<AgentRuntimeAtRestChangeV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query(
+            "SELECT outcome_json, idempotency_key, agent_id FROM agent_runtime_transition_requests r \
+             WHERE restart_outcomes_json <> '{}' AND NOT EXISTS (\
+                 SELECT 1 FROM agent_runtime_at_rest_changes a WHERE a.agent_id = r.agent_id \
+                 AND a.change_id = r.idempotency_key AND a.changes_account = 1)",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("settled_restart_changes", e))?;
+        let mut changes = Vec::new();
+        for row in rows {
+            let outcome = row
+                .try_get::<&str, _>("outcome_json")
+                .ok()
+                .and_then(|json| serde_json::from_str(json).ok());
+            if let Some(AgentRuntimeRequestOutcomeV1::AtRest { change, .. }) = outcome
+                && row.try_get("idempotency_key").ok() == Some(change.change_id.as_str())
+                && row.try_get("agent_id").ok() == Some(change.agent_id.as_str())
+            {
+                changes.push(*change);
+            } else {
+                // Nobody can be told from it, so it isn't read again either.
+                log::warn!("Dropped the restart report of an unreadable account switch request");
+                if let Ok(key) = row.try_get("idempotency_key") {
+                    self.consume_restart_outcomes(key).await?;
+                }
+            }
+        }
+        Ok(changes)
+    }
+}
 
 /// One row as [`change_from_row`] reads it, followed by `$tail`.
 macro_rules! select_changes {
@@ -244,6 +388,15 @@ pub(crate) async fn forget_stopped_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
 ) -> Result<(), DomainStoreErrorV1> {
+    // A withdrawn switch may already have lost its waiting row.
+    sqlx::query(
+        "UPDATE agent_runtime_transition_requests SET restart_outcomes_json = '{}' \
+                 WHERE agent_id = ?1 AND restart_outcomes_json <> '{}'",
+    )
+    .bind(agent_id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("advance_agent_runtime_close", error))?;
     sqlx::query("DELETE FROM agent_runtime_at_rest_changes WHERE agent_id = ?1")
         .bind(agent_id.as_str())
         .execute(&mut *connection)
@@ -276,15 +429,15 @@ pub(crate) async fn forget_removed_on(
     connection: &mut SqliteConnection,
     operation_id: &str,
 ) -> Result<(), DomainStoreErrorV1> {
-    sqlx::query(
-        "DELETE FROM agent_runtime_at_rest_changes WHERE agent_id = \
-        (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
-    )
-    .bind(operation_id)
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("finish_agent_runtime_removal", error))?;
-    Ok(())
+    let id: String =
+        sqlx::query_scalar("SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1")
+            .bind(operation_id)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("finish_agent_runtime_removal", error))?;
+    let agent =
+        AgentIdV1::new(id).map_err(|e| corrupt_identifier("agent_runtime_closes.agent_id", e))?;
+    forget_stopped_on(connection, &agent).await
 }
 
 fn fenced(agent_id: &AgentIdV1) -> DomainStoreErrorV1 {
@@ -401,6 +554,28 @@ impl SqliteDomainStore {
             },
         )
         .await?;
+        // An edit that still switches accounts continues the same wait.
+        // Move its observations with the row, leaving both replay answers intact.
+        if choice.account.is_some()
+            && let Some(previous) = &put.replaces
+        {
+            sqlx::query(
+                "UPDATE agent_runtime_transition_requests SET restart_outcomes_json = \
+                 (SELECT restart_outcomes_json FROM agent_runtime_transition_requests \
+                  WHERE idempotency_key = ?1 AND restart_outcomes_json <> '{}') \
+                 WHERE idempotency_key = ?2",
+            )
+            .bind(previous)
+            .bind(&change.change_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|e| map_sqlx(OPERATION, e))?;
+            sqlx::query(CONSUME_RESTARTS)
+                .bind(previous)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|e| map_sqlx(OPERATION, e))?;
+        }
         transaction
             .commit()
             .await
