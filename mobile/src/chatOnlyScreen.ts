@@ -129,7 +129,6 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     holdBack: deps.holdBack,
     // What the agent waits for comes before what Dure offers.
     ...(asks ? { asks: () => talkAskCard(asks, talk) ?? cloud?.card() } : {}),
-    ...(cloud ? { changesAsked: () => cloud.card() !== undefined } : {}),
   });
   return {
     ...view,
@@ -146,6 +145,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
       view.dispose();
     },
     listed() {
+      cloud?.follow(shown);
       view.agentWorks(agentId ? deps.agent(agentId, source.id).works ?? false : false);
       view.listed();
     },

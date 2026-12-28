@@ -115,7 +115,9 @@ describe("talkView", () => {
 		const body = "Fixed.\n\nChanges not pushed.";
 		query.mockResolvedValue(page([message(1, body), message(2, body)]));
 		let asked = true;
-		open({ asks: () => (asked ? document.createElement("li") : undefined), changesAsked: () => asked });
+		const offer = document.createElement("li");
+		offer.dataset.cloudChanges = "";
+		open({ asks: () => (asked ? offer : document.createElement("li")) });
 		await settle();
 		const lines = () => words().map((each) => each?.includes("Changes not pushed."));
 		expect(lines()).toEqual([true, false]);

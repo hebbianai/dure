@@ -46,11 +46,10 @@ export interface TalkViewOptions {
 	/** The account Dure chose for the agent, said under the message that started it. */
 	readonly launch?: Launch;
 	/** What the agent asks the person now, drawn above the box (#3113), or
-	 * nothing. Asked again on `asked`. */
+	 * nothing. Asked again on `asked`. One that offers the changes of its last
+	 * turn (`talkCloud.ts`) has that turn's answer leave out its own line about
+	 * them (`withoutUnpushed`). */
 	readonly asks?: () => HTMLElement | undefined;
-	/** Whether that asks about the changes of the agent's last turn, whose
-	 * answer then leaves out its own line about them (`withoutUnpushed`). */
-	readonly changesAsked?: () => boolean;
 	/** Resolve the agent's terminal from the current listing, including at tap time. */
 	readonly terminal?: () => (() => void) | undefined;
 }

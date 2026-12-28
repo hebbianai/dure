@@ -793,7 +793,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	 * under the finger, or under a screen reader's focus, stays the one there. */
 	function paintAsks(): void {
 		const card = options.asks?.();
-		const about = options.changesAsked?.() === true;
+		const about = card?.dataset.cloudChanges !== undefined;
 		if (about !== changesAsked) {
 			changesAsked = about;
 			paintRows();
@@ -803,6 +803,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			asks.replaceChildren(...(card ? [card] : []));
 			asks.hidden = !card;
 		});
+		// The card took its room from the messages.
+		frame.followEnd();
 	}
 
 	return {

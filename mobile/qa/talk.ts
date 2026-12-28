@@ -682,7 +682,6 @@ const view = createTalkView({
 		takeBack: async () => ({ result: "taken_back" }),
 	} } : {}),
 	...(asks ? { asks: () => asks() ?? cloud.card() } : {}),
-	changesAsked: () => cloud.card() !== undefined,
 	...(scene === "account" ? { launch: { seq: seq - 1, notice: { reason: "first", leftPercent: 43, resetsAtMs: now + 21.5 * 60 * MINUTE,
 		name: query.has("long") ? "client-project-shared-account" : "Home" } } } : {}),
 	computer,

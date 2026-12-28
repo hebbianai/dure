@@ -13,13 +13,16 @@ const made = vi.hoisted(() => ({
 	sends: false,
 	/** The card the conversation's agent asks with, as `talkAsk.ts` draws it. */
 	askCard: vi.fn(),
+	/** The question about a cloud agent's changes hears of the list (`talkCloud.ts`). */
+	follow: vi.fn(),
 }));
-vi.mock("./talkAsk", () => ({ talkAskCard: made.askCard }));
+vi.mock("./talkAsk", () => ({ talkAskCard: made.askCard, talkAgentRow: () => undefined }));
+vi.mock("./talkCloud", () => ({ createTalkCloud: () => ({ follow: made.follow, card: () => undefined, dispose: vi.fn() }) }));
 vi.mock("./talkView", () => ({
 	createTalkView: ({ row, asks }: { row: { conversation: string }; asks?: () => HTMLElement | undefined }) => {
 		let end = () => {};
 		const sent = made.sends ? new Promise<void>((resolve) => (end = resolve)) : undefined;
-		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), listed: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
+		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), listed: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), post: vi.fn(async () => undefined), sent: () => sent, dispose: vi.fn() };
 		made.views.push({ row: row.conversation, view, end: () => end(), asks });
 		return view;
 	},
@@ -286,6 +289,21 @@ describe("the conversation on screen", () => {
 		screens.sync(undefined);
 		screens.dispose();
 		expect(made.views[1]!.view.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("tells the question about cloud changes of each list, also between two renders (#4429)", () => {
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(),
+			asks: { listing: () => workFixture(false, Date.now()), answers: () => ({}), open: vi.fn(), answer: vi.fn() },
+		});
+		show(screens, "cnv-1");
+		made.follow.mockClear();
+		screens.listed();
+		expect(made.follow).toHaveBeenLastCalledWith(true);
+		screens.sync(talk("cnv-1"), false);
+		expect(made.follow).toHaveBeenLastCalledWith(false);
+		screens.dispose();
 	});
 
 	it("draws again what its agent asks after each render, from the conversation it is (#3113)", () => {

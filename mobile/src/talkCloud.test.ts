@@ -123,6 +123,21 @@ describe("the question about a cloud agent's changes in its conversation (#4429)
 		expect(post.mock.calls[1][1]).toBe(post.mock.calls[0][1]);
 	});
 
+	it("keeps why a message didn't go off the next question", async () => {
+		let fail = (_why: { why: string; unsure: boolean }) => {};
+		const post = vi.fn<TalkCloudPort["post"]>(() => new Promise((resolve) => { fail = resolve; }));
+		const read = vi.fn(async () => said([WAITING]));
+		const { follow, opened, press } = open({ post, read });
+		await follow();
+		await press("chat.cloudChanges.bring");
+		await follow({ displayState: "working" });
+		fail({ why: "Not confirmed", unsure: true });
+		read.mockResolvedValue(said([{ ...WAITING, sequence: 8 } as AgentChatItem]));
+		await follow({ displayState: "waiting", activityAt: 2 });
+		expect(opened.card()).toBeDefined();
+		expect(opened.card()?.querySelector("[role=alert]")).toBeNull();
+	});
+
 	it("reads again after a read that failed, with the next list", async () => {
 		const read = vi.fn<() => Promise<AgentChatTimelineAnswer>>()
 			.mockRejectedValueOnce(new Error("away"))

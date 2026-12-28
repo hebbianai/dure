@@ -55,8 +55,8 @@ export function createTalkCloud(port: TalkCloudPort): TalkCloud {
 	const presses = createRequestPresses();
 	/** What was read, of the agent as it was listed then. */
 	let seen: { readonly at: string; readonly agent: Agent; timeline?: AgentChatTimeline } | undefined;
-	/** Why the last yes didn't go. */
-	let problem: string | undefined;
+	/** Why the last yes didn't go, and which question it answered. */
+	let problem: { readonly key: string; readonly why: string } | undefined;
 	let disposed = false;
 
 	/** The agent once it rests, where its computer can say more of it. */
@@ -84,14 +84,18 @@ export function createTalkCloud(port: TalkCloudPort): TalkCloud {
 		return changes && !answers.has(changes) ? { agent, answers, changes } : undefined;
 	}
 
-	async function bring({ answers, changes }: NonNullable<ReturnType<typeof question>>): Promise<void> {
+	const keyOf = ({ agent, changes }: NonNullable<ReturnType<typeof question>>) =>
+		JSON.stringify([agent.hubId, agent.target.agentId, changes.sequence]);
+
+	async function bring(open: NonNullable<ReturnType<typeof question>>): Promise<void> {
+		const { answers, changes } = open;
 		problem = undefined;
 		const id = answers.press(changes, newActionId);
 		port.changed();
 		const failed = await port.post(pushMessage(changes), id);
 		answers.settle(changes, { state: !failed ? "done" : failed.unsure ? "unknown" : "refused" });
 		if (disposed) return;
-		problem = failed?.why;
+		problem = failed && { key: keyOf(open), why: failed.why };
 		port.changed();
 	}
 
@@ -101,7 +105,6 @@ export function createTalkCloud(port: TalkCloudPort): TalkCloud {
 			if (!now) {
 				if (!seen) return;
 				seen = undefined;
-				problem = undefined;
 				port.changed();
 				return;
 			}
@@ -126,12 +129,13 @@ export function createTalkCloud(port: TalkCloudPort): TalkCloud {
 		card() {
 			const open = question();
 			if (!open) return undefined;
-			const key = JSON.stringify([open.agent.hubId, open.agent.target.agentId, open.changes.sequence]);
+			const key = keyOf(open);
 			presses.place([key]);
 			const card = element("li", "needs-you__card talk-ask talk-ask--offer");
+			card.dataset.cloudChanges = "";
 			card.append(element("p", undefined, t(questionKey(open.changes))));
-			if (problem) {
-				const why = element("p", "needs-you__problem", problem);
+			if (problem?.key === key) {
+				const why = element("p", "needs-you__problem", problem.why);
 				why.setAttribute("role", "alert");
 				card.append(why);
 			}
