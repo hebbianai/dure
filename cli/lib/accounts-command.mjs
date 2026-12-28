@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { hostSignInLines } from "./accounts-by-hand.mjs";
-import { listAccountAgents } from "./accounts-list-agents.mjs";
+import { listAccountAgents, readAccountSessions } from "./accounts-list-agents.mjs";
 import { loginCodex } from "./accounts-login.mjs";
 import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
@@ -67,6 +67,8 @@ loginsObserved is false when the backend predates sign-in and usage checks.
 Each login shows its agents, running first, with the age and model of the
 latest turn when known. --running keeps only agents with a confirmed live
 session. The text counts any agents left out because their state is unknown.
+The list covers the selected backend's Host. Agents in a provider's cloud
+or on another Host remain unknown without a confirmed session.
 In --json, each entry in agents keeps agentId and name and adds running
 (true, false or null if unknown), latestTurnAtMs, latestTurnAgeMs and model.
 Unknown times and models are null.
@@ -165,20 +167,25 @@ async function registerAccount({ providerId, directory, json }, { backend, reque
 /** Shows the logins the backend registered for one provider, or for every
  * provider that has accounts, as the backend observes them on its host. */
 async function listAccounts({ providerId, json, runningOnly }, { backend, requestBackend, output, refuse,
-  environment, homeDirectory, now }) {
-  const listings = await Promise.all((providerId ? [providerId] : ACCOUNT_PROVIDERS).map((id) =>
-    readRegisteredAccounts({ providerId: id, backend, requestBackend, environment, homeDirectory })));
+  environment, homeDirectory, now, loadRegistry }) {
+  const providers = providerId ? [providerId] : ACCOUNT_PROVIDERS;
+  const [listings, sessions] = await Promise.all([
+    Promise.all(providers.map((id) =>
+      readRegisteredAccounts({ providerId: id, backend, requestBackend, environment, homeDirectory }))),
+    readAccountSessions(backend, requestBackend, loadRegistry?.()),
+  ]);
   if (listings.some(({ accounts }) => !accounts)) {
     return refuse({ code: "accounts_list_response_invalid",
       message: "The backend returned an invalid account list." });
   }
-  const unknown = await listAccountAgents(listings, { backend, requestBackend, runningOnly, now });
+  const { unknown, timedOut } = await listAccountAgents(listings, { backend, requestBackend, runningOnly, now, sessions });
   const note = runningOnly && unknown
     ? `\nLeft out ${unknown} ${unknown === 1 ? "agent" : "agents"} because Dure couldn't tell whether they were running.` : "";
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.list", backend: backend.profile.id,
     providers: listings.map(({ providerId: id, policy, observed, accounts }) =>
       ({ providerId: id, policy, loginsObserved: observed, registeredAccounts: accounts })) })
-    : formatRegisteredAccounts({ backend, listings, nowMs: now(), environment, homeDirectory }) + note);
+    : formatRegisteredAccounts({ backend, listings, nowMs: now(), environment, homeDirectory }) + note +
+      (timedOut ? "\nSome turn times and models are missing. Running the command again usually shows them." : ""));
   return true;
 }
 
@@ -290,6 +297,7 @@ export function parseAccountsCommand(args) {
 /** Only login runs here. All other actions belong to the selected backend. */
 export async function runAccountsCommand(args, {
   resolveBackend,
+  loadRegistry,
   requestBackend = performBackendProfileRequest,
   output = (text) => process.stdout.write(`${text}\n`),
   errorOutput = (text) => process.stderr.write(`${text}\n`),
@@ -327,7 +335,7 @@ export async function runAccountsCommand(args, {
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
     return await action.run(command, { backend, requestBackend, output, errorOutput, refuse, environment,
-      homeDirectory, now, codeReader, onInterrupt, sleep });
+      homeDirectory, now, codeReader, onInterrupt, sleep, loadRegistry });
   } catch (error) {
     return refuse(backendRequestFailure(error, backend?.profile));
   }

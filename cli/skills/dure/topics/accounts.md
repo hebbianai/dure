@@ -30,7 +30,9 @@ dure accounts usage --hours 24     # calls and tokens per agent, for Claude and 
 
 Running agents come first, with the latest turn's age and model when known.
 Use `--json` for the full list. If a Host or session cannot be read, the agent's
-state is unknown. With `--running`, the text counts how many of those it omitted.
+state is unknown. The selected backend cannot confirm sessions on another
+Host or in a provider's cloud. With `--running`, the text counts each unknown
+agent it omitted once, even across logins.
 
 An account is named by its ID or name from that list, on the backend that
 runs the agent. For a new login on a server,

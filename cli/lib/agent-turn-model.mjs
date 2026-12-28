@@ -34,6 +34,7 @@ export async function readTurnModels(backend, agents, {
   requestBackend = performBackendProfileRequest,
   deadlineMs,
   signal,
+  onTimeout,
 } = {}) {
   const profile = backend?.profile;
   if (!profile || backend.error || !profile.expected?.capabilities?.includes(CAPABILITY)) return null;
@@ -49,7 +50,8 @@ export async function readTurnModels(backend, agents, {
     });
     const models = response?.result?.agents?.map(parseTurnModel);
     return !models || models.includes(null) ? null : models;
-  } catch {
+  } catch (error) {
+    if (error?.code === "backend_transport_timeout") onTimeout?.();
     return null;
   }
 }
