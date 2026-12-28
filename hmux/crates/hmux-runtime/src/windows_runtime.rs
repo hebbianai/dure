@@ -348,6 +348,7 @@ fn run() -> Result<()> {
             managed_stop_reconcile_broker()
         }
         [command] if command == hmux_client::CATALOG_CENSUS_WORKER_SUBCOMMAND => {
+            let _ = hmux_local_platform::parent_process::exit_with();
             serve_catalog_census(io::stdin().lock(), io::stdout().lock())?;
             Ok(())
         }
@@ -355,6 +356,7 @@ fn run() -> Result<()> {
             if discovery_flag == "--discovery-root"
                 && command == EXACT_DISCOVERY_WORKER_SUBCOMMAND =>
         {
+            let _ = hmux_local_platform::parent_process::exit_with();
             let catalog = LocalSessionCatalog::new(PathBuf::from(discovery_root));
             serve_exact_discovery_lookup(&catalog, io::stdin().lock(), io::stdout().lock())?;
             Ok(())
@@ -1528,6 +1530,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
             silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
+            menu_row: dure_provider_hooks::program_status::menu_row,
         },
     )?;
     // ConPTY may keep the program's own status (OSC 7501) from the Host.

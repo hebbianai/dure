@@ -153,8 +153,9 @@ dure schedule list
 dure schedule runs
 ```
 
-The backend runs it, with the app closed too. The first form starts a new agent
-each time, the second writes to one that exists. → schedules
+The backend keeps it and starts its runs, with the app closed too unless they
+run in a terminal. The first form starts a new agent each time, the second
+writes to one that exists. → schedules
 
 ## Other computers
 
@@ -172,7 +173,7 @@ and closes panes; closing one never stops its agent.
 `dure client pane open file PATH` shows a file beside your pane,
 `dure client pane open file PATH --window` large in front of the person at
 this computer, and `dure client pane open mobile --space ID` opens the phone
-simulator. → panes
+simulator. → panes, mobile
 
 For a website, read `dure skills get dure-browser` and use `dure browser`
 first, also when asked only to open a URL: it works in the person's own tabs.

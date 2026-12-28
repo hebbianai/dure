@@ -84,6 +84,8 @@ pub(crate) use proxy::{ProxyStream, RouteProcess};
 pub use proxy::{RouteFolders, end_routes};
 pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
+#[cfg(windows)]
+pub use resolve::computers_config;
 pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(unix)]
 pub use stdio::{Joined, Joint, Stopper};
@@ -291,6 +293,8 @@ pub struct OpenSsh {
     program: PathBuf,
     user_config: PathBuf,
     accepted_keys: Option<PathBuf>,
+    #[cfg(windows)]
+    leaves_out_computers_config: bool,
 }
 
 impl OpenSsh {
@@ -307,7 +311,18 @@ impl OpenSsh {
             program: program.into(),
             user_config: user_config.into(),
             accepted_keys: None,
+            #[cfg(windows)]
+            leaves_out_computers_config: false,
         }
+    }
+
+    /// The same client, reading the person's config alone and not the
+    /// computer's ([`computers_config`]).
+    #[cfg(windows)]
+    #[must_use]
+    pub fn without_the_computers_config(mut self) -> Self {
+        self.leaves_out_computers_config = true;
+        self
     }
 
     /// The same client, also trusting the keys a person accepted in Dure,
@@ -740,9 +755,23 @@ impl Arrival<'_> {
     }
 }
 
+/// Without a proxy profile, leave the usual config to ssh so it also
+/// reads the system file. A different home must never pick up ours.
+#[cfg(any(not(unix), test))]
+fn explicit_config<'a>(config: &'a Path, usual: &Path) -> Option<&'a Path> {
+    (config != usual).then_some(config)
+}
+
+/// Where `ssh` keeps the person's files. The client of Windows never reads
+/// `HOME`, which Git's shell may set to another folder.
 fn home_directory() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let [first, second] = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    };
+    std::env::var_os(first)
+        .or_else(|| std::env::var_os(second))
         .map_or_else(|| PathBuf::from("~"), PathBuf::from)
 }
 
@@ -799,6 +828,34 @@ fn validate_user(user: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_supplied_config_is_not_replaced_by_the_ssh_clients_own() {
+        let usual = Path::new("C:/Users/Dev/.ssh/config");
+        let supplied = Path::new("C:/Other home/.ssh/config");
+        assert_eq!(explicit_config(usual, usual), None);
+        assert_eq!(explicit_config(supplied, usual), Some(supplied));
+    }
+
+    /// Named, the person's config is the only one that `ssh` reads.
+    #[cfg(windows)]
+    #[test]
+    fn the_computers_config_is_left_out_by_naming_the_persons() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let named = || {
+            let alone = OpenSsh::new("ssh", &config).without_the_computers_config();
+            let profile = unsupported::Profile::write(&alone).unwrap();
+            profile
+                .arguments()
+                .into_iter()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(), [Path::new("-F"), Path::new("none")]);
+        std::fs::write(&config, "").unwrap();
+        assert_eq!(named(), [Path::new("-F"), &config]);
+    }
 
     #[test]
     fn an_alias_is_one_word_that_cannot_become_an_option() {

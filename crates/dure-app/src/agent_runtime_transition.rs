@@ -686,30 +686,28 @@ impl AgentRuntimeTransitionIntentV1 {
         }
     }
 
-    /// A move to another provider names that provider, runs a Chat on both
-    /// sides, stays in the Agent's project, and installs a whole launch
-    /// selection: one provider's model, effort and permission mean nothing
-    /// to another, so none of them is inherited.
+    /// A move to another provider names that provider, keeps the kind of view
+    /// the person chose (Chat to Chat, terminal to terminal), stays in the
+    /// Agent's project, and installs a whole launch selection: one provider's
+    /// model, effort and permission mean nothing to another, so none of them
+    /// is inherited.
     fn validate_provider_move(&self) -> Result<(), DomainStoreErrorV1> {
         let Some(target) = &self.target_provider_id else {
             return Ok(());
         };
         validate_token("targetProviderId", target.as_str())?;
-        let chat = AgentInteractionProfileV1::StructuredProtocol;
         let names_permission = self
             .target_launch_selection
             .as_ref()
             .is_some_and(|launch| launch.permission_mode.is_some());
         if target == &self.source.provider_id
-            || self.source.interaction_profile != chat
-            || self.target_interaction_profile != chat
+            || self.source.interaction_profile != self.target_interaction_profile
             || self.workspace_move.is_some()
-            || self.pending_scheduled_prompts.is_some()
             || !names_permission
         {
             return Err(invalid(
                 "targetProviderId",
-                "a move to another provider names that provider, keeps a Chat on both sides \
+                "a move to another provider names that provider, keeps the Agent's kind of view \
                  and its project, and installs a whole launch selection",
             ));
         }
@@ -3353,6 +3351,23 @@ mod tests {
         assert_eq!(target.execution_profile, plan.target_execution_profile);
         assert_eq!(target.permission_mode, ProviderPermissionModeV1::Default);
         assert_eq!((target.model, target.effort), (None, None));
+        // A terminal goes on in the other provider's terminal, and never in
+        // its Chat: the person chose the view.
+        let terminal = AgentRuntimeTransitionIntentV1 {
+            source: native_selection(),
+            source_authority: intent().source_authority,
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            ..move_to_codex()
+        };
+        terminal.validate().unwrap();
+        assert!(
+            AgentRuntimeTransitionIntentV1 {
+                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                ..terminal
+            }
+            .validate()
+            .is_err()
+        );
         // Without one, the target runs the source's provider, as before.
         assert_eq!(intent().target_provider_id().as_str(), "claude");
         assert!(!intent().moves_provider());

@@ -78,6 +78,8 @@ export const work: Record<string, string> = {
 	"work.conversations.waitsForLead": "Esperando a su responsable",
 	"work.scheduleNotice.failed": "{name} se trasladó y Dure no pudo avisarle que volviera a configurar sus instrucciones programadas. Es posible que no se ejecuten.",
 	"work.scheduleNotice.uncertain": "Es posible que {name} no haya recibido el aviso de volver a configurar sus instrucciones programadas tras el traslado. Puede que no se ejecuten.",
+	"work.scheduleNotice.handoverFailed": "{name} se trasladó y Dure no pudo decirle con qué continuar.",
+	"work.scheduleNotice.handoverUncertain": "{name} se trasladó y es posible que no haya recibido con qué continuar.",
 	"work.scheduleNotice.retry": "Volver a avisar al agente",
 	"work.failedStart.cutOff": "El inicio se interrumpió antes de que el agente se ejecutara.",
 	"work.failedStart.onlyRemove": "Este inicio no se puede reintentar. Quítalo e inicia un agente nuevo.",
