@@ -423,6 +423,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
     about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
   },
+  "work-goes-on-with": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },

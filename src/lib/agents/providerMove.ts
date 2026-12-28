@@ -3,6 +3,7 @@ import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { backendProfileDeclares, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
+import { reportsQuotaGroups } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
 
 /** The provider an agent on `provider` can go on with, as the same agent
@@ -18,6 +19,12 @@ export function providerMoveTarget(
 	return PROVIDER_IDS.find(
 		(id) => id !== provider && PROVIDERS[id].takesMovedChat === true,
 	);
+}
+
+/** Whether an agent on `provider` that waits for its limit's reset may have a
+ * way on before it: another model, or another provider. */
+export function goesOnElsewhere(provider: Provider): boolean {
+	return reportsQuotaGroups(provider) || providerMoveTarget(provider, "default") !== undefined;
 }
 
 /** Why the person's press didn't move the agent, for the line that says so. */

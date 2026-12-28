@@ -4,19 +4,26 @@
 // `overloaded` and `server` by cause; `unknown` without one; `unreached` while
 // nothing answers at the provider; `gave-up` once Dure stopped trying; `many`
 // with every state in the list; `narrow` in a narrow column.
+//
+// And a Claude agent at its limit that Codex can go on with (#2857): `limit`;
+// `unsent` and `unread` once a press was refused for unsent text in its
+// terminal or a conversation Dure can't read; `untold` on Codex, not told what
+// to go on with. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkMain } from "@/components/work/WorkMain";
 import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversationsState } from "@/lib/team/direct/directConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
-import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "lost";
@@ -89,12 +96,20 @@ const STATES: Record<string, Partial<RecoveryFault> | "failed" | undefined> = {
 	unreached: { cause: "connection_lost", unreached: true },
 	"gave-up": "failed",
 };
-const shown = scene.replace(/-ko$/, "").replace(/^(many|narrow)$/, "lost");
+const shown = scene.replace(/-ko$/, "").replace(/-narrow$/, "").replace(/^(many|narrow)$/, "lost");
+const REFUSALS: Record<string, { code: string; details: Record<string, unknown> } | undefined> = {
+	unsent: { code: "agent_runtime_source_busy", details: { disposition: "retry_same", reasonCode: "controller_input_pending" } },
+	unread: { code: "agent_runtime_provider_conversation_unavailable", details: { disposition: "terminal" } },
+};
+const refusal = REFUSALS[shown];
+const limited = shown === "limit" || refusal !== undefined;
+const untold = shown === "untold";
 const states = TALKS.map((_, at) => (at === 0 ? STATES[shown] : scene.startsWith("many") ? Object.values(STATES)[at] : undefined));
 const agents = TALKS.map(({ name }) =>
 	managedAgentFixture({
-		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: "claude", sessionId: `session-${name}`,
-		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}` }),
+		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: untold ? "codex" : "claude", sessionId: `session-${name}`,
+		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...(untold && { stopFence: stopFenceFixture() }) }),
+		...(limited && { credentialId: "claude-work" }),
 	}),
 );
 const each = <T,>(value: (at: number) => T | undefined) =>
@@ -119,9 +134,69 @@ useAgentAttention.setState({
 		return state && state !== "failed" ? { agentId: agents[at].id, attemptId: "attempt-1", ...state } : undefined;
 	}),
 });
+if (limited) {
+	const { id, sessionId } = agents[0];
+	const resetsAtMs = NOW + 3 * 3_600_000;
+	const read = (credentialId: string, usedPercent: number) => {
+		const window = { usedPercent, resetsAtMs, capturedAtMs: NOW };
+		return { credentialId, usage: { capturedAtMs: NOW, source: "check", fiveHour: window, weekly: window } };
+	};
+	const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> } }).__TAURI_INTERNALS__;
+	const original = bridge.invoke.bind(bridge);
+	bridge.invoke = async (command, args) => {
+		if (command === "usage_recent")
+			return { claude: {}, codex: {}, claudeLogins: [read("claude-work", 100)], codexLogins: [read("codex-work", 12)], antigravityLogins: [], codexAccounts: [] };
+		if (command === "dure_backend_profiles")
+			return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local" }, missingCapabilities: [], protocolSupported: true }] };
+		if (command === "dure_backend_request" && refusal) throw { ...refusal, message: "refused" };
+		return original(command, args);
+	};
+	useStore.setState((state) => ({
+		accounts: [
+			{ id: "claude-work", provider: "claude", name: "Work", dir: "/accounts/claude-work" },
+			{ id: "codex-work", provider: "codex", name: "Work", dir: "/accounts/codex-work" },
+		],
+		sessionAgentRuntimeState: {
+			...state.sessionAgentRuntimeState,
+			[sessionId]: { ...state.sessionAgentRuntimeState[sessionId], attention: "error", attentionId: "limit-1", attentionSinceUnixMs: NOW - 60_000, turnFailure: "usage_limit" },
+		},
+		agentRuntimeLaunchPresentation: {
+			[id]: {
+				ownerKey: agentRuntimePresentationOwnerKey(agents[0]),
+				routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
+				selectionRevision: 1,
+				launchSelection: { model: "claude-opus-5-6", effort: "high", permissionMode: "auto_edit" },
+			},
+		},
+	}));
+	useAgentAttention.setState({
+		recoveryWaits: { [id]: resetsAtMs },
+		waitedLimits: { [id]: { agentId: id, terminalEpoch: "terminal-1", attentionId: "limit-1", resetsAtMs } },
+	});
+	const press = () => {
+		const name = t("agents.chat.recovery.goOnWith", { provider: "Codex" });
+		const button = [...document.querySelectorAll("button")].find((one) => one.textContent === name);
+		if (button) button.click();
+		else requestAnimationFrame(press);
+	};
+	if (refusal) requestAnimationFrame(press);
+}
+if (untold) {
+	useStore.setState({
+		sessionScheduleNotices: {
+			[agents[0].sessionId]: {
+				local: {
+					ownerKey: agentRuntimePresentationOwnerKey(agents[0]),
+					routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
+					selectionRevision: 2, state: "failed", revision: 1, handover: true,
+				},
+			},
+		},
+	});
+}
 useWorkConversationStore.setState({ selected: `local\n${agents[0].id}`, opening: null, all: true });
 
-const narrow = scene.startsWith("narrow");
+const narrow = /(^|-)narrow/.test(scene);
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
 		<div className="flex h-screen bg-background text-foreground">

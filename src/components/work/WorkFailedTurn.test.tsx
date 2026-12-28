@@ -738,6 +738,24 @@ it("goes on with Codex in one press where no Claude account has room, and says t
 	expect(screen.queryByText(t("agents.row.switchingAccount"))).toBeNull();
 });
 
+it("offers Codex too while the agent waits for the reset, and keeps its line without one (#2857)", async () => {
+	const waits = (failedAtMs: number) => {
+		const shown = failedInTerminal(undefined, true, failedAtMs);
+		act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: resetsAtMs }, waitedLimits: { chatty: { agentId: "chatty", terminalEpoch: "epoch-1", attentionId: `failed-${failedAtMs}`, resetsAtMs } } }));
+		return shown;
+	};
+	codexHasRoom();
+	const card = waits(13_105);
+	await screen.findByRole("button", { name: toCodex });
+	expect(screen.getByText(t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(resetsAtMs, currentLang()) }), { exact: false })).toBeTruthy();
+	card.unmount();
+	usage = [read("acc-team", 100), read("acc-codex", 100)];
+	waits(13_106);
+	await act(async () => {});
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+});
+
 it("says what keeps the agent on Claude, once, and offers the press again (#2857)", async () => {
 	const refusal = new DureBackendRequestError("agent_runtime_source_busy", "busy", { kind: "operation", disposition: "retry_same" });
 	calls.move.mockRejectedValue(new AccountSwitchFailure("account_move_unsent_text", "Unsent text.", refusal));

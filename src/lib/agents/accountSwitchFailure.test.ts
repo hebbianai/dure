@@ -21,6 +21,7 @@ import {
 	agentSessionWindowCommandRefusal,
 } from "@/lib/workspace/window/agentSessionWindowCommandRefusal";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { listOf, t } from "@/lib/i18n";
 import {
@@ -488,7 +489,7 @@ describe("why an account switch did not happen (#2046)", () => {
 
 describe("why a terminal agent didn't go on with Codex (#2857)", () => {
 	const claude = agentFixture({ id: "agent-claude", name: "deployer", provider: "claude", runtimeBinding: managedBindingFixture() });
-	const words = { name: "deployer", from: "Claude", to: "Codex" };
+	const words = { name: "deployer", from: PROVIDERS.claude.label, to: PROVIDERS.codex.label };
 
 	it("names the terminal that holds unsent text, and lets the press be made again", () => {
 		for (const code of ["agent_runtime_source_busy", "agent_runtime_source_retained"]) {

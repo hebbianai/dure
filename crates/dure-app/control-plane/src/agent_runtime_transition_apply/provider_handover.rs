@@ -518,7 +518,7 @@ mod tests {
             .collect()
     }
 
-    fn bodies(rows: &[AgentTimelineRowV1]) -> Vec<AgentTimelineItemBodyV1> {
+    fn bodies_of(rows: &[AgentTimelineRowV1]) -> Vec<AgentTimelineItemBodyV1> {
         rows.iter().map(|row| row.item.body.clone()).collect()
     }
 
@@ -587,7 +587,7 @@ mod tests {
                 agent: "fix-refunds",
             },
             false,
-            Some(&bodies(&rows)),
+            Some(&bodies_of(&rows)),
         );
         assert!(told.starts_with(
             "You are this agent, going on with its work. Until now it ran on Claude Code; the \
@@ -634,7 +634,7 @@ mod tests {
                 "codex",
                 Whole::Chat { agent: "agent-1" },
                 false,
-                Some(&bodies(&rows)),
+                Some(&bodies_of(&rows)),
             );
             assert!(told.contains(
                 "ran 1 step and stopped before it finished:\n- [done] Bash: cargo test\n"
@@ -664,7 +664,7 @@ mod tests {
             "codex",
             Whole::Chat { agent: "agent-1" },
             false,
-            Some(&bodies(&rows)),
+            Some(&bodies_of(&rows)),
         );
         assert!(told.contains(
             "\n- [no result] Bash: git push\n- [done] Bash: cargo test\nThe end of its last step's \
@@ -685,7 +685,7 @@ mod tests {
             "codex",
             Whole::Chat { agent: "agent-1" },
             false,
-            Some(&bodies(&rows)),
+            Some(&bodies_of(&rows)),
         );
         assert!(!told.contains("Its last turn ran"));
         assert!(
@@ -711,7 +711,7 @@ mod tests {
             "codex",
             Whole::Chat { agent: "agent-1" },
             false,
-            Some(&bodies(&rows)),
+            Some(&bodies_of(&rows)),
         );
         assert!(told.contains("oldest first (the 2 before them are in the transcript):"));
         assert!(!told.contains("message 2\n"));

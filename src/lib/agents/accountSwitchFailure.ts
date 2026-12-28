@@ -519,7 +519,7 @@ export function terminalMoveFailure(
 		from: PROVIDERS[agent.provider].label,
 		to: PROVIDERS[targetProviderId].label,
 	};
-	if (error !== refusal && refusal.details?.reasonCode === "controller_input_pending")
+	if (refusal.details?.reasonCode === "controller_input_pending")
 		return new AccountSwitchFailure("account_move_unsent_text", t("agents.move.unsentText", words), refusal);
 	if (refusal.code !== "agent_runtime_provider_conversation_unavailable") return undefined;
 	const resumesAtMs = useAgentAttention.getState().recoveryWaits[agent.id];

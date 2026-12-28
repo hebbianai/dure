@@ -2778,20 +2778,13 @@ fn told(prompts: &FakePromptDeliverer, session: &WorkflowSessionGenerationV1, ti
     );
 }
 
-/// A Claude terminal at its limit goes on in a Codex terminal by its person's
-/// own act (#2857): refused, with nothing stopped, while its conversation
-/// can't be read, and else handed over once from the transcript.
-#[tokio::test]
-#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
-async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
-    let mut fixture = claude_at_a_limit("provider-move", 3 * 60 * 60 * 1000).await;
-    let root = fixture
-        .account
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+/// Lets the fixture's Agent go on with a Codex login, and the request by which
+/// its person asks for that (#2857).
+async fn codex_to_go_on_with(
+    fixture: &mut ClaudeAtALimit,
+) -> impl Fn() -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 + use<> {
+    let accounts = fixture.account.parent().unwrap();
+    let root = accounts.parent().unwrap().to_owned();
     let executable = root.join("codex-move-fixture");
     write_fixture_executable(&executable, "#!/bin/sh\nexec sleep 300\n");
     let executable = executable.to_str().unwrap();
@@ -2817,9 +2810,10 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
         )
         .await
         .unwrap();
-    let ask = || agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+    let agent_id = fixture.agent_id.clone();
+    move || agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
         schema_version: 1,
-        agent_id: fixture.agent_id.clone(),
+        agent_id: agent_id.clone(),
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: None,
@@ -2833,7 +2827,23 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
         }),
         target_launch_selection: None,
         target_provider_id: Some(ProviderIdV1::new("codex").unwrap()),
-    };
+    }
+}
+
+/// What the Agent was asked last.
+fn asked_for_semicolons() -> serde_json::Value {
+    json!({ "type": "user", "sessionId": CONVERSATION,
+        "message": { "role": "user", "content": "Export as CSV with semicolons." } })
+}
+
+/// A Claude terminal at its limit goes on in a Codex terminal by its person's
+/// own act (#2857): refused, with nothing stopped, while its conversation
+/// can't be read, and else handed over once from the transcript.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("provider-move", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
     let state = &fixture.state;
     let original = fixture.hmux.session(&fixture.source);
 
@@ -2853,8 +2863,7 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
     assert_eq!(fixture.hmux.requests().len(), 1);
 
     fixture.write_records(&[
-        serde_json::json!({ "type": "user", "sessionId": CONVERSATION,
-            "message": { "role": "user", "content": "Export as CSV with semicolons." } }),
+        asked_for_semicolons(),
         serde_json::json!({ "type": "assistant", "sessionId": CONVERSATION,
             "message": { "role": "assistant", "stop_reason": "tool_use", "content": [
                 { "type": "tool_use", "id": "call-1", "name": "Bash",
@@ -2902,4 +2911,68 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
     assert_eq!(fixture.hmux.requests().len(), 2);
     assert_eq!(fixture.prompts.requests().len(), 1);
     fixture.close("provider-move").await;
+}
+
+/// A backend that quits between the source's stop and the target's start
+/// (#2857) finishes the move once one is back: in Codex's terminal, told once,
+/// and the source never starts again.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("cut-move", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    fixture.write_records(&[asked_for_semicolons()]);
+    let ClaudeAtALimit {
+        hmux,
+        mut state,
+        agent_id,
+        source,
+        prompts,
+        ..
+    } = fixture;
+    let original = hmux.session(&source);
+    hmux.defer_next_launch("qa_target_launch_deferred");
+    let cut = agent_runtime_transition_apply::apply(&state, "cut-move", ask())
+        .await
+        .unwrap_err();
+    assert_eq!(cut.code, "qa_target_launch_deferred", "{cut:?}");
+    RealHmux::assert_exited(&original).await;
+    assert!(prompts.requests().is_empty());
+
+    // Another backend opens the same store.
+    state.store = Arc::new(
+        SqliteDomainStore::open(hmux.root.join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let state = Arc::new(state);
+    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&state)));
+    let told = eventually(async || {
+        inspect(&state, &agent_id).await["state"] == "stable" && !prompts.requests().is_empty()
+    })
+    .await;
+    recovery.abort();
+    let _ = recovery.await;
+    told.expect("recovery finishes the move and tells the Agent");
+
+    let providers = hmux
+        .requests()
+        .iter()
+        .map(|request| request.provider_id.as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(providers, ["claude", "codex", "codex"]);
+    let typed = prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session.provider_id.as_str(), "codex");
+    assert!(typed[0].handoff.contains("Export as CSV with semicolons."));
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-cut-move-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
 }
