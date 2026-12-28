@@ -537,28 +537,69 @@ pub(crate) async fn worktree_for_agent(
 }
 
 /// True when `dismissed` already covers `episode`. For a terminal without a
-/// readable provider transcript, a post-restart hibernated/moved fallback
-/// `rest:term:<epoch>` matches a dismissal `rest:term:<epoch>:<turns>` recorded
-/// before hibernation/restart because no new turn could have run on `<epoch>`.
+fn parse_terminal_episode(episode: &str) -> Option<(Option<&str>, &str)> {
+    if let Some(rest) = episode.strip_prefix("rest:turn:") {
+        let (hash, base) = rest.split_once(':')?;
+        return (!hash.is_empty() && !base.is_empty()).then_some((Some(hash), base));
+    }
+    if let Some(base) = episode.strip_prefix("rest:term:") {
+        return (!base.is_empty()).then_some((None, base));
+    }
+    None
+}
+
+fn has_numeric_turn_suffix(base: &str) -> bool {
+    base.rsplit_once(':')
+        .is_some_and(|(_, tail)| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn terminal_base_matches(dismissed_base: &str, current_base: &str) -> bool {
+    if dismissed_base == current_base {
+        return true;
+    }
+    // A bare `<epoch>` fallback (after hibernation, stop, archive, or move +
+    // restart) covers `<epoch>:<turns>` recorded before that transition.
+    !has_numeric_turn_suffix(current_base)
+        && dismissed_base
+            .strip_prefix(current_base)
+            .is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// True when `dismissed` already covers `episode` without a new turn running
+/// (including across hibernation, exit, archive, explicit stop, account move,
+/// backend restart, or a transcript file disappearing).
 pub(crate) fn episode_matches_dismissal(dismissed: &str, episode: &str) -> bool {
     if dismissed == episode {
         return true;
     }
-    if episode.starts_with("rest:term:")
-        && episode.matches(':').count() == 2
-        && dismissed
-            .strip_prefix(episode)
-            .is_some_and(|rest| rest.starts_with(':'))
-    {
-        return true;
+    if let (Some((d_hash, d_base)), Some((c_hash, c_base))) = (
+        parse_terminal_episode(dismissed),
+        parse_terminal_episode(episode),
+    ) {
+        return match (d_hash, c_hash) {
+            (Some(dh), Some(ch)) => dh == ch,
+            _ => terminal_base_matches(d_base, c_base),
+        };
     }
     false
 }
 
-/// True when `episode` is the post-restart terminal fallback without `:turns`
-/// (only emitted when no provider transcript is readable and memory was cleared).
-pub(crate) fn is_fallback_rest_episode(episode: &str) -> bool {
-    episode.starts_with("rest:term:") && episode.matches(':').count() == 2
+/// Stable episode key hashed into parent notice IDs. For a readable transcript
+/// (`rest:turn:<hash>:<base>`), hashes only `rest:turn:<hash>` so moves and
+/// hibernation keep the same notice ID while the transcript stays readable.
+pub(crate) fn notice_episode_key(episode: &str) -> &str {
+    if let Some((Some(hash), _)) = parse_terminal_episode(episode) {
+        let end = "rest:turn:".len() + hash.len();
+        return &episode[..end];
+    }
+    episode
+}
+
+/// True when a terminal episode has no readable transcript (`rest:term:...`),
+/// so parent delivery must also check durable Run-scoped unfinished notices to
+/// avoid duplicates when a transcript disappears or after a restart.
+pub(crate) fn needs_run_unfinished_dedup(episode: &str) -> bool {
+    episode.starts_with("rest:term:")
 }
 
 enum AnswerRef {
@@ -697,9 +738,31 @@ async fn classify_runtime(
             {
                 return Ok(None);
             }
+            let episode = match &close.intent.source_authority {
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                    terminal_rest_episode(
+                        state,
+                        agent_id,
+                        &close.intent.source,
+                        authority,
+                        None,
+                        None,
+                    )
+                    .await?
+                    .0
+                }
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+                    let summary = state
+                        .store
+                        .agent_chat_turn_summary(&binding.interaction_session_id)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    chat_rest_episode(&summary)
+                }
+            };
             let answer = answer_ref(&close.intent.source, &close.intent.source_authority, None);
             Ok(Some(Candidate {
-                episode: format!("stopped:{}", close.intent.operation_id.as_str()),
+                episode,
                 trigger: AgentUnfinishedTriggerV1::Stopped,
                 cause: None,
                 observed_at_ms: close.updated_at_ms,
@@ -908,7 +971,12 @@ async fn classify_chat(
             Some(AgentUnfinishedCauseV1::CutOff),
             outcome.activity.last_activity_ms,
         )
-    } else if let Some(exit) = outcome.exit_to_report() {
+    } else if outcome.exit_to_report().is_some() {
+        let summary = state
+            .store
+            .agent_chat_turn_summary(&page.binding.interaction_session_id)
+            .await
+            .map_err(|_| unavailable())?;
         let cause = if outcome.activity.attention == ConversationAttention::Error {
             if chat_error_settling(
                 state,
@@ -925,11 +993,6 @@ async fn classify_chat(
         } else if page.active_turn.is_some() {
             Some(AgentUnfinishedCauseV1::CutOff)
         } else {
-            let summary = state
-                .store
-                .agent_chat_turn_summary(&page.binding.interaction_session_id)
-                .await
-                .map_err(|_| unavailable())?;
             chat_quiet_cause(
                 &page,
                 &summary,
@@ -939,7 +1002,7 @@ async fn classify_chat(
             )
         };
         (
-            format!("chat-exit:{sid}:{}", exit.as_str()),
+            chat_rest_episode(&summary),
             AgentUnfinishedTriggerV1::Ended,
             cause,
             outcome.activity.last_activity_ms,
@@ -954,12 +1017,13 @@ async fn classify_chat(
         if chat_error_settling(state, agent_id, &page, fail_at, now).await {
             return Ok(None);
         }
-        let fail_id = outcome
-            .latest_failure
-            .as_ref()
-            .map_or("err", |id| id.as_str());
+        let summary = state
+            .store
+            .agent_chat_turn_summary(&page.binding.interaction_session_id)
+            .await
+            .map_err(|_| unavailable())?;
         (
-            format!("chat-fail:{sid}:{fail_id}"),
+            chat_rest_episode(&summary),
             AgentUnfinishedTriggerV1::Ended,
             Some(AgentUnfinishedCauseV1::Error),
             fail_at,
@@ -1015,27 +1079,20 @@ async fn classify_terminal(
     let host = host.filter(|h| h.terminal_epoch == epoch);
     let cached = state.agent_unfinished.snapshot(agent_id, epoch);
     if state.host_absences.archives(&authority) {
-        let cause = match cached.as_ref().and_then(|obs| obs.runtime.as_ref()) {
-            Some(runtime) if runtime.attention == AgentRuntimeAttention::Error => {
-                Some(AgentUnfinishedCauseV1::Error)
-            }
-            Some(runtime) if runtime.turn_completed_count() == 0 => {
-                let (_, had_prior_turn) =
-                    terminal_rest_episode(state, agent_id, &selection, &authority, Some(0), host)
-                        .await?;
-                terminal_no_completed_turn(
-                    &selection,
-                    &authority,
-                    has_spawn_prompt,
-                    resumed_conversation,
-                    had_prior_turn,
-                )
-            }
-            _ => None,
-        };
+        let (episode, cause) = terminal_ended_episode_and_cause(
+            state,
+            agent_id,
+            &selection,
+            &authority,
+            cached.as_ref().and_then(|obs| obs.runtime.as_ref()),
+            host,
+            has_spawn_prompt,
+            resumed_conversation,
+        )
+        .await?;
         let observed_at_ms = cached.map_or(selection.updated_at_ms, |obs| obs.since_ms);
         return Ok(Some(Candidate {
-            episode: format!("term-gone:{epoch}"),
+            episode,
             trigger: AgentUnfinishedTriggerV1::Ended,
             cause,
             observed_at_ms,
@@ -1046,29 +1103,18 @@ async fn classify_terminal(
         return Ok(None);
     };
     let (episode, trigger, cause) = if obs.is_exited() {
-        let cause = match obs.runtime.as_ref() {
-            Some(runtime) if runtime.attention == AgentRuntimeAttention::Error => {
-                Some(AgentUnfinishedCauseV1::Error)
-            }
-            Some(runtime) if runtime.turn_completed_count() == 0 => {
-                let (_, had_prior_turn) =
-                    terminal_rest_episode(state, agent_id, &selection, &authority, Some(0), host)
-                        .await?;
-                terminal_no_completed_turn(
-                    &selection,
-                    &authority,
-                    has_spawn_prompt,
-                    resumed_conversation,
-                    had_prior_turn,
-                )
-            }
-            _ => None,
-        };
-        (
-            format!("term-exit:{epoch}"),
-            AgentUnfinishedTriggerV1::Ended,
-            cause,
+        let (episode, cause) = terminal_ended_episode_and_cause(
+            state,
+            agent_id,
+            &selection,
+            &authority,
+            obs.runtime.as_ref(),
+            host,
+            has_spawn_prompt,
+            resumed_conversation,
         )
+        .await?;
+        (episode, AgentUnfinishedTriggerV1::Ended, cause)
     } else if let Some(runtime) = &obs.runtime
         && runtime.attention == AgentRuntimeAttention::Error
     {
@@ -1116,6 +1162,47 @@ async fn classify_terminal(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn terminal_ended_episode_and_cause(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    runtime: Option<&AgentRuntimeState>,
+    host: Option<&HmuxSessionInspection>,
+    has_spawn_prompt: bool,
+    resumed_conversation: bool,
+) -> Result<(String, Option<AgentUnfinishedCauseV1>), BackendDispatchError> {
+    if let Some(runtime) = runtime
+        && runtime.attention == AgentRuntimeAttention::Error
+    {
+        let att = runtime.attention_id().unwrap_or("err");
+        return Ok((
+            format!(
+                "term-err:{}:{}:{att}",
+                authority.terminal_epoch,
+                runtime.turn_completed_count()
+            ),
+            Some(AgentUnfinishedCauseV1::Error),
+        ));
+    }
+    let live_turns = runtime.map(AgentRuntimeState::turn_completed_count);
+    let (episode, had_prior_turn) =
+        terminal_rest_episode(state, agent_id, selection, authority, live_turns, host).await?;
+    let cause = (live_turns == Some(0))
+        .then(|| {
+            terminal_no_completed_turn(
+                selection,
+                authority,
+                has_spawn_prompt,
+                resumed_conversation,
+                had_prior_turn,
+            )
+        })
+        .flatten();
+    Ok((episode, cause))
+}
+
 fn terminal_no_completed_turn(
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
@@ -1130,10 +1217,10 @@ fn terminal_no_completed_turn(
     (has_spawn_prompt && is_fresh_host).then_some(AgentUnfinishedCauseV1::NoCompletedTurn)
 }
 
-/// Computes a turn-tied rest episode for a native terminal Agent so that
-/// resting, hibernating, and moving/resuming without a new turn share one
-/// episode, and returns whether a completed turn is known from history or a
-/// prior Host generation (#4859).
+/// Computes a turn-tied episode for a native terminal Agent so that resting,
+/// hibernating, exiting, archiving, stopping, and moving/resuming without a
+/// new turn share one episode, and returns whether a completed turn is known
+/// from history or a prior Host generation (#4859).
 async fn terminal_rest_episode(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -1143,8 +1230,31 @@ async fn terminal_rest_episode(
     host: Option<&HmuxSessionInspection>,
 ) -> Result<(String, bool), BackendDispatchError> {
     let epoch = authority.terminal_epoch.as_str();
-    // 1. Prefer the provider transcript's newest completed turn key when
-    //    readable: identical across Hosts, hibernation, moves, and restarts.
+    // Always compute the runtime-anchored base token first so that if a
+    // provider transcript later disappears, `rest:term:<base>` still matches a
+    // prior `rest:turn:<hash>:<base>` dismissal (#4859).
+    let (base, mut had_prior_turn) = if let Some(turns) = live_turns.filter(|&t| t > 0) {
+        (format!("{epoch}:{turns}"), true)
+    } else if let Some((prev_epoch, prev_turns)) = state.agent_unfinished.last_active_turn(agent_id)
+    {
+        (format!("{prev_epoch}:{prev_turns}"), true)
+    } else if live_turns == Some(0) {
+        if let Some(origin) = state
+            .store
+            .terminal_origin_epoch(agent_id, epoch)
+            .await
+            .map_err(|_| unavailable())?
+        {
+            (origin, true)
+        } else {
+            (format!("{epoch}:0"), false)
+        }
+    } else {
+        (epoch.to_owned(), false)
+    };
+    // Prefer the provider transcript's newest completed turn key when readable,
+    // embedding `base` so disappearance of the transcript never creates a new
+    // episode.
     if native_provider_supports_auto_reply(selection.provider_id.as_str())
         && let Some(AnswerSource::Native { conversation, .. }) =
             terminal_source(selection, authority, host)
@@ -1160,33 +1270,10 @@ async fn terminal_rest_episode(
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        return Ok((format!("rest:turn:{digest}"), true));
+        had_prior_turn = true;
+        return Ok((format!("rest:turn:{digest}:{base}"), had_prior_turn));
     }
-    // 2. Live Host with completed turns on this generation.
-    if let Some(turns) = live_turns.filter(|&t| t > 0) {
-        return Ok((format!("rest:term:{epoch}:{turns}"), true));
-    }
-    // 3. In-process memory of the last active turn (survives rest -> hibernate
-    //    and rest -> account move even without a transcript on disk).
-    if let Some((prev_epoch, prev_turns)) = state.agent_unfinished.last_active_turn(agent_id) {
-        return Ok((format!("rest:term:{prev_epoch}:{prev_turns}"), true));
-    }
-    // 4. Live Host with 0 turns after a restart: trace committed transitions
-    //    backwards to the originating native terminal epoch.
-    if live_turns == Some(0) {
-        if let Some(origin) = state
-            .store
-            .terminal_origin_epoch(agent_id, epoch)
-            .await
-            .map_err(|_| unavailable())?
-        {
-            return Ok((format!("rest:term:{origin}"), true));
-        }
-        return Ok((format!("rest:term:{epoch}:0"), false));
-    }
-    // 5. Hibernated (`live_turns == None`) after restart with no transcript:
-    //    `rest:term:<epoch>` matches any pre-hibernation `rest:term:<epoch>:<turns>`.
-    Ok((format!("rest:term:{epoch}"), false))
+    Ok((format!("rest:term:{base}"), had_prior_turn))
 }
 
 /// Structural cause for a quiet Chat conversation. `NoCompletedTurn` applies
@@ -1417,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn fallback_rest_episode_matches_pre_hibernation_dismissal() {
+    fn fallback_rest_episode_matches_pre_hibernation_and_deleted_transcript_dismissals() {
         assert!(episode_matches_dismissal(
             "rest:term:ep1:2",
             "rest:term:ep1:2"
@@ -1438,5 +1525,31 @@ mod tests {
             "rest:term:ep10:1",
             "rest:term:ep1"
         ));
+        assert!(episode_matches_dismissal(
+            "rest:turn:aaaa:ep1:1",
+            "rest:term:ep1:1"
+        ));
+        assert!(episode_matches_dismissal(
+            "rest:turn:aaaa:ep1:1",
+            "rest:term:ep1"
+        ));
+        assert!(!episode_matches_dismissal(
+            "rest:turn:aaaa:ep1:1",
+            "rest:term:ep1:2"
+        ));
+        assert!(!episode_matches_dismissal(
+            "rest:turn:aaaa:ep1:1",
+            "rest:term:ep2:1"
+        ));
+        assert!(episode_matches_dismissal(
+            "rest:turn:aaaa:ep1:1",
+            "rest:turn:aaaa:ep1"
+        ));
+        assert!(!episode_matches_dismissal(
+            "rest:turn:aaaa:ep1:1",
+            "rest:turn:bbbb:ep1:2"
+        ));
+        assert_eq!(notice_episode_key("rest:turn:aaaa:ep1:1"), "rest:turn:aaaa");
+        assert_eq!(notice_episode_key("rest:term:ep1:1"), "rest:term:ep1:1");
     }
 }

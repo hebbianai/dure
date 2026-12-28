@@ -1411,14 +1411,15 @@ async fn maybe_deliver_unfinished(
     let LinkedParent::Here(parent) = &child.parent else {
         return Ok(());
     };
-    if parent_already_heard_result(state, operation_id, child).await? {
-        return Ok(());
-    }
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     if now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
         || (child.unfinished_checked_at_ms > 0
             && now.saturating_sub(child.unfinished_checked_at_ms) < UNFINISHED_CHECK_INTERVAL_MS)
     {
+        return Ok(());
+    }
+    if parent_already_heard_result(state, operation_id, child).await? {
+        child.unfinished_checked_at_ms = now;
         return Ok(());
     }
     let host = child.terminal.as_ref().map(|reading| &reading.inspection);
@@ -1436,7 +1437,11 @@ async fn maybe_deliver_unfinished(
         }
         dure_app::AgentUnfinishedTriggerV1::Stopped => false,
     };
-    if !eligible || child.unfinished_delivered.as_deref() == Some(unfinished.episode.as_str()) {
+    if !eligible
+        || child.unfinished_delivered.as_deref().is_some_and(|sent| {
+            crate::agent_unfinished::episode_matches_dismissal(sent, &unfinished.episode)
+        })
+    {
         return Ok(());
     }
     let (recipient, _) = recipient(state, child, parent).await?;
@@ -1449,10 +1454,11 @@ async fn maybe_deliver_unfinished(
         Ok(Some(inbox)) => inbox,
     };
     let run_prefix = unfinished_run_prefix(operation_id);
-    // When a terminal without a readable transcript hibernates across a backend
-    // restart, its episode falls back to `rest:term:<epoch>` without `:turns`;
-    // skip if the parent already received an unfinished notice for this Run.
-    if crate::agent_unfinished::is_fallback_rest_episode(&unfinished.episode) {
+    // When a terminal has no readable transcript (`rest:term:...`), including
+    // after hibernation/restart or after a previously readable transcript file
+    // disappears, skip if the parent already received an unfinished notice for
+    // this Run.
+    if crate::agent_unfinished::needs_run_unfinished_dedup(&unfinished.episode) {
         let already_sent = match &inbox {
             AgentInbox::Conversation(binding) => state
                 .store
@@ -1470,7 +1476,11 @@ async fn maybe_deliver_unfinished(
             return Ok(());
         }
     }
-    let digest = outcome_digest(operation_id, parent, &unfinished.episode);
+    let digest = outcome_digest(
+        operation_id,
+        parent,
+        crate::agent_unfinished::notice_episode_key(&unfinished.episode),
+    );
     let ids = InboxMessageIds {
         interaction_id: format!("message.child-unfinished.{digest}"),
         input_id: format!("{run_prefix}{digest}"),
