@@ -3,6 +3,92 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[test]
+fn plain_removal_keeps_a_detached_commit_until_a_branch_holds_it() {
+    let fixture = fixture();
+    let instance = capture(&fixture.repository, &fixture.linked).unwrap();
+    git(&fixture.linked, &["switch", "--detach"]);
+    std::fs::write(fixture.linked.join("tracked.txt"), "only here\n").unwrap();
+    git(&fixture.linked, &["commit", "-am", "detached work"]);
+    let commit = git(&fixture.linked, &["rev-parse", "HEAD"]);
+
+    let error = remove(&fixture.repository, &instance).unwrap_err();
+    assert_eq!(error.code, "checkout_use_git_failed");
+    assert!(error.message.contains("detached commit"));
+    assert_eq!(git(&fixture.linked, &["rev-parse", "HEAD"]), commit);
+
+    git(&fixture.linked, &["branch", "saved"]);
+    assert_eq!(
+        remove(&fixture.repository, &instance).unwrap().outcome,
+        GitCheckoutRemovalOutcomeV1::Removed
+    );
+    assert_eq!(git(&fixture.repository, &["rev-parse", "saved"]), commit);
+}
+
+#[test]
+fn clean_preflight_keeps_an_apply_rebase_autostash_in_the_main_checkout() {
+    let fixture = fixture();
+    let root = &fixture.repository;
+    let tracked = root.join("tracked.txt");
+    std::fs::write(fixture.linked.join("tracked.txt"), "upstream\n").unwrap();
+    git(&fixture.linked, &["commit", "-am", "upstream"]);
+    std::fs::write(&tracked, "topic\n").unwrap();
+    git(root, &["commit", "-am", "topic"]);
+    std::fs::write(&tracked, "local edits\n").unwrap();
+
+    let conflict = git_process::capture_git_output(
+        root,
+        &["rebase", "--apply", "--autostash", "agent/original"],
+        None,
+        git_process::GIT_TIMEOUT,
+    )
+    .unwrap();
+    assert!(!conflict.status.success());
+    assert!(root.join(".git/rebase-apply/autostash").is_file());
+    // Resolve the conflict by accepting the upstream version.
+    git(
+        root,
+        &[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "tracked.txt",
+        ],
+    );
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    assert!(!checkout_is_clean_for_plain_remove(root).unwrap());
+    assert!(checkout_is_clean_for_plain_remove(&fixture.linked).unwrap());
+
+    git(root, &["rebase", "--abort"]);
+    assert_eq!(std::fs::read_to_string(tracked).unwrap(), "local edits\n");
+}
+
+#[test]
+fn clean_preflight_keeps_an_interrupted_switch_autostash() {
+    let fixture = fixture();
+    let checkout = &fixture.linked;
+    let tracked = checkout.join("tracked.txt");
+    std::fs::write(&tracked, "local edits\n").unwrap();
+    // Reproduce the state after switch --merge saves edits and resets the
+    // tree, before a failed checkout can reapply them, even on older Git.
+    let stash = git(checkout, &["stash", "create"]);
+    git(checkout, &["update-ref", "CHECKOUT_AUTOSTASH_HEAD", &stash]);
+    git(checkout, &["restore", "tracked.txt"]);
+    assert_eq!(git(checkout, &["status", "--porcelain"]), "");
+    assert!(!checkout_is_clean_for_plain_remove(checkout).unwrap());
+    git(checkout, &["branch", "MERGE_AUTOSTASH"]);
+    assert!(!checkout_is_clean_for_plain_remove(checkout).unwrap());
+    git(checkout, &["branch", "CHECKOUT_AUTOSTASH_HEAD"]);
+    assert!(
+        !checkout_is_clean_for_plain_remove(checkout).unwrap(),
+        "an ambiguous name still holds the checkout"
+    );
+    assert!(checkout_is_clean_for_plain_remove(&fixture.repository).unwrap());
+    git(checkout, &["stash", "apply", &stash]);
+    assert_eq!(std::fs::read_to_string(tracked).unwrap(), "local edits\n");
+}
+
+#[test]
 fn clean_preflight_distinguishes_clean_tracked_and_untracked_changes() {
     let fixture = fixture();
     assert!(checkout_is_clean_for_plain_remove(&fixture.linked).unwrap());
