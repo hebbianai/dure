@@ -9,7 +9,9 @@ use dure_app::app_sign_in::{
     ConnectionId,
     relay::{Action, Answer, MAX_HEADER_BYTES, MAX_THREADS, Project, Query, messages_fit},
 };
-use dure_app::{AgentIdV1, AgentSpawnParentV1, DomainStore as _, ProjectIdV1};
+use dure_app::{
+    AgentIdV1, AgentSpawnJournalStore as _, AgentSpawnParentV1, DomainStore as _, ProjectIdV1,
+};
 use dure_team::host::{FEATURES, feature::AGENTS};
 use hmux_client::ProcessDescriptor;
 use serde::Deserialize;
@@ -125,6 +127,18 @@ async fn caller(
     let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
     let project = registered(&catalog, &state.scope_id, &id)?;
     let authority = catalog.project(id.as_str())?;
+    // A new registration at the same path must not relabel an older Run.
+    // Direct desktop launches have no Run receipt. After an explicit move
+    // to a different project it is the destination's authority that applies.
+    if let Some(run) = state
+        .store
+        .agent_spawn_receipt_by_agent_id(&agent)
+        .await
+        .ok()?
+        && run.plan.authority.project_id == id
+    {
+        crate::agent_spawn_apply::validate_project_authority(&run, &authority).ok()?;
+    }
     // A slug can also name an unregistered folder. Check the agent's recorded
     // root and reobserve its pins, even when the catalog file hasn't changed.
     if authority.root() != std::path::Path::new(&record.root_path) {

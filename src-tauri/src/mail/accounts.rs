@@ -71,7 +71,7 @@ pub(super) struct Account {
 
 impl Account {
     pub fn active(&self) -> bool {
-        !self.removing && !self.needs_sign_in && !self.projects.is_empty()
+        !self.unsaved && !self.removing && !self.needs_sign_in && !self.projects.is_empty()
     }
 
     pub fn label(&self) -> String {
@@ -175,7 +175,7 @@ impl<S: Vault> Accounts<S> {
             }
             // A crash after add but before cleanup may leave both slots.
             if current.generation > 1 {
-                store.clear_index(current.generation % 2 == 0)?;
+                store.clear_index(current.generation.is_multiple_of(2))?;
             }
             current.retired.retain(|key| key.remove(&store).is_err());
         }

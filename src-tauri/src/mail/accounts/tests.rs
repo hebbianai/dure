@@ -241,20 +241,26 @@ fn pending_cleanup_survives_a_stop_after_save_and_failed_rollback() {
 #[test]
 fn removing_a_project_ends_access_even_when_the_next_slot_is_occupied() {
     let (mut book, id) = granted();
-    let slot = book.current.generation % 2 == 0;
+    book.edit(&id, |a| {
+        a.projects.insert(project("other"));
+    })
+    .unwrap();
+    let slot = book.current.generation.is_multiple_of(2);
     book.store.add_index(slot, &Index::default()).unwrap();
-    book.restrict(&id, |a| a.projects.clear()).unwrap();
+    book.restrict(&id, |a| {
+        a.projects.remove(&project("project"));
+    })
+    .unwrap();
     assert!(book.save_restrictions(&id).is_err());
     assert!(book.find(&id).unwrap().unsaved);
     assert!(!book.find(&id).unwrap().active());
     assert!(book.store.index(slot).unwrap().is_some());
     book.store.clear_index(slot).unwrap();
     book.save_restrictions(&id).unwrap();
-    assert!(!Accounts::open(book.store)
-        .unwrap()
-        .find(&id)
-        .unwrap()
-        .active());
+    let reopened = Accounts::open(book.store).unwrap();
+    let remaining = reopened.find(&id).unwrap();
+    assert!(remaining.active());
+    assert_eq!(remaining.projects, [project("other")].into());
 }
 
 #[test]

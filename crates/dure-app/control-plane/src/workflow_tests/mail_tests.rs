@@ -224,11 +224,38 @@ async fn an_existing_connection_cannot_follow_a_replacement_at_the_registered_pa
     let (root, state, calls) = connected().await;
     allow(&state);
     assert!(read(&state, body()).await.is_ok());
+    let catalog =
+        crate::project_catalog::load_project_catalog(&state.projects_catalog_path).unwrap();
+    let original = catalog.project("lookup-project").unwrap();
+    let launch = dure_app::AgentSpawnAuthorityV1 {
+        backend_id: state.descriptor.backend_id.clone(),
+        backend_generation: state.descriptor.generation.clone(),
+        project_id: ProjectIdV1::new("lookup-project").unwrap(),
+        root_id: original.projection().root_id.clone(),
+        repository_id: original.projection().repository_id.clone(),
+    };
+    crate::agent_spawn_apply::validate_authority(&launch, &original).unwrap();
     let path = root.path().join("registered");
     fs::rename(&path, root.path().join("original")).unwrap();
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(read(&state, body()).await.is_err());
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        "lookup-project".into(),
+        "Lookup".into(),
+        original.root().to_str().unwrap().to_owned(),
+    )
+    .unwrap();
+    let replaced =
+        crate::project_catalog::load_project_catalog(&state.projects_catalog_path).unwrap();
+    assert!(
+        crate::agent_spawn_apply::validate_authority(
+            &launch,
+            &replaced.project("lookup-project").unwrap()
+        )
+        .is_err()
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
