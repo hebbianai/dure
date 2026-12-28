@@ -53,7 +53,7 @@ export async function controlPlanePrograms() {
 }
 
 /** Exercise a sender's paste and Enter against the model, including a queued turn. */
-export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly }) {
+export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, duringWork = "DURE_DURING_WORK" }) {
   const target = ["--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
   const start = modelRequests.length;
   const expected = [];
@@ -85,7 +85,7 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
     await finish();
     await send("DURE_LONG_".padEnd(600, "x"));
     await waitFor(() => modelRequests.length === start + expected.length, "long message held at the model");
-    await send("DURE_DURING_WORK");
+    await send(duringWork);
     await advanceModel();
     await finish();
     await command(["send-keys", ...target, "--literal", "\x1b[O"]);

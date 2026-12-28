@@ -397,6 +397,7 @@ try {
       active.checkingMessages = true;
       await checkSubmittedMessages({
         command, session, fence, waitFor, advanceModel, modelRequests: evidence.modelRequests,
+        duringWork: "DURE_DURING_WORK_".padEnd(3000, "x"),
         largeOnly: name === "repeat" ? undefined : `DURE_LARGE_${name}_`,
         prompt: ({ body }) => {
           const content = body.messages.findLast((message) => message.role === "user").content;

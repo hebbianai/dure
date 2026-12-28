@@ -227,6 +227,19 @@ fn a_collapsed_paste_is_not_a_written_submit() {
     }
 }
 
+fn existing_qwen_prompt(text: &[u8]) -> InputIntent {
+    let mut input = existing_prompt(text, "conversation-1");
+    let Some(input_intent::Intent::AgentPrompt(prompt)) = &mut input.intent else {
+        unreachable!()
+    };
+    let Some(agent_prompt_input_intent::Target::ExistingConversation(target)) = &mut prompt.target
+    else {
+        unreachable!()
+    };
+    target.expected_provider_id = "qwen-code".into();
+    input
+}
+
 #[test]
 fn a_qwen_prompt_completes_only_after_its_enter_is_written() {
     for (person, limit) in [(false, false), (true, false), (true, true)] {
@@ -243,16 +256,7 @@ fn a_qwen_prompt_completes_only_after_its_enter_is_written() {
         }
         let mut scanner = SubmitScanner::default();
         let text = "x".repeat(3000);
-        let mut input = existing_prompt(text.as_bytes(), "conversation-1");
-        let Some(input_intent::Intent::AgentPrompt(prompt)) = &mut input.intent else {
-            unreachable!()
-        };
-        let Some(agent_prompt_input_intent::Target::ExistingConversation(target)) =
-            &mut prompt.target
-        else {
-            unreachable!()
-        };
-        target.expected_provider_id = "qwen-code".into();
+        let input = existing_qwen_prompt(text.as_bytes());
         let mut prepared = PreparedInput::new(
             &mut host,
             &fence(),
@@ -385,6 +389,92 @@ fn an_unrecognised_qwen_editor_refuses_a_large_message_before_the_first_byte() {
     assert_eq!(bytes, [b"\x1b[200~short\x1b[201~\r".to_vec()]);
 }
 
+#[test]
+fn an_unreadable_editor_holds_each_existing_prompt_once_without_claiming_a_person_typed() {
+    let mut host = qwen_host();
+    host.ingest_output(&fence(), b"\x1b[2J\x1b[Hunknown")
+        .unwrap();
+    let mut scanner = SubmitScanner::default();
+    let input = existing_qwen_prompt(&vec![b'x'; 3000]);
+    for first in [true, false] {
+        let result = apply_input_transaction_with_actor(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            PtyInput::Structured(&input),
+            ControllerInputEffect::DraftCapable,
+            admission(&input),
+            Some(hmux_host::local_protocol::InputActor::Person),
+            |_| panic!("the entire prompt must remain retryable"),
+        )
+        .unwrap();
+        assert_eq!(
+            result.outcome,
+            InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+        );
+        assert_eq!(result.admitted_agent_runtime_revision, None);
+        assert_eq!(result.runtime_state.is_some(), first);
+        let current = host
+            .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
+            .unwrap()
+            .agent_runtime_state
+            .unwrap();
+        let held = current.held_prompts.unwrap();
+        assert_eq!(held.count, 1);
+        assert!(held.draft.is_none() && !held.opened_by_enter);
+        assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
+    }
+    let rule = "─".repeat(80);
+    host.ingest_output(
+        &fence(),
+        format!("\x1b[H\x1b[2J{rule}\r\n>   Message\r\n{rule}\x1b[2;3H").as_bytes(),
+    )
+    .unwrap();
+    host.expire_agent_runtime_state(&fence(), Instant::now() + LATER)
+        .unwrap();
+    assert!(
+        host.current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
+            .unwrap()
+            .agent_runtime_state
+            .unwrap()
+            .held_prompts
+            .is_none()
+    );
+}
+
+#[test]
+fn an_override_over_a_qwen_draft_writes_only_a_message_that_takes_its_own_enter() {
+    for (text, allowed) in [
+        ("short".into(), true),
+        ("x".repeat(1001), false),
+        ("a\n".repeat(10), false),
+    ] {
+        let mut host = qwen_host();
+        host.ingest_output(&fence(), b"\x1b[2;1H\x1b[2K> mine\x1b[2;7H")
+            .unwrap();
+        let mut scanner = SubmitScanner::default();
+        let input = over_draft(text.as_bytes(), true);
+        let mut writes = vec![];
+        let outcome = write(
+            &mut host,
+            &mut scanner,
+            PtyInput::Structured(&input),
+            guarded_admission(&input),
+            &mut writes,
+        );
+        if allowed {
+            assert_eq!(outcome, InputTransactionOutcome::Written);
+            assert_eq!(writes, [b"\x1b[200~short\x1b[201~\r".to_vec()]);
+        } else {
+            assert_eq!(
+                outcome,
+                InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
+            );
+            assert!(writes.is_empty());
+        }
+    }
+}
+
 /// Exercise the Windows writer and publication locks with a controlled reader.
 /// A read waiting to publish must win even after the label has settled.
 #[cfg(windows)]
@@ -449,9 +539,24 @@ fn windows_waits_for_the_reader_before_enter_and_rechecks_the_restored_editor() 
         draw(b"\x1b[H\x1b[2JWaiting for user confirmation...");
         pending.store(false, Ordering::Release);
         assert!(rx.recv_timeout(Duration::from_millis(350)).is_err());
+        // A half-drawn frame may still become a dialog.
+        draw(b"\x1b[?2026h");
         draw(label.as_bytes());
         assert!(rx.recv_timeout(Duration::from_millis(160)).is_err());
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), b"\r");
+        draw(b"\x1b[H\x1b[2JWaiting for user confirmation...\x1b[?2026l");
+        assert!(rx.recv_timeout(Duration::from_millis(160)).is_err());
+
+        draw(label.as_bytes());
+        // Both Qwen versions redraw their spinner about every 80 ms.
+        let mut enter = None;
+        for tick in 0..12 {
+            draw(format!("\x1b[?2026h\x1b[4;1HWorking {tick}\x1b[2;30H\x1b[?2026l").as_bytes());
+            if let Ok(bytes) = rx.recv_timeout(Duration::from_millis(80)) {
+                enter = Some(bytes);
+                break;
+            }
+        }
+        assert_eq!(enter.unwrap(), b"\r");
         task.join().unwrap();
         assert!(rx.try_recv().is_err());
     });

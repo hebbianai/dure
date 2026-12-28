@@ -9,7 +9,7 @@ const SEVEN: &str = "1\n2\n3\n4\n5\n6\n7";
 const DIALOG: &[u8] = b"\x1b[H\x1b[2J\x1b[?25l Do you want to proceed?\r\n \xe2\x9d\xaf 1. Yes\r\n   2. Yes, and always allow access\r\n   3. No, provide reason\r\n   4. No\r\n\r\n Esc to cancel | Tab to amend\x1b[2;2H";
 const LATER: Duration = Duration::from_secs(2);
 
-fn ready(provider: &str, width: u16, working: bool) -> TerminalReplay {
+pub(super) fn ready(provider: &str, width: u16, working: bool) -> TerminalReplay {
     let mut replay =
         TerminalReplay::new(fence(), 40, width, TerminalReplayLimits::default()).unwrap();
     replay
@@ -30,7 +30,7 @@ fn ready(provider: &str, width: u16, working: bool) -> TerminalReplay {
     replay
 }
 
-fn openclaude(width: u16, lines: &[&str], working: bool, away: bool) -> Vec<u8> {
+pub(super) fn openclaude(width: u16, lines: &[&str], working: bool, away: bool) -> Vec<u8> {
     let rule = "─".repeat(width.into());
     let body = lines.join("\r\n  ");
     let status = if working {
@@ -175,7 +175,7 @@ fn neither_a_similar_label_nor_an_unrecognised_prompt_can_authorize_enter() {
 const LABEL: &str = "[Pasted Content 3000 chars]";
 const PERMISSION: &str = "\x1b[H\x1b[2J\x1b[?25l   › 1. Yes, allow once\r\n     2. Always allow run 'printf *…\r\n     3. Always allow run 'printf *…\r\n     4. No, suggest changes (esc)\r\n\r\n  ⠏ Waiting for user confirmation...";
 
-fn qwen(width: u16, inset: bool, draft: &str, working: bool, away: bool) -> Vec<u8> {
+pub(super) fn qwen(width: u16, inset: bool, draft: &str, working: bool, away: bool) -> Vec<u8> {
     let margin = if inset { "  " } else { "" };
     let rule = format!(
         "{margin}{}",
@@ -516,5 +516,76 @@ fn a_qwen_hint_cannot_hide_text_at_the_cursor_or_a_draft_after_it() {
         assert_eq!(replay.startup_editor_pending(), !empty, "{body:?}");
         let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
         assert_eq!(replay.record_deferred_paste(paste).is_some(), empty);
+    }
+}
+
+// Qwen 0.24.0 and 0.33.1, ui.statusLine null at 40 columns and the
+// default preset at 24. Ink parks the cursor at or just below the footer.
+#[test]
+fn qwen_without_the_status_preset_or_with_a_wrapped_footer_still_takes_the_paste() {
+    for (width, margin, bottom, hint, footer, parked, label, column) in [
+        (
+            40,
+            "",
+            "",
+            "  Type your message or @path/to/file",
+            "  ⏸ Ask permissions (shift + tab to c…",
+            "\r\n",
+            LABEL,
+            30,
+        ),
+        (
+            40,
+            "  ",
+            "─ ⏸ Ask permissions (shift + ta… ──",
+            "  Type your message or\r\n    @path/to/file",
+            "  ? for shortcuts",
+            "",
+            LABEL,
+            32,
+        ),
+        (
+            24,
+            "",
+            "",
+            "  Type your message or\r\n  @path/to/file",
+            "  ➜ work ·\r\n  qwen-fixture\r\n  ⏸ Ask permissions (…",
+            "\r\n",
+            "[Pasted\r\n  Content 3000\r\n  chars]",
+            9,
+        ),
+        (
+            24,
+            "  ",
+            "─ ⏸ Ask permiss… ──",
+            "  Type your message\r\n     or @path/to/file",
+            "  ➜ work ·\r\n  qwen-fixture",
+            "",
+            "[Pasted Content\r\n    3000 chars]",
+            16,
+        ),
+    ] {
+        let top = "─".repeat(usize::from(width) - 2 * margin.len());
+        let bottom = if bottom.is_empty() { &top } else { bottom };
+        let frame = |body: &str| {
+            format!(
+                "\x1b[H\x1b[2J{margin}{top}\r\n{margin}> {body}\r\n{margin}{bottom}\r\n{footer}"
+            )
+        };
+        let mut replay = ready("qwen-code", width, false);
+        draws(
+            &mut replay,
+            format!("\x1b[?25l{}{parked}", frame(hint)).as_bytes(),
+        );
+        let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
+        let id = replay.record_deferred_paste(paste).expect("empty editor");
+        let row = 1 + label.lines().count();
+        let draft = format!("{}\x1b[?25h\x1b[{row};{column}H", frame(label));
+        draws(&mut replay, draft.as_bytes());
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + LATER),
+            Some(true),
+            "{draft:?}"
+        );
     }
 }
