@@ -294,6 +294,8 @@ impl PromptFrame {
 /// What the program's prompt shows after a message was submitted there.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MessageLine {
+    /// Occupied, but the screen does not prove this is the submitted text.
+    Different,
     Empty,
     /// The cursor at the start of the line, and text after it in a colour of
     /// its own. Claude Code draws "Press up to edit queued messages" there once
@@ -488,6 +490,9 @@ impl SteadyLooks {
 /// each of them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct LineView {
+    /// SessionStart and a complete empty editor can precede folder trust
+    /// by about 100 ms. Require a settled editor before the first input.
+    gemini_start: SteadyLooks,
     prompt: KnownPrompt,
     anchor: Option<LineAnchor>,
     last_key: Option<Instant>,
@@ -519,6 +524,16 @@ struct KnownPrompt {
 }
 
 impl LineView {
+    pub(super) fn observe_gemini_start(&mut self, empty: bool, now: Instant) -> bool {
+        self.gemini_start.seen_for(empty, LINE_SETTLE, now)
+    }
+
+    pub(super) fn gemini_editor_settled(&self, now: Instant) -> bool {
+        self.gemini_start
+            .since
+            .is_some_and(|since| now.saturating_duration_since(since) >= LINE_SETTLE)
+    }
+
     /// The line left an empty prompt at `anchor`, or where the Host cannot
     /// tell (a dialog takes the keys, or nothing marks the line's start).
     pub(super) fn start(&mut self, anchor: Option<LineAnchor>) {
@@ -809,6 +824,144 @@ impl LineView {
     pub(super) fn reading(&self) -> Option<&DraftText> {
         self.reading.as_ref()
     }
+}
+
+// Gemini CLI 0.74.1 draws sent messages between the very same two rules.
+// Only read the box containing the hidden terminal cursor, on its last row.
+// A question replaces that box. A visible cursor belongs to another UI.
+impl super::TerminalReplay {
+    /// A person's queued message can already be there before any sender.
+    pub(super) fn at_available_gemini_editor(&self) -> bool {
+        self.gemini_line(None) == Some(MessageLine::Empty) && !self.gemini_queued()
+    }
+
+    pub(super) fn gemini_line(&self, expected: Option<&str>) -> Option<MessageLine> {
+        use super::approval_dialog::text_of;
+        use RowCell::{Blank, Text};
+
+        if self.terminal.cursor_visible() || self.synchronized_update.is_open() {
+            return None;
+        }
+        let screen = self.cursor_row().ok()?;
+        let rule = |cells: &[RowCell], glyph: &str| matches!(drawn_rule(cells), Some(Text { text, .. }) if text == glyph);
+        if !rule(screen.below.as_deref()?, "▀") {
+            return None;
+        }
+        let width = screen.cells.len().checked_sub(6)?;
+        let column = usize::from(screen.column);
+        let mut row = screen.row;
+        let mut cells = screen.cells;
+        let mut lines = Vec::new();
+        loop {
+            let first = matches!(cells.get(..3)?, [Blank, Text { text, faint: false }, Blank]
+                if matches!(text.as_str(), ">" | "*"));
+            if !first && cells[..3] != [Blank, Blank, Blank] {
+                return None;
+            }
+            let mut body = cells.split_off(3);
+            if row == screen.row
+                && first
+                && column == 3
+                && text_of(&body).trim_end_matches(' ') == "  Type your message or @path/to/file"
+            {
+                return rule(screen.above.as_deref()?, "▄").then_some(MessageLine::Empty);
+            }
+            if body.iter().any(RowCell::is_faint_text) {
+                return Some(MessageLine::Different);
+            }
+            if row == screen.row {
+                let end = column.checked_sub(3)?;
+                if body.get(end..)?.iter().any(|cell| *cell != Blank) {
+                    return Some(MessageLine::Different);
+                }
+                // The Enter arriving with the paste can add one blank line.
+                if first || end != 0 {
+                    body.truncate(end);
+                    lines.push(body);
+                }
+            } else {
+                while body.last() == Some(&Blank) {
+                    body.pop();
+                }
+                lines.push(body);
+            }
+            row = row.checked_sub(1)?;
+            cells = self.terminal.row_cells(row).ok()?;
+            if first {
+                break;
+            }
+        }
+        if !rule(&cells, "▄") {
+            return None;
+        }
+        let Some(text) = expected.filter(|text| gemini_rows_match(text, width, &lines)) else {
+            return Some(MessageLine::Different);
+        };
+        Some(MessageLine::Text {
+            command: text.trim_start().starts_with('/'),
+        })
+    }
+
+    /// Gemini merges everything in this queue into one model request. The
+    /// heading and its contents are faint, above the spinner and editor.
+    pub(super) fn gemini_queued(&self) -> bool {
+        let (row, _) = self.terminal.cursor_position();
+        for above in (0..row.saturating_sub(1)).rev() {
+            let Ok(cells) = self.terminal.row_cells(above) else {
+                break;
+            };
+            if matches!(drawn_rule(&cells), Some(RowCell::Text { text, .. }) if text == "▀") {
+                break;
+            }
+            if cells.iter().any(RowCell::is_faint_text)
+                && super::approval_dialog::text_of(&cells).trim_end()
+                    == "  Queued (press ↑ to edit):"
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+// Keep hard newlines and interior spaces. Gemini wraps before the space
+// separating words, or inside a long word at the last column that fits.
+// Count the cells Gemini actually drew, including both halves of wide text.
+fn gemini_rows_match(mut text: &str, width: usize, bottom_up: &[Vec<RowCell>]) -> bool {
+    if width == 0 || text.trim().is_empty() {
+        return false;
+    }
+    let mut rows = bottom_up.iter().rev().peekable();
+    while let Some(row) = rows.next() {
+        if row.len() > width {
+            return false;
+        }
+        let Some(rest) = text.strip_prefix(&super::approval_dialog::text_of(row)) else {
+            return false;
+        };
+        let Some(next) = rows.peek() else {
+            return rest.is_empty();
+        };
+        text = if let Some(line) = rest.strip_prefix('\n') {
+            line
+        } else if let Some(word) = rest.strip_prefix(' ') {
+            let first_word = next
+                .iter()
+                .position(|cell| *cell == RowCell::Blank)
+                .unwrap_or(next.len());
+            if row.len() + 1 + first_word < width {
+                return false;
+            }
+            word
+        } else {
+            let wide = next.get(1) == Some(&RowCell::WideTail);
+            if row.contains(&RowCell::Blank) || row.len() + usize::from(wide) < width {
+                return false;
+            }
+            rest
+        };
+    }
+    false
 }
 
 #[cfg(test)]

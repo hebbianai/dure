@@ -34,8 +34,22 @@ const event = JSON.parse(fs.readFileSync(0, 'utf8'));
 fs.appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify(event) + '\\n');
 process.stdout.write('{}');
 `);
+// Restrict the CLI and any Node process it relaunches to the fixture.
+const localOnly = path.join(root, "local-only.cjs");
+fs.writeFileSync(localOnly, `const net = require('node:net');
+const connect = net.Socket.prototype.connect;
+net.Socket.prototype.connect = function (...args) {
+  const options = Array.isArray(args[0]) ? args[0][0] : args[0];
+  const host = typeof options === 'object' ? options.host : args[1];
+  if (host && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+    throw new Error('Gemini fixture refused external connection to ' + host);
+  }
+  return connect.apply(this, args);
+};
+`);
 const settings = {
-  security: { auth: { selectedType: "gemini-api-key" } },
+  privacy: { usageStatisticsEnabled: false },
+  security: { folderTrust: { enabled: true }, auth: { selectedType: "gemini-api-key" } },
   general: { enableAutoUpdate: false, enableAutoUpdateNotification: false },
   telemetry: { enabled: false },
   hooks: Object.fromEntries(["SessionStart", "BeforeAgent", "AfterAgent", "Notification", "AfterTool", "AfterModel"].map((name) => [name, [{
@@ -43,13 +57,13 @@ const settings = {
   }]])),
 };
 fs.writeFileSync(path.join(profile, "settings.json"), JSON.stringify(settings));
-fs.writeFileSync(path.join(profile, "trustedFolders.json"), JSON.stringify({ [workspace]: "TRUST_FOLDER" }));
 const systemSettings = path.join(root, "system-settings.json");
 const environment = {
   HOME: home, GEMINI_CLI_HOME: home, DURE_HOME: path.join(home, ".dure"),
   GEMINI_API_KEY: "fixture-only", GEMINI_CLI_SYSTEM_SETTINGS_PATH: systemSettings,
   GEMINI_CLI_SYSTEM_DEFAULTS_PATH: systemSettings,
-  TERM: "xterm-256color", LANG: "en_US.UTF-8",
+  NODE_OPTIONS: `--require=${JSON.stringify(localOnly)}`,
+  COLORTERM: "truecolor", TERM: "xterm-256color", LANG: "en_US.UTF-8",
   PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
   HMUX_DISCOVERY_ROOT: process.env.HMUX_DISCOVERY_ROOT, TMPDIR: root,
 };
@@ -66,6 +80,14 @@ const waitFor = async (observe, label) => {
 };
 const writeEvidence = () => fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), { mode: 0o600 });
 let active;
+let currentScreen;
+const captureFailure = async (error) => {
+  const fallback = path.join(workspace, "provider-output.bin");
+  const screen = await currentScreen?.().catch(() => undefined)
+    || (fs.existsSync(fallback) ? fs.readFileSync(fallback, "utf8").slice(-6000) : "No terminal output yet");
+  if (active) active.failureScreen = screen;
+  console.error(`${active?.name ?? "setup"}: ${error}\n${screen}`);
+};
 let releaseModel;
 const server = http.createServer(async (request, response) => {
   try {
@@ -144,6 +166,7 @@ const cleanup = async () => {
   active.events = readEvents().slice(active.eventOffset);
   writeEvidence();
   active = undefined;
+  currentScreen = undefined;
 };
 try {
   const artifact = await cargoArtifact(["test", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
@@ -160,15 +183,21 @@ try {
   fs.writeFileSync(hookPath, fs.readFileSync(path.join(repository, "crates/dure-app/resources/managed-gemini-hook.mjs"), "utf8")
     .replace('"__DURE_HMUX_RUNTIME_EXECUTABLE__"', JSON.stringify(runtime)), { mode: 0o600 });
   const originalSettings = fs.readFileSync(path.join(profile, "settings.json"), "utf8");
-  environment.DURE_GEMINI_HOOK_PATH = prepareGeminiExtension(control, environment);
+  // 0.74.1 skips a copied extension without an installation record. Let
+  // Gemini install the real extension from a private local source. Only the
+  // source is trusted here, leaving the workspace trust question intact.
+  environment.DURE_GEMINI_HOOK_PATH = prepareGeminiExtension(control, { HOME: control });
+  const source = path.join(control, ".gemini", "extensions", "dure-lifecycle-v1");
+  fs.writeFileSync(path.join(profile, "trustedFolders.json"), JSON.stringify({ [source]: "TRUST_FOLDER" }));
   evidence.version = (await execute(gemini, ["--version"], { env: environment, cwd: workspace, timeout: 20_000 })).stdout.trim();
-  assert.equal(evidence.version, "0.60.0", "requalify explicitly when upgrading the fixture CLI");
+  assert.equal(evidence.version, "0.74.1", "requalify explicitly when upgrading the fixture CLI");
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   environment.GOOGLE_GEMINI_BASE_URL = `http://127.0.0.1:${server.address().port}`;
+  await execute(gemini, ["extensions", "install", source, "--consent"], { env: environment, cwd: home, timeout: 30_000 });
   let original;
   let decoy;
-  for (const name of ["initial", "default", "auto_edit", "yolo", "decoy", "resume",
-    ...(qualify ? ["repeat", "tool_error", "model_error", "cancel", "cancel_partial"] : [])]) {
+  for (const name of ["trust", "initial", "default", "auto_edit", "yolo", "decoy", "resume", "repeat",
+    ...(qualify ? ["tool_error", "model_error", "cancel", "cancel_partial"] : [])]) {
     for (const file of ["stop-provider", "provider-child.json", "provider-exit.json", "provider-output.bin"]) {
       fs.rmSync(path.join(workspace, file), { force: true });
     }
@@ -180,6 +209,13 @@ try {
       shellReleasePath: path.join(workspace, `${name}-shell-release`),
       arguments: plan.arguments.map((argument) => argument === "__DURE_RESUME__" ? original.session_id : argument),
     };
+    // Exercise a Host launch brief both with and without a startup gate.
+    // Keep the original adapter launch for the history and tool cases.
+    if (name === "trust" || name === "repeat") {
+      const index = active.arguments.indexOf("--prompt-interactive");
+      assert(index >= 0);
+      assert.deepEqual(active.arguments.splice(index, 2), ["--prompt-interactive", plan.prompt]);
+    }
     evidence.cases.push(active);
     const request = Buffer.from(JSON.stringify({
       schema: "hmux-managed-create-v1", schemaVersion: 1,
@@ -187,7 +223,8 @@ try {
       workspaceId: "native-gemini-workspace", providerId: "gemini",
       permissionMode: ["yolo", "tool_error"].includes(name) ? "bypass_approvals" : "default",
       providerCwd: workspace, initialRows: 40, initialColumns: 100,
-      command: ["python3", path.join(repository, "scripts/qa/fixtures/native-provider-input-bridge.py"), gemini, ...active.arguments],
+      command: ["python3", path.join(repository, "scripts/qa/fixtures/native-provider-input-bridge.py"),
+        process.execPath, "--require", localOnly, gemini, ...active.arguments],
     }));
     const frame = Buffer.alloc(4 + request.length);
     frame.writeUInt32BE(request.length); request.copy(frame, 4);
@@ -215,21 +252,44 @@ try {
     };
     const notifications = () => events().filter((event) => event.hook_event_name === "Notification" && event.notification_type === "ToolPermission");
     const screen = async () => (await command(["read", session.session_id, "--workspace", session.workspace_id, "--lines", "40"])).lines.join("\n");
-    const enter = () => command(["command-input", "--target", session.session_id,
-      "--expected-fence-json", JSON.stringify(fence), "--key", "Enter"]);
+    currentScreen = screen;
+    const input = ["command-input", "--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
+    const send = (text, wait = 7000) => command([...input, "--text", text, "--submit", "--draft-guard-wait-ms", String(wait)]);
+    const streams = () => evidence.modelRequests.filter((entry) => entry.case === name && entry.url.includes("streamGenerateContent"));
+    const submitted = () => events().filter((event) => event.hook_event_name === "BeforeAgent").map((event) => event.prompt);
+    const expectHeld = async (question) => {
+      const before = streams().length;
+      const prompts = submitted();
+      const probe = "DURE_MUST_NOT_REACH_GEMINI";
+      await assert.rejects(send(probe, 0), (failure) => {
+        const { error } = JSON.parse(failure.stdout);
+        assert.equal(error.code, "hmux_input_draft_pending");
+        assert.equal(error.deliveryState, "not_written");
+        return true;
+      });
+      const visible = await screen();
+      (active.held ??= []).push({ question, visible });
+      assert(visible.includes(question) && !visible.includes(probe));
+      assert.equal(streams().length, before);
+      assert.deepEqual(submitted(), prompts);
+    };
+    const enter = () => command([...input, "--key", "Enter"]);
     const approve = async () => {
       await waitFor(async () => (await screen()).includes("Allow once"), `${name}: permission menu rendered`);
-      const blocked = (await current()).agentRuntimeState;
+      const blocked = await waitFor(async () => {
+        const state = (await current()).agentRuntimeState;
+        return state?.attention === "approval_required" && state;
+      }, `${name}: permission hook reached Host`);
       (active.blocked ??= []).push(blocked);
       assert.equal(blocked.activity, "waiting");
       assert.equal(blocked.attention, "approval_required");
+      await expectHeld("Allow once");
       await enter();
     };
     const quit = async () => {
       // Hook delivery precedes the CLI render. Type, observe the draft, then
       // press Enter as a user would; this is not a busy paste/submit test.
-      await command(["command-input", "--target", session.session_id,
-        "--expected-fence-json", JSON.stringify(fence), "--text", "/quit"]);
+      await command([...input, "--text", "/quit"]);
       await waitFor(async () => {
         const text = await screen();
         return /[>*] \/quit/u.test(text) && !text.includes("Executing Hook");
@@ -240,6 +300,31 @@ try {
       active.shutdown = (await current()).agentRuntimeState;
       assert(active.shutdown === null || active.shutdown?.activity === "waiting", "shutdown must not leave a working lease");
     };
+    if (name === "trust") {
+      const trust = "Do you trust the files in this folder?";
+      await waitFor(async () => (await screen()).includes(trust), "folder trust");
+      await expectHeld(trust);
+      const sent = await command([...input, "--text", plan.prompt, "--fresh-agent-prompt-ms", "2000"]);
+      active.launchReceipt = sent.receipt;
+      assert.equal(sent.receipt.state, "held");
+      const visible = await screen();
+      assert(visible.includes(trust) && !visible.includes("DURE_GEMINI_INITIAL"));
+      assert.deepEqual(submitted(), []);
+      assert.equal(evidence.modelRequests.length, 0);
+      // Trust restarts Gemini with a different conversation ID. Leave
+      // this question unanswered and start the trusted cases separately.
+      active.passed = true;
+      await cleanup();
+      fs.writeFileSync(path.join(profile, "trustedFolders.json"), JSON.stringify({
+        [source]: "TRUST_FOLDER", [workspace]: "TRUST_FOLDER",
+      }));
+      continue;
+    }
+    if (name === "repeat") {
+      const sent = await command([...input, "--text", plan.prompt, "--fresh-agent-prompt-ms", "15000"]);
+      active.launchReceipt = sent.receipt;
+      assert.equal(sent.receipt.state, "written_to_pty");
+    }
     const started = await waitFor(() => events().find((event) => event.hook_event_name === "SessionStart"), `${name}: session start`);
     active.sessionId = started.session_id;
     if (["cancel", "cancel_partial", "model_error"].includes(name)) {
@@ -264,6 +349,7 @@ try {
         await quit();
         active.passed = true;
       } catch (error) {
+        await captureFailure(error);
         active.qualificationError = String(error);
         active.settled = (await current()).agentRuntimeState;
         active.passed = false;
@@ -294,7 +380,7 @@ try {
         await approve();
       }
       await waitFor(() => fs.existsSync(active.shellStartedPath), `${name}: shell started`);
-      // Gemini 0.60 emits BeforeTool before approval and has no approval-accepted
+      // Gemini emits BeforeTool before approval and has no approval-accepted
       // hook. Record that boundary during execution without freezing it as a contract.
       active.executingShell = (await current()).agentRuntimeState;
       fs.writeFileSync(active.shellReleasePath, "release");
@@ -335,9 +421,8 @@ try {
     }
     active.approvals = notifications().length;
     assert.equal(active.approvals, name === "default" ? 2 : name === "auto_edit" ? 1 : 0);
-    const prompts = events().filter((event) => event.hook_event_name === "BeforeAgent").map((event) => event.prompt);
-    assert.deepEqual(prompts, [plan.prompt], "initial prompt must be submitted once, preserving its bytes");
-    const requests = evidence.modelRequests.filter((entry) => entry.case === name && entry.url.includes("streamGenerateContent"));
+    assert.deepEqual(submitted(), [plan.prompt], "initial prompt must be submitted once, preserving its bytes");
+    const requests = streams();
     assert.equal(requests.length, ["default", "auto_edit", "yolo"].includes(name) ? 3 : name === "tool_error" ? 2 : 1);
     assert(requests.every((entry) => entry.url.includes(`/models/${plan.model}:`)), "the CLI must use the explicitly selected model");
     active.transcriptPath = ended.transcript_path;
@@ -353,25 +438,81 @@ try {
       assert.equal(started.session_id, original.session_id, "resume must select the exact original, not the newer decoy");
       assert.equal(started.source, "resume");
       assert(Date.parse(evidence.cases.find((entry) => entry.name === "decoy").startedAt)
-        > Date.parse(evidence.cases[0].startedAt), "the decoy must actually be newer");
+        > Date.parse(evidence.cases.find((entry) => entry.name === "initial").startedAt), "the decoy must actually be newer");
       const history = JSON.stringify(requests[0].body.contents);
       assert(history.includes("DURE_GEMINI_INITIAL"), "resumed model request needs original history");
       assert(!history.includes("DURE_GEMINI_DECOY"), "newer decoy history must not leak into exact resume");
       assert(active.transcript.includes("DURE_GEMINI_RESUME"));
     }
     if (name === "repeat") {
-      await command(["command-input", "--target", session.session_id,
-        "--expected-fence-json", JSON.stringify(fence), "--text", "DURE_REPEAT_SECOND_TURN"]);
-      await waitFor(async () => {
-        const text = await screen();
-        return /[>*] DURE_REPEAT_SECOND_TURN/u.test(text) && !text.includes("Executing Hook");
-      }, "second turn draft rendered after hooks");
-      await enter();
+      const expected = [plan.prompt];
+      const sent = [];
+      active.sends = sent;
+      const verify = () => {
+        assert.deepEqual(submitted(), expected, "BeforeAgent received each message once");
+        const messages = streams().map(({ body, url }) => {
+          assert(url.includes(`/models/${plan.model}:`));
+          const last = body.contents.at(-1);
+          assert.equal(last.role, "user");
+          return last.parts.at(-1).text;
+        });
+        assert.deepEqual(messages, expected, "one whole message per model request, in order");
+      };
+      const write = async (text) => {
+        const start = Date.now();
+        const { receipt } = await send(text);
+        assert.equal(receipt.atomic, true);
+        assert.equal(receipt.draftGuarded, true);
+        assert.equal(receipt.text.state, "written_to_pty");
+        assert.deepEqual(receipt.submit, receipt.text);
+        sent.push({ text, receipt, start, writtenMs: Date.now() - start });
+      };
+      const received = async (text) => {
+        await waitFor(() => releaseModel, `model received ${text}`);
+        sent.at(-1).modelMs = Date.now() - sent.at(-1).start;
+        expected.push(text);
+        verify();
+      };
+      const idle = async () => {
+        await waitFor(async () => {
+          const state = (await current()).agentRuntimeState;
+          return state?.activity === "waiting" && state.turn_completed_count === String(expected.length);
+        }, `${expected.length} distinct completions`);
+      };
+      const multiline = "First line\nSecond line\nThird line";
+      const wrapped = `${"Wrap this message. ".repeat(6)}end`;
+      for (const text of ["DURE_REPEAT_SECOND_TURN", multiline, wrapped]) {
+        await write(text);
+        await received(text);
+        await advanceModel();
+        await idle();
+        if (expected.length === 2) {
+          active.repeated = (await current()).agentRuntimeState;
+          assert.equal(active.repeated.turn_completed_count, "2");
+          assert.equal(active.repeated.activity, "waiting");
+          assert.equal(active.repeated.attention, "none");
+        }
+      }
+      // Keep the previous response open for each send. A second queued
+      // message would be folded into the first by Gemini, so also try a
+      // competing writer before releasing each request.
+      await write("DURE_BEGIN_WORK");
+      await received("DURE_BEGIN_WORK");
+      const queue = "Queued (press ↑ to edit):";
+      for (const text of ["DURE_BUSY_ONE", `Busy\n${multiline}`, `Busy ${wrapped}`]) {
+        assert.equal((await current()).agentRuntimeState.activity, "working");
+        await write(text);
+        await waitFor(async () => (await screen()).includes(queue), `queued ${text}`);
+        await expectHeld(queue);
+        verify();
+        await advanceModel();
+        await received(text);
+      }
       await advanceModel();
-      await waitFor(async () => (await current()).agentRuntimeState?.turn_completed_count === "2", "second distinct completion");
-      active.repeated = (await current()).agentRuntimeState;
-      assert.equal(active.repeated.activity, "waiting");
-      assert.equal(active.repeated.attention, "none");
+      await waitFor(() => events().filter((event) => event.hook_event_name === "AfterAgent").length === expected.length,
+        "every queued turn finished");
+      await waitFor(async () => (await current()).agentRuntimeState?.activity === "waiting", "queue drained");
+      verify();
     }
     await quit();
     active.passed = true;
@@ -387,12 +528,14 @@ try {
   if (qualify) assert(Object.values(evidence.qualification).every(Boolean), "Gemini lifecycle qualification remains incomplete; see #826");
   evidence.passed = true;
 } catch (error) {
+  await captureFailure(error);
   evidence.error = String(error);
   throw error;
 } finally {
   releaseModel?.();
   if (active?.shellReleasePath) fs.writeFileSync(active.shellReleasePath, "release");
   try { await cleanup(); } catch (error) {
+    await captureFailure(error);
     evidence.cleanupError = String(error);
     if (!evidence.error) throw error;
   } finally {

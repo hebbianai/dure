@@ -227,8 +227,11 @@ impl TerminalReplay {
     /// reach the line editor of the running agent, with no startup gate or
     /// attention standing.
     fn unread_brief(&self) -> Option<UnreadBrief> {
-        self.noted_brief()
-            .filter(|_| self.program_rests() && self.enter_reaches_agents_line())
+        // Gemini's only evidence for another Enter is the exact message
+        // still in its editor, even for a fresh brief (#5026).
+        self.noted_brief().filter(|_| {
+            !self.is_gemini() && self.program_rests() && self.enter_reaches_agents_line()
+        })
     }
 
     /// Whether an Enter of the Host's own written now reaches the line editor

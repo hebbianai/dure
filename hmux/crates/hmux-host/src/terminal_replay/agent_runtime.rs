@@ -1214,6 +1214,7 @@ impl TerminalReplay {
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
             || self.terminal_dialog_open()
+            || self.gemini_editor_pending()
             || self.start_held()
             || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
@@ -1611,6 +1612,16 @@ impl TerminalReplay {
         read: ProgramStatusRead,
         person_override: Option<bool>,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.record_written_submit(write, read, person_override, None)
+    }
+
+    pub(crate) fn record_written_submit(
+        &mut self,
+        write: SubmitWrite,
+        read: ProgramStatusRead,
+        person_override: Option<bool>,
+        text: Option<&str>,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let (submitted, write) = match write {
@@ -1644,7 +1655,11 @@ impl TerminalReplay {
         }
         let pressed_at = self.enter_reached_line(write);
         self.record_turn_origin_submit(write, submitted, person_override);
-        self.follow_sent_message(write, pressed_at.as_ref());
+        self.follow_sent_message(
+            write,
+            pressed_at.as_ref(),
+            text.filter(|_| person_override != Some(true)),
+        );
         if self.submits_a_persons_line(write) {
             self.person_line_past_start(Instant::now());
         }
@@ -1878,20 +1893,50 @@ impl TerminalReplay {
         held_before && !self.held_agent_prompts.holds_any()
     }
 
+    pub(super) fn is_gemini(&self) -> bool {
+        self.provider_conversation_identity.as_ref().map_or_else(
+            || self.current_agent_provider() == Some(AgentProvider::Gemini),
+            |identity| identity.provider_id == AgentProvider::Gemini.as_str(),
+        )
+    }
+
+    /// A dialog may precede the hook or have none. Guard the first write
+    /// and subsequent sends alike, including between synchronized frames.
+    pub(super) fn gemini_editor_pending(&self) -> bool {
+        self.is_gemini()
+            && (!self.at_available_gemini_editor()
+                || (self.provider_start != ProviderStart::Ready
+                    && !self.line_view.gemini_editor_settled(Instant::now())))
+    }
+
     /// The hook may run before folder trust is answered or after the editor
     /// appears. Require that editor again when the writer takes the keys.
     pub(super) fn startup_editor_pending(&self) -> bool {
-        self.provider_conversation_identity
-            .as_ref()
-            .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
-            && (self.synchronized_update.is_open()
-                || !self.terminal.cursor_visible()
-                || !self
-                    .cursor_row()
-                    .is_ok_and(|row| row.at_framed_prompt_start()))
+        self.gemini_editor_pending()
+            || self
+                .provider_conversation_identity
+                .as_ref()
+                .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
+                && (self.synchronized_update.is_open()
+                    || !self.terminal.cursor_visible()
+                    || !self
+                        .cursor_row()
+                        .is_ok_and(|row| row.at_framed_prompt_start()))
     }
 
-    pub(super) fn follow_startup_editor(&mut self) {
+    pub(super) fn follow_startup_editor(&mut self, now: Instant) {
+        if self.provider_start != ProviderStart::Ready && self.is_gemini() {
+            if self.synchronized_update.is_open() {
+                return;
+            }
+            let empty = self.at_available_gemini_editor();
+            if self.line_view.observe_gemini_start(empty, now)
+                && self.provider_start == ProviderStart::AwaitingEditor
+            {
+                self.finish_provider_start(false);
+            }
+            return;
+        }
         if self.provider_start == ProviderStart::AwaitingEditor && !self.startup_editor_pending() {
             self.finish_provider_start(false);
         }

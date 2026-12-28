@@ -1256,7 +1256,7 @@ impl TerminalReplay {
             self.line_view.program_drew();
         }
         self.read_sent_message_line(received_at);
-        self.follow_startup_editor();
+        self.follow_startup_editor(received_at);
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
         let agent_runtime_state = if program_status.records_changed {
@@ -1544,7 +1544,9 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open() || self.start_held(),
+            dialog_open: self.terminal_dialog_open()
+                || self.start_held()
+                || self.gemini_editor_pending(),
             attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: unix_ms_now(),
         }
@@ -2200,6 +2202,9 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
+        if self.is_gemini() {
+            self.follow_startup_editor(now);
+        }
         self.settle_sent_message(now);
         if let Some(projection) = self.hold_left_message(now)? {
             return Ok(Some(projection));
