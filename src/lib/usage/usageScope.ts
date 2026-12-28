@@ -22,25 +22,30 @@ export function isUsageScope(value: string): value is UsageScope {
   return value === "overview" || isScannableProvider(value);
 }
 
-/** 저장된 목록이 없으면(=한 번도 끄지 않았으면) 전부 켜진 것으로 본다.
- *  기본값을 '꺼짐'으로 두면 지금까지 집계되던 사용자의 화면이 갑자기 비어
- *  버린다. 모르는 값은 버리고, 순서는 SCANNABLE_PROVIDERS를 따른다. */
-export function scanningProviders(saved: readonly string[] | undefined): ScannableProvider[] {
-  if (!saved) return [...SCANNABLE_PROVIDERS];
-  return SCANNABLE_PROVIDERS.filter((p) => saved.includes(p));
+/** An explicit list (even empty) is an allowlist, independent of installation. */
+export function scanningProviders(
+  saved: readonly string[] | undefined,
+  installed: readonly string[] = SCANNABLE_PROVIDERS,
+): ScannableProvider[] {
+  return SCANNABLE_PROVIDERS.filter((p) => installed.includes(p) && (!saved || saved.includes(p)));
+}
+
+interface UsageLogState {
+  installedAgentsDetected: boolean;
+  installedAgents: readonly string[];
+  uiPrefs: { usageScanProviders?: string[] };
+}
+
+export function usageLogProviders(state: UsageLogState) {
+  // An empty list means no installations only after a successful check.
+  return scanningProviders(
+    state.uiPrefs.usageScanProviders,
+    state.installedAgentsDetected ? state.installedAgents : undefined,
+  );
 }
 
 export function isScanning(saved: readonly string[] | undefined, p: ScannableProvider): boolean {
   return scanningProviders(saved).includes(p);
-}
-
-/** 버튼 토글 결과. 저장 형식은 항상 정규화된 목록이라 이후 읽기가 단순해진다. */
-export function toggleScanning(
-  saved: readonly string[] | undefined,
-  p: ScannableProvider,
-): ScannableProvider[] {
-  const on = scanningProviders(saved);
-  return on.includes(p) ? on.filter((x) => x !== p) : SCANNABLE_PROVIDERS.filter((x) => on.includes(x) || x === p);
 }
 
 /** 스코프가 고른 공급자 중 스캔이 켜진 것만. 개요는 켜진 전부. */

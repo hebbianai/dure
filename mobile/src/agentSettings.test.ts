@@ -6,7 +6,7 @@ import {
   agentSettingRefusalText,
   agentSettingShown,
 } from "./agentSettings";
-import type { HubSessions } from "./allSessions";
+import { type HubSessions, routesForRow } from "./allSessions";
 import type { HubProbeSession } from "./ipc";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
@@ -41,11 +41,15 @@ function hub(hubId: string, sessions: HubProbeSession[], reachable = true): HubS
   return { hubId, hubLabel: hubId, reachable, sessions };
 }
 
+function actionsFor(hubs: HubSessions[], key: string) {
+  return agentSettingActions(routesForRow({ census: [], hubs }, key));
+}
+
 const offered = { agentId: "agent-1", agentSettings: ["notifications_muted"] } as const;
 
 describe("agentSettingActions", () => {
   it("offers a mute for an agent the computer lets this phone mute", () => {
-    const [action] = agentSettingActions([hub("hub-a", [row("s-1", offered)])], "s-1");
+    const [action] = actionsFor([hub("hub-a", [row("s-1", offered)])], "s-1");
 
     expect(action).toMatchObject({
       id: "setting-notifications_muted",
@@ -58,7 +62,7 @@ describe("agentSettingActions", () => {
   });
 
   it("offers the unmute for a muted agent", () => {
-    const [action] = agentSettingActions(
+    const [action] = actionsFor(
       [hub("hub-a", [row("s-1", { ...offered, notificationsMuted: true })])],
       "s-1",
     );
@@ -79,7 +83,7 @@ describe("agentSettingActions", () => {
     ];
 
     for (const sessionId of ["s-older", "s-shell", "s-later", "s-away", "s-missing"]) {
-      expect(agentSettingActions(hubs, sessionId), sessionId).toEqual([]);
+      expect(actionsFor(hubs, sessionId), sessionId).toEqual([]);
     }
   });
 
@@ -87,7 +91,7 @@ describe("agentSettingActions", () => {
    * agent's pin; it sits above the mute, next to Switch account. */
   it("offers the switch that keeps an agent on its account, showing its pin", () => {
     const pinnable = { agentId: "agent-1", agentSettings: ["notifications_muted", "recovery_pinned"] };
-    const [off, mute] = agentSettingActions([hub("hub-a", [row("s-1", pinnable)])], "s-1");
+    const [off, mute] = actionsFor([hub("hub-a", [row("s-1", pinnable)])], "s-1");
     expect(off).toMatchObject({
       id: "setting-recovery_pinned",
       label: "Keep on this account",
@@ -107,7 +111,7 @@ describe("agentSettingActions", () => {
     });
     expect(agentSettingMenuItem(mute, run)).not.toHaveProperty("checked");
 
-    const [on] = agentSettingActions(
+    const [on] = actionsFor(
       [hub("hub-a", [row("s-1", { ...pinnable, recoveryPinned: true })])],
       "s-1",
     );
@@ -122,12 +126,12 @@ describe("agentSettingActions", () => {
   it("asks the reachable computer that names the agent", () => {
     const hubs = [hub("away", [row("s-1", offered)], false), hub("here", [row("s-1", offered)])];
 
-    expect(agentSettingActions(hubs, "s-1").map((action) => action.hubId)).toEqual(["here"]);
+    expect(actionsFor(hubs, "s-1").map((action) => action.hubId)).toEqual(["here"]);
   });
 });
 
 describe("agentSettingShown", () => {
-  const [mute] = agentSettingActions([hub("hub-a", [row("s-1", offered)])], "s-1");
+  const [mute] = actionsFor([hub("hub-a", [row("s-1", offered)])], "s-1");
 
   it("waits until the computer's row carries the value it applied", () => {
     expect(agentSettingShown([hub("hub-a", [row("s-1", offered)])], mute)).toBe(false);
@@ -137,7 +141,7 @@ describe("agentSettingShown", () => {
 
   it("waits for a pin as for a mute", () => {
     const pinnable = { agentId: "agent-1", agentSettings: ["recovery_pinned"] };
-    const [keep] = agentSettingActions([hub("hub-a", [row("s-1", pinnable)])], "s-1");
+    const [keep] = actionsFor([hub("hub-a", [row("s-1", pinnable)])], "s-1");
     expect(agentSettingShown([hub("hub-a", [row("s-1", pinnable)])], keep)).toBe(false);
     expect(
       agentSettingShown([hub("hub-a", [row("s-1", { ...pinnable, recoveryPinned: true })])], keep),

@@ -176,8 +176,9 @@ fn local_edges(metadata: &Metadata) -> BTreeSet<LocalEdge> {
 fn target_edges() -> BTreeSet<LocalEdge> {
     [
         edge("hmux-cli", "hmux-client"),
-        // The processor load, by one rule for the CLI's status and Dure's own
-        // question; the other Hmux crates take this leaf the same way.
+        // The processor load and physical memory readings, by one rule for the
+        // CLI's status and Dure's own checks; the other Hmux crates take this
+        // leaf the same way.
         edge("hmux-cli", "hmux-local-platform"),
         edge("hmux-cli", "hmux-ssh-transport"),
         // The phone gateway answers a conversation with the phone's own hub
@@ -360,11 +361,16 @@ fn unreviewed_edge_shapes_are_rejected() {
 }
 
 #[test]
-fn session_file_process_services_are_unix_and_local_runtime_only() {
+fn process_services_are_local_runtime_only_and_the_sampler_unix_only() {
     let client = workspace_packages(workspace_metadata())
         .find(|package| package.name == "hmux-client")
         .unwrap();
-    for name in ["hebbian-bounded-process", "hebbian-process-sampler"] {
+    // Bounded processes also start a person's programs with Windows' current
+    // PATH (#4854), so that edge has no platform; the sampler stays on Unix.
+    for (name, target) in [
+        ("hebbian-bounded-process", None),
+        ("hebbian-process-sampler", Some("cfg(unix)")),
+    ] {
         let dependencies: Vec<_> = client
             .dependencies
             .iter()
@@ -374,7 +380,7 @@ fn session_file_process_services_are_unix_and_local_runtime_only() {
         let dependency = dependencies[0];
         assert!(dependency.optional);
         assert_eq!(dependency.kind, None);
-        assert_eq!(dependency.target.as_deref(), Some("cfg(unix)"));
+        assert_eq!(dependency.target.as_deref(), target, "platform of {name}");
         let activation = format!("dep:{name}");
         let owners: Vec<_> = client
             .features

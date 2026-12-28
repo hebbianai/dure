@@ -118,3 +118,44 @@ fn each_request_says_when_it_began_and_keeps_that_until_it_ends() {
     let resumed = applied(replay.apply_agent_state_report(working()).unwrap());
     assert_eq!(resumed.attention_since_unix_ms, None);
 }
+
+#[test]
+fn qwen_work_resumes_when_its_program_leaves_the_answered_approval() {
+    for (provider, answer) in [("qwen-code", true), ("qwen-code", false), ("codex", true)] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.observe_direct_agent_launch();
+        let identity = ProviderConversationIdentityObservation::new(
+            provider,
+            "first",
+            ProviderConversationIdentitySource::ProviderEvent,
+        );
+        replay
+            .apply_agent_state_report_with_identity(working(), Some(identity))
+            .unwrap();
+        replay
+            .ingest_output(b"\x1b]7501;state=blocked:kind=permission:app=qwen-code\x07")
+            .unwrap();
+        replay.apply_agent_state_report(blocked()).unwrap();
+        if answer {
+            replay.record_controller_key_input();
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+                .unwrap();
+        }
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().attention,
+            AgentRuntimeAttention::ApprovalRequired
+        );
+        replay
+            .ingest_output(b"\x1b]7501;state=working:app=qwen-code\x07")
+            .unwrap();
+        let state = replay.agent_runtime_state().unwrap();
+        if provider == "qwen-code" && answer {
+            assert_eq!(state.activity, AgentRuntimeActivity::Working);
+            assert_eq!(state.attention, AgentRuntimeAttention::None);
+            assert_eq!(state.turn_completed_count, 0);
+        } else {
+            assert_eq!(state.attention, AgentRuntimeAttention::ApprovalRequired);
+        }
+    }
+}

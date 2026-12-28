@@ -80,7 +80,7 @@ function report(
 	reported: RecoveryWaits & Pick<BackendAgentLists, "resting">,
 	covers: readonly string[],
 ): BackendRecoveryReport {
-	return { lists: reported, covers: new Set(covers), failures: 0 };
+	return { lists: reported, covers: new Map(covers.map((id) => [id, undefined])), failures: 0 };
 }
 
 function last<T>(values: readonly T[]): T | undefined {
@@ -141,6 +141,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: { a: 10, c: 30 },
+			limitRecovery: { a: { local: 10 }, b: { team: null }, c: { team: 30 } },
 			restingSince: { b: 7 },
 			restingAfterFailure: { b: true },
 			signedOutSwitches: { a: move("a"), b: move("b") },
@@ -187,6 +188,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: { a: 10, c: 30 },
+			limitRecovery: { a: { local: 10 }, b: { team: null }, c: { team: 30 } },
 			signedOutSwitches: {},
 			unknown: {},
 			held: { a: "pinned", c: "other_organization" },
@@ -214,6 +216,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: {},
+			limitRecovery: { a: { local: null }, b: { local: null }, c: { team: null } },
 			signedOutSwitches: {},
 			unknown: {},
 			kept: { a: true, b: false },
@@ -289,13 +292,17 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: {},
+			limitRecovery: { a: { local: null }, b: { team: null } },
 			signedOutSwitches: {},
 			unknown: {},
 			limitsReached: { a: limit("a", 50) },
 		});
 	});
 
-	it("keeps a Chat Agent's limit apart, only from the Agent's own backend", () => {
+	it.each([
+		["chatLimitsReached", "chatLimits"],
+		["waitedLimits", "waitedLimits"],
+	] as const)("keeps %s apart, only from the Agent's own backend", (list, fact) => {
 		const limit = (agentId: string, resetsAtMs: number) => ({
 			agentId,
 			terminalEpoch: `timeline-${agentId}`,
@@ -303,14 +310,14 @@ describe("recovery waits", () => {
 			resetsAtMs,
 		});
 		const state = { agents: [chat("a", "local"), chat("b", "team")], projects: [project] };
-		const chatLimitsReached = [limit("a", 50), limit("b", 60)];
+		const listed = [limit("a", 50), limit("b", 60)];
 		const reports = new Map([
-			["local", report({ ...lists([]), chatLimitsReached }, ["a"])],
+			["local", report({ ...lists([]), [list]: listed }, ["a"])],
 			["team", report(lists([]), ["b"])],
 		]);
 		const facts = mergeRecoveryWaits(state, reports);
 		// With the failure it is of, which alone may say its time (#4740).
-		expect(facts.chatLimits).toEqual({ a: limit("a", 50) });
+		expect(facts[fact]).toEqual({ a: limit("a", 50) });
 		expect(facts).not.toHaveProperty("limitsReached");
 	});
 
@@ -360,6 +367,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: {},
+			limitRecovery: { a: { local: null } },
 			signedOutSwitches: { a: move("a") },
 			unknown: { b: true, c: true },
 		});
@@ -371,11 +379,11 @@ describe("recovery waits", () => {
 					[
 						"local",
 						{
-							covers: new Set<string>(),
+							covers: new Map<string, string>(),
 							failures: RECOVERY_FAILED_READS_KEPT + 1,
 						},
 					],
-					["team", { covers: new Set<string>(), failures: 1 }],
+					["team", { covers: new Map<string, string>(), failures: 1 }],
 				]),
 			),
 		).toEqual({ waits: {}, signedOutSwitches: {}, unknown: { c: true } });
@@ -421,6 +429,97 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		};
 	}
 
+	it("keeps equal IDs on two servers distinct and drops stale evidence on a failed refresh", async () => {
+		vi.useFakeTimers();
+		const run = harness({ agents: [chat("a", "local"), chat("a", "team")], projects: [project] });
+		run.readWaits.mockImplementation(async (profile) =>
+			profile === "local" ? lists([wait("a", 10)]) : {
+				...lists([]),
+				chatLimitsReached: [{ agentId: "a", terminalEpoch: "epoch", attentionId: "turn", resetsAtMs: 30 }],
+			},
+		);
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		try {
+			await settle();
+			expect(run.readWaits.mock.calls).toEqual([["local"], ["team"]]);
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { local: 10, team: null } });
+			await vi.advanceTimersByTimeAsync(30000);
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { local: 10, team: "stopped" } });
+			run.readWaits.mockRejectedValueOnce(new Error("offline"));
+			run.refresh("local");
+			await settle();
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { team: "stopped" } });
+		} finally {
+			stop();
+		}
+	});
+
+	it.each(["limitsReached", "chatLimitsReached"] as const)(
+		"gives each stop reported in %s its own decision window",
+		async (list) => {
+			vi.useFakeTimers();
+			const run = harness({ agents: [terminal("a")], projects: [project] });
+			// A new failed turn can replace a previous one without a display change.
+			if (list === "limitsReached") {
+				const read = run.deps.readState;
+				run.deps.readState = () => ({ ...read(), displayStates: { a: "limit" } });
+			}
+			let attentionId = "first";
+			run.readWaits.mockImplementation(async () => ({
+				...lists([]),
+				[list]: [{ agentId: "a", terminalEpoch: "session", attentionId, resetsAtMs: 400000 }],
+			}));
+			const stop = installAgentRecoveryWaitRuntime(run.deps);
+			try {
+				await settle();
+				const status = () => last(run.published)?.limitRecovery?.a.local;
+				expect(status()).toBeNull();
+				await vi.advanceTimersByTimeAsync(29999);
+				expect(status()).toBeNull();
+				await vi.advanceTimersByTimeAsync(1);
+				expect(status()).toBe("stopped");
+				attentionId = "second";
+				await vi.advanceTimersByTimeAsync(15000);
+				expect(status()).toBeNull();
+				run.readWaits.mockResolvedValue(lists([wait("a", 500000)]));
+				await vi.advanceTimersByTimeAsync(15000);
+				expect(status()).toBe(500000);
+			} finally {
+				stop();
+			}
+		},
+	);
+
+	it("does not combine unscoped facts from different servers", () => {
+		const facts = mergeRecoveryWaits(
+			{ agents: [chat("a", "local"), chat("a", "team")], projects: [project] },
+			new Map([
+				["local", report(lists([wait("a", 20)]), ["a"])],
+				["team", report(lists([]), ["a"])],
+			]),
+		);
+		expect(facts.limitRecovery).toEqual({ a: { local: 20, team: null } });
+		expect(facts.waits).toEqual({});
+	});
+
+	it("reads the new login before attributing a wait to a manually moved agent", async () => {
+		const agent = chat("a", "team");
+		const run = harness({ agents: [agent], projects: [project] });
+		run.readWaits.mockResolvedValueOnce(lists([wait("a", 10)])).mockResolvedValue(lists([]));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		try {
+			await settle();
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { team: 10 } });
+			run.change({ agents: [{ ...agent, credentialId: "other" }], projects: [project] });
+			expect(last(run.published)?.limitRecovery).toBeUndefined();
+			await settle();
+			expect(run.readWaits.mock.calls).toEqual([["team"], ["team"]]);
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { team: null } });
+		} finally {
+			stop();
+		}
+	});
+
 	it("publishes every backend's waits and follows them as they end", async () => {
 		vi.useFakeTimers();
 		const run = harness({
@@ -442,6 +541,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		await settle();
 		expect(last(run.published)).toEqual({
 			waits: { a: 10, c: 30 },
+			limitRecovery: { a: { local: 10 }, c: { team: 30 } },
 			signedOutSwitches: { a: move("a") },
 			unknown: {},
 		});
@@ -453,6 +553,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
 		expect(last(run.published)).toEqual({
 			waits: { c: 30 },
+			limitRecovery: { a: { local: null }, c: { team: 30 } },
 			signedOutSwitches: {},
 			unknown: {},
 		});
@@ -481,7 +582,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			signedOutSwitches: { a: move("a") },
 			unknown: {},
 		};
-		expect(last(run.published)).toEqual(reported);
+		expect(last(run.published)).toEqual({ ...reported, limitRecovery: { a: { local: 10 } } });
 		run.readWaits.mockRejectedValue(new Error("recovering"));
 		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT; read += 1) {
 			await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
@@ -576,6 +677,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		await settle();
 		expect(last(run.published)).toEqual({
 			waits: { a: 10 },
+			limitRecovery: { a: { local: 10 }, b: { local: null } },
 			signedOutSwitches: { b: move("b") },
 			unknown: {},
 		});
@@ -664,7 +766,7 @@ it("offers server groups absent from this window only on a fresh read", () => {
 		authority: testDureBackendRouteAuthority("server", "process-1", "server"),
 		limit: { count: 3, account: "Work", window: "weekly" as const, resetsAtMs: Date.now() + 60000 },
 	}] };
-	const report = { lists, failures: 0, covers: new Set<string>() };
+	const report = { lists, failures: 0, covers: new Map<string, string>() };
 	const facts = () => mergeRecoveryWaits(state, new Map([["server", report]]));
 	expect(recoveryWaitProfiles(state)).toEqual(["server"]);
 	expect(facts().limitMoves).toEqual(lists.limitMoves);

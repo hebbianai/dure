@@ -11,6 +11,7 @@ use std::ffi::OsString;
 pub(super) fn provider_environment(
     packet: &WindowsHostLaunchPacket,
     fence: &SessionFence,
+    launch: &crate::direct_launch::WindowsProgram<'_>,
 ) -> Vec<(OsString, Option<OsString>)> {
     let policy = interactive_terminal_environment_policy(&packet.terminal_environment);
     let mut changes = launching_client_session_env_keys(
@@ -22,6 +23,8 @@ pub(super) fn provider_environment(
     .chain(
         dure_provider_hooks::conpty::VISIBLE_CURSOR_ENVIRONMENT
             .iter()
+            .copied()
+            .chain(launch.cursor_environment())
             .filter(|(key, _)| std::env::var_os(key).is_none())
             .map(|(key, value)| (OsString::from(key), Some(OsString::from(value)))),
     )

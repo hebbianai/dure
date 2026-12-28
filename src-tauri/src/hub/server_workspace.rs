@@ -43,7 +43,7 @@ use crate::team::commands::{is_name, shown, strictly, TeamError};
 
 /// The backend a window asks: its profile, and who the person is in a
 /// server's workspace, once its status said so.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Backend {
     profile: String,
@@ -624,10 +624,10 @@ struct UploadSaid {
 
 /// A part of a file, and whether more follow.
 #[derive(Deserialize, Serialize)]
-struct FilePart {
-    file: Attachment,
-    data: String,
-    more: bool,
+pub(super) struct FilePart {
+    pub(super) file: Attachment,
+    pub(super) data: String,
+    pub(super) more: bool,
 }
 
 /// A page of conversations, of messages or of what happened, when that was

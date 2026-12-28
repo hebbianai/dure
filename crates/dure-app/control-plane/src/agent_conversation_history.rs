@@ -7,8 +7,8 @@
 //! which a client across a backend connection cannot read. So the backend
 //! answers older pages itself, only for the session's own conversation: from
 //! the session's own credential profile, through the shared transcript reader
-//! the desktop's own views use, or, for a provider that keeps no transcript
-//! file, through the provider runtime attached to the session.
+//! the desktop's own views use. A provider that keeps no transcript file has
+//! none to read here.
 
 use std::path::Path;
 
@@ -66,26 +66,17 @@ pub(super) async fn read(
     {
         return Err(AgentConversationApiErrorV1::Conflict);
     }
-    let activity = if transcript::turn_parser(binding.provider_id.as_str()).is_some() {
-        transcript_page(
-            state,
-            &binding,
-            body.provider_conversation_ref,
-            body.before,
-            after,
-        )
-        .await?
-    } else {
-        // The runtime reads the provider's history through the provider's
-        // own API; with none attached, there is nothing to read it from.
-        state
-            .agent_conversation_runtimes
-            .resolve(&binding)
-            .map_err(|_| AgentConversationApiErrorV1::HistoryUnavailable)?
-            .read_history(&binding, body.before, after)
-            .await
-            .map_err(|_| AgentConversationApiErrorV1::HistoryUnavailable)?
-    };
+    if transcript::turn_parser(binding.provider_id.as_str()).is_none() {
+        return Err(AgentConversationApiErrorV1::HistoryUnavailable);
+    }
+    let activity = transcript_page(
+        state,
+        &binding,
+        body.provider_conversation_ref,
+        body.before,
+        after,
+    )
+    .await?;
     let response = json!({ "schemaVersion": 1, "activity": activity });
     // The reader bounds a page's messages and calls, not how much escaping
     // their JSON needs; a page that would not fit one response is refused

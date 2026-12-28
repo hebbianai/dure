@@ -12,11 +12,40 @@ use crate::agent_runtime_close::{
 use crate::error::{identity_conflict, map_sqlx, serialization};
 use crate::schema::{begin_immediate, finish_transaction};
 
+/// Matches `agent_runtime_closes_completed_removal_idx`: a removal whose
+/// cleanup finished, ignoring rows whose `removal_json` is not valid JSON.
+macro_rules! completed_removal_predicate {
+    ($column:literal) => {
+        concat!(
+            "CASE WHEN json_valid(",
+            $column,
+            ") THEN json_extract(",
+            $column,
+            ", '$.completedAtMs') END IS NOT NULL"
+        )
+    };
+}
+pub(crate) use completed_removal_predicate;
+
+/// Indexes the Agents whose removal cleanup finished, so presence checks and
+/// name lookups probe only completed removals instead of scanning every close
+/// (#4890).
+pub(crate) const CREATE_COMPLETED_REMOVAL_INDEX: &str = concat!(
+    "CREATE INDEX IF NOT EXISTS agent_runtime_closes_completed_removal_idx ",
+    "ON agent_runtime_closes (agent_id) WHERE ",
+    completed_removal_predicate!("removal_json")
+);
+
 /// Whether the store knows the Agent `?1` and its removal has not finished: what
 /// is kept of an Agent here takes nothing after that.
-pub(crate) const PRESENT_AGENT: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE agent_id = ?1) \
-    AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes WHERE agent_id = ?1 \
-    AND json_extract(removal_json, '$.completedAtMs') IS NOT NULL)";
+pub(crate) const PRESENT_AGENT: &str = concat!(
+    "SELECT EXISTS (SELECT 1 FROM agents WHERE agent_id = ?1) ",
+    "AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closed ",
+    "INDEXED BY agent_runtime_closes_completed_removal_idx ",
+    "WHERE closed.agent_id = ?1 AND ",
+    completed_removal_predicate!("closed.removal_json"),
+    ")"
+);
 
 impl crate::SqliteDomainStore {
     /// The runtime close and its resource finalization are admitted together.
@@ -210,6 +239,8 @@ impl crate::SqliteDomainStore {
         crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_kept_awake::forget_removed_on(&mut transaction, operation.as_str()).await?;
         for statement in [
+            "DELETE FROM agent_hand_offs WHERE agent_id =
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
             "DELETE FROM agent_context_actions WHERE agent_id =
              (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
             "DELETE FROM agents_following_checks WHERE agent_id =

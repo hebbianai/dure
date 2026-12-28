@@ -33,6 +33,7 @@ import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import type { ToolRunCall } from "./chatTools";
 import { isCommandError } from "./commandError";
 import type { AgentChatQuestion } from "./agentChatPendingWire";
+import { withoutUnpushedLines } from "./cloudChanges";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatLatestFailure, AgentChatTimeline } from "./agentChatTimelineWire";
 import type { AgentChatActionAnswer, AgentChatTimelineAnswer } from "./ipc";
@@ -278,7 +279,9 @@ export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatI
     return !folded.has(item) && !(row && stands(row.item));
   });
   const messages = new Set(shown.flatMap((item) => (item.kind === "message" ? (item.client_message_id ?? []) : [])));
-  return withCurrentSkippedHooks(shown.filter((item) => !messages.has(unconfirmedMessage(item) ?? "")));
+  return withoutUnpushedLines(
+    withCurrentSkippedHooks(shown.filter((item) => !messages.has(unconfirmedMessage(item) ?? ""))),
+  );
 }
 
 /** The statuses that end a turn without an answer. */

@@ -16,7 +16,7 @@ use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::personal::not_served;
 use dure_phone_hub::screen_link::server_messages::ServerMessages;
 use dure_team::frame::Cursor;
-use dure_team::host::feature::CONVERSATIONS_ASK;
+use dure_team::host::feature::{CONVERSATIONS_ASK, SEARCH};
 use dure_team::host::{Answer, MAX_PAGE_ITEMS};
 use dure_team::id::PrincipalId;
 use serde_json::{json, Value};
@@ -120,6 +120,14 @@ impl<R: PhoneHubRequests> Server<R> {
             body.remove("schemaVersion");
         }
         let (backend, personal) = self.backend(operation).await?;
+        // The hub can search its own messages even when a linked server
+        // cannot. Distinguish that server from one with no workspace yet.
+        if operation == PersonalOperation::Query
+            && body.pointer("/query/read").and_then(Value::as_str) == Some("search")
+            && !offers(&personal, SEARCH)
+        {
+            return Ok(json!({ "schemaVersion": 1, "refused": { "reason": "unsupported" } }));
+        }
         // An older server without conversations.ask.v1 does not deny unknown
         // fields on Command::Post and would silently drop `answers`, turning a
         // targeted reply into a plain message (#4837). Refuse it here instead.

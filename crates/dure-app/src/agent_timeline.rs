@@ -33,10 +33,8 @@ pub const PROVIDER_COMPACTION_HISTORY_BOUNDARY_V1: &str = "provider_conversation
 /// The history boundary reason that opens the newest window of a longer
 /// provider history at its place in the provider's transcript:
 /// `droppedThroughProviderSequence` is where the window starts, which a
-/// transcript reader pages the older history before. That is a byte offset
-/// in a transcript file, or, for a provider that keeps none, a place its
-/// runtime names and reads the older history before through the provider's
-/// own API (OpenCode's: the creation time of the window's oldest message).
+/// transcript reader pages the older history before: a byte offset in a
+/// transcript file.
 pub const PROVIDER_TRANSCRIPT_WINDOW_HISTORY_BOUNDARY_V1: &str = "provider_transcript_window";
 /// The history boundary reason that opens the newest window of a longer
 /// provider history at no known place in the provider's transcript: older

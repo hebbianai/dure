@@ -25,6 +25,7 @@ export function HoverMenuButton({
 	icon,
 	triggerClassName,
 	contentClassName,
+	onCloseAutoFocus,
 	children,
 }: {
 	/** Accessible name for the trigger. The tooltip is omitted because the
@@ -35,6 +36,7 @@ export function HoverMenuButton({
 	/** Reveal policy and placement live at the call site (hover-reveal, ml-auto…). */
 	triggerClassName?: string;
 	contentClassName?: string;
+	onCloseAutoFocus?: (event: Event) => void;
 	children: ReactNode;
 }) {
 	const { open, onOpenChange, hoverProps, triggerProps } = useHoverOpenMenu();
@@ -61,6 +63,7 @@ export function HoverMenuButton({
 				side="bottom"
 				align="start"
 				className={contentClassName}
+				onCloseAutoFocus={onCloseAutoFocus}
 				{...hoverProps}
 				onPointerDownOutside={(event) => {
 					// The trigger sits outside the menu's layer, so Radix would read a

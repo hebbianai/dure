@@ -401,7 +401,8 @@ export function checkpointWorktree(cwd = process.cwd()) {
   );
 
   try {
-    requireGit(root, ["reset", "--hard", "HEAD"], "clean tracked WIP");
+    // The checkpoint stores submodule commits but cannot restore edits inside them.
+    requireGit(root, ["reset", "--hard", "--no-recurse-submodules", "HEAD"], "clean tracked WIP");
     removeCapturedUntracked(root, untrackedPaths);
     const remaining = statusPorcelain(root);
     if (remaining) {

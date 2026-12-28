@@ -363,12 +363,69 @@ impl CursorRow {
 
     /// A marked editor between two rules, with its cursor on the first
     /// blank before the placeholder. The placeholder itself is localized.
-    pub(super) fn at_framed_prompt_start(&self) -> bool {
-        self.column == 2
-            && matches!(self.cells.as_slice(),
-                [RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..]
+    /// Qwen Code 0.24 drew all of it at the edge, and 0.30 two columns in
+    /// where the terminal is wide enough.
+    fn at_framed_prompt_start(&self) -> bool {
+        let indent = self.cells.iter().take_while(|cell| cell.is_blank()).count();
+        matches!(indent, 0 | 2)
+            && usize::from(self.column) == indent + 2
+            && matches!(self.cells.get(indent..),
+                Some([RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..])
                     if matches!(text.as_str(), ">" | "*"))
-            && self.rule_above_line().is_some()
+            && self.stands_between_rules(indent)
+    }
+
+    /// Whether a rule starts `indent` columns in, right above the cursor's row
+    /// and right below. Both may have words in them: Qwen Code names the
+    /// conversation in the one above, and how it asks for permission below.
+    fn stands_between_rules(&self, indent: usize) -> bool {
+        let is_line = |cell: &RowCell| matches!(cell, RowCell::Text { text, .. } if text == "─");
+        let is_rule = |row| {
+            drawn(row)
+                .split_at_checked(indent)
+                .is_some_and(|(before, rule)| {
+                    before.iter().all(RowCell::is_blank)
+                        && rule.len() >= 4
+                        && rule.first().is_some_and(is_line)
+                        && rule.last().is_some_and(is_line)
+                })
+        };
+        is_rule(self.above.as_ref()) && is_rule(self.below.as_ref())
+    }
+
+    /// A menu can have a cursor too. Check the frame around the insertion
+    /// point without depending on the language of the placeholder.
+    pub(super) fn at_launch_prompt(&self, agent: super::AgentProvider) -> bool {
+        use super::AgentProvider::*;
+
+        match agent {
+            QwenCode => self.at_framed_prompt_start(),
+            // It keeps a message whose Enter comes in the same write, unsent.
+            Gemini => false,
+            // Pi has no marker and allows up to three columns of padding.
+            Pi => {
+                self.column <= 3
+                    && self.cells.iter().all(RowCell::is_blank)
+                    && self.rule_above_line().is_some()
+            }
+            Codex => self.empty_prompt_with_placeholder().is_some(),
+            Claude => {
+                self.column == 2
+                    && matches!(self.cells.first(), Some(RowCell::Text { text, .. }) if text == "❯")
+                    && self.rule_above_line().is_some()
+            }
+            Opencode => {
+                // OpenCode's input has a left border and two columns of padding.
+                let Some(edge) = usize::from(self.column).checked_sub(3) else {
+                    return false;
+                };
+                [self.above.as_ref(), Some(&self.cells), self.below.as_ref()].into_iter().all(|row| {
+                    matches!(row.and_then(|r| r.get(edge..)),
+                        Some([RowCell::Text { text, .. }, RowCell::Blank, RowCell::Blank, ..]) if text == "┃")
+                })
+            }
+            _ => false,
+        }
     }
 
     /// The first empty prompt after a startup panel, as Codex draws it.
