@@ -160,7 +160,7 @@ fn launches_agent(agent: AgentProvider, program: &str, arguments: &[String]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hmux_runtime_contract::windows_launch::windows_managed_launch_prefix;
+    use hmux_runtime_contract::windows_launch::{WindowsLaunch, windows_managed_launch_prefix};
 
     #[test]
     fn the_windows_launcher_names_one_provider_program() {
@@ -201,6 +201,18 @@ mod tests {
                         );
                         assert_eq!(launch.program, Path::new(command[0]));
                         assert_eq!(launch.arguments, &argv[first_argument..]);
+
+                        let after_setup = WindowsLaunch {
+                            setup: Some("npm ci"),
+                            ..WindowsLaunch::from_command(launcher, &argv[1..]).unwrap()
+                        }
+                        .to_command(launcher);
+                        let after_setup =
+                            windows_program(agent.as_str(), Path::new(launcher), &after_setup[1..]);
+                        assert_eq!(after_setup.agent, launch.agent);
+                        assert!(after_setup.through_launcher);
+                        assert_eq!(after_setup.program, launch.program);
+                        assert_eq!(after_setup.arguments, launch.arguments);
                     }
                 }
             }

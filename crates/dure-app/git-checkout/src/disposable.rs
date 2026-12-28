@@ -185,7 +185,9 @@ pub(super) fn head_is_merged_into_default_branch(
 
 /// The refs that hold the default branch: its remote and local copies when
 /// `origin` records one, otherwise a single conventional local branch.
-fn default_branch_tips(checkout: &Path) -> Result<Vec<String>, GitCheckoutInstanceError> {
+pub(super) fn default_branch_tips(
+    checkout: &Path,
+) -> Result<Vec<String>, GitCheckoutInstanceError> {
     let origin_head = query(
         checkout,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],

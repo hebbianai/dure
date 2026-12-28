@@ -2052,6 +2052,8 @@ mod allocation_tests;
 mod move_availability_tests;
 
 #[cfg(test)]
+mod antigravity_tests;
+#[cfg(test)]
 mod conformance_support;
 #[cfg(test)]
 mod opencode_tests;

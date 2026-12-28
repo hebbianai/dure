@@ -112,15 +112,18 @@ it("takes every ID of the login out of the policy's accounts and groups, and dro
 	expect(listedWhileNameWent).toEqual([true]);
 });
 
-it("takes the login out of what another provider's agents go on with, and nothing else of theirs (#2857)", async () => {
+it.each([
+	"goOnWith",
+	"terminalsGoOnWith",
+] as const)("takes the login out of what another provider's agents go on with, and nothing else of theirs: %s (#2857)", async (list) => {
+	const home = { profile: login("acc-home", "home"), name: "acc-home" };
 	const claude = {
 		providerId: "claude",
 		profiles: [],
 		policy: { ...policyOf([]), providerId: "claude", revision: 3, enabled: false },
-		goOnWith: ["acc-work-laptop", "acc-home"].map((id) => ({
-			profile: login(id, id === "acc-home" ? "home" : "work"),
-			name: id,
-		})),
+		goOnWith: [home],
+		terminalsGoOnWith: [home],
+		[list]: [{ profile: login("acc-work-laptop"), name: "acc-work-laptop" }, home],
 		routeAuthority: "route",
 	};
 	const codex = {
@@ -128,6 +131,7 @@ it("takes the login out of what another provider's agents go on with, and nothin
 		profiles: [login("acc-work"), login("acc-work-laptop"), login("acc-home", "home")],
 		policy: null,
 		goOnWith: [],
+		terminalsGoOnWith: [],
 		routeAuthority: "route",
 	};
 	get.mockImplementation(async (providerId: string) =>
@@ -144,7 +148,8 @@ it("takes the login out of what another provider's agents go on with, and nothin
 			expectedRevision: 3,
 			enabled: false,
 			continueAfterReset: true,
-			goOnWith: [claude.goOnWith[1]],
+			goOnWith: [home],
+			terminalsGoOnWith: [home],
 		}),
 		"route",
 	);

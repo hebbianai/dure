@@ -408,7 +408,7 @@ mod tests {
             _: &str,
             _: serde_json::Value,
             _: Duration,
-            _: Option<dure_app::AgentInputOriginV1>,
+            _: Option<dure_phone_hub::agent_chat::ChatHint>,
             _: dure_phone_hub::permission::Asks<'_>,
         ) -> Result<serde_json::Value, BackendFailure> {
             Err(BackendFailure::deadline_exceeded())

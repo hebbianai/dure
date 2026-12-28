@@ -64,7 +64,7 @@ pub(crate) use session_settings::{
 };
 pub(super) mod source_background_work;
 mod successor_prompt;
-pub(crate) use provider_move::takes_agent;
+pub(crate) use provider_move::{conversation_refusal, takes_agent};
 pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
@@ -171,6 +171,11 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     transition_lineage: Option<AgentRuntimeTransitionLineageV1>,
     #[serde(skip_serializing_if = "Option::is_none")]
     schedule_notice: Option<schedule_notice::ScheduleNotice>,
+    /// The same for the word to continue a stopped turn, where no schedule
+    /// went with it (#4621). A field of its own, as an app from before it says
+    /// of the other that schedules may not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_notice: Option<schedule_notice::ScheduleNotice>,
     /// What the previous provider had scheduled to run later when this
     /// transition ended it (`pending_scheduled_prompts`), so a client can say
     /// so where the target was not told.
@@ -182,6 +187,10 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     /// automatic recovery's own prompt does for its moves.
     #[serde(skip_serializing_if = "Option::is_none")]
     continues_turn_stopped_by: Option<dure_app::AgentTurnFailureReasonV1>,
+    /// The provider this transition moved the Agent from (#2857): a terminal
+    /// has no timeline whose notice says so, as a Chat has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved_from_provider: Option<ProviderIdV1>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -546,7 +555,13 @@ async fn committed_receipt(
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
     let mut receipt = runtime_receipt(selection, authority, Some(transition))?;
-    receipt.schedule_notice = schedule_notice::pending(state, transition, authority).await?;
+    let missed = schedule_notice::pending(state, transition, authority).await?;
+    let intent = &transition.intent;
+    if intent.pending_scheduled_prompts.is_some() || intent.moves_provider() {
+        receipt.schedule_notice = missed;
+    } else {
+        receipt.turn_notice = missed;
+    }
     Ok(receipt)
 }
 
@@ -614,10 +629,14 @@ fn runtime_receipt(
             predecessor_operation_id: record.predecessor_operation_id.clone(),
         }),
         schedule_notice: None,
+        turn_notice: None,
         scheduled_before_restart: transition
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
         continues_turn_stopped_by: transition
             .and_then(|record| record.intent.continues_turn_stopped_by),
+        moved_from_provider: transition
+            .filter(|record| record.intent.moves_provider())
+            .map(|record| record.intent.source.provider_id.clone()),
     })
 }
 

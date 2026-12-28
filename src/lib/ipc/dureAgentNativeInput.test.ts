@@ -324,6 +324,24 @@ it("only offers a retry for a known schedule notice on the observed terminal", a
 			state === "future" ? undefined : scheduleNotice,
 		);
 	}
+	// The word to continue a stopped turn comes in a field of its own (#4621).
+	const receipt = nativeRuntimeReceipt({ kind: "provider_default" }, 4, "native-launch-1");
+	const invokeCommand = vi.fn().mockResolvedValue(projection({ ...receipt, turnNotice: { state: "failed", revision: 2 } }));
+	expect(await createDureAgentRuntimeClient({ invokeCommand }).inspect(target.agentId))
+		.toHaveProperty("scheduleNotice", { state: "failed", revision: 2, turn: true });
+});
+
+it("says a terminal's move to its provider where nothing is left to tell (#2857)", async () => {
+	const { createDureAgentRuntimeClient } = await import("./dureAgentRuntime");
+	const inspected = async (over: Record<string, unknown>) => {
+		const receipt = nativeRuntimeReceipt({ kind: "provider_default" }, 4, "native-launch-1");
+		const invokeCommand = vi.fn().mockResolvedValue(projection({ ...receipt, movedFromProvider: "claude", continuesTurnStoppedBy: "usage_limit", ...over }));
+		const result = await createDureAgentRuntimeClient({ invokeCommand }).inspect(target.agentId);
+		return "scheduleNotice" in result ? result.scheduleNotice : undefined;
+	};
+	expect(await inspected({})).toMatchObject({ state: "moved", from: "claude", stoppedBy: "usage_limit" });
+	expect(await inspected({ movedFromProvider: "a-later-provider" })).toBeUndefined();
+	expect(await inspected({ scheduleNotice: { state: "failed", revision: 2, handover: true } })).toMatchObject({ state: "failed" });
 });
 
 it("sends only the offered schedule revision on the same route and selection", async () => {

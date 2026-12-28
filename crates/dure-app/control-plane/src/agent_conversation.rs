@@ -179,6 +179,11 @@ enum TurnCommand {
     Steer(SteerPolicy),
 }
 
+struct DetachedWait {
+    deadline: futures_util::future::Shared<tokio::time::Sleep>,
+    turn_end: Option<tokio::sync::watch::Receiver<()>>,
+}
+
 /// A live bridge can keep a command running after its caller leaves.
 /// The weak reference lives only as long as that exact connection.
 #[derive(Default)]
@@ -1071,26 +1076,40 @@ where
             // and the turn's end, in either order, even if the caller leaves.
             let deadline = tokio::time::sleep_until(until).shared();
             let wait = deadline.clone();
-            let task = tokio::spawn(async move {
-                service
-                    .send_turn(
-                        owner.as_ref(),
-                        &binding,
-                        &input,
-                        None,
-                        command,
-                        Some(deadline),
-                    )
-                    .await
+            let end = matches!(command, Steer(Background)).then(|| replies.ended.subscribe());
+            let mut task = tokio::spawn({
+                let detached = DetachedWait {
+                    deadline,
+                    turn_end: end.clone(),
+                };
+                async move {
+                    service
+                        .send_turn(
+                            owner.as_ref(),
+                            &binding,
+                            &input,
+                            None,
+                            command,
+                            Some(detached),
+                        )
+                        .await
+                }
             });
             // #2976: only the original response settles this prepared effect.
             // A replay sees uncertainty and never sends a second command.
+            // If the turn already ended before the deadline, the task stops
+            // waiting on the provider right now; finish its local settlement
+            // instead of racing it against the caller's read.
             let result = tokio::select! {
                 biased;
-                done = task => done,
+                done = &mut task => done,
                 _ = wait => {
-                    prepared.state = AgentTurnEffectStateV1::Uncertain;
-                    return Ok(prepared);
+                    if end.is_some_and(|end| end.has_changed().unwrap_or(true)) {
+                        task.await
+                    } else {
+                        prepared.state = AgentTurnEffectStateV1::Uncertain;
+                        return Ok(prepared);
+                    }
                 }
             };
             result.map_err(|_| {
@@ -1109,15 +1128,18 @@ where
         intent: &AgentStartTurnIntentV1,
         admission: Option<&Admission>,
         command: TurnCommand,
-        deadline: Option<futures_util::future::Shared<tokio::time::Sleep>>,
+        detached: Option<DetachedWait>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1> {
         let probing = admission.and_then(Admission::quiet).is_some();
+        let (deadline, turn_end) = match detached {
+            Some(DetachedWait { deadline, turn_end }) => (Some(deadline), turn_end),
+            None => (None, None),
+        };
         let (outcome, committed) = match command {
             Steer(Background)
-                if let Some((replies, _)) = provider.turn_replies()
+                if let Some(mut end) = turn_end
                     && let Some(wait) = deadline.clone() =>
             {
-                let mut end = replies.ended.subscribe();
                 let result = tokio::select! {
                     biased;
                     reply = provider.steer_turn(binding, intent) => reply,

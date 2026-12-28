@@ -10,6 +10,9 @@ use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentField
 use crate::agent_spawn_worktree::{AgentSpawnPreviewWorktree, normalize_agent_spawn_worktree};
 use dure_app::AgentSpawnJournalStore;
 
+/// A setup command on Windows runs in the bash of Git for Windows.
+pub(crate) const SETUP_NEEDS_GIT_FOR_WINDOWS: &str = "agent_spawn_setup_git_for_windows_missing";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AgentSpawnPreviewBody {
@@ -17,6 +20,11 @@ struct AgentSpawnPreviewBody {
     idempotency_key: String,
     #[serde(default)]
     include_presentation_project: bool,
+    /// Adds `startFolder` (the subfolder inside the checkout recorded at
+    /// preview, or null when starting at the root) for clients that advertise
+    /// `agent_spawn.start_folder.v1`.
+    #[serde(default)]
+    include_start_folder: bool,
     #[serde(default)]
     project_id: Option<ProjectIdV1>,
     #[serde(default)]
@@ -122,6 +130,7 @@ pub(crate) async fn preview_agent_spawn_at(
             .is_some_and(|path| !valid_project_path(path))
         || (incoming.parent_claim.is_some()
             && (incoming.parent.is_some() || incoming.parent_agent.is_some()))
+        || (incoming.include_start_folder && resolved.is_some())
     {
         return Err("agent_spawn_request_invalid".into());
     }
@@ -282,6 +291,12 @@ pub(crate) async fn preview_agent_spawn_at(
         .resolve(&request.provider_id, &request.execution_profile)
         .await
         .map_err(|error| error.code().to_string())?;
+    if existing.is_none()
+        && request.setup_command.is_some()
+        && hebbian_bounded_process::command_shell::resolve(project.root(), "/bin/sh").is_none()
+    {
+        return Err(SETUP_NEEDS_GIT_FOR_WINDOWS.into());
+    }
     if cloud && existing.is_none() {
         state
             .structured_runtimes
@@ -340,6 +355,11 @@ pub(crate) async fn preview_agent_spawn_at(
     {
         return Err(provider_credential_profile::FIRST_SETUP_OPEN.into());
     }
+    let start_folder = if !cloud && existing.is_none() && resolved.is_none() {
+        conversation_folder::for_start(state, &request, project.root()).await
+    } else {
+        None
+    };
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, start, _)) = resolved {
         agent_spawn_api::preview_for_start(
@@ -364,7 +384,7 @@ pub(crate) async fn preview_agent_spawn_at(
         )
         .await?
     } else {
-        agent_spawn_api::preview(
+        agent_spawn_api::preview_with_start_folder(
             &state.store,
             state.agent_providers.as_ref(),
             &authority.backend_id,
@@ -372,6 +392,7 @@ pub(crate) async fn preview_agent_spawn_at(
             project.projection().clone(),
             request,
             recorded_at_ms,
+            start_folder.as_deref(),
         )
         .await?
     };
@@ -389,6 +410,17 @@ pub(crate) async fn preview_agent_spawn_at(
             &receipt.plan.request.execution_profile,
         );
     }
+    let persisted_start_folder = if incoming.include_start_folder {
+        Some(
+            state
+                .store
+                .agent_spawn_start_folder(&receipt.plan.operation_id)
+                .await
+                .map_err(agent_spawn_support::store_error)?,
+        )
+    } else {
+        None
+    };
     let mut response = json!({ "schemaVersion": 1, "receipt": receipt });
     if let Some(notice) = provider_notice {
         response["providerNotice"] = notice;
@@ -398,6 +430,9 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     if let Some(project) = presentation_project {
         response["presentationProject"] = project;
+    }
+    if let Some(folder) = persisted_start_folder {
+        response["startFolder"] = json!(folder);
     }
     Ok(response)
 }

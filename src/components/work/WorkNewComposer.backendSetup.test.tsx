@@ -206,6 +206,7 @@ async function openSetup(profileId = profile.id) {
 	);
 	await act(async () => void fireEvent.click(button("Set up…")));
 	expect(check).toHaveBeenCalledExactlyOnceWith(build.id, profileId);
+	expect(screen.queryByText("Start in a terminal")).toBeNull();
 	expect(setup).not.toHaveBeenCalled();
 	return screen.getByRole("dialog");
 }
@@ -276,6 +277,7 @@ it("keeps the check's refusal and offers another check", async () => {
 		t("settings.backends.setup.failed.room"),
 	);
 	expect(button("Set up…")).toBeTruthy();
+	expect(screen.queryByText("Start in a terminal")).toBeNull();
 	blocked();
 	kept();
 });
@@ -298,6 +300,7 @@ it("keeps the failure from an install after leaving New and coming back", async 
 		t("settings.backends.setup.failed.connection"),
 	);
 	expect(button("Set up…")).toBeTruthy();
+	expect(screen.queryByText("Start in a terminal")).toBeNull();
 	blocked();
 	kept();
 });
@@ -307,6 +310,7 @@ it("returns from Cancel without installing", async () => {
 	fireEvent.click(button("Cancel"));
 	expect(setup).not.toHaveBeenCalled();
 	expect(button("Set up…")).toBeTruthy();
+	expect(screen.queryByText("Start in a terminal")).toBeNull();
 	kept();
 });
 
@@ -404,20 +408,21 @@ it("does not race a pending lookup with a send that could ask for an update", as
 });
 
 it.each(["password", "windows"] as const)(
-	"explains %s with no setup button",
+	"offers only a terminal start for %s and still blocks Send",
 	async (why) => {
 		if (why === "windows") setDesktopPlatform("windows");
 		else useStore.setState({ sshHosts: [{ ...build, auth: "password" }] });
 		await show();
-		expect(line()?.textContent).toBe(
-			t(
-				why === "windows"
-					? "work.new.backendWindows"
-					: "work.new.backendPassword",
-				{ host: build.name },
-			),
+		const message = t(
+			why === "windows"
+				? "work.new.backendWindows"
+				: "work.new.backendPassword",
+			{ host: build.name },
 		);
-		expect(line()?.querySelector("button")).toBeNull();
+		expect(line()?.textContent).toBe(`${message}Start in a terminal`);
+		expect(within(line() as HTMLElement).getAllByRole("button")).toEqual([
+			button("Start in a terminal"),
+		]);
 		blocked();
 		kept();
 	},

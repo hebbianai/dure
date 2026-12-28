@@ -15,8 +15,16 @@ const MIB = 1024 ** 2;
 const REPO = "/work/dure";
 
 const rawScene = new URLSearchParams(location.search).get("scene") ?? "rows-en";
-const match = rawScene.match(/^(rows|confirm-one|confirm-many|result)-(en|ko|fr)$/u);
-const mode = (match?.[1] ?? "rows") as "rows" | "confirm-one" | "confirm-many" | "result";
+const match = rawScene.match(
+	/^(rows|confirm-one|confirm-many|result|auto-remove-offer|auto-remove-on)-(en|ko|fr)$/u,
+);
+const mode = (match?.[1] ?? "rows") as
+	| "rows"
+	| "confirm-one"
+	| "confirm-many"
+	| "result"
+	| "auto-remove-offer"
+	| "auto-remove-on";
 const lang = (match?.[2] ?? "en") as Lang;
 
 await ensureLangLoaded(lang);
@@ -203,6 +211,29 @@ const bridge = (
 const canned = bridge.invoke.bind(bridge);
 
 bridge.invoke = (cmd, args) => {
+	if (cmd === "read_worktree_auto_remove") {
+		if (mode === "auto-remove-offer") {
+			return Promise.resolve({
+				[REPO]: { enabled: false, offerDismissed: false },
+			});
+		}
+		if (mode === "auto-remove-on") {
+			return Promise.resolve({
+				[REPO]: {
+					enabled: true,
+					offerDismissed: true,
+					lastRemoved: {
+						removedCount: 6,
+						freedBytes: 960 * MIB,
+						removedAtMs: Date.now() - 2 * 60 * 60 * 1000,
+					},
+				},
+			});
+		}
+		return Promise.resolve({
+			[REPO]: { enabled: false, offerDismissed: true },
+		});
+	}
 	if (cmd === "inspect_checkout_storage") {
 		inspectCount += 1;
 		if (mode === "confirm-many") {
@@ -243,7 +274,13 @@ bridge.invoke = (cmd, args) => {
 
 function Scene() {
 	useEffect(() => {
-		if (mode === "rows") return;
+		if (
+			mode === "rows" ||
+			mode === "auto-remove-offer" ||
+			mode === "auto-remove-on"
+		) {
+			return;
+		}
 		let confirmed = false;
 		const timer = setInterval(() => {
 			const buttons = [...document.querySelectorAll("button")];

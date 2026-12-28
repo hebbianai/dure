@@ -8,6 +8,102 @@ use dure_app::{
 
 const OBSERVATION_CAPABILITY: &str = "agent_spawn.conversation_observation.v1";
 
+#[tokio::test]
+async fn only_a_gone_host_with_a_live_conversation_holder_is_superseded() {
+    use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
+    use crate::host_pass::tests::{FakeHosts, OTHER, healthy_with_conversation, probed, resting};
+    let mut hosts = FakeHosts::new().await;
+    let state = &hosts.state;
+    for name in ["old", "current", "unreachable", "unread", "replaced"] {
+        let id = hosts.add(name, OTHER).await;
+        let authority = state
+            .store
+            .agent_checkpoint_binding_authority(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        state
+            .store
+            .converge_agent_checkpoint_provider_conversation(&authority, "shared")
+            .await
+            .unwrap();
+    }
+    hosts.answer("old", probed("old", "not_found"));
+    hosts.answer("unreachable", probed("unreachable", "stale_transport"));
+    hosts.answer("unread", probed("unread", "lookup_failed"));
+    let mut replaced = probed("replaced", "exited");
+    replaced["terminalEpoch"] = json!("other-generation");
+    hosts.answer("replaced", replaced);
+    let mut current = healthy_with_conversation("current", OTHER, "shared", resting(1));
+    hosts.answer("current", current.clone());
+    let inspect = async |hosts: &FakeHosts, name: &str| {
+        let observation = agent_runtime_transition_apply::inspect_projection(
+            &hosts.state,
+            agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+                schema_version: 1,
+                agent_id: AgentIdV1::new(name).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        serde_json::to_value(observation).unwrap()["supersededBy"].clone()
+    };
+    let holder = json!({"agentId":"current","name":"current"});
+    assert_eq!(inspect(&hosts, "old").await, holder);
+    for name in ["current", "unreachable", "unread", "replaced"] {
+        let _ = hosts.probes();
+        assert_eq!(inspect(&hosts, name).await, Value::Null, "{name}");
+        // Only the inspected agent's own Host is probed when it is not gone.
+        assert_eq!(hosts.probes(), vec![vec![name.to_owned()]], "{name}");
+    }
+    let listing = crate::provider_recovery_api::invoke(
+        &hosts.state,
+        "provider_recovery.get",
+        &json!({"schemaVersion":1, "providerId":OTHER, "observeLogins":true}),
+    )
+    .await
+    .unwrap();
+    let agents = listing["agents"]["account-a"].as_array().unwrap();
+    assert_eq!(agents.len(), 5);
+    for agent in agents {
+        assert_eq!(
+            agent["supersededBy"],
+            if agent["agentId"] == "old" {
+                holder.clone()
+            } else {
+                Value::Null
+            }
+        );
+    }
+    hosts.answer("old", probed("old", "exited"));
+    assert_eq!(inspect(&hosts, "old").await, holder);
+    hosts.print(None);
+    assert_eq!(inspect(&hosts, "old").await, Value::Null);
+    hosts.answer(
+        "current",
+        healthy_with_conversation("current", "codex", "shared", resting(1)),
+    );
+    assert_eq!(inspect(&hosts, "old").await, Value::Null);
+    current["providerConversationIdentity"]["conversation_id"] = json!("moved-on");
+    hosts.answer("current", current);
+    assert_eq!(inspect(&hosts, "old").await, Value::Null);
+    hosts.answer("current", probed("current", "stale_transport"));
+    assert_eq!(inspect(&hosts, "old").await, Value::Null);
+    // A Chat binding alone doesn't prove that the provider runs either.
+    let binding = move_child_to_chat(&hosts.state, &AgentIdV1::new("current").unwrap()).await;
+    assert_eq!(inspect(&hosts, "old").await, Value::Null);
+    host_chat_runtime(
+        &mut hosts.state,
+        HostingChatRuntime {
+            session: relay_of(&binding),
+            binding,
+            recorded_relay: None,
+            activity: ProviderActivity::Unreported,
+        },
+    );
+    assert_eq!(inspect(&hosts, "old").await, holder);
+}
+
 /// Reads a Run's status as `dure wait` does when it watches a child.
 async fn run_status(state: &ServiceState, operation_id: &OperationIdV1, observe: bool) -> Value {
     let mut wire = orchestration_backend_request(state, "observe-run", "", Value::Null);

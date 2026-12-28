@@ -53,7 +53,7 @@ pub(crate) async fn retry_parked_chat(
     .await?;
     (intent.operation_id, intent.idempotency_key) = chat_retry_identity(&intent.operation_id)?;
     intent.requested_at_ms = clock_at_least(current.updated_at_ms)?;
-    supersede(state, current, intent, None, None).await?;
+    supersede(state, current, intent, None, None, None).await?;
     Ok(true)
 }
 
@@ -137,7 +137,25 @@ pub(super) async fn admit_replacement(
         at_rest.shares_conversations(body),
     )
     .await?;
-    supersede(state, current, successor_intent, None, at_rest.mark()).await
+    let start_folder = Box::pin(async {
+        match runtime_workspace(state, &successor_intent.source).await {
+            Ok((_, root)) => {
+                crate::conversation_folder::for_successor(state, current, &successor_intent, &root)
+                    .await
+            }
+            Err(_) => None,
+        }
+    })
+    .await;
+    supersede(
+        state,
+        current,
+        successor_intent,
+        None,
+        at_rest.mark(),
+        start_folder.as_deref(),
+    )
+    .await
 }
 
 pub(super) async fn supersede(
@@ -146,6 +164,7 @@ pub(super) async fn supersede(
     successor_intent: AgentRuntimeTransitionIntentV1,
     prepared: Option<Box<PreparedProviderCredentialLaunchV1>>,
     ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+    start_folder: Option<&str>,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     // A failed fresh launch leaves a replacement fence with no source
     // conversation. A repair must not try to resume the old conversation
@@ -163,22 +182,10 @@ pub(super) async fn supersede(
     };
     // A person's change that replaces one under way ends the change their
     // Agent keeps for its rest, as any change of theirs does (#3902).
-    let superseded = match ends_at_rest {
-        Some(end) => {
-            dure_app::AgentRuntimeAtRestStore::supersede_agent_runtime_transition_ending_at_rest(
-                &*state.store,
-                &request,
-                end,
-            )
-            .await
-        }
-        None => {
-            state
-                .store
-                .supersede_agent_runtime_transition(&request)
-                .await
-        }
-    };
+    let superseded = state
+        .store
+        .supersede_agent_runtime_transition_with_start_folder(&request, ends_at_rest, start_folder)
+        .await;
     let authorization = superseded.map_err(|error| match current.state {
         AgentRuntimeTransitionStateV1::Admitted => {
             crate::BackendDispatchError::from(store_error(error))

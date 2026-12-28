@@ -140,18 +140,60 @@ pub struct UsageBinding {
 }
 
 impl SqliteDomainStore {
-    /// Current assignments in one read. A closed or sleeping runtime still
-    /// has a selection, but has no agent running on that login.
+    /// Current assignments in one read: login, Agent ID, name and whether
+    /// the Run started in its provider's cloud, outside the Host census.
     pub async fn login_agent_names(
         &self,
         provider: &ProviderIdV1,
-    ) -> Result<Vec<(String, String, String)>, DomainStoreErrorV1> {
+    ) -> Result<Vec<(String, String, String, bool)>, DomainStoreErrorV1> {
         let query = sqlx::AssertSqlSafe(login_agent_query());
         sqlx::query_as(query)
             .bind(provider.as_str())
             .fetch_all(&self.pool)
             .await
             .map_err(|error| map_sqlx("login_agent_names", error))
+    }
+
+    /// Candidates for a shared conversation, including agents on the default
+    /// login. Only the selected surface counts. A binding alone says nothing
+    /// about whether the provider still runs.
+    pub async fn shared_conversation_agents(
+        &self,
+        provider: &ProviderIdV1,
+        conversation: Option<&str>,
+    ) -> Result<Vec<(AgentIdV1, String)>, DomainStoreErrorV1> {
+        let query = sqlx::AssertSqlSafe(format!(
+            "WITH current AS (
+                SELECT selections.agent_id, COALESCE(a.given_name, a.display_name) AS name,
+                       CASE selections.interaction_profile WHEN 'native_cli'
+                           THEN b.provider_conversation_id ELSE i.provider_conversation_ref END AS conversation
+                FROM agent_runtime_selections selections JOIN agents a USING(agent_id)
+                LEFT JOIN session_bindings b USING(agent_id)
+                LEFT JOIN agent_interaction_sessions i USING(agent_id)
+                WHERE selections.provider_id = ?1 AND {}
+             )
+             SELECT agent_id, name FROM current WHERE conversation IN (
+                 SELECT conversation FROM current WHERE conversation IS NOT NULL
+                   AND (?2 IS NULL OR conversation = ?2)
+                 GROUP BY conversation HAVING count(*) > 1
+             )",
+            active_assignment()
+        ));
+        sqlx::query_as::<_, (String, String)>(query)
+            .bind(provider.as_str())
+            .bind(conversation)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("shared_conversation_agents", error))?
+            .into_iter()
+            .map(|(id, name)| {
+                AgentIdV1::new(id)
+                    .map(|agent| (agent, name))
+                    .map_err(|error| {
+                        crate::error::corrupt_identifier("conversation agent_id", error)
+                    })
+            })
+            .collect()
     }
 
     /// The same active assignments as the account list, including default
@@ -215,7 +257,10 @@ pub(super) fn login_agent_query() -> String {
     format!(
         r#"
             SELECT json_extract(selection_json, '$.executionProfile.reference_id'), selections.agent_id,
-                   COALESCE(a.given_name, a.display_name)
+                   COALESCE(a.given_name, a.display_name),
+                   EXISTS (SELECT 1 FROM agent_spawn_receipts AS run
+                           WHERE run.planned_agent_id = selections.agent_id
+                             AND json_extract(run.receipt_json, '$.plan.request.worktree.kind') = 'cloud')
             FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
             WHERE selections.provider_id = ?1
               AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'

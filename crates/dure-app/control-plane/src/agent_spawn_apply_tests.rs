@@ -869,6 +869,9 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
         let run = apply_chat(&store, intent, index as i64 + 1).await;
         assert!(store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
     }
+    let agents = store.login_agent_names(&provider).await.unwrap();
+    assert_eq!(agents.len(), 6);
+    assert!(agents.iter().all(|(_, _, _, cloud)| *cloud));
     for (profile, project, expected) in [
         (&owner, "dure", Some("cloud-3")), // Default supersedes the previous choice.
         (&owner, "other", None),
@@ -1533,6 +1536,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
             provider_resume_arguments: None,
+            start_folder: None,
             prompt_target: dure_app::AgentProviderPromptTargetV1::ProviderEvent,
             first_run_prompts: Vec::new(),
             launcher: &launcher,
@@ -1733,6 +1737,7 @@ fn execution_with_prompt_target<'a>(
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
             provider_resume_arguments: None,
+            start_folder: None,
             prompt_target,
             first_run_prompts: Vec::new(),
             launcher,

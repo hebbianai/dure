@@ -35,6 +35,9 @@ const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
 /// What a person chose for an agent that goes on by itself (#4529). Asked only
 /// of a backend that lists such agents, so one that lists none isn't missing it.
 const FAULT_CHOICE: &str = "account_recovery.fault.v1";
+/// Heavy command turn queue (#4860). A backend that predates it simply reports
+/// no waiting heavy commands.
+const HEAVY_TURN: &str = "heavy_turn.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -144,8 +147,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "browser.profile_recovery.v1",
     },
-    // Accounts of other providers an agent goes on with at a limit (#2857);
-    // such a backend has the two below too. The first match wins.
+    // Accounts of other providers an agent goes on with at a limit (#2857):
+    // terminal agents, then Chats. A backend with one of these also has those
+    // below it. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("terminalsGoOnWith").is_some(),
+        capability: "account_recovery.terminals_go_on_with.v1",
+    },
     BodyCapability {
         operations: &["provider_recovery.put"],
         applies: |body| body.get("goOnWith").is_some(),
@@ -458,6 +467,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
+                    | HEAVY_TURN
             ) && enabled_in_build(capability)
         })
 }
@@ -473,6 +483,22 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
         "schedule.list" | "schedule.occurrences" | "schedule.inspect"
     ) && declared.iter().any(|name| name == PROGRESS))
     .then_some(PROGRESS)
+}
+
+/// The missed word to continue a stopped turn (#4621), in every answer that
+/// carries a runtime's receipt. A backend without it says nothing of it.
+pub(super) fn turn_notice(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const NOTICE: &str = "agent_runtime.turn_notice.v1";
+    (matches!(
+        operation,
+        "agent_runtime.transition"
+            | "agent_runtime.projection.inspect"
+            | "agent_runtime.native_rehost.reconcile"
+            | "agent_runtime.native_resume.publish"
+            | "agent_runtime.hibernate"
+            | "agent_runtime.wake"
+    ) && declared.iter().any(|name| name == NOTICE))
+    .then_some(NOTICE)
 }
 
 /// Capabilities whose newer forms the app asks for wherever the backend
@@ -896,6 +922,7 @@ mod tests {
             super::REDUCE_CONTEXT,
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
+            super::HEAVY_TURN,
             "agent_runtime.native_session.resolve.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",
@@ -1103,6 +1130,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_missed_word_to_continue_is_asked_for_only_where_the_backend_has_it() {
+        let notice = "agent_runtime.turn_notice.v1";
+        assert!(!super::requestable_capabilities().any(|name| name == notice));
+        let declared = [notice.to_owned()];
+        for operation in [
+            "agent_runtime.transition",
+            "agent_runtime.projection.inspect",
+        ] {
+            assert_eq!(super::turn_notice(operation, &declared), Some(notice));
+            assert_eq!(super::turn_notice(operation, &[]), None);
+        }
+        assert_eq!(super::turn_notice("agent_runtime.stop", &declared), None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn schedule_progress_is_optional_and_adds_to_the_read_capabilities() {
@@ -1142,6 +1184,51 @@ mod tests {
                 );
                 selected.profile.expected.capabilities.pop();
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_selection_is_asked_only_with_its_hint_and_only_of_a_backend_that_has_it() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use dure_phone_hub::agent_chat::{ChatHint, SELECTION_CAPABILITY};
+        use serde_json::json;
+
+        let body = json!({});
+        for (name, hint, asks) in [
+            ("agent_conversation.read", Some(ChatHint::Selection), true),
+            ("agent_conversation.read", None, false),
+            (
+                "agent_conversation.inspect",
+                Some(ChatHint::Selection),
+                false,
+            ),
+        ] {
+            let mut operation = SupportedOperation::parse(name, &body).unwrap();
+            operation.hint = hint;
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            let capabilities = &mut selected.profile.expected.capabilities;
+            capabilities.push(operation.capability.into());
+            let older = operation.required(&selected, &body).unwrap();
+            assert!(!older.contains(&SELECTION_CAPABILITY), "{name}");
+            selected
+                .profile
+                .expected
+                .capabilities
+                .push(SELECTION_CAPABILITY.into());
+            let mut expected = older;
+            if asks {
+                expected.push(SELECTION_CAPABILITY);
+            }
+            assert_eq!(
+                operation.required(&selected, &body).unwrap(),
+                expected,
+                "{name} {hint:?}"
+            );
         }
     }
 
@@ -1487,6 +1574,13 @@ mod tests {
                 &serde_json::json!({"continueAfterReset": true, "groups": [], "goOnWith": []})
             ),
             Some("account_recovery.go_on_with.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"groups": [], "goOnWith": [], "terminalsGoOnWith": []})
+            ),
+            Some("account_recovery.terminals_go_on_with.v1")
         );
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {

@@ -20,7 +20,7 @@ use dure_app::{
     AgentRecoveryHoldV1, AgentRecoveryStore as _, AgentRecoveryWaitV1, AgentSignedOutSwitchV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
-use dure_hub_protocol::catalog::SessionRecoveryFault;
+use dure_hub_protocol::catalog::{HeavyTurnWait, SessionRecoveryFault};
 use dure_phone_hub::host::AgentRecovery;
 use dure_phone_hub::row_state::{FaultOver, LimitReached, SignOutMove};
 use dure_phone_hub::seats::SessionKey;
@@ -170,6 +170,21 @@ where
             Err(_) => HashMap::new(),
         }
     };
+    let heavy_turn_waits = state
+        .heavy_turns
+        .waiting_by_agent()
+        .into_iter()
+        .map(|(agent_id, wait)| {
+            (
+                agent_id,
+                HeavyTurnWait {
+                    program: wait.program,
+                    ahead: wait.ahead,
+                    since_ms: wait.since_ms,
+                },
+            )
+        })
+        .collect();
     Recovery {
         sign_out_moves,
         continues_at_ms,
@@ -177,6 +192,7 @@ where
         limits_reached: limits_reached(&state.native_limits, now),
         fault_waits,
         faults_over,
+        heavy_turn_waits,
         ..Recovery::default()
     }
 }
@@ -347,6 +363,7 @@ mod tests {
                         accounts: vec!["account-a".into(), "account-b".into()],
                     }],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )
@@ -413,6 +430,7 @@ mod tests {
                 turn_completed_count: None,
                 limit_resets_at_ms: Some(1_000_000),
                 source_credential_generation: None,
+                go_on_window: None,
             };
             store
                 .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))
@@ -515,6 +533,7 @@ mod tests {
                         accounts: vec!["account-a".into(), "account-b".into()],
                     }],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )

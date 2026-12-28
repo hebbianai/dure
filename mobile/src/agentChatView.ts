@@ -23,6 +23,7 @@
  */
 
 import "./agentChatView.css";
+import { contextCaption } from "./agentChatContextView";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
@@ -42,6 +43,7 @@ import {
   lastTurnFailure,
   standingFailure,
   mergeOlder,
+  phoneResends,
   pollDelay,
   questionAnswers,
   shownItems,
@@ -164,6 +166,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   let notice: AgentChatNotice | undefined;
   /** The message on its way, drawn until the timeline carries it. */
   let sending: string | undefined;
+  let resending: string | undefined;
+  const refusals = new Map<string, number>();
+  const problems = new Map<string, string>();
   /** The failure Try again was pressed on, until the timeline moves past it:
    * a read the computer answered before the message arrived still shows it. */
   let retried: number | undefined;
@@ -206,6 +211,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     refresh: () => void refresh(),
   });
   const { outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  const context = contextCaption();
   input.placeholder = t("chat.composer.placeholder");
   send.setAttribute("aria-label", t("chat.composer.send"));
 
@@ -248,6 +254,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       timeline?.turn,
       timeline?.latest_failure,
       timeline?.queued,
+      timeline?.history_complete,
+      resending,
+      [...problems],
       queuedHint,
       compacting,
       sending,
@@ -261,6 +270,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     rowsDrawn = drawn;
     const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
     const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
+    const offers = timeline && !options.closed && !fallback && (sending === undefined || resending !== undefined)
+      ? phoneResends(timeline, refusals) : undefined;
     frame.keepPlace(() =>
       frame.showRows(
         gatherToolRuns(shownItems(timeline?.items ?? []), toolRunCall).flatMap((item) => {
@@ -270,6 +281,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           // Nothing to offer while a message is on its way, or once it was
           // sent again from this failure.
           const quiet = sending !== undefined || sequence === retried;
+          // A start's delivery line belongs to its failed turn. A steer's
+          // stands directly under the message.
+          const id = item.kind === "message" || (item.kind === "status" && failed?.unconfirmed)
+            ? item.client_message_id : undefined;
+          const line = item.kind === "message" && id ? unconfirmed.get(id) : undefined;
           const row = itemRow(item, {
             compacting,
             copyText: options.copyText,
@@ -282,7 +298,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
               resets: sequence === timeline?.latest_failure?.sequence ? resets : undefined,
             }),
             presses: goesOnPresses,
-            unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
+            unconfirmed: line,
+            again: id && (line || failed?.unconfirmed) && offers?.has(id)
+              ? { disabled: sending !== undefined, why: problems.get(id), send: () => void sendAgain(id) }
+              : undefined,
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
             },
@@ -316,7 +335,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         ),
       );
     }
-    if (sending !== undefined) {
+    if (sending !== undefined && !resending) {
       outgoing.append(
         queuedLook(
           messageRow("user", sending, false, options.copyText),
@@ -348,6 +367,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
     } else if (typeof turn === "object" && turn.compactingSinceMs !== undefined) {
       parts.push(loader(12), workingWords(turn));
+    } else if (typeof turn === "object" && turn.heavyTurnWait !== undefined) {
+      parts.push(workingWords(turn));
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
@@ -605,6 +626,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   const applyStep = (step: AgentChatStep) => {
+    if (step.kind !== "wait") context.show(visible && step.kind === "show" ? step.timeline : undefined);
     if (step.kind === "fallback") {
       wait = undefined;
       fallback = step.fallback;
@@ -689,24 +711,50 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   /** Send `text` as the person's message: the composer's, or a failed turn's again. */
-  const sendMessage = async (text: string, id = actionId()) => {
+  const sendMessage = async (text: string, id = actionId(), original?: string) => {
     let result: AgentChatActionAnswer | undefined;
+    let said: AgentChatNotice | undefined;
     sending = text;
-    notice = undefined;
-    frame.pin();
+    resending = original;
+    if (original) problems.delete(original);
+    else {
+      notice = undefined;
+      frame.pin();
+    }
     paint();
     try {
       result = await options.act({ kind: "send", actionId: id, text });
-      if (disposed) return result;
-      notice = result && actionNotice("send", result);
-    } catch {
-      if (disposed) return result;
-      notice = actionError("send");
+      said = result && actionNotice("send", result);
+    } catch (error) {
+      const { step } = timelineFailure(error, 0);
+      said = step.kind === "fallback"
+        ? { key: AGENT_CHAT_FALLBACK_TEXT[step.fallback], giveBack: true }
+        : actionError("send");
     } finally {
       sending = undefined;
+      resending = undefined;
     }
+    if (disposed) return result;
+    if (original) {
+      // Only a provider rejection leaves a refused receipt. A missing
+      // answer or a refusal before the write retries the same press.
+      if (result?.state === "refused" && result.code === "rejected")
+        refusals.set(original, (refusals.get(original) ?? 0) + 1);
+      if (said?.giveBack) problems.set(original, noticeText(said));
+      else if (!result) problems.set(original, noticeText(actionError("send")));
+    } else notice = said;
     return result;
   };
+  async function sendAgain(original: string): Promise<void> {
+    if (!timeline || disposed || options.closed) return;
+    const message = phoneResends(timeline, refusals).get(original);
+    if (!message || !canSend(message.message)) return;
+    await sendMessage(message.message, message.actionId, original);
+    if (disposed) return;
+    paint();
+    void refresh();
+  }
+
   /** The same, given back to the box where it did not go. */
   const sendWords = async (text: string) => {
     await sendMessage(text);
@@ -776,6 +824,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     },
     mount(container) {
       frame.mount(container);
+      context.mount(container);
     },
     setVisible(next) {
       if (visible === next) return;
@@ -784,6 +833,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (visible) {
         void refresh();
       } else {
+        context.show();
         frame.release();
         resetQueueWait();
         if (timer !== undefined) clearTimeout(timer);
@@ -792,6 +842,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       holdWatch();
     },
     dispose() {
+      context.show();
       disposed = true;
       followStatus(false);
       resetQueueWait();

@@ -193,6 +193,21 @@ export function messageRow(
   return row;
 }
 
+/** Work and Chat put the same button and its answer at the end of a line. */
+export function sendAgainControl() {
+  const button = element("button", "chat__meta-action talk__again", t("team.notDelivered.sendAgain"));
+  button.type = "button";
+  const note = element("span", "talk__again-note");
+  note.setAttribute("role", "status");
+  return { button, note };
+}
+
+export function withSendAgain(line: HTMLElement, { button, note }: ReturnType<typeof sendAgainControl>): HTMLElement {
+  const missed = element("span", "talk__missed");
+  missed.append(line, button, note);
+  return missed;
+}
+
 /** A line under a message: when it was said, or what became of it. */
 export function withMeta(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
   const line = element("div", "chat__meta");
