@@ -6553,8 +6553,8 @@ describe("Resume from a provider conversation ID", () => {
   });
 
   it("reports the same name on first launch, pending registration and completed replay", async () => {
-    const name = "  Review   " + "📚".repeat(54);
-    const kept = "Review " + "📚".repeat(53);
+    const name = "  Re\ufeffview   " + "📚".repeat(54);
+    const kept = "Re\ufeffview " + "📚".repeat(52);
     for (const [previewState, result] of [["applying", kept], ["applying", null], ["succeeded", null]]) {
       const f = namedResume({ previewState, rename: () => ({ result: { schemaVersion: 1, name: result, changed: result !== null } }) });
       const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name, confirmRestart: true } });

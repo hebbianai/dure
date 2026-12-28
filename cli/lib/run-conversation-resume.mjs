@@ -58,7 +58,7 @@ export async function collectRunConversationResume({
   if (!isDureProviderConversationRefV1(conversationId) || !isDureDomainIdV1(requestId)) {
     return failure({ code: "runs_request_invalid", message: "The conversation ID or retry key is not a valid identifier." });
   }
-  if (!name.trim() || /[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(name)) {
+  if (!base.agentName || /[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(name)) {
     return failure({ code: "runs_request_invalid", message: "Use --name with a nonempty line of text without control characters." });
   }
   if (needsDisplayName && !backend.profile.expected?.capabilities?.includes(AGENT_NAME_CAPABILITY)) {

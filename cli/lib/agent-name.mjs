@@ -10,8 +10,10 @@ import { localBackend } from "./run-parent.mjs";
 // Match AgentNameInputV1 when reporting a preview or replay before the
 // backend can return its kept name. Count Unicode code points.
 export const MAX_AGENT_NAME_CHARS = 60;
-export const initialAgentName = (line) =>
-  [...line.trim().replace(/\s+/gu, " ")].slice(0, MAX_AGENT_NAME_CHARS).join("").trimEnd();
+export function initialAgentName(line) {
+  const words = line.match(/\P{White_Space}+/gu)?.join(" ") ?? "";
+  return [...words].slice(0, MAX_AGENT_NAME_CHARS).join("").replace(/ $/u, "");
+}
 
 /** The refusals of a rename, worded for `name`, what the Agent is called now. */
 const RENAME_REFUSALS = Object.freeze({
