@@ -1115,7 +1115,7 @@ async fn antigravity_limit_menu_holds_wakes_until_reset_then_dismisses_and_deliv
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|event| event["interactionId"].as_str())
+        .filter_map(|event| event["kind"]["interactionId"].as_str())
         .collect();
     assert_eq!(ids, vec!["msg-1", "msg-2"]);
 
