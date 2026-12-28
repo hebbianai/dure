@@ -465,11 +465,11 @@ async fn subscriber_hears_dismissal_over_persistent_socket() {
         "body": { "schemaVersion": 1 },
         "connection": { "mode": "persistent_v1" }
     });
-    let (mut client, server) = tokio::io::duplex(16 * 1024);
+    let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
     let handle = tokio::spawn({
         let state = Arc::clone(&state);
         async move {
-            let _ = handle_connection(state, server).await;
+            let _ = handle_connection(state, server.into()).await;
         }
     });
     client

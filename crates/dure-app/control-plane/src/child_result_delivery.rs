@@ -4072,6 +4072,8 @@ mod tests {
             }),
             repairs: false,
             terminal: None,
+            unfinished_delivered: None,
+            unfinished_checked_at_ms: 0,
         };
         let (sender, changes) = broadcast::channel(2);
         let mut deliveries = ChildResultDeliveries {

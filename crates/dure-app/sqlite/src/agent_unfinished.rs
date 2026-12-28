@@ -323,7 +323,7 @@ mod tests {
         AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore as _,
         AgentUnfinishedDismissalV1, CURRENT_STORE_SCHEMA_VERSION, DomainStore, DomainStoreErrorV1,
         OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1,
-        SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
+        RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
         agent_runtime_native_launch_identity_v1,
     };
 
@@ -444,6 +444,7 @@ mod tests {
             schema_version: 1,
             binding: SessionBindingRecordV1 {
                 agent_id: agent.clone(),
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
                 session_id: "session-1".into(),
                 provider_conversation_id: None,
                 credential_reference_id: None,
