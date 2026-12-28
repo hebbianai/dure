@@ -17,6 +17,7 @@ use dure_phone_hub::{
 use std::time::Duration;
 
 const WITHIN: Duration = Duration::from_secs(10);
+const READ_AGAIN_MS: i64 = 5_000;
 
 impl AgentContexts for BackendChats {
     fn act(
@@ -47,7 +48,7 @@ impl AgentContexts for BackendChats {
         let allowed = permission.clone();
         let device = device.to_owned();
         let terminal = terminal.map(|row| (row.session_id.clone(), row.workspace_id.clone()));
-        self.run_full(
+        let answer = self.run_full(
             handover::OPERATION,
             WITHIN,
             Asks::Writes(permission),
@@ -62,10 +63,17 @@ impl AgentContexts for BackendChats {
                     phone::act(&state, &id, &device, request, &allowed).await?
                 ))
             },
-        )
-        .ok()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or(ContextOutcome::Unknown)
+        );
+        match answer {
+            Ok(outcome) => serde_json::from_value(outcome).unwrap_or(ContextOutcome::Unknown),
+            // The backend took none of these up. Any other failure may have
+            // come after the action was saved.
+            Err(error) => match error.code.as_str() {
+                "phone_not_paired" => ContextOutcome::Refused,
+                "recovering" | "backend_busy" => ContextOutcome::Busy,
+                _ => ContextOutcome::Unknown,
+            },
+        }
     }
 
     fn watch(&self, target: Target<'_>, publish: Publish) -> Option<Box<dyn Send>> {
@@ -91,7 +99,8 @@ impl AgentContexts for BackendChats {
                         publish(load);
                         until
                     }
-                    Err(_) => 0,
+                    // The change that asked for this reading may be the last.
+                    Err(_) => crate::now_ms().map_or(0, |now| now + READ_AGAIN_MS),
                 };
                 drop(backend);
                 let expiry = async {

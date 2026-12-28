@@ -263,6 +263,8 @@ pub(super) async fn request_locked(
             .keep_context_action(&job, input.as_ref())
             .await
             .map_err(|_| STORE)?;
+        // Before the announcement, whose reads could outlast the asker.
+        state.compactions.watch_action(&id, true);
         changed(state, &job).await;
         job
     };

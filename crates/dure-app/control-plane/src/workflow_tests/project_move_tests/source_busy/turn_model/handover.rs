@@ -345,7 +345,18 @@ async fn phone_context_holds_only_accepted_terminal_text_and_locks_direct_writes
     );
     assert!(terminal_prompt(&state, &request, &permission).await.is_ok());
     request.expected_terminal_epoch = bound;
-    // Nothing is written while the agent is taken, so the text goes back.
+    // Another operation can hold the agent for minutes; its terminal still takes
+    // messages. Once a handover waits, the text goes back instead.
+    let taken = state.agent_operations.acquire(&id).await;
+    assert!(
+        terminal_prompt(&state, &request, &permission)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(taken);
+    ask(&state, &ask_body).await.unwrap();
+    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
     let taken = state.agent_operations.acquire(&id).await;
     let reply = terminal_prompt(&state, &request, &permission)
         .await
@@ -354,8 +365,6 @@ async fn phone_context_holds_only_accepted_terminal_text_and_locks_direct_writes
     assert_eq!(reply.state, AgentPromptState::Refused);
     assert_eq!(reply.code, Some(ConversationRefusal::Unavailable));
     drop(taken);
-    ask(&state, &ask_body).await.unwrap();
-    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
     for step in [
         ContextStep::Waiting,
         ContextStep::Writing {

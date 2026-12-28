@@ -177,9 +177,9 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
     }
 }
 
-// A phone waits for its answer, and nothing is written while another operation
-// holds the agent. Past this the text goes back to the phone's message box.
-const LOCK_WITHIN: Duration = Duration::from_secs(5);
+// A handover starts in moments. Other operations hold an agent for minutes, and
+// a phone's message never waited for those: past this it goes to the Host as is.
+const LOCK_WITHIN: Duration = Duration::from_secs(1);
 // Older rows of one terminal can name it again, so an owner is not one row.
 const MAX_OWNERS: u32 = 8;
 
@@ -215,9 +215,8 @@ pub(crate) async fn terminal_prompt(
         LOCK_WITHIN,
         state.agent_operations.acquire_all(owners.clone()),
     )
-    .await
-    .map_err(|_| refuse())?;
-    if !guards.is_empty() && !state.is_mutation_authority() {
+    .await;
+    if guards.as_ref().is_ok_and(|held| !held.is_empty()) && !state.is_mutation_authority() {
         return Err(refuse());
     }
     if !state
@@ -226,8 +225,9 @@ pub(crate) async fn terminal_prompt(
         .await
         .map_err(|_| refuse())?
     {
-        return Ok(guards);
+        return Ok(guards.unwrap_or_default());
     }
+    let guards = guards.map_err(|_| refuse())?;
     let Some(id) = owners.first().filter(|_| guards.len() == 1) else {
         return Err(refuse());
     };
