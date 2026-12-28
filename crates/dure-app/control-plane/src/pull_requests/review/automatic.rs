@@ -185,11 +185,13 @@ async fn consider(
         return Ok(());
     }
     let version = store.review_version(opening).await.map_err(failed)?;
-    if store
-        .review_at(opening, head)
-        .await
-        .map_err(failed)?
-        .is_some()
+    // One question per commit, unless its reader can't answer it any more:
+    // it was cancelled on the way, or the reader ended before the answer.
+    let lost = store.review_at(opening, head).await.map_err(failed)?;
+    if let Some(q) = &lost
+        && (q.state != "waiting"
+            || q.details.project.is_none()
+            || (q.delivery != "cancelled" && !ended(state, &q.reader).await?))
     {
         return Ok(());
     }
@@ -237,7 +239,10 @@ async fn consider(
             crate::now_ms().map_err(failed)?,
         );
         q.details.project = Some(project.into());
-        store.explain_review(&q, &reason).await.map_err(failed)?;
+        store
+            .explain_review(&q, &reason, lost.map(|q| q.revision))
+            .await
+            .map_err(failed)?;
         state.pull_requests.review_changed.notify_one();
         return Ok(());
     }
@@ -248,7 +253,7 @@ async fn consider(
         &reader.id,
         rev,
         Observation {
-            current: None,
+            current: lost.filter(|q| q.reader == reader.id),
             version,
             checkout,
             backend: reader.backend,

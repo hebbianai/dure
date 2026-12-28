@@ -33,6 +33,7 @@ struct Project {
     state: ServiceState,
     author: AgentIdV1,
     reader: AgentIdV1,
+    next: AgentIdV1,
     prompts: FakePromptDeliverer,
     pull: HeadPullRequest,
 }
@@ -40,7 +41,11 @@ struct Project {
 impl Project {
     async fn new(owners: Option<&str>, relation: &str) -> Self {
         let (root, mut state, _, prompts) = fixture_with_delivery(
-            vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed],
+            vec![
+                LaunchOutcome::Succeed,
+                LaunchOutcome::Succeed,
+                LaunchOutcome::Succeed,
+            ],
             vec![DeliveryOutcome::Succeed; 150],
         )
         .await;
@@ -71,9 +76,14 @@ impl Project {
         } else {
             other.plan.agent_id
         };
+        let next = json!({"agentName":"wren","idempotencyKey":"next"});
+        let next = spawn_registered_child(&state, next).await.plan.agent_id;
         make_fixture_mutation_authority(&mut state);
-        for id in [&author, &reader] {
-            let name = if id == &author { "Orbit" } else { "Finch" };
+        for (id, name, process_id) in [
+            (&reader, "Finch", 20),
+            (&author, "Orbit", 10),
+            (&next, "Wren", 30),
+        ] {
             crate::agent_name::set(&state, &json!({"schemaVersion":1,"agentId":id,"name":name}))
                 .await
                 .unwrap();
@@ -87,7 +97,7 @@ impl Project {
             state.phone_hub.secrets.test().roots.insert(
                 id.as_str().into(),
                 ProcessDescriptor {
-                    process_id: if id == &author { 10 } else { 20 },
+                    process_id,
                     start_marker: "start".into(),
                 },
             );
@@ -107,6 +117,7 @@ impl Project {
             state,
             author,
             reader,
+            next,
             prompts,
             pull,
         }
@@ -167,6 +178,11 @@ impl Project {
             )
             .await
             .unwrap()
+    }
+
+    fn told(&self, text: &str) -> usize {
+        let requests = self.prompts.requests();
+        requests.iter().filter(|r| r.handoff.contains(text)).count()
     }
 
     async fn deliver(&self) {
@@ -805,4 +821,99 @@ async fn an_uncertain_question_warns_once_releases_the_queue_and_allows_explicit
     .await
     .unwrap();
     assert_eq!(p.manual().await["state"], "yes");
+}
+
+#[tokio::test]
+async fn a_new_reader_gets_what_an_ended_reader_left_unanswered_one_after_the_other() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    two(&mut p).await;
+    p.deliver().await;
+    assert_eq!(p.told("review PR #12"), 1);
+    super::super::agent_stake_tests::stop_and_keep(&p.state, &p.reader).await;
+    two(&mut p).await;
+    p.deliver().await;
+    assert_eq!(p.question().await.unwrap().reader, p.reader);
+    assert_eq!(p.told("review PR #13"), 0);
+
+    p.setting(json!({"readerId":p.next})).await;
+    for _ in 0..2 {
+        two(&mut p).await;
+        p.deliver().await;
+    }
+    let q = p.question().await.unwrap();
+    assert_eq!(q.reader, p.next);
+    assert_eq!(p.told("review PR #12"), 2);
+    assert_eq!(p.told("PR #12 waits for Wren's yes"), 1);
+    assert_eq!(p.told("review PR #13"), 0);
+    let event = p
+        .state
+        .store
+        .review_opening(&q.opening)
+        .await
+        .unwrap()
+        .unwrap();
+    decide(
+        &p.state,
+        &event,
+        &p.next,
+        p.pull.revision.as_ref().unwrap(),
+        None,
+        Some((&q, "yes", None)),
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        two(&mut p).await;
+        p.deliver().await;
+    }
+    assert_eq!(p.told("review PR #12"), 2);
+    assert_eq!(p.told("review PR #13"), 1);
+    assert_eq!(p.told("PR #13 waits for Wren's yes"), 1);
+}
+
+#[tokio::test]
+async fn a_reader_that_comes_back_gets_the_question_cancelled_while_it_was_away() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    p.see().await;
+    super::super::agent_stake_tests::stop_and_keep(&p.state, &p.reader).await;
+    p.deliver().await;
+    p.see().await;
+    assert_eq!(p.question().await.unwrap().delivery, "cancelled");
+    assert!(p.prompts.requests().is_empty());
+
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(p.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM agent_runtime_closes")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    for _ in 0..2 {
+        p.see().await;
+        p.deliver().await;
+    }
+    assert_eq!(p.told("review PR #12"), 1);
+    assert_eq!(p.told("PR #12 waits for Finch's yes"), 1);
+    assert_eq!(p.setting(json!({})).await["question"]["number"], 12);
+}
+
+#[tokio::test]
+async fn the_author_hears_why_the_next_reader_cannot_take_over_a_lost_question() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    p.see().await;
+    p.deliver().await;
+    super::super::agent_stake_tests::stop_and_keep(&p.state, &p.reader).await;
+    p.setting(json!({"readerId":p.author})).await;
+    for _ in 0..2 {
+        p.see().await;
+        p.deliver().await;
+    }
+    assert!(p.question().await.is_none());
+    assert_eq!(p.told("The author can't answer for PR #12."), 1);
 }

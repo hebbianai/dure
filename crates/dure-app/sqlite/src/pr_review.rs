@@ -246,20 +246,30 @@ impl SqliteDomainStore {
         Ok(())
     }
 
-    /// Reserve only the opening/head slot for the author's explanation.
-    /// Without a request ID or revision there is nothing to answer. A
-    /// subsequent manual request can still use the slot.
-    pub async fn explain_review(&self, q: &Review, reason: &str) -> Result<(), Error> {
+    /// Reserve only the opening/head slot for the author's explanation, or
+    /// take it over from the lost question whose revision is given. Without a
+    /// request ID or revision there is nothing to answer. A subsequent manual
+    /// request can still use the slot.
+    pub async fn explain_review(
+        &self,
+        q: &Review,
+        reason: &str,
+        lost: Option<i64>,
+    ) -> Result<(), Error> {
         let mut db = self.pool.acquire().await.map_err(failed)?;
         begin_immediate(&mut db, WRITE).await?;
         let result=async {
             let slot:Option<i64>=sqlx::query_scalar("INSERT INTO pull_request_questions(opening,head,reader,state,review_json)
-                SELECT ?,?,?,'waiting',? WHERE EXISTS(SELECT 1 FROM project_readers WHERE project_id=? AND reader=?) ON CONFLICT(opening,head) DO NOTHING RETURNING slot")
+                SELECT ?,?,?,'waiting',? WHERE EXISTS(SELECT 1 FROM project_readers WHERE project_id=? AND reader=?)
+                ON CONFLICT(opening,head) DO UPDATE SET reader=excluded.reader,review_json=excluded.review_json,request_id=NULL,revision=NULL
+                WHERE revision=? AND state='waiting' RETURNING slot")
                 .bind(&q.opening).bind(&q.head).bind(q.reader.as_str())
                 .bind(serde_json::to_string(&q.details).map_err(|e|serialization(WRITE,e))?)
-                .bind(&q.details.project).bind(q.reader.as_str())
+                .bind(&q.details.project).bind(q.reader.as_str()).bind(lost)
                 .fetch_optional(&mut *db).await.map_err(failed)?;
             if let Some(slot)=slot {
+                sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled' WHERE slot=? AND state IN ('waiting','notice','blocked') AND delivery IN ('waiting','retry','uncertain')")
+                    .bind(slot).execute(&mut *db).await.map_err(failed)?;
                 sqlx::query("INSERT INTO pull_request_review_messages(slot,state,speaker,reason) VALUES (?,'blocked',?,?)")
                     .bind(slot).bind(q.reader.as_str()).bind(reason).execute(&mut *db).await.map_err(failed)?;
             }
@@ -338,7 +348,7 @@ impl SqliteDomainStore {
             "SELECT q.*,CASE WHEN m.state='notice' THEN asked.delivery ELSE m.delivery END AS delivery,
                 m.id AS message_id,m.state AS decision,m.reason,m.speaker
             FROM pull_request_review_messages m JOIN pull_request_questions q ON q.slot=m.slot
-            LEFT JOIN pull_request_review_messages asked ON asked.id=q.request_id
+            LEFT JOIN pull_request_review_messages asked ON asked.id=q.revision
             WHERE m.delivery IN ('waiting','retry') AND m.due_ms<=?
             AND (m.state<>'waiting' OR json_extract(q.review_json,'$.project') IS NULL OR NOT EXISTS (
                 SELECT 1 FROM pull_request_questions older JOIN pull_request_review_messages prior ON prior.id=older.revision
@@ -414,7 +424,11 @@ async fn save(
                 .fetch_optional(&mut *db)
                 .await
                 .map_err(failed)?;
-        if old.is_some() || reader.as_deref() != Some(q.reader.as_str()) {
+        // The caller saw that nobody can answer the automatic question here.
+        let taken = old
+            .as_ref()
+            .is_some_and(|old| old.state != "waiting" || old.details.project.is_none());
+        if taken || reader.as_deref() != Some(q.reader.as_str()) {
             return Ok(None);
         }
     }
