@@ -84,10 +84,15 @@ function fakeSdkStartup({
     const toolStepReleased = new Promise((resolve) => { releaseToolStep = resolve; });
 
     return {
-      async [Symbol.asyncDispose]() {},
+      close() {
+        releaseToolStep?.();
+      },
       query(input) {
         const queryObj = {
           close() {
+            releaseToolStep?.();
+          },
+          async [Symbol.asyncDispose]() {
             releaseToolStep?.();
           },
           async *[Symbol.asyncIterator]() {
@@ -121,7 +126,19 @@ function fakeSdkStartup({
                 const messageId = start.message.id;
                 if (recordsTranscript) {
                   mkdirSync(join(configDir, "projects", "demo"), { recursive: true });
+                  appendFileSync(
+                    transcript,
+                    `${JSON.stringify({
+                      type: "assistant",
+                      isSidechain: false,
+                      requestedModel: resolvedModel,
+                      effort: current.effort,
+                      message: { id: messageId, model: resolvedModel },
+                    })}\n`,
+                  );
                   if (transcriptNoise) {
+                    // Appended after the valid record so the reverse scan hits
+                    // and skips sidechain, API-error, and synthetic rows first.
                     for (const noise of [
                       {
                         type: "assistant",
@@ -148,16 +165,6 @@ function fakeSdkStartup({
                       appendFileSync(transcript, `${JSON.stringify(noise)}\n`);
                     }
                   }
-                  appendFileSync(
-                    transcript,
-                    `${JSON.stringify({
-                      type: "assistant",
-                      isSidechain: false,
-                      requestedModel: resolvedModel,
-                      effort: current.effort,
-                      message: { id: messageId, model: resolvedModel },
-                    })}\n`,
-                  );
                 }
                 yield {
                   type: "assistant",
@@ -299,6 +306,8 @@ describe("the check of a real Claude Code's in-place turn settings (#2718)", () 
   it("matches Claude aliases, dated releases, and explicit context-window suffixes accurately", () => {
     expect(matchesModel("opus", "claude-opus-5-6")).toBe(true);
     expect(matchesModel("opus", "claude-opus-5-6[1m]")).toBe(true);
+    expect(matchesModel("opus", "opus[1m]")).toBe(true);
+    expect(matchesModel("opus", "opus[bad")).toBe(false);
     expect(matchesModel("claude-sonnet-4-6", "claude-sonnet-4-6-20260501")).toBe(true);
     expect(matchesModel("claude-sonnet-4-6[1m]", "claude-sonnet-4-6-20260501[1m]")).toBe(true);
     expect(matchesModel("claude-sonnet-4-6", "claude-sonnet-4-6[1m]")).toBe(false);

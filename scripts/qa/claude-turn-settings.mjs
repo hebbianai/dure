@@ -43,6 +43,10 @@ function splitWindowSuffix(model) {
   return index === -1 ? [model, ""] : [model.slice(0, index), model.slice(index)];
 }
 
+function isValidWindowSuffix(suffix) {
+  return /^\[\d+[mk]\]$/u.test(suffix);
+}
+
 function isClaudeFamilyAlias(alias, canonical) {
   return (
     CLAUDE_FAMILIES.has(alias) &&
@@ -68,8 +72,14 @@ export function matchesModel(expected, actual) {
   const [actualBase, actualSuffix] = splitWindowSuffix(actual);
   if (expectedSuffix !== actualSuffix) {
     return (
-      (expectedSuffix === "" && isClaudeFamilyAlias(expectedBase, actualBase)) ||
-      (actualSuffix === "" && isClaudeFamilyAlias(actualBase, expectedBase))
+      (expectedSuffix === "" &&
+        isValidWindowSuffix(actualSuffix) &&
+        CLAUDE_FAMILIES.has(expectedBase) &&
+        (expectedBase === actualBase || isClaudeFamilyAlias(expectedBase, actualBase))) ||
+      (actualSuffix === "" &&
+        isValidWindowSuffix(expectedSuffix) &&
+        CLAUDE_FAMILIES.has(actualBase) &&
+        (expectedBase === actualBase || isClaudeFamilyAlias(actualBase, expectedBase)))
     );
   }
   return (
@@ -307,7 +317,7 @@ export async function claudeTurnSettingsProblems(
     // `applyFlagSettings` finishes.
     if (turnIndex === 2 && turn2FirstCall && record.hasTools) {
       turn2FirstCall = false;
-      const command = `while [ ! -f ${shellQuote(sentinelPath)} ]; do sleep 0.05; done; echo ok`;
+      const command = `i=0; while [ ! -f ${shellQuote(sentinelPath)} ] && [ "$i" -lt 600 ]; do i=$((i + 1)); sleep 0.05; done; echo ok`;
       return {
         content: [{ type: "tool_use", id: "toolu_turn_settings_1", name: "Bash", input: { command } }],
         stopReason: "tool_use",
@@ -510,13 +520,15 @@ export async function claudeTurnSettingsProblems(
   } finally {
     try { fs.writeFileSync(sentinelPath, "stop\n"); } catch {}
     input.close();
-    sdkQuery?.close();
     abortController.abort();
     failPendingWaiters(new Error("Claude turn settings check closed"));
-    if (pump) await withTimeout(pump, TEARDOWN_MS, "Claude SDK pump close").catch(() => {});
-    if (typeof warm?.[Symbol.asyncDispose] === "function") {
-      await withTimeout(warm[Symbol.asyncDispose](), TEARDOWN_MS, "Claude SDK process exit").catch(() => {});
+    if (typeof sdkQuery?.[Symbol.asyncDispose] === "function") {
+      await withTimeout(sdkQuery[Symbol.asyncDispose](), TEARDOWN_MS, "Claude SDK process exit").catch(() => {});
+    } else {
+      sdkQuery?.close();
+      warm?.close?.();
     }
+    if (pump) await withTimeout(pump, TEARDOWN_MS, "Claude SDK pump close").catch(() => {});
     await standIn.close();
   }
   return problems;
