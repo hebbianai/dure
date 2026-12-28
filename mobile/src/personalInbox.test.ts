@@ -522,9 +522,15 @@ describe("personalInbox", () => {
 
 		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
 		await reading;
+		// It can be sent meanwhile: what was sent must not come back as unsent.
+		keepDraft(localStorage, SERVER.id, "cnv-new", { text: "" }, paired);
+		expect(draft()).toBeUndefined();
+		keepDraft(localStorage, SERVER.id, "cnv-new", { text: "And the tests." }, paired);
 		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
-		expect(draft()?.text).toBe("Check the build.");
+		expect(draft()?.text).toBe("And the tests.");
 		inbox.observe([], {}, {});
+		expect(draft()).toBeUndefined();
+		keepDraft(localStorage, SERVER.id, "cnv-new", { text: "Too late." }, paired);
 		expect(draft()).toBeUndefined();
 	});
 

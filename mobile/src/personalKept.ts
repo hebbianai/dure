@@ -203,12 +203,18 @@ export function keptDraft(storage: Storage, hubId: string, conversation: string)
 	return { text, ...(answer ? { answer } : {}), ...(items ? { items } : files ? { filesLost: files } : {}) };
 }
 
-/** A paired place can open a conversation before its first list lands.
- * Check again on each write: unpairing can leave a conversation open. */
+/** A paired place can open a conversation before its first list lands, and a
+ * server can be missing from its computer's listing for a while. What is kept
+ * can always be changed, or a sent text would come back as unsent: unpairing
+ * removes it (`keepLists`). Check again on each write: unpairing can leave a
+ * conversation open. */
 export function keepDraft(
 	storage: Storage, hubId: string, conversation: string, draft: Draft, paired?: (id: string) => boolean,
 ): void {
-	if (isKnown(storage, hubId) || paired?.(hubId)) writeDraft(storage, hubId, conversation, draft);
+	if (
+		isKnown(storage, hubId) || paired?.(hubId) || paired?.(placeOf(hubId).hubId) ||
+		keptDraft(storage, hubId, conversation)
+	) writeDraft(storage, hubId, conversation, draft);
 }
 
 function writeDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {
