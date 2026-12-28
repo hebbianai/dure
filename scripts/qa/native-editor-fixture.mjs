@@ -152,14 +152,14 @@ export async function checkEditor({ provider, binary, version, args = [], config
       fs.unlinkSync(file("watch-input"));
       assert.deepEqual(requests.map(prompt), [trustBrief], "only the launch brief should arrive, once");
     }
-    fs.mkdirSync(file("src"), { recursive: true });
-    fs.writeFileSync(file("src/app.py"), "# autocomplete candidate");
+    fs.mkdirSync(file("docs"), { recursive: true });
+    fs.writeFileSync(file("docs/app.py"), "# autocomplete candidate");
     fs.writeFileSync(file("bob.md"), "autocomplete candidate");
     await checkSubmittedMessages({ command, session, fence, waitFor, modelRequests: requests, prompt,
       advanceModel, idleEditor: () => editorIdle(requests.length), reportsFocus: false, multilineLong });
     const examples = provider === "continue" ? ["ask @bob"] :
-      ["Tell me what happens after /clear", "Tell me what happens after /quit", "review @src/app"];
-    const mention = "@src/app.py\n고쳐줘";
+      ["Tell me what happens after /clear", "Tell me what happens after /quit", "review @docs/app"];
+    const mention = "@docs/app.py\n고쳐줘";
     if (provider === "cline") examples.push(mention);
     if (provider === "command-code") {
       examples.push("review @", "x".repeat(298) + " @", ...[78, 153, 225, 297, 299, 300].map((n) => "x".repeat(n)));
