@@ -11,7 +11,6 @@ import { nativeTargetExited, runningConversation } from "./managed-rehost-source
 import { registeredAccountLabel } from "./registered-account-profiles.mjs";
 import { readSwitchTarget, switchAccountArgs, switchLimitMessage } from "./run-account-target.mjs";
 import { runCommandLine, sentence } from "./run-reference.mjs";
-import { serversStaying } from "./servers-staying.mjs";
 import { AGENT_RUNTIME_AT_REST_CAPABILITY, agentExecutionProfile, agentRuntimeChangeOutcome, agentRuntimeLaunchSelectionWith,
   agentRuntimeLaunchSource, agentRuntimeRepairTarget, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
   agentRuntimeSourceUnavailableReason, agentRuntimeTargetCheck, agentRuntimeTargetFailure, parseAgentRuntimeAtRest,
@@ -293,14 +292,8 @@ export async function collectRunAccountSwitch({
     return { requestId: id, start, retry: [...start] };
   };
   let requestId = randomUUID();
-  const left = sourceProfile?.reference_id;
-  const names = await serversStaying({ providerId: run.providerId, from: left,
-    to: profile?.referenceId, backend, requestBackend });
-  const leftProfile = profiles.find(({ referenceId }) => referenceId === left);
-  const staying = names ? { serversStaying: { names,
-    account: leftProfile ? registeredAccountLabel(profiles, leftProfile) : left } } : {};
   const prepared = { ...base, account, ...(anyway && { anyway }), ...(replaces ? { replaces } : {}),
-    ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...listing, ...staying,
+    ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...listing,
     target, ...(sharesConversations.length ? { sharesConversations } : {}), ok: true, state: "preview", continuation: {
     ...request(requestId),
     status: statusCommand(run.agentId, backend),

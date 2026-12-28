@@ -92,7 +92,6 @@ export const settingsEnglishTranslations = {
 	"settings.agents.missing": "Folder missing",
 	"settings.agents.readded": "Added again. Still using the old login · {names}",
 	"settings.agents.hookTrust": "Hook trust missing",
-	"settings.accounts.toolServers": "Tool servers",
 	"settings.recovery.moveUp": "Move {account} up",
 	"settings.recovery.moveDown": "Move {account} down",
 	"settings.recovery.orderHint": "New agents and automatic recovery first use the account whose usage would be lost soonest. An account whose weekly limit for one model is used up still goes first for agents on other models. The order here breaks ties and sorts accounts with unknown usage. Automatic recovery stops when no allowed account is available.",
@@ -1019,10 +1018,6 @@ export const settingsEnglishTranslations = {
 	"settings.privacy.feedback.desc":
 		"Sending feedback includes your message, the six environment values shown in that dialog, a contact address if you type one, a random per-install rate-limiting token, and — unless you remove it — a screenshot of the app window showing whatever was on screen. Nothing is sent until you press Send.",
 	"settings.privacy.feedback.onlyWhenSent": "Only when you send it",
-	"settings.accounts.serversHereOne": "1 server added in this account",
-	"settings.accounts.serversHereMany": "{count} servers added in this account",
-	"settings.accounts.copyServersTo": "Copy to…",
-	"settings.accounts.serversCopied": "Copied to {account}: {names}",
 	"settings.accounts.noAgentRanYet": "No agent has run on this account through Dure yet",
 	"settings.notifications.test.body": "If you can see this, agent completion alerts use the same delivery path.",
 	"settings.privacy.usageData.desc": "Share which features you use with the Dure team through PostHog (US). Never file paths, prompts, repository names or terminal contents. Nothing is sent until you turn this on.",

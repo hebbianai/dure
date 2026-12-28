@@ -89,7 +89,6 @@ export const settings: Record<string, string> = {
 	"settings.agents.missing": "Dossier manquant",
 	"settings.agents.readded": "Compte ajouté à nouveau. Utilisent encore l’ancienne connexion · {names}",
 	"settings.agents.hookTrust": "Hooks à approuver",
-	"settings.accounts.toolServers": "Serveurs d’outils",
 	"settings.recovery.moveUp": "Monter {account}",
 	"settings.recovery.moveDown": "Descendre {account}",
 	"settings.recovery.orderHint": "Les nouveaux agents et la récupération automatique utilisent d’abord le compte dont l’usage serait perdu le plus tôt. Un compte dont la limite hebdomadaire d’un modèle est épuisée passe quand même d’abord pour les agents sur d’autres modèles. Cet ordre départage les égalités et classe les comptes dont l’usage est inconnu. La récupération automatique s’arrête quand aucun compte autorisé n’est disponible.",
@@ -1014,10 +1013,6 @@ export const settings: Record<string, string> = {
 	"settings.privacy.feedback.desc":
 		"L'envoi d'un retour inclut votre message, les six valeurs d'environnement affichées dans cette boîte de dialogue, une adresse de contact si vous en saisissez une, un jeton aléatoire propre à cette installation servant à limiter la fréquence et, sauf si vous la retirez, une capture de la fenêtre de l'application montrant ce qui était à l'écran. Rien n'est envoyé avant que vous n'appuyiez sur Envoyer.",
 	"settings.privacy.feedback.onlyWhenSent": "Seulement quand vous l'envoyez",
-	"settings.accounts.serversHereOne": "1 serveur ajouté dans ce compte",
-	"settings.accounts.serversHereMany": "{count} serveurs ajoutés dans ce compte",
-	"settings.accounts.copyServersTo": "Copier vers…",
-	"settings.accounts.serversCopied": "Copié vers {account} : {names}",
 	"settings.accounts.noAgentRanYet": "Aucun agent n'a encore été exécuté sur ce compte via Dure",
 	"settings.notifications.test.body": "Si cette notification s’affiche, les alertes de fin de l’agent suivront le même chemin.",
 	"settings.privacy.usageData.desc": "Partage les fonctions que vous utilisez avec l'équipe Dure via PostHog (États-Unis). Jamais de chemins de fichiers, de prompts, de noms de dépôts ni de contenu du terminal. Rien n'est envoyé tant que vous n'activez pas cette option.",

@@ -89,7 +89,6 @@ export const settings: Record<string, string> = {
 	"settings.agents.missing": "Falta la carpeta",
 	"settings.agents.readded": "Se añadió de nuevo. Siguen usando el acceso anterior · {names}",
 	"settings.agents.hookTrust": "Falta la confianza en los hooks",
-	"settings.accounts.toolServers": "Servidores de herramientas",
 	"settings.recovery.moveUp": "Subir {account}",
 	"settings.recovery.moveDown": "Bajar {account}",
 	"settings.recovery.orderHint": "Los agentes nuevos y la recuperación automática usan primero la cuenta cuyo uso se perdería antes. Una cuenta con el límite semanal de un modelo agotado sigue yendo primero para los agentes con otros modelos. Este orden resuelve empates y ordena las cuentas de uso desconocido. La recuperación automática se detiene cuando no hay ninguna cuenta permitida disponible.",
@@ -1014,10 +1013,6 @@ export const settings: Record<string, string> = {
 	"settings.privacy.feedback.desc":
 		"Enviar comentarios incluye tu mensaje, los seis valores de entorno que se muestran en ese cuadro de diálogo, una dirección de contacto si escribes una, un token aleatorio por instalación para limitar la frecuencia y, a menos que la quites, una captura de la ventana de la app con lo que hubiera en pantalla. No se envía nada hasta que presionas Enviar.",
 	"settings.privacy.feedback.onlyWhenSent": "Solo cuando lo envías",
-	"settings.accounts.serversHereOne": "1 servidor añadido en esta cuenta",
-	"settings.accounts.serversHereMany": "{count} servidores añadidos en esta cuenta",
-	"settings.accounts.copyServersTo": "Copiar a…",
-	"settings.accounts.serversCopied": "Copiado a {account}: {names}",
 	"settings.accounts.noAgentRanYet": "Ningún agente se ha ejecutado todavía en esta cuenta a través de Dure",
 	"settings.notifications.test.body": "Si ves esta notificación, los avisos de finalización del agente se entregarán por la misma ruta.",
 	"settings.privacy.usageData.desc": "Comparte qué funciones usas con el equipo de Dure a través de PostHog (EE. UU.). Nunca rutas de archivos, prompts, nombres de repositorios ni contenido de la terminal. No se envía nada hasta que lo actives.",
