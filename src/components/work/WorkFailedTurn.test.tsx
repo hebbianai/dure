@@ -28,6 +28,7 @@ import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/m
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -818,6 +819,51 @@ it.each(["terminal", "chat"])("names the group a %s agent's login used up, and g
 	expect(calls.tell).toHaveBeenCalledOnce();
 	// It was told: a second press would tell it twice.
 	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+});
+
+it("offers the model to a terminal agent that goes on by itself after the reset, and its line without one (#4621)", async () => {
+	calls.tell.mockResolvedValue({ taken: true });
+	const continuesAtMs = resetsAtMs + 60_000;
+	const waiting = (failedAtMs: number, faults = {}) => {
+		const shown = failedInTerminal(undefined, true, failedAtMs, grouped);
+		act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: continuesAtMs }, recoveryLimits: {}, recoveryFaults: faults }));
+		return shown;
+	};
+	const switched = groupLimit(2);
+	const card = waiting(14_050);
+	await screen.findByRole("button", { name: withNeon });
+	expect(screen.queryByText("the line")).toBeNull();
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.groupLimit", { model: claudeGroup }));
+	// It still says that it goes on by itself.
+	expect(screen.getByText(t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLang()) }), { exact: false })).toBeTruthy();
+	await press(withNeon);
+	expect(switched).toHaveBeenCalledOnce();
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+
+	// No group has room.
+	groupLimit(100);
+	const full = waiting(14_051);
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+	expect(screen.queryByRole("button")).toBeNull();
+	full.unmount();
+
+	// It waits after a passing fault, not for a reset.
+	groupLimit(2);
+	waiting(14_052, { chatty: { cause: "overloaded" } });
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+	expect(screen.queryByRole("button")).toBeNull();
+	act(() => useAgentAttention.setState({ recoveryWaits: {}, recoveryFaults: {} }));
+});
+
+it("offers the model to a Chat that goes on by itself after the reset too (#4621)", async () => {
+	groupLimit(2);
+	failed("usage_limit", {}, groupedChat, true, 14_053);
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: resetsAtMs + 60_000 } }));
+	await screen.findByRole("button", { name: withNeon });
+	act(() => useAgentAttention.setState({ recoveryWaits: {} }));
 });
 
 it.each(["refused", "failed", "pending"] as const)("tells the agent nothing while its model hasn't changed: %s (#4621)", async (outcome) => {
