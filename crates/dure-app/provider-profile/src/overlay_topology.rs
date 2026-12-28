@@ -60,6 +60,33 @@ pub fn check_provider_profile_links(
     SharedEntries::inspect(home, &account, policy).map(|_| ())
 }
 
+/// Read-only inspection of conflicting own entries in an account folder
+/// (`credential_overlay_wrong_type` or `credential_overlay_wrong_target`).
+/// Returns `None` when the folder has no conflicting own entries or cannot be
+/// inspected, so unknown/unreadable status never blocks switching (#3530).
+pub fn inspect_provider_profile_blocked_links(
+    provider: &str,
+    home: &Path,
+    account: &Path,
+) -> Option<super::BlockedProfileLinks> {
+    let policy = reviewed_overlay_policy(provider).ok()?;
+    let account = require_owned_real_directory(account, "profile directory").ok()?;
+    let entries = SharedEntries::inspect_raw(home, &account, policy).ok()?;
+    let code = entries.blocked_code?;
+    if !matches!(
+        code,
+        "credential_overlay_wrong_type" | "credential_overlay_wrong_target"
+    ) {
+        return None;
+    }
+    let (shown, hidden) = split_listed_names(&entries.blocked);
+    Some(super::BlockedProfileLinks {
+        check: code,
+        entries: shown.iter().map(|name| (*name).to_string()).collect(),
+        more: hidden.len(),
+    })
+}
+
 /// Make a registered account's links to the provider's shared state, under
 /// the profile lock, as a launch makes them, and touch nothing else. A
 /// provider that runs in the folder outside a launch, as the usage check's
@@ -378,6 +405,14 @@ impl SharedEntries {
         account: &Path,
         policy: &OverlayPolicy,
     ) -> Result<Self, String> {
+        let entries = Self::inspect_raw(home, account, policy)?;
+        if let Some(code) = entries.blocked_code {
+            return Err(blocked_error(code, &entries.blocked));
+        }
+        Ok(entries)
+    }
+
+    fn inspect_raw(home: &Path, account: &Path, policy: &OverlayPolicy) -> Result<Self, String> {
         let canonical = &canonical_home(home, policy)?;
         let mut entries = Self::default();
         for &name in policy.shared_directories {
@@ -404,9 +439,6 @@ impl SharedEntries {
         }
         for &name in policy.append_files {
             entries.record(name, Link::AppendFile, canonical, account, None)?;
-        }
-        if let Some(code) = entries.blocked_code {
-            return Err(blocked_error(code, &entries.blocked));
         }
         Ok(entries)
     }
@@ -490,14 +522,13 @@ fn blocked_error(code: &str, names: &[&str]) -> String {
         code,
         format!(
             "the account folder has its own {} where Dure links the shared ones from \
-             the provider's home; move them out of the folder and try again",
+             the provider's home; leave them intact; use another account or add a new one",
             listed_names(names)
         ),
     )
 }
 
-/// "a, b and c", or "a, b and 3 more" once the names pass the byte budget.
-fn listed_names(names: &[&str]) -> String {
+fn split_listed_names<'a>(names: &'a [&'a str]) -> (&'a [&'a str], &'a [&'a str]) {
     let mut bytes = 0;
     let listed = names
         .iter()
@@ -507,7 +538,12 @@ fn listed_names(names: &[&str]) -> String {
         })
         .count()
         .max(1);
-    match names.split_at(listed) {
+    names.split_at(listed)
+}
+
+/// "a, b and c", or "a, b and 3 more" once the names pass the byte budget.
+fn listed_names(names: &[&str]) -> String {
+    match split_listed_names(names) {
         ([only], []) => (*only).to_string(),
         ([shown @ .., last], []) => format!("{} and {last}", shown.join(", ")),
         (shown, hidden) => format!("{} and {} more", shown.join(", "), hidden.len()),
@@ -622,7 +658,7 @@ mod tests {
     use std::path::Path;
 
     const MOVE_OUT: &str = "where Dure links the shared ones from the provider's home; \
-                            move them out of the folder and try again";
+                            leave them intact; use another account or add a new one";
 
     fn has_no_entry(path: &Path) -> bool {
         std::fs::symlink_metadata(path).is_err()
@@ -647,6 +683,15 @@ mod tests {
             refusal
         );
         assert_eq!(check().unwrap_err(), refusal);
+        let blocked =
+            super::inspect_provider_profile_blocked_links("codex", home, &account).unwrap();
+        assert_eq!(blocked.check, "credential_overlay_wrong_type");
+        assert_eq!(blocked.entries, vec!["sessions", "history.jsonl"]);
+        assert_eq!(blocked.more, 0);
+        assert_eq!(
+            super::inspect_provider_profile_blocked_links("codex", home, &home.join("missing")),
+            None
+        );
     }
 
     #[test]

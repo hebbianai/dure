@@ -1015,12 +1015,23 @@ async fn load_or_admit(
         Ok::<_, crate::BackendDispatchError>(if in_place {
             None
         } else {
-            Some(Box::new(
-                state
-                    .credential_profiles
-                    .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
-                    .await?,
-            ))
+            match state
+                .credential_profiles
+                .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
+                .await
+            {
+                Ok(prepared) => Some(Box::new(prepared)),
+                Err(failure) => {
+                    return Err(Box::pin(occupied_target_refusal(
+                        state,
+                        &source,
+                        target_provider_id,
+                        &target_execution_profile,
+                        failure,
+                    ))
+                    .await);
+                }
+            }
         })
     };
     let prepared = match target_checks.await {
@@ -1124,6 +1135,50 @@ async fn load_or_admit(
     Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
 }
 
+fn is_own_entries_check(detail: Option<&str>) -> bool {
+    matches!(
+        crate::runtime_login_failures::preparation_check(detail),
+        Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
+    )
+}
+
+/// Convert a target login launch failure into its wire refusal, enriching
+/// occupied-folder conflicts (`credential_overlay_wrong_type` /
+/// `credential_overlay_wrong_target`) with the next usable account that has
+/// room (`details.alternative`) via the single backend owner
+/// `provider_recovery_api::suggested` (#3530).
+async fn occupied_target_refusal(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    target_provider_id: &ProviderIdV1,
+    target_execution_profile: &AgentExecutionProfileV1,
+    failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+) -> crate::BackendDispatchError {
+    let own_entries = is_own_entries_check(failure.detail.as_deref());
+    let mut refused = crate::BackendDispatchError::from(failure);
+    if !own_entries || target_provider_id != &source.provider_id {
+        return refused;
+    }
+    let excluded_target = target_execution_profile.reference_id();
+    let candidate = crate::provider_recovery_api::suggested(state, &source.agent_id)
+        .await
+        .filter(|profile| Some(profile.reference_id.as_str()) != excluded_target);
+    if let Some(profile) = candidate {
+        let mut details = refused
+            .details
+            .take()
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Some(map) = details.as_object_mut() {
+            map.insert(
+                "alternative".into(),
+                serde_json::Value::String(profile.reference_id),
+            );
+        }
+        refused = refused.with_details(details);
+    }
+    refused
+}
+
 /// Before refusing a person's switch to another login as busy, check whether
 /// the target account folder already holds conflicting own entries where Dure
 /// links shared provider state (`credential_overlay_wrong_type` or
@@ -1168,12 +1223,16 @@ async fn refuse_occupied_or(
         .credential_profiles
         .check_launch_links(target_provider_id, target_execution_profile)
         .await
-        && matches!(
-            crate::runtime_login_failures::preparation_check(failure.detail.as_deref()),
-            Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
-        )
+        && is_own_entries_check(failure.detail.as_deref())
     {
-        return failure.into();
+        return occupied_target_refusal(
+            state,
+            source,
+            target_provider_id,
+            target_execution_profile,
+            failure,
+        )
+        .await;
     }
     busy
 }
