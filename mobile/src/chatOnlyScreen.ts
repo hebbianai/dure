@@ -205,6 +205,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
             hubId: source.id,
             agentId: offers.presentation?.agentId ?? session.session_id,
             sessionId: session.session_id,
+            source,
             title: sessionTitle(session),
           })
         : undefined;
@@ -281,6 +282,7 @@ interface ChatOnlyDeps {
     readonly hubId: string;
     readonly agentId: string;
     readonly sessionId: string;
+    readonly source: SessionChat["source"];
     readonly title: string;
   }) => void;
 }

@@ -22,11 +22,10 @@ import {
   type HubSessions,
   type UnifiedRow,
   type UnifiedSource,
-  allSessionRows,
   flattenRows,
   hubKnowing,
-  hubsForRow,
-  mergeLayouts,
+  routesForRow,
+  currentRowKey,
   notificationsMutedFor,
   type SessionSource,
   sessionOrigin,
@@ -154,8 +153,8 @@ import {
   type AttachFailures,
   sessionInfoFacts,
   sessionInfoText,
-  withAttachFailure,
-  withoutAttachFailure,
+  attachFailureFor,
+  withAttachResult,
 } from "./sessionInfo";
 import { renderSessionInfoSheet } from "./sessionInfoView";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
@@ -265,6 +264,7 @@ type Screen =
        */
       ask?: { serverId: string; workspaceId: string; label: string };
       sessionId: string;
+      source: SessionSource;
       changes: SourceControlChanges;
       /**
        * 다음 커밋에 넣으려고 고른 파일들.
@@ -659,7 +659,7 @@ export function startApp(root: HTMLElement): () => void {
     panel: "none",
     tray: keyTray.load(),
     computersSheet: false,
-    attachFailures: {},
+    attachFailures: [],
     homeApprovals: {},
     lastConversation: loadLastConversation(),
   };
@@ -1552,16 +1552,6 @@ export function startApp(root: HTMLElement): () => void {
 
   // ---------------------------------------------------------------- 세션 전체
 
-  /**
-   * The branch the laptop last said this session sits on.
-   *
-   * One reader, because two would drift: the session header and the source
-   * control screen must never disagree about which branch is open.
-   */
-  function currentBranch(sessionId: string): string | undefined {
-    return allSessionRows(homeListing()).find((row) => row.sessionId === sessionId)?.branch;
-  }
-
   /** The live git read wins over the catalog's creation-time branch snapshot. */
   function sourceControlBranch(
     screenState: Extract<Screen, { kind: "source-control" }>,
@@ -1569,22 +1559,9 @@ export function startApp(root: HTMLElement): () => void {
     if (screenState.changes.kind !== "loading" && screenState.changes.branch) {
       return screenState.changes.branch;
     }
-    return currentBranch(screenState.sessionId);
-  }
-
-  /**
-   * Where a session sits in the laptop's sidebar — desktop, then project.
-   *
-   * The header's trail in 3017:81400 and its siblings. Read from the placement
-   * the laptop published rather than assembled here: the sidebar is its screen,
-   * and a second opinion about which desktop a session is on would drift the
-   * first time somebody moved one. Empty when nothing placed it, and the header
-   * then says what the phone does know instead.
-   */
-  function sessionTrail(sessionId: string): readonly string[] {
-    const seat = mergeLayouts(state.hubLayouts).placements[sessionId];
-    if (seat === undefined) return [];
-    return [seat.desktop, seat.project].filter((segment) => segment.trim() !== "");
+    const listing = homeListing();
+    const key = currentRowKey(listing, screenState.source, screenState.sessionId);
+    return listing.layout.placements[key]?.branch ?? undefined;
   }
 
   /**
@@ -2013,7 +1990,7 @@ export function startApp(root: HTMLElement): () => void {
   const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
   const swipeToList = (to: Screen, back: SwipeAction) => toList(to) ? afterSlide(back) : undefined;
 
-  /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
+  /** Every session on the home list, as the list derives them, remembered listings folded in:
    * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
   function listedRows() {
     return flattenRows(homeListing());
@@ -2060,11 +2037,11 @@ export function startApp(root: HTMLElement): () => void {
     }
     // Only where a paired computer said it can switch this session's account
     // (#287) — an older computer never says so, and is never asked.
-    const hubs = hubsForRow(homeListing(), row);
-    const switchAccount = accountSwitch(row, hubs);
+    const routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source));
+    const switchAccount = accountSwitch(row, routes);
     if (switchAccount) items.push({ id: "account", label: t("account.action"), icon: iconKey, run: switchAccount });
     items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
-    for (const action of agentSettingActions(hubs, row.sessionId)) {
+    for (const action of agentSettingActions(routes)) {
       items.push(agentSettingMenuItem(action, () => { close(); void changeAgentSetting(action); }));
     }
     // Offered whatever the row's state: a session that will not open is the
@@ -2077,7 +2054,7 @@ export function startApp(root: HTMLElement): () => void {
       // list bare in between.
       run: () => setState({ rowMenu: undefined, rowInfo: { rowKey: row.key } }),
     });
-    const removeItem = removeAgentMenuItem(hubs, row.sessionId, row.title,
+    const removeItem = removeAgentMenuItem(routes, row,
       (target) => setState({ rowMenu: undefined, removeConfirm: target }));
     if (removeItem) items.push(removeItem);
     return renderSessionRowMenu(
@@ -2102,11 +2079,12 @@ export function startApp(root: HTMLElement): () => void {
       queueMicrotask(() => setState({ rowInfo: undefined }));
       return undefined;
     }
+    const listing = homeListing();
     const facts = sessionInfoFacts({
       row,
-      hubs: hubsForRow(homeListing(), row),
-      seat: mergeLayouts(state.hubLayouts).placements[row.sessionId],
-      failure: state.attachFailures[row.sessionId],
+      relayed: routesForRow(listing, row.key, sessionOrigin(row.source))[0]?.session,
+      seat: listing.layout.placements[row.key],
+      failure: attachFailureFor(state.attachFailures, listing, row),
       now: Date.now(),
     });
     const close = nativeBack.bind(() => setState({ rowInfo: undefined }));
@@ -2177,7 +2155,7 @@ export function startApp(root: HTMLElement): () => void {
 
   function currentAccountSheet(open: AccountSheet): AccountSheet | undefined {
     const sheet = state.accountSheet;
-    return sheet?.hubId === open.hubId && sheet.sessionId === open.sessionId ? sheet : undefined;
+    return sheet?.hubId === open.hubId && sheet.rowKey === open.rowKey ? sheet : undefined;
   }
 
   function updateAccountSheet(open: AccountSheet, next: (sheet: AccountSheet) => AccountSheet): void {
@@ -2186,11 +2164,11 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** Opens a session's account switch, or nothing where no computer offers it. */
-  function accountSwitch(row: UnifiedRow, hubs = hubsForRow(homeListing(), row)): (() => void) | undefined {
-    const hub = accountHub(row.sessionId, hubs);
-    return hub && (() => {
-      const open: AccountSheet = { sessionId: row.sessionId, hubId: hub.hubId, title: row.title,
-        provider: hub.session.provider_id, stage: { kind: "loading" } };
+  function accountSwitch(row: UnifiedRow, routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source))): (() => void) | undefined {
+    const route = accountHub(routes);
+    return route && (() => {
+      const open: AccountSheet = { rowKey: row.key, sessionId: row.sessionId, hubId: route.hub.hubId, title: row.title,
+        provider: route.session.provider_id, stage: { kind: "loading" } };
       setState({ rowMenu: undefined, accountSheet: open });
       void loadSessionAccounts(open);
     });
@@ -2266,15 +2244,17 @@ export function startApp(root: HTMLElement): () => void {
     gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
-      const shown = "session" in screen && screen.session.session_id === target?.sessionId;
+      const listing = homeListing();
+      const shown = "session" in screen && target?.source &&
+        currentRowKey(listing, screen.source, screen.session.session_id) === currentRowKey(listing, target.source, target.sessionId);
       setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
     },
   });
 
   /** Remember why this session's attach was refused, for its info sheet. */
-  function noteAttachFailure(sessionId: string, detail: string | undefined): void {
+  function noteAttachFailure(source: SessionSource, session: RemoteSession, detail: string | undefined): void {
     if (detail === undefined || detail.trim() === "") return;
-    writeState({ attachFailures: withAttachFailure(state.attachFailures, sessionId, detail, Date.now()) });
+    writeState({ attachFailures: withAttachResult(state.attachFailures, homeListing(), source, session.session_id, { detail, atUnixMs: Date.now() }) });
   }
 
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
@@ -2463,7 +2443,7 @@ export function startApp(root: HTMLElement): () => void {
           ? t("terminal.inputUnconfirmed") : undefined,
         terminalUnavailable: undefined,
         // A watch-only attach leaves the refusal that made it one in place.
-        ...(writable ? { attachFailures: withoutAttachFailure(state.attachFailures, session.session_id) } : {}),
+        ...(writable ? { attachFailures: withAttachResult(state.attachFailures, homeListing(), source, session.session_id) } : {}),
         screen: {
           kind: "terminal",
           source,
@@ -2481,7 +2461,7 @@ export function startApp(root: HTMLElement): () => void {
       }
       const reason = source.kind === "hub" ? hubTerminalFailure(error) : undefined;
       const detail = reason?.detail ?? describeError(error);
-      noteAttachFailure(session.session_id, reason?.diagnostic ?? detail);
+      noteAttachFailure(source, session, reason?.diagnostic ?? detail);
       const tryWatching = writable && !reason?.sameForObserver;
       if (!tryWatching || source.kind === "ssh") {
         if (reason) setState({ banner: undefined, screen: { kind: "terminal-failed", source, session, returnTo, detail } });
@@ -2513,7 +2493,8 @@ export function startApp(root: HTMLElement): () => void {
     if (write && state.opening === session.session_id) return;
     const selected = selectedTerminal(state.screen);
     if (intent !== "reconnect" && selected?.session.session_id === session.session_id &&
-      selected.source.kind === source.kind && selected.source.id === source.id) {
+      selected.source.kind === source.kind && selected.source.id === source.id &&
+      (source.kind === "ssh" || (selected.source.kind === "hub" && selected.source.boxId === source.boxId))) {
       setState({ screen: selected });
       if (intent === "terminal") switchSessionView("terminal");
       return;
@@ -2547,7 +2528,7 @@ export function startApp(root: HTMLElement): () => void {
           if (resolution.state !== "resolved") {
             const banner = resolution.state === "pending"
               ? t("terminal.reconnect.rehostPending") : t("이 세션에 닿을 수 있는 경로가 없습니다");
-            noteAttachFailure(session.session_id, banner);
+            noteAttachFailure(source, session, banner);
             setState({ banner });
             return;
           }
@@ -2563,7 +2544,7 @@ export function startApp(root: HTMLElement): () => void {
       if (isCurrent()) {
         const banner = isCommandError(error) && error.code === "hmux_protocol_version_unsupported"
           ? t("terminal.reconnect.updateRequired") : describeError(error);
-        noteAttachFailure(session.session_id, banner);
+        noteAttachFailure(source, session, banner);
         setState({ banner });
       }
     } finally {
@@ -3902,15 +3883,19 @@ export function startApp(root: HTMLElement): () => void {
       state.terminalUnavailable?.attachmentId !== attachmentId;
 
     const back = terminalBack(returnTo);
+    const listing = homeListing();
+    const key = currentRowKey(listing, source, session.session_id);
+    const seat = listing.layout.placements[key];
+    const routes = routesForRow(listing, key, source);
     return renderSessionScreen(
       {
         machineLabel: source.label,
         waiting: listWaiting(screenState),
-        trail: sessionTrail(session.session_id),
-        branch: currentBranch(session.session_id),
+        trail: seat && [seat.desktop, seat.project],
+        branch: seat?.branch ?? undefined,
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
         session, attached,
-        limitResetsAtMs: sessionLimitResetMs(state.hubSessions, session.session_id),
+        limitResetsAtMs: sessionLimitResetMs(routes),
         runtime: state.terminalRuntime?.attachmentId === attachmentId
           ? state.terminalRuntime.runtime : undefined,
         unavailable: state.terminalUnavailable?.attachmentId === attachmentId
@@ -3961,9 +3946,10 @@ export function startApp(root: HTMLElement): () => void {
         openSourceControl: () => {
           // 이 줄이 어느 목록에서 왔는지가 아니라, 이 세션을 아는 컴퓨터가
           // 누구인지로 정한다.
-          const hubId =
-            hubKnowing(Object.values(state.hubSessions), session.session_id) ??
-            (source.kind === "hub" ? source.id : undefined);
+          const current = homeListing();
+          const latest = routesForRow(current, currentRowKey(current, source, session.session_id), source);
+          const hubId = hubKnowing(latest) ??
+            (source.kind === "hub" && latest.some(({ hub, unique }) => hub.hubId === source.id && unique) ? source.id : undefined);
           // 이 줄이 아는 상자를 그대로 들고 간다.
           //
           // 허브 줄도 어느 상자인지 이미 안다 — `box_id` 는 노트북이 그 호스트에
@@ -3985,6 +3971,7 @@ export function startApp(root: HTMLElement): () => void {
             ...(hubId === undefined ? {} : { hubId }),
             ask,
             sessionId: session.session_id,
+            source,
             changes: { kind: "loading" },
             returnTo: state.screen,
           };
