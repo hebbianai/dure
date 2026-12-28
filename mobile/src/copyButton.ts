@@ -26,7 +26,7 @@ export interface CopyButtonOptions {
 	readonly copyText: CopyText;
 }
 
-export function createCopyButtons(now: () => number = Date.now) {
+export function createCopyButtons(now: () => number = () => Date.now()) {
 	let lastCopy: { readonly key: string; readonly until: number } | undefined;
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 	let disposed = false;
