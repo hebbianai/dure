@@ -930,6 +930,10 @@ async fn hand_on(
         return Ok(Handed::Nothing);
     }
     let _decision = opened.begin_work()?;
+    let _handoff = opened.handoff.lock().await;
+    if !current(state, opened, &planned).await? {
+        return Ok(Handed::Not);
+    }
     for mention in &planned.inbox {
         if let Err(error) = give(state, opened, mention, &mut planned.at_home).await {
             if Away::of(&error).is_none() {
@@ -948,10 +952,138 @@ async fn hand_on(
     Ok(Handed::Kept)
 }
 
+/// A crash after the inbox accepted input but before settlement leaves
+/// the host pointing at a used idempotency key. Finish that handoff before
+/// the author changes the message, without submitting the old input again.
+pub(super) async fn recover_handoff(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    conversation: &ResourceId,
+    seq: u64,
+) -> Result<(), PersonalError> {
+    use super::personal_delivery::{HandedTo, handed_to};
+    for delivery in opened
+        .message_deliveries(conversation.clone(), vec![seq])
+        .await?
+    {
+        if delivery.state != dure_team::conversation::DeliveryState::Pending
+            || delivery.sender.author != opened.person
+        {
+            continue;
+        }
+        let agent = AgentIdV1::new(delivery.agent.as_str())
+            .map_err(|error| PersonalError::Unavailable(error.to_string()))?;
+        if !matches!(
+            handed_to(state, opened, &agent, &delivery)
+                .await
+                .map_err(|e| PersonalError::Unavailable(e.message))?,
+            HandedTo::Terminal
+        ) {
+            let plan = opened
+                .plan_delivery(home, delivery.id, [delivery.agent].into())
+                .await?;
+            opened.keep(home, plan).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Plans are snapshots. If the author won the race, leave settlement to
+/// the next plan. Check a whole release before handing on any part of it.
+async fn current(
+    state: &ServiceState,
+    opened: &Opened,
+    planned: &Planned,
+) -> Result<bool, PersonalError> {
+    for mention in &planned.inbox {
+        let delivery = &mention.delivery;
+        if !opened.current_delivery(delivery).await?
+            || withdraw_previous(state, opened, delivery).await?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A home may have accepted a delivery whose input still waits at its
+/// destination. Cancel that copy by its exact ID before dispatching another.
+/// Run at edit time and again during recovery before giving the new words.
+pub(super) async fn withdraw_previous(
+    state: &ServiceState,
+    opened: &Opened,
+    delivery: &dure_team::conversation::Delivery,
+) -> Result<bool, PersonalError> {
+    let Some(previous) = delivery
+        .update
+        .as_ref()
+        .and_then(|update| update.previous.as_ref())
+    else {
+        return Ok(false);
+    };
+    if delivery.state != dure_team::conversation::DeliveryState::Pending
+        || delivery.sender.author != opened.person
+    {
+        return Ok(false);
+    }
+    let ids = mention_ids(&opened.organization, previous);
+    let agent = AgentIdV1::new(delivery.agent.as_str())
+        .map_err(|e| PersonalError::Unavailable(e.to_string()))?;
+    super::personal_nudges::withdraw_quoting(state, &agent, &delivery.conversation, delivery.seq)
+        .await?;
+    if withdraw_waiting(state, &agent, &ids).await? {
+        opened.unqueue(delivery.clone()).await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(super) async fn withdraw_waiting(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    ids: &InboxMessageIds,
+) -> Result<bool, PersonalError> {
+    let failed = |error: BackendDispatchError| PersonalError::Unavailable(error.message);
+    if state
+        .store
+        .withdraw_unread_work_message(&ids.interaction_id)
+        .await
+        .map_err(|e| PersonalError::Unavailable(e.to_string()))?
+    {
+        return Ok(true);
+    }
+    use crate::agent_inbox::{self, Handed};
+    match agent_inbox::queued_input(state, agent, ids, false)
+        .await
+        .map_err(failed)?
+    {
+        Some(Handed::Withdrawn) => Ok(true),
+        Some(Handed::Waits) => {
+            match agent_inbox::withdraw(state, agent, ids).await {
+                Ok(outcome) => Ok(outcome != Some(Handed::Taken)),
+                Err(error) => {
+                    // A simultaneous queue drain can win the claim.
+                    match agent_inbox::queued_input(state, agent, ids, false).await {
+                        Ok(Some(Handed::Taken)) => Ok(false),
+                        Ok(Some(Handed::Withdrawn)) => Ok(true),
+                        _ => Err(failed(error)),
+                    }
+                }
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Hands on what one decision gives and keeps none of it: a backend that
 /// stops right after it handed on.
 #[cfg(test)]
 pub(crate) async fn hand_only(state: &ServiceState, opened: &Opened, planned: &Planned) {
+    let _handoff = opened.handoff.lock().await;
+    if !current(state, opened, planned).await.unwrap() {
+        return;
+    }
     for mention in &planned.inbox {
         give(state, opened, mention, &mut Vec::new())
             .await

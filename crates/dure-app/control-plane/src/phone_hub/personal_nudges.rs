@@ -35,12 +35,51 @@ fn scope(agent: &str, conversation: &ResourceId) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn key(agent: &str, conversation: &ResourceId, first: u64) -> Key {
+fn prefix(agent: &str, conversation: &ResourceId) -> Key {
     let scope = scope(agent, conversation);
     Key {
-        interaction: format!("message.team-remind.{scope}-{first}-"),
-        input: format!("team-mention-remind-{scope}-{first}-"),
+        interaction: format!("message.team-remind.{scope}-"),
+        input: format!("team-mention-remind-{scope}-"),
     }
+}
+
+fn key(agent: &str, conversation: &ResourceId, first: u64) -> Key {
+    let prefix = prefix(agent, conversation);
+    Key {
+        interaction: format!("{}{first}-", prefix.interaction),
+        input: format!("{}{first}-", prefix.input),
+    }
+}
+
+pub(super) async fn withdraw_quoting(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    conversation: &ResourceId,
+    seq: u64,
+) -> Result<(), PersonalError> {
+    let prefix = prefix(agent.as_str(), conversation);
+    let waiting = state
+        .store
+        .waiting_personal_nudges(agent, &prefix.interaction, &prefix.input)
+        .await
+        .map_err(unavailable)?;
+    for suffix in waiting {
+        let suffix = suffix.strip_suffix("-queued").unwrap_or(&suffix);
+        let Some((first, last)) = suffix.split_once('-') else {
+            continue;
+        };
+        let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) else {
+            continue;
+        };
+        if (first..=last).contains(&seq) {
+            let ids = InboxMessageIds {
+                interaction_id: format!("{}{suffix}", prefix.interaction),
+                input_id: format!("{}{suffix}", prefix.input),
+            };
+            super::personal_route::withdraw_waiting(state, agent, &ids).await?;
+        }
+    }
+    Ok(())
 }
 
 /// The accepted input names the last message actually quoted by this nudge.
@@ -120,6 +159,7 @@ pub(crate) async fn give_at(
     agent: &AgentIdV1,
     now: i64,
 ) -> Result<bool, PersonalError> {
+    let _handoff = opened.handoff.lock().await;
     let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
     let Some(stretch) = opened
         .unanswered_stretch(home.clone(), agent_ref.clone())
@@ -162,6 +202,7 @@ pub(crate) async fn give_at(
             delivery.agent == agent_ref
                 && delivery.seq == message.seq
                 && delivery.state == DeliveryState::Taken
+                && delivery.update.as_ref().is_none_or(|update| update.read)
         }) else {
             break;
         };

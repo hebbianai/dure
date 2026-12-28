@@ -1659,3 +1659,138 @@ async fn a_persons_wake_bounds_unicode_words_and_preserves_the_full_inbox_messag
             .contains(&text)
     );
 }
+
+#[tokio::test]
+async fn an_edit_or_delete_between_route_planning_and_handover_supersedes_the_plan() {
+    for remove in [false, true] {
+        let m = Mentioned::start().await;
+        let (seq, id) = m.mention("stale words", "race").await;
+        let opened = m.opened().await;
+        let plan = opened
+            .plan_delivery(
+                &m.home(),
+                id.clone(),
+                [AgentRef::new(AGENT).unwrap()].into(),
+            )
+            .await
+            .unwrap();
+        let change = if remove {
+            Command::Delete {
+                conversation: m.notes.clone(),
+                seq,
+                signed: None,
+            }
+        } else {
+            Command::Edit {
+                conversation: m.notes.clone(),
+                seq,
+                body: "current words".into(),
+                signed: None,
+            }
+        };
+        command(&m.state, None, &change).await.unwrap();
+        hand_only(&m.state, &opened, &plan).await;
+        let mut route = m.restart().await;
+        m.pass(&mut route, &Turns::new(counted(0, false))).await;
+        assert_eq!(m.wakes.requests().len(), usize::from(!remove));
+        if !remove {
+            let message = m.message_of(&id).await.to_string();
+            assert!(
+                message.contains("current words") && !message.contains("stale words"),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn editing_after_an_interrupted_handoff_replaces_the_unread_inbox_entry() {
+    let m = Mentioned::start().await;
+    let (seq, id) = m.mention("old input", "interrupted").await;
+    let opened = m.opened().await;
+    let plan = opened
+        .plan_delivery(&m.home(), id, [AgentRef::new(AGENT).unwrap()].into())
+        .await
+        .unwrap();
+    hand_only(&m.state, &opened, &plan).await;
+    let mut route = m.restart().await;
+    command(
+        &m.state,
+        None,
+        &Command::Edit {
+            conversation: m.notes.clone(),
+            seq,
+            body: "new input".into(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    m.pass(&mut route, &Turns::new(counted(0, false))).await;
+    let read = super::inbox_digest_tests::worker_read(
+        &m.state,
+        &m.context,
+        "after-edit",
+        &json!(0),
+        128,
+        None,
+    )
+    .await
+    .to_string();
+    let deliveries = m
+        .opened()
+        .await
+        .message_deliveries(m.notes.clone(), vec![seq])
+        .await
+        .unwrap();
+    let latest = &deliveries[0].id;
+    let ids = mention_ids(&opened.organization, latest);
+    assert!(read.contains(&ids.interaction_id), "{read}");
+    let text = m.message_of(latest).await.to_string();
+    assert!(
+        text.contains("new input") && !text.contains("old input"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn deleting_an_unobserved_inbox_message_removes_it_from_the_next_read() {
+    let m = Mentioned::start().await;
+    let (seq, id) = m.mention("withdraw before read", "withdraw").await;
+    let turns = Turns::new(counted(0, false));
+    m.pass(&mut Route::default(), &turns).await;
+    let ids = mention_ids(&m.opened().await.organization, &id);
+    assert_eq!(m.state_of(&id).await, Some(DeliveryState::Taken));
+    command(
+        &m.state,
+        None,
+        &Command::Delete {
+            conversation: m.notes.clone(),
+            seq,
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut route = m.restart().await;
+    m.pass(&mut route, &turns).await;
+    assert!(m.waiting().await.is_empty());
+    let read = super::inbox_digest_tests::worker_read(
+        &m.state,
+        &m.context,
+        "after-delete",
+        &json!(0),
+        128,
+        None,
+    )
+    .await;
+    assert!(!read.to_string().contains(&ids.interaction_id), "{read}");
+    assert!(
+        m.state
+            .store
+            .orchestration_message_progress(&ids.interaction_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

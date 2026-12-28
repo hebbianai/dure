@@ -44,9 +44,21 @@ pub(super) async fn annotate(
         .map_err(personal_error)?;
     let mut chat_tail: Option<Option<AgentTimelinePageV1>> = None;
     for seq in seqs {
-        let mut status = if seq <= reply.answered {
+        // A conversation-wide read or reply may belong to the old words.
+        // For a revision only its own input, or an answer since, counts.
+        let current = deliveries
+            .iter()
+            .find(|d| d.seq == seq && d.agent == reply.agent);
+        let update = current.and_then(|d| d.update.as_ref());
+        let answered = seq <= reply.answered
+            && update.is_none_or(|u| {
+                reply.posted > u.after
+                    && current
+                        .is_some_and(|d| d.state == dure_team::conversation::DeliveryState::Taken)
+            });
+        let mut status = if answered {
             MessageStatus::Answered
-        } else if seq <= reply.read {
+        } else if update.map_or(seq <= reply.read, |u| u.read) {
             MessageStatus::Read
         } else {
             MessageStatus::Sent

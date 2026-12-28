@@ -725,6 +725,38 @@ async fn terminal_followups_wait_only_until_a_wake_is_written_or_the_inbox_is_re
 }
 
 #[tokio::test]
+async fn an_answer_to_old_words_cannot_answer_an_edit_on_the_same_sequence() {
+    let m = Mentioned::start().await;
+    let conversation = direct(&m).await;
+    let seq = post(&m, &conversation, None, "original", "One thought").await;
+    m.pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    let old = completed(&m, &conversation, vec![seq], "old-turn").await;
+    assert!(reply(&m, &old).await);
+    let edit = Command::Edit {
+        conversation: conversation.clone(),
+        seq,
+        body: "A newer thought".into(),
+        signed: None,
+    };
+    command(&m.state, None, &edit).await.unwrap();
+    assert!(!reply(&m, &old).await);
+    m.pass(&mut Route::default(), &Turns::new(counted(1, false)))
+        .await;
+    let current = completed(&m, &conversation, vec![seq], "new-turn").await;
+    assert!(reply(&m, &current).await);
+    assert!(!reply(&m, &current).await);
+    let page = messages(&m, &conversation).await;
+    assert_eq!(page.as_array().unwrap().len(), 3);
+    assert!(
+        page[2]["clientId"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("-{seq}"))
+    );
+}
+
+#[tokio::test]
 async fn a_personal_receipt_is_read_only_after_the_agent_observes_its_message() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;
@@ -767,6 +799,68 @@ async fn a_personal_receipt_is_read_only_after_the_agent_observes_its_message() 
     )
     .await;
     assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+    let edit = |body: &str| Command::Edit {
+        conversation: conversation.clone(),
+        seq,
+        body: body.into(),
+        signed: None,
+    };
+    command(&mentioned.state, None, &edit(" A  question\n"))
+        .await
+        .unwrap();
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+    for body in ["first edit", "final edit"] {
+        command(&mentioned.state, None, &edit(body)).await.unwrap();
+    }
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    let mut route = mentioned.restart().await;
+    let [(change, _)] = &mentioned.waiting().await[..] else {
+        panic!("one correction")
+    };
+    mentioned
+        .pass(&mut route, &Turns::new(counted(1, false)))
+        .await;
+    let text = mentioned.message_of(change).await.to_string();
+    assert!(
+        text.contains("final edit") && !text.contains("first edit"),
+        "{text}"
+    );
+    super::super::inbox_digest_tests::worker_read(
+        &mentioned.state,
+        &mentioned.context,
+        "read-correction",
+        &json!(0),
+        128,
+        None,
+    )
+    .await;
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+    command(
+        &mentioned.state,
+        None,
+        &Command::Delete {
+            conversation,
+            seq,
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut route = mentioned.restart().await;
+    let [(removed, _)] = &mentioned.waiting().await[..] else {
+        panic!("one retraction")
+    };
+    mentioned
+        .pass(&mut route, &Turns::new(counted(2, false)))
+        .await;
+    assert!(
+        mentioned
+            .message_of(removed)
+            .await
+            .to_string()
+            .contains(&format!("took message {seq} back"))
+    );
+    assert!(mentioned.waiting().await.is_empty());
 }
 
 #[tokio::test]
@@ -1797,6 +1891,53 @@ async fn only_a_completed_work_input_without_final_text_qualifies_for_a_nudge() 
     assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::NoText);
     turn.response = Some("The answer".into());
     assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::Posted);
+}
+
+#[tokio::test]
+async fn deleting_one_of_a_reminders_messages_withdraws_its_waiting_copy() {
+    let m = Mentioned::start().await;
+    let conversation = direct(&m).await;
+    let first = post(&m, &conversation, None, "first", "remove from the reminder").await;
+    let second = post(&m, &conversation, None, "second", "keep this line").await;
+    m.pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    let mut ignored = completed(&m, &conversation, vec![first, second], "no-answer").await;
+    ignored.response = None;
+    assert!(!reply(&m, &ignored).await);
+    assert!(nudge(&m, i64::MAX).await);
+    let opened = m.opened().await;
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), vec![first, second])
+        .await
+        .unwrap();
+    let ids =
+        |index: usize| mention_ids(&opened.organization, &deliveries[index].id).interaction_id;
+    command(
+        &m.state,
+        None,
+        &Command::Delete {
+            conversation,
+            seq: first,
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    m.restart().await;
+    let read = super::super::inbox_digest_tests::worker_read(
+        &m.state,
+        &m.context,
+        "after-delete",
+        &json!(0),
+        128,
+        None,
+    )
+    .await
+    .to_string();
+    assert!(
+        read.contains(&ids(1)) && !read.contains(&ids(0)) && !read.contains("message.team-remind."),
+        "{read}"
+    );
 }
 
 #[tokio::test]

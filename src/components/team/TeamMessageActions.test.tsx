@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { revealLabel } from "@/lib/files/revealLabel";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import {
 	conversationKey,
 	type TeamChannelsActions,
@@ -556,5 +556,38 @@ describe("reacting to a message", () => {
 		}
 		fireEvent.click(items[0]);
 		await waitFor(() => expect(react).toHaveBeenCalledWith(C, 1, "👍", true));
+	});
+});
+
+describe("changing my message to an agent", () => {
+	beforeAll(async () => {
+		const previous = currentLang();
+		await ensureLangLoaded("en");
+		setLang("en");
+		return () => setLang(previous);
+	});
+
+	it("explains who gets the edit beside the keyboard hint", () => {
+		show(message({ author: "mina" }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));
+		expect(screen.getByText((text) => text.includes(t("team.message.editHint"))).textContent).toMatch(/agent gets the new text/i);
+	});
+
+	it.each(["sent", "waits", "read", "answered"] as const)("confirms deletion after %s", (receipt) => {
+		show(message({ author: "mina", receipt }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.delete") }));
+		if (receipt === "read" || receipt === "answered") {
+			expect(screen.getByText(/agent has already read/i)).toBeTruthy();
+		} else {
+			expect(screen.getByText(t("team.message.deleteQuestion"))).toBeTruthy();
+		}
+	});
+
+	it("shows the receipt for the words currently displayed", () => {
+		for (const [receipt, expected] of [["read", "read"], ["sent", "saved"], ["read", "read"]] as const) {
+			show(message({ author: "mina", receipt, editedAtMs: 5 }));
+			expect(screen.getByText(t(`team.message.receipt.${expected}`))).toBeTruthy();
+			cleanup();
+		}
 	});
 });

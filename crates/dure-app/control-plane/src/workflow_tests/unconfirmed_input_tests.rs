@@ -577,3 +577,130 @@ async fn an_unanswered_local_queue_dispatch_reads_as_unconfirmed_after_replaceme
     assert!(chat.provider.heard().is_empty());
     assert!(chat.queue().await.is_empty());
 }
+
+#[tokio::test]
+async fn team_edits_replace_queued_chat_input_and_delete_withdraws_it_even_after_a_refused_steer() {
+    use dure_app::AgentQueuedTurnStore as _;
+    for refused in [false, true] {
+        let listed = Listed::working().await;
+        let chat = &listed.chat;
+        if refused {
+            chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+            *chat.provider.refusal.lock().unwrap() = Some("steer_unsupported");
+        }
+        listed.write("original").await;
+        let [original] = &chat.queue().await[..] else {
+            panic!("one queued")
+        };
+        assert_eq!(original.ends_with("-queued"), refused);
+        for body in ["intermediate", "newest"] {
+            let edit = dure_team::host::Command::Edit {
+                conversation: listed.dm.clone(),
+                seq: 1,
+                body: body.into(),
+                signed: None,
+            };
+            personal::command(&chat.state, None, &edit).await.unwrap();
+            pass(
+                &chat.state,
+                &listed.opened,
+                &mut Route::default(),
+                &Runtimes,
+            )
+            .await
+            .unwrap();
+            let page = chat
+                .state
+                .store
+                .read_queued_agent_turns(&chat.conversation.binding.interaction_session_id, 0)
+                .await
+                .unwrap();
+            assert_eq!(page.inputs.len(), 1);
+            let kept = chat
+                .state
+                .store
+                .inspect_agent_input(
+                    &chat.conversation.binding.interaction_session_id,
+                    &page.inputs[0].client_message_id,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(kept.intent().input.contains(body));
+            assert!(!kept.intent().input.contains("changed message"));
+        }
+        let delete = dure_team::host::Command::Delete {
+            conversation: listed.dm.clone(),
+            seq: 1,
+            signed: None,
+        };
+        personal::command(&chat.state, None, &delete).await.unwrap();
+        pass(
+            &chat.state,
+            &listed.opened,
+            &mut Route::default(),
+            &Runtimes,
+        )
+        .await
+        .unwrap();
+        assert!(chat.queue().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn team_chat_receives_one_correction_after_a_concurrent_handoff_then_one_retraction() {
+    use dure_team::host::Command;
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let confirms = Arc::new(Semaphore::new(0));
+    *chat.provider.confirms.lock().unwrap() = Some(confirms.clone());
+    let edit = Command::Edit {
+        conversation: listed.dm.clone(),
+        seq: 1,
+        body: "Run the tests instead".into(),
+        signed: None,
+    };
+    let change = async {
+        while chat.provider.heard().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let changing = personal::command(&chat.state, None, &edit);
+        let finish = async {
+            tokio::task::yield_now().await;
+            confirms.add_permits(3);
+        };
+        let (changed, _) = tokio::join!(changing, finish);
+        changed.unwrap();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(listed.write("original"), change);
+    })
+    .await
+    .expect("the provider and the edit make progress");
+    let deliver = || async {
+        pass(
+            &chat.state,
+            &listed.opened,
+            &mut Route::default(),
+            &Runtimes,
+        )
+        .await
+        .unwrap();
+    };
+    deliver().await;
+    let delete = Command::Delete {
+        conversation: listed.dm.clone(),
+        seq: 1,
+        signed: None,
+    };
+    personal::command(&chat.state, None, &delete).await.unwrap();
+    deliver().await;
+    deliver().await;
+    let heard = chat.provider.heard();
+    assert_eq!(heard.len(), 3, "{heard:?}");
+    assert!(heard[0].contains(TEXT));
+    assert!(heard[1].contains("changed message 1") && heard[1].contains("Run the tests instead"));
+    assert!(heard[2].contains("took message 1 back"));
+    assert!(chat.queue().await.is_empty());
+}

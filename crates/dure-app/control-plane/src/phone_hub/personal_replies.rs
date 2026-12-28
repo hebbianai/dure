@@ -696,6 +696,10 @@ pub(crate) async fn conclude(
         agent: agent_ref,
         conversation: conversation.clone(),
         received_seq: received,
+        delivery: deliveries
+            .iter()
+            .find(|d| d.seq == received && d.agent.as_str() == agent.as_str())
+            .map(|d| d.id.clone()),
         client_id: client_id(agent.as_str(), &turn.key, received),
         next_start: next,
     };

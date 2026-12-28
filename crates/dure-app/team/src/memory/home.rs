@@ -81,6 +81,30 @@ impl MemoryHome {
         self
     }
 
+    /// Refresh a held copy on the next contact with its host. A held copy
+    /// keeps its place in line and its original sender and turn authority.
+    pub(super) fn refresh(
+        &mut self,
+        organization: &OrgId,
+        mut fetch: impl FnMut(&Deliver) -> Option<Deliver>,
+    ) {
+        for held in self.held.values_mut().flatten() {
+            let Held::Team(item) = held else { continue };
+            if &item.organization != organization {
+                continue;
+            }
+            if let Some(current) = fetch(item) {
+                if current.delivery.update.is_some() {
+                    item.delivery.body = current.delivery.body;
+                    item.delivery.update = current.delivery.update;
+                }
+            } else {
+                item.delivery.body.clear();
+                self.withdrawn.insert(item.delivery.id.clone());
+            }
+        }
+    }
+
     fn let_go(&mut self, agent: &AgentRef, held: &InboxRef) {
         if let Some(waiting) = self.held.get_mut(agent) {
             waiting.retain(|item| &item.id() != held);

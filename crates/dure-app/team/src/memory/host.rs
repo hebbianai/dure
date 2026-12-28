@@ -211,7 +211,7 @@ impl MemoryHost {
         &self.route
     }
 
-    fn hosting<'a>(&'a self, policy: &'a Policy) -> Host<'a> {
+    pub(super) fn hosting<'a>(&'a self, policy: &'a Policy) -> Host<'a> {
         Host {
             policy,
             facts: self,
@@ -665,6 +665,15 @@ impl MemoryHost {
                 }
                 Change::AddDelivery(delivery) => {
                     self.deliveries.push(delivery);
+                }
+                Change::ReviseDelivery(mut updated) => {
+                    if let Some(current) = self.deliveries.iter_mut().find(|it| it.id == updated.id)
+                    {
+                        if updated.state == DeliveryState::Held {
+                            updated.body.clear();
+                        }
+                        *current = updated;
+                    }
                 }
                 Change::SettleDelivery { id, state } => {
                     let settled = self.deliveries.iter_mut().find(|it| it.id == id);
@@ -1357,6 +1366,21 @@ impl HostFacts for MemoryHost {
 
     fn managers(&self, agent: &PrincipalId) -> Vec<PrincipalId> {
         self.managers.get(agent).cloned().unwrap_or_default()
+    }
+
+    fn message_deliveries(&self, conversation: &ResourceId, seq: u64) -> Vec<Delivery> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut latest: Vec<_> = self
+            .deliveries
+            .iter()
+            .rev()
+            .filter(|d| {
+                &d.conversation == conversation && d.seq == seq && seen.insert(&d.principal)
+            })
+            .cloned()
+            .collect();
+        latest.reverse();
+        latest
     }
 
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery> {

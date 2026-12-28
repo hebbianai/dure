@@ -26,10 +26,28 @@ pub enum Dispatch {
     Cancel(Change),
 }
 
-/// Decides, at `now_ms`, whether a pending delivery still goes out. Between
+/// Decides, at `now_ms`, whether a pending delivery still goes out or
+/// a home can refresh one it holds. Between
 /// a post and its delivery a member can be removed or an agent unseated, so
 /// what allowed the delivery is asked again here.
 pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
+    // A caller may have selected the ID before an edit. Only the stored
+    // sender, recipient and words may cross the link.
+    let cancel = || {
+        Dispatch::Cancel(Change::SettleDelivery {
+            id: delivery.id.clone(),
+            state: DeliveryState::Cancelled,
+        })
+    };
+    let Some(mut current) = host.facts.delivery(&delivery.id) else {
+        return cancel();
+    };
+    if current.home != delivery.home
+        || !matches!(current.state, DeliveryState::Pending | DeliveryState::Held)
+    {
+        return cancel();
+    }
+    let delivery = &current;
     let context = Context {
         now_ms,
         attested: Attested::No,
@@ -50,19 +68,22 @@ pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
     );
     // A message deleted or swept away before it was delivered is not
     // delivered: its text is no longer anyone's to read.
-    let still_there = host
-        .facts
-        .message(&delivery.conversation, delivery.seq)
-        .is_some_and(|message| message.deleted_at_ms.is_none());
-    if still_reaches && still_seated && still_there {
-        Dispatch::Send(Deliver {
-            organization: host.organization.clone(),
-            delivery: delivery.clone(),
-        })
-    } else {
-        Dispatch::Cancel(Change::SettleDelivery {
-            id: delivery.id.clone(),
-            state: DeliveryState::Cancelled,
-        })
+    let Some(message) = host.facts.message(&delivery.conversation, delivery.seq) else {
+        return cancel();
+    };
+    if !still_reaches
+        || !still_seated
+        || message.deleted_at_ms.is_some() != delivery.retracted()
+        || message.author != delivery.sender.author
+    {
+        return cancel();
     }
+    // The host drops its second copy of the body once the home holds it.
+    if delivery.state == DeliveryState::Held {
+        current.body = message.body;
+    }
+    Dispatch::Send(Deliver {
+        organization: host.organization.clone(),
+        delivery: current,
+    })
 }

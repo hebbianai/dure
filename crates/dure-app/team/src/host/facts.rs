@@ -236,6 +236,9 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// said. Empty for an agent nobody manages, and for anyone else.
     fn managers(&self, agent: &PrincipalId) -> Vec<PrincipalId>;
 
+    /// The current delivery per original recipient, in creation order.
+    fn message_deliveries(&self, conversation: &ResourceId, seq: u64) -> Vec<Delivery>;
+
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery>;
 
     /// The oldest deliveries still waiting to be sent to `home`, made after

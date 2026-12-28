@@ -31,6 +31,7 @@ pub(crate) struct Mention {
     pub(crate) item: InboxItem,
     /// The message's place in its channel.
     pub(crate) seq: u64,
+    pub(crate) delivery: Delivery,
     /// The channel's name now, if it has one.
     pub(crate) channel: Option<String>,
     /// The agent of this backend that wrote it; `None` when the person did.
@@ -573,7 +574,11 @@ fn mention(
     let by_agent = (author != person)
         .then(|| facts.agent_home(author).map(|(_, agent)| agent))
         .flatten();
-    let answers = answered(facts, &item, message.answers);
+    let answers = if delivery.update.is_none() {
+        answered(facts, &item, message.answers)
+    } else {
+        None
+    };
     Some(Mention {
         item,
         seq,
@@ -581,7 +586,8 @@ fn mention(
         by_agent,
         answers,
         message: message.id,
-        principal: delivery.principal,
+        principal: delivery.principal.clone(),
+        delivery,
         notices: message.not_delivered,
     })
 }

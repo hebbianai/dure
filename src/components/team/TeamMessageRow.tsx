@@ -245,7 +245,9 @@ export function TeamMessageRow({
 	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
 	// Where its words stand below again for an agent, what became of them is
 	// said there.
-	const beside = missed ? (snapshot.messages.get(conversation) ?? []) : [];
+	const beside = missed || (mode === "edit" && message.threadRoot !== undefined)
+		? (snapshot.messages.get(conversation) ?? [])
+		: [];
 	const notDelivered = message.notDelivered?.filter(
 		({ agent, reason }) =>
 			!canSendAgain(reason) || !beside.some((each) => each.author === viewer && each.clientId === sentAgainAs(message, agent)),
@@ -336,6 +338,11 @@ export function TeamMessageRow({
 					<p className={cn("m-0 text-muted-foreground", ITALIC_CLASS)}>{t("team.message.deleted")}</p>
 				) : mode === "edit" ? (
 					<EditBody
+						toAgent={Boolean(
+							(place?.kind === "dm" && (organization?.personal || place.parties?.some((id) => directory.get(id)?.kind === "agent"))) ||
+							mentioned.some((party) => party.kind === "agent") ||
+							(starter && directory.get(starter)?.kind === "agent")
+						)}
 						body={message.body}
 						busy={busy}
 						closed={closed}
@@ -386,7 +393,9 @@ export function TeamMessageRow({
 				)}
 				{mode === "confirmDelete" && controls.remove && (
 					<InlineConfirmRow
-						question={t("team.message.deleteQuestion")}
+						question={message.receipt === "read" || message.receipt === "answered"
+							? t("team.message.deleteAfterRead")
+							: t("team.message.deleteQuestion")}
 						confirmLabel={t("team.message.delete")}
 						cancelLabel={t("common.cancel")}
 						busy={busy}

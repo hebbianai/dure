@@ -145,7 +145,8 @@ function page(messages: readonly TeamMessage[], range: TeamRange, limit: number)
 		picked = after.slice(0, limit);
 		more = after.length > picked.length;
 	}
-	return { answer: "messages", with: { messages: picked.map(wireMessage), more } };
+	const receipts = picked.flatMap(({ seq, receipt }) => receipt ? [{ seq, status: receipt }] : []);
+	return { answer: "messages", with: { messages: picked.map(wireMessage), more, receipts } };
 }
 
 /** The fake, and what a test does as someone else in it. */

@@ -214,10 +214,43 @@ pub(super) async fn serve(
                 Command::Post { conversation, .. } => Some(conversation.clone()),
                 _ => None,
             };
+            let revising = match (&who, &command) {
+                (
+                    Who::Person { .. },
+                    Command::Edit {
+                        conversation, seq, ..
+                    }
+                    | Command::Delete {
+                        conversation, seq, ..
+                    },
+                ) => Some((conversation.clone(), *seq)),
+                _ => None,
+            };
+            let _handoff = if revising.is_some() {
+                Some(opened.handoff.lock().await)
+            } else {
+                None
+            };
+            if let Some((conversation, seq)) = &revising {
+                super::personal_route::recover_handoff(state, &opened, &home, conversation, *seq)
+                    .await
+                    .map_err(personal_error)?;
+            }
             let mut ran = match opened.run(&home, who, command).await {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };
+            if let (Some((conversation, seq)), Decided::Done(_)) = (revising, &ran) {
+                for delivery in opened
+                    .message_deliveries(conversation, vec![seq])
+                    .await
+                    .map_err(personal_error)?
+                {
+                    super::personal_route::withdraw_previous(state, &opened, &delivery)
+                        .await
+                        .map_err(personal_error)?;
+                }
+            }
             if let (Some(conversation), Decided::Done(Reply::Posted { seq, not_delivered })) =
                 (posting, &mut ran)
             {

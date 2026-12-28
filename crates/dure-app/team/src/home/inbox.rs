@@ -224,7 +224,7 @@ pub(super) fn inbox_item(deliver: &Deliver, origin: &TeamOrigin) -> InboxItem {
         organization: deliver.organization.clone(),
         conversation: delivery.conversation.clone(),
         thread: delivery.thread,
-        body: delivery.body.clone(),
+        body: delivery.words(&delivery.body),
         sender: delivery.sender.clone(),
         by_owner: origin.by_owner,
     }

@@ -599,6 +599,14 @@ impl HostFacts for Facts<'_> {
         self.found(agent::managers(self.connection, agent))
     }
 
+    fn message_deliveries(&self, conversation: &ResourceId, seq: u64) -> Vec<Delivery> {
+        self.found(agent::message_deliveries(
+            self.connection,
+            conversation,
+            &[seq],
+        ))
+    }
+
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery> {
         self.found(agent::delivery(self.connection, id))
     }

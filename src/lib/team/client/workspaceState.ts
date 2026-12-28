@@ -457,6 +457,14 @@ function posted(state: WorkspaceState, message: TeamMessage): WorkspaceState {
 	return next;
 }
 
+/** A watch carries no page receipts. Only an edit that changes the words
+ * needs a fresh receipt. Match the host's whitespace comparison. */
+function editedReceipt(held: TeamMessage, edited: TeamMessage) {
+	if (edited.receipt || !held.receipt) return edited.receipt;
+	const words = (body: string) => body.trim().replace(/\s+/gu, " ");
+	return words(held.body) === words(edited.body) ? held.receipt : "sent";
+}
+
 function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 	switch (event.event) {
 		case "conversation": {
@@ -484,6 +492,7 @@ function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 					? (removedOver(held, event.message) ?? held)
 					: {
 							...event.message,
+							receipt: event.event === "edited" ? editedReceipt(held, event.message) : undefined,
 							// Edits and deletes carry the message as it is now, but
 							// its reply count is the latest read's.
 							replies: held.replies,

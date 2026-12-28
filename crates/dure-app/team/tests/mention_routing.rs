@@ -832,10 +832,10 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
     world.run("prn-theo", edit).expect("changed");
     // What was deleted is no longer anyone's to read, the agent included:
     // its delivery is closed and nothing of it is sent. What was changed
-    // goes as it was made: a delivery sends on the text it was made with.
+    // goes once, with the latest words.
     let inbox = world.link("prn-mina").deliver(NOW);
     let texts: Vec<&str> = inbox.iter().map(|item| item.body.as_str()).collect();
-    assert_eq!(texts, ["lead, look at ths"]);
+    assert_eq!(texts, ["lead, look at this"]);
     let states: Vec<(u64, DeliveryState)> = world
         .host
         .deliveries()
@@ -1431,4 +1431,137 @@ fn a_backend_that_never_said_it_held_a_delivery_still_says_what_became_of_it() {
         world.host.run(&world.policy, &citing, &answer),
         Err(Refusal::DeliveryNotTaken)
     );
+}
+
+fn change_words(seq: u64, body: &str) -> Command {
+    Command::Edit {
+        conversation: conversation("design"),
+        seq,
+        body: body.into(),
+        signed: None,
+    }
+}
+
+#[test]
+fn a_signed_channel_edit_and_retraction_reach_only_the_original_recipient_once() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    world.mina_home.join_remote(
+        support::world::org(support::world::HARBOR),
+        principal("prn-mina"),
+    );
+    let seq = world.post("prn-theo", "design", None, "old words", &[&lead]);
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    let edit = change_words(seq, "forged");
+    assert!(world.run("prn-mina", edit.clone()).is_err());
+    assert!(
+        world
+            .host
+            .run(&world.policy, &caller("prn-theo"), &edit)
+            .is_err()
+    );
+    world
+        .run("prn-theo", change_words(seq, " old  \r\nwords "))
+        .unwrap();
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    for words in ["intermediate", "latest"] {
+        world.run("prn-theo", change_words(seq, words)).unwrap();
+    }
+    let inbox = world.link("prn-mina").deliver(NOW);
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].thread, seq);
+    assert!(inbox[0].body.contains(&format!("message {seq}")));
+    assert!(
+        inbox[0]
+            .body
+            .contains("go by these; if what you already did differs, say so")
+    );
+    assert!(inbox[0].body.contains("latest"));
+    assert!(!inbox[0].body.contains("intermediate"));
+    world
+        .run(
+            "prn-theo",
+            Command::Delete {
+                conversation: conversation("design"),
+                seq,
+                signed: None,
+            },
+        )
+        .unwrap();
+    let inbox = world.link("prn-mina").deliver(NOW);
+    assert_eq!(inbox.len(), 1);
+    assert!(inbox[0].body.contains(&format!("took message {seq} back")));
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+}
+
+#[test]
+fn the_home_releases_only_the_latest_words_after_a_hold() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    world.mina_home.join_remote(
+        support::world::org(support::world::HARBOR),
+        principal("prn-mina"),
+    );
+    world.turn_starts("prn-mina", "lead", TurnCause::Owner);
+    let seq = world.post("prn-theo", "design", None, "old words", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    let deleted = world.post("prn-theo", "design", None, "never release", &[&lead]);
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    world
+        .run(
+            "prn-theo",
+            Command::Delete {
+                conversation: conversation("design"),
+                seq: deleted,
+                signed: None,
+            },
+        )
+        .unwrap();
+    world
+        .run("prn-theo", change_words(seq, "new words"))
+        .unwrap();
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    let moved = world.turn_ends("prn-mina", "lead");
+    let [dure_team::home::Released::Team(item)] = moved.inbox.as_slice() else {
+        panic!("{moved:?}")
+    };
+    assert_eq!(item.body, "new words");
+}
+
+#[test]
+fn agent_changes_and_moderation_never_speak_as_a_person() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    let post = world.message("design", None, "from the bot", &[&lead]);
+    let Ok(Reply::Posted { seq, .. }) = world.as_agent("prn-theo", "bot", NOW, post) else {
+        panic!("post")
+    };
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    world
+        .as_agent("prn-theo", "bot", NOW, change_words(seq, "different"))
+        .unwrap();
+    world
+        .as_agent(
+            "prn-theo",
+            "bot",
+            NOW,
+            Command::Delete {
+                conversation: conversation("design"),
+                seq,
+                signed: None,
+            },
+        )
+        .unwrap();
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    let Design {
+        mut world, lead, ..
+    } = design();
+    let seq = world.post("prn-theo", "design", None, "from Theo", &[&lead]);
+    assert_eq!(world.link("prn-mina").deliver(NOW).len(), 1);
+    let remove = support::world::take_down(&world.host, &conversation("design"), seq);
+    world.run("prn-mina", remove).unwrap();
+    assert!(world.link("prn-mina").deliver(NOW).is_empty());
 }

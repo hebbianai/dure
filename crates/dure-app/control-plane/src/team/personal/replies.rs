@@ -132,15 +132,39 @@ impl Opened {
             let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
                 return Vec::new();
             };
-            let mut page = facts.messages(&conversation, Among::All, Range::Latest, 200);
+            let page = facts.messages(&conversation, Among::All, Range::Latest, 200);
             let answered = page
                 .iter()
                 .filter(|m| m.author == principal && covers(m, next_start))
                 .map(answered_through)
                 .max()
                 .unwrap_or(0);
-            page.retain(|m| m.author == person && m.seq > answered && m.deleted_at_ms.is_none());
-            page
+            let mut waiting = Vec::new();
+            for m in &page {
+                if m.author != person || m.deleted_at_ms.is_some() {
+                    continue;
+                }
+                if m.seq > answered
+                    || (m.edited_at_ms.is_some()
+                        && facts
+                            .message_deliveries(&conversation, m.seq)
+                            .iter()
+                            .any(|delivery| {
+                                delivery.principal == principal
+                                    && delivery.update.as_ref().is_some_and(|update| {
+                                        !page.iter().any(|reply| {
+                                            reply.author == principal
+                                                && reply.seq > update.after
+                                                && covers(reply, next_start)
+                                                && answered_through(reply) >= m.seq
+                                        })
+                                    })
+                            }))
+                {
+                    waiting.push(m.clone());
+                }
+            }
+            waiting
         })
         .await
     }
@@ -273,6 +297,7 @@ pub(crate) struct EndedTurn {
     pub(crate) agent: AgentRef,
     pub(crate) conversation: ResourceId,
     pub(crate) received_seq: u64,
+    pub(crate) delivery: Option<dure_team::id::DeliveryId>,
     /// The ID its answer is kept under, the same whenever it is read.
     pub(crate) client_id: ClientId,
     pub(crate) next_start: Option<i64>,
@@ -298,18 +323,28 @@ impl EndedTurn {
         if received.author != *person || received.deleted_at_ms.is_some() {
             return false;
         }
+        let current = facts
+            .message_deliveries(&self.conversation, self.received_seq)
+            .into_iter()
+            .find(|d| d.principal == principal);
+        if current.as_ref().map(|d| &d.id) != self.delivery.as_ref() {
+            return false;
+        }
+        let after = current
+            .and_then(|d| d.update)
+            .map_or(self.received_seq, |u| u.after);
         let mut range = Range::Latest;
         for _ in 0..16 {
             let page = facts.messages(&self.conversation, Among::All, range, 200);
             for message in page.iter().rev() {
+                if message.seq <= after {
+                    return true;
+                }
                 if message.author == principal
                     && covers(message, self.next_start)
                     && answered_through(message) >= self.received_seq
                 {
                     return false;
-                }
-                if message.seq <= self.received_seq {
-                    return true;
                 }
             }
             if page.len() < 200 {

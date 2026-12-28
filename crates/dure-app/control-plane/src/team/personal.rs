@@ -103,6 +103,9 @@ pub(crate) struct Opened {
     /// Its one person: this backend's.
     pub(crate) person: PrincipalId,
     store: TeamStore,
+    /// Serialize a revision against the handoff and its settlement. A plan
+    /// made before taking this lock must still match the stored delivery.
+    pub(crate) handoff: Arc<tokio::sync::Mutex<()>>,
     orders: Arc<orders::Orders>,
     work: Arc<tokio::sync::Semaphore>,
     clock: Clock,
@@ -309,6 +312,7 @@ impl PersonalWorkspace {
                     organization,
                     person,
                     store,
+                    handoff: Arc::default(),
                     orders: Arc::clone(&self.orders),
                     work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
@@ -367,6 +371,7 @@ impl PersonalWorkspace {
                     organization,
                     person,
                     store,
+                    handoff: Arc::default(),
                     orders: Arc::clone(&self.orders),
                     work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
@@ -439,6 +444,7 @@ impl PersonalWorkspace {
                 change => matches!(
                     change,
                     Change::AddDelivery(_)
+                        | Change::ReviseDelivery(_)
                         | Change::SettleDelivery {
                             state: DeliveryState::Taken,
                             ..
@@ -934,7 +940,7 @@ impl HomeFacts for Home<'_> {
         let there = self
             .facts
             .message(&delivery.conversation, delivery.seq)
-            .is_some_and(|message| message.deleted_at_ms.is_none());
+            .is_some_and(|message| message.deleted_at_ms.is_some() == delivery.retracted());
         &deliver.organization == self.organization && !(held && there)
     }
 }

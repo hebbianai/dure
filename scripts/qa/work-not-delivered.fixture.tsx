@@ -10,7 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
@@ -82,7 +82,12 @@ const SEEDED: FakeOrganization = {
 					clientId: "cid-1",
 					replies: 0,
 					reactions: [],
-					notDelivered: [{ agent: AGENT_PRINCIPAL, reason: REASON[scene] ?? "delivery.person_prompt" }],
+					...(scene.startsWith("edit-")
+						? {
+								editedAtMs: NOW - MINUTE,
+								receipt: scene === "edit-saved" ? "sent" as const : "read" as const,
+							}
+						: { notDelivered: [{ agent: AGENT_PRINCIPAL, reason: REASON[scene] ?? "delivery.person_prompt" }] }),
 				},
 			],
 			lastReadSeq: 1,
@@ -141,3 +146,14 @@ function WorkNotDeliveredFixture() {
 
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<WorkNotDeliveredFixture />);
+
+if (root && (scene === "edit-box" || scene === "edit-delete")) {
+	const label = t(scene === "edit-box" ? "team.message.edit" : "team.message.delete");
+	const observer = new MutationObserver(() => {
+		const button = root.querySelector<HTMLButtonElement>(`[data-slot="team-message"] button[aria-label="${label}"]`);
+		if (!button) return;
+		observer.disconnect();
+		button.click();
+	});
+	observer.observe(root, { childList: true, subtree: true });
+}

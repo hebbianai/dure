@@ -9,7 +9,8 @@ use super::{Change, Host, Refusal, Reply};
 use crate::admission::AGENT_POSTS;
 use crate::ask::{Answers, Question};
 use crate::conversation::{
-    Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, SignedAs, check_body,
+    Conversation, Delivery, DeliveryState, DeliveryUpdate, MAX_MENTIONS, Message, Sender, SignedAs,
+    check_body,
 };
 use crate::id::{AttachmentId, ClientId, PrincipalId, PrincipalKind, ResourceId};
 use crate::identity::RootName;
@@ -168,6 +169,7 @@ impl Draft<'_> {
                 thread: thread_root.unwrap_or(seq),
                 sender: sender.clone(),
                 body: body.clone(),
+                update: None,
                 state: DeliveryState::Pending,
                 created_at_ms: self.context.now_ms,
             }));
@@ -383,6 +385,7 @@ impl Draft<'_> {
             }
             follows(&message, next)?;
         }
+        let changed = !message.body.split_whitespace().eq(body.split_whitespace());
         let body = self.wording(actor, body, !message.attachments.is_empty())?;
         if signed.is_some() {
             message.body.clone_from(&body);
@@ -394,6 +397,9 @@ impl Draft<'_> {
         // of both.
         let sender = self.sender(asked)?;
         self.admit_own(&AGENT_POSTS, &sender, conversation)?;
+        if changed && actor.principal == message.author && self.is_person(&message.author) {
+            self.revise_deliveries(&message, found.last_seq, Some(&body));
+        }
         self.changes.push(Change::EditMessage {
             conversation: conversation.clone(),
             seq,
@@ -429,7 +435,58 @@ impl Draft<'_> {
             self.check_signed::<SignedDelete>(&found, &message)?;
         }
         self.take_away(&message, signed);
+        if actor.principal == message.author && self.is_person(&message.author) {
+            self.revise_deliveries(&message, found.last_seq, None);
+        }
         Ok(Reply::Done)
+    }
+
+    /// Only the verified author's command gets here. Never infer recipients
+    /// from the current channel seats or from names in the replacement text.
+    fn revise_deliveries(&mut self, message: &Message, after: u64, body: Option<&str>) {
+        for mut delivery in self
+            .host
+            .facts
+            .message_deliveries(&message.conversation, message.seq)
+        {
+            if delivery.sender.author != message.author {
+                continue;
+            }
+            let taken = delivery.state == DeliveryState::Taken;
+            let previous = match delivery.state {
+                DeliveryState::Taken => Some(delivery.id.clone()),
+                DeliveryState::Pending | DeliveryState::Held => {
+                    delivery.update.and_then(|update| update.previous)
+                }
+                _ => continue,
+            };
+            if body.is_none() && previous.is_none() {
+                // The home drops its held copy on release. Cancel an unsent
+                // copy here so it does not occupy a place in the queue.
+                if delivery.state == DeliveryState::Pending {
+                    self.changes.push(Change::SettleDelivery {
+                        id: delivery.id,
+                        state: DeliveryState::Cancelled,
+                    });
+                }
+                continue;
+            }
+            delivery.update = Some(DeliveryUpdate {
+                previous,
+                after,
+                retracted: body.is_none(),
+                read: false,
+            });
+            delivery.body = body.unwrap_or_default().to_owned();
+            if taken {
+                delivery.id = self.ids.delivery();
+                delivery.state = DeliveryState::Pending;
+                delivery.created_at_ms = self.context.now_ms;
+                self.changes.push(Change::AddDelivery(delivery));
+            } else {
+                self.changes.push(Change::ReviseDelivery(delivery));
+            }
+        }
     }
 
     /// Removes someone's message, as a moderator. What its author signed goes

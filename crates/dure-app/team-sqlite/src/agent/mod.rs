@@ -52,8 +52,14 @@ pub(crate) fn write(connection: &Connection, change: &Change) -> Result<(), Stor
                 delivery.body,
                 name(&delivery.state)?,
                 delivery.created_at_ms,
+                delivery.update.as_ref().map(json).transpose()?,
             ];
             sql::ADD_DELIVERY.write_one(connection, values)
+        }
+        Change::ReviseDelivery(delivery) => {
+            let values = params![delivery.id.as_str(), delivery.body, json(&delivery.update)?];
+            sql::REVISE_DELIVERY.write_one(connection, values)?;
+            sql::REVISE_HELD.write(connection, values).map(drop)
         }
         Change::SettleDelivery { id, state } => {
             let values = params![id.as_str(), name(state)?];
@@ -152,6 +158,7 @@ fn read_delivery(row: &Row<'_>) -> Result<Delivery, StoreError> {
         thread: number(row, "thread")?,
         sender: decoded(row, "sender")?,
         body: row.get("body")?,
+        update: crate::row::maybe_decoded(row, "message_update")?,
         state: named(row, "state")?,
         created_at_ms: row.get("created_at_ms")?,
     })

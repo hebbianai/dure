@@ -230,6 +230,33 @@ describe("applyWatched", () => {
 		expect(replayed.listed.get("c")).toMatchObject({ unread: 1 });
 	});
 
+	it("keeps Read on spacing changes and waits for a receipt for new words", () => {
+		const read = (state: WorkspaceState, body: string) =>
+			withAnswer(
+				state,
+				{
+					answer: "messages",
+					messages: [message(1, { body, receipt: "read" })],
+					more: false,
+				},
+				{ read: "timeline", conversation: "c", range: "latest" },
+			);
+		const receipt = (state: WorkspaceState) =>
+			state.timelines.get("c")?.messages[0].receipt;
+		const edit = (state: WorkspaceState, body: string) =>
+			applyWatched(
+				state,
+				watched([
+					{ event: "edited", message: message(1, { body, editedAtMs: 8 }) },
+				]),
+			);
+		const original = read(workspace(), "old words");
+		expect(receipt(edit(original, "old \n words"))).toBe("read");
+		const updated = edit(original, "new words");
+		expect(receipt(updated)).toBe("sent");
+		expect(receipt(read(updated, "new words"))).toBe("read");
+	});
+
 	it("keeps an edited or deleted message in its place, with its reply count", () => {
 		const state = applyWatched(
 			workspace(),
