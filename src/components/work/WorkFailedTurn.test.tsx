@@ -858,7 +858,9 @@ it("offers the model to a terminal agent that goes on by itself after the reset,
 	// The wait was for an earlier stop: this error is another one.
 	groupLimit(2);
 	waiting(14_052, "failed-earlier");
+	render(<HubModelOffers />);
 	await act(async () => {});
+	expect(useModelOffers.getState().chatty).toBeUndefined();
 	expect(screen.getByText("the line")).toBeTruthy();
 	expect(screen.queryByRole("button")).toBeNull();
 	act(() => useAgentAttention.setState({ recoveryWaits: {}, waitedLimits: {} }));

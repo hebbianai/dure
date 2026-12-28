@@ -118,6 +118,13 @@ export function needsYouKey({ view: { row }, approval, question, chatRequest, fa
 	return rowRequestKey(row, (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id ?? failed);
 }
 
+/** What a press on the card is for: another offer of a model is another press,
+ * also where the card stays (#4621). */
+export function pressKey(card: NeedsYouCard): string {
+	const offer = card.view.goOnWithModel;
+	return offer ? JSON.stringify([needsYouKey(card), offer.stop, offer.model]) : needsYouKey(card);
+}
+
 /**
  * Whether the row still shows its wait: an approval or chat request whose
  * answer reached the computer leaves at once, as the chat's card does, and the
@@ -160,12 +167,11 @@ export function placeWaits(
 	{ keys, folders }: ComputerAsks,
 	leadsCards: readonly NeedsYouCard[] = [],
 ): void {
-	const requests = cards.map(needsYouKey);
-	diffs.keep([...requests, ...leadsCards.map(needsYouKey)]);
+	diffs.keep([...cards.map(needsYouKey), ...leadsCards.map(needsYouKey)]);
 	presses.place([
 		...waiting(keys, keyAskKey).map(keyAskKey),
 		...waiting(folders, folderCardKey).map(folderCardKey),
-		...requests,
+		...cards.map(pressKey),
 	]);
 }
 
@@ -310,7 +316,7 @@ export function renderFailureRow(
 			t(press.moving ? "agents.chat.recovery.goOnWithModelMoving" : "agents.chat.recovery.goOnWithModel", { model: offered.name }),
 		);
 		goOn.type = "button";
-		placed.wire(goOn, key, () => press.moving, press.run);
+		placed.wire(goOn, pressKey(card), () => press.moving, press.run);
 		item.append(goOn);
 	}
 	const switchAccount = atLimit ? actions.switchAccount?.(card) : undefined;

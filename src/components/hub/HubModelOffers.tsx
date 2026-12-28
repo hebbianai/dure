@@ -48,9 +48,12 @@ function ChatOffer({ agent, profile }: { agent: Agent; profile: AgentStructuredI
 
 function TerminalOffer({ agent }: { agent: Agent }) {
 	const { runtime } = useNativeAgentResponseState(agent);
-	const reached = useAgentAttention((state) => state.recoveryLimits[agent.id] ?? state.waitedLimits[agent.id]);
+	const reached = useAgentAttention((state) => state.recoveryLimits[agent.id]);
+	const waited = useAgentAttention((state) => state.waitedLimits[agent.id]);
 	const { launch } = useWorkLaunchSelection(agent);
-	const failure = terminalTurnFailure(runtime, matchedLimitReached(runtime, reached));
+	const matched = matchedLimitReached(runtime, reached ?? waited);
+	// A wait names its stop: a newer error is not that limit.
+	const failure = reached || matched ? terminalTurnFailure(runtime, matched) : undefined;
 	const limit = useWorkFailureLimit(agent, failure, launch?.loaded ? launch.model : null);
 	useOffer(agent.id, useWorkGoOnWithModel(agent, limit, useTerminalGoOn(agent), true));
 	return null;

@@ -147,7 +147,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		expect(buttons("error")).toEqual([t("agents.chat.recovery.goOnWithModel", { model: "Gemini 4 Neon" })]);
 	});
 
-	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, listedAs?: (hub: HubSessions) => HubSessions[]) => {
+	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, listedAs?: (hub: HubSessions) => HubSessions[], run: () => void = vi.fn()) => {
 		const hub: HubSessions = {
 			hubId: "qa-hub",
 			hubLabel: "QA Mac",
@@ -162,7 +162,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 				open: vi.fn(),
 				answer: vi.fn(),
 				faultChoices: () => faultChoices,
-				modelOffer: ({ view }) => view.goOnWithModel && { moving: false, run: vi.fn() },
+				modelOffer: ({ view }) => view.goOnWithModel && { moving: false, run },
 			},
 			{ key: talkKey("cut") },
 		);
@@ -190,7 +190,19 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		expect(offered.buttons[0]?.disabled).toBe(false);
 		expect(read({ ...waits, goOnWithModel }).buttons[0]?.disabled).toBe(false);
-		expect(read({ ...waits, goOnWithModel: { ...goOnWithModel, stop: "turn-6" } }).buttons[0]?.disabled).toBe(true);
+		const run = vi.fn();
+		const drawn = (stop: string) => card("waiting", { ...waits, goOnWithModel: { ...goOnWithModel, stop } }, undefined, undefined, run)?.querySelector("button");
+		const click = () => new MouseEvent("click", { detail: 1 });
+		drawn("turn-5")?.dispatchEvent(new Event("pointerdown"));
+		const next = drawn("turn-6");
+		expect(next?.disabled).toBe(true);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		// The press began on the offer before.
+		next?.dispatchEvent(click());
+		expect(run).not.toHaveBeenCalled();
+		next?.dispatchEvent(new Event("pointerdown"));
+		next?.dispatchEvent(click());
+		expect(run).toHaveBeenCalledOnce();
 
 		const modelChangeWaits = { group: goOnWithModel.group, name: goOnWithModel.name, after: "work", told: true };
 		expect(read({ ...waits, modelChangeWaits }).says[2]).toContain(t("agents.chat.recovery.goOnWithModelThenTold"));

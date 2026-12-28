@@ -31,6 +31,7 @@ import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
+	pressKey,
 	renderApprovalRow,
 	renderFailureRow,
 	renderQuestionRow,
@@ -245,7 +246,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 	const waiting = asks || !item ? undefined : offeredWhileWaiting(item, app);
 	const card = asks ?? waiting;
 	if (!card) return item && (renderGoesOn(item, Date.now(), app.faultChoices?.()) ?? renderUntold(item));
-	if (waiting) goesOnPresses.place([JSON.stringify([needsYouKey(waiting), waiting.view.goOnWithModel?.stop, waiting.view.goOnWithModel?.model])]);
+	if (waiting) goesOnPresses.place([pressKey(waiting)]);
 	return renderTalkAsk(
 		card,
 		app.answers(),
