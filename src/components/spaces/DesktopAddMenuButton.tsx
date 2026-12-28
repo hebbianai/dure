@@ -112,19 +112,6 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 				openingTerminal.current = false;
 			}}
 		>
-			{sshFolder && (
-				<ServerAgentMenu
-					folder={sshFolder}
-					busy={starting}
-					start={(provider) => {
-						if (starting) return;
-						setStarting(true);
-						void onAddAgent(desktop.id, sshFolder, provider).finally(() =>
-							setStarting(false),
-						);
-					}}
-				/>
-			)}
 			<DropdownMenuItem
 				onSelect={() => {
 					openingTerminal.current = true;
@@ -144,6 +131,21 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 				<Smartphone />
 				<span className="text-xs">{t("panels.mobile.title")}</span>
 			</DropdownMenuItem>
+			{/* Last: it appears once the profile catalog is read, and must not
+			    move the items above it from under the pointer. */}
+			{sshFolder && (
+				<ServerAgentMenu
+					folder={sshFolder}
+					busy={starting}
+					start={(provider) => {
+						if (starting) return;
+						setStarting(true);
+						void onAddAgent(desktop.id, sshFolder, provider).finally(() =>
+							setStarting(false),
+						);
+					}}
+				/>
+			)}
 		</HoverMenuButton>
 	);
 });
