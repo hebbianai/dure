@@ -51,6 +51,7 @@ function loginStatus(
 	localUsage: boolean,
 ): string | undefined {
 	if (row.id === null) return undefined;
+	if (row.blocked) return t("agents.status.hasOwnFiles");
 	if (row.reading?.signedIn === false)
 		return accountSignedOutText(row.reading.signedOut, provider);
 	if (row.reading && !localUsage)
@@ -215,7 +216,11 @@ export function CredentialAccountMenu({
 									secondary={named.id}
 									limit={rowLimit}
 									detail={loginStatus(account, provider, rowLimit, checking, localUsage)}
-									detailTone={account.reading?.signedIn === false ? "warn" : undefined}
+									detailTone={
+										account.blocked || account.reading?.signedIn === false
+											? "warn"
+											: undefined
+									}
 									expiry={
 										account.id !== null && account.reading?.signedIn !== false
 											? (accountSignInExpiryText(account.reading?.loginExpiresAtMs) ?? undefined)
