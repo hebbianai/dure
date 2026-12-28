@@ -65,15 +65,12 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
 function ReviewFilePath({ path }: { path: string }) {
   const { name, directory } = recentFileLabel(path);
   return (
-    <>
-      <span className="min-w-0 flex-1 truncate @max-2xl/review:hidden">{path}</span>
-      <span className="min-w-0 flex-1 @2xl/review:hidden">
-        <span className="block wrap-anywhere whitespace-pre-wrap">
-          <BreakableCode>{name}</BreakableCode>
-        </span>
-        {directory && <span className="block truncate text-meta text-muted-foreground">{directory}</span>}
+    <span className="min-w-0 flex-1">
+      <span className="block wrap-anywhere whitespace-pre-wrap">
+        <BreakableCode>{name}</BreakableCode>
       </span>
-    </>
+      {directory && <span className="block truncate text-meta text-muted-foreground">{directory}</span>}
+    </span>
   );
 }
 
@@ -350,7 +347,7 @@ export function DiffReview(props: {
           }}
           onWidth={(width) => persistDiffFileListWidth(width ?? DEFAULT_UI_PREFS.diffFileListWidth)}
           className={cn(
-            "@max-2xl/review:max-h-2/5 @max-2xl/review:min-w-full @max-2xl/review:max-w-full",
+            "@max-2xl/review:max-h-2/5 @max-2xl/review:border-b @max-2xl/review:min-w-full @max-2xl/review:max-w-full",
             "@max-2xl/review:[&>[role=separator]]:hidden @2xl/review:min-w-[160px] @2xl/review:border-r",
             lineAction ? "@2xl/review:max-w-2/5" : "@2xl/review:max-w-1/2",
           )}
@@ -378,7 +375,7 @@ export function DiffReview(props: {
               <button
                 type="button"
                 className={cn(
-                  "flex w-full items-start gap-2 px-2 py-1 text-left font-mono text-xs hover:bg-accent @2xl/review:items-center",
+                  "flex w-full items-start gap-2 px-2 py-1 text-left font-mono text-xs hover:bg-accent",
                   selected === f.path && "bg-accent",
                 )}
                 onClick={() => { setSelected(f.path); setCursorLine(1); }}

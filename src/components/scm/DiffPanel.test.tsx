@@ -137,7 +137,7 @@ describe("DiffPanel file list", () => {
     render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
   }
 
-  it("lets a narrow review wrap the whole name separately from its folder, status and counts", async () => {
+  it("wraps the whole name separately from its folder, status and counts", async () => {
     showFiles();
     const row = await screen.findByRole("button", { name: `src/components/settings/${longName}` });
     const name = within(row).getByText(longName);
@@ -179,14 +179,14 @@ describe("DiffPanel file list", () => {
     expect(within(row).getByText("+2 −1")).toBeTruthy();
   });
 
-  it("keeps the resizable wide list's single path before the diff and the full worktree on hover", async ({ onTestFinished }) => {
+  it("keeps the resizable wide list before the diff and the full worktree on hover", async ({ onTestFinished }) => {
     const room = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1100);
     onTestFinished(() => room.mockRestore());
     showFiles();
     const row = await screen.findByRole("button", { name: "src/reset.ts" });
     const divider = screen.getByRole("separator", { name: t("panels.diff.fileList.resize") });
     expect(divider.getAttribute("aria-valuemax")).toBe("550");
-    expect(within(row).getByText("src/reset.ts").classList.contains("truncate")).toBe(true);
+    expect(within(row).getByText("reset.ts")).toBeTruthy();
     expect(row.compareDocumentPosition(screen.getByTestId("diff-editor")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const folder = screen.getByLabelText(target.worktreePath);
     fireEvent.pointerMove(folder, { pointerType: "mouse" });
