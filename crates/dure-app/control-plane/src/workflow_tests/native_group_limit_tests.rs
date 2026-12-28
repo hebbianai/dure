@@ -942,6 +942,16 @@ async fn antigravity_limit_menu_holds_wakes_until_reset_then_dismisses_and_deliv
     let future_reset_s = now_s + 3600;
     let future_reset_ms = future_reset_s * 1000;
 
+    // Limit menu is open even with `attention = none` (no provider error event).
+    // Publish the Host state before `run.create` validates the Session observation.
+    let mut menu_open = resting(3);
+    menu_open["limit_menu_since_unix_ms"] = json!(opened_ms);
+    agy.show(menu_open.clone());
+    agy.read_usage(
+        now_s - 60,
+        &[("Gemini Models", "5h", 100.0, Some(future_reset_s))],
+    );
+
     // Bind a Dispatch to `g`'s exact session so inbox messages target it.
     let authority = agy
         .state()
@@ -967,15 +977,6 @@ async fn antigravity_limit_menu_holds_wakes_until_reset_then_dismisses_and_deliv
     let created =
         invoke_orchestration(agy.state(), "limit-menu-run-create", "run.create", run_body).await;
     let context = created["receipt"]["context"].clone();
-
-    // Limit menu is open even with `attention = none` (no provider error event).
-    let mut menu_open = resting(3);
-    menu_open["limit_menu_since_unix_ms"] = json!(opened_ms);
-    agy.show(menu_open.clone());
-    agy.read_usage(
-        now_s - 60,
-        &[("Gemini Models", "5h", 100.0, Some(future_reset_s))],
-    );
 
     // Send two messages while the limit is active.
     let open_msg = |id: &str, body: &str, at_ms: i64| {
@@ -1218,7 +1219,11 @@ async fn passing_fault_backoff_never_dismisses_antigravity_limit_menu() {
         .prepare_agent_recovery(
             &agy.agent_id,
             failure.observed_at_ms,
-            Some((&failure).into()),
+            Some(dure_app::AgentNativeFailureObservationV1 {
+                failure: &failure,
+                last_turn_finished_at_ms: None,
+                passes: true,
+            }),
         )
         .await
         .unwrap()
