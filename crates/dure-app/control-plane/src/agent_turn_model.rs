@@ -9,6 +9,7 @@ use dure_app::{
 };
 use dure_provider_profile::transcript::{
     ProviderTurnRun, newest_conversation_file, read_latest_turn_run, records_turn_settings,
+    split_antigravity_effort,
 };
 use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
@@ -341,6 +342,10 @@ const CLAUDE_FAMILIES: [&str; 4] = ["fable", "haiku", "opus", "sonnet"];
 /// Whether the model a provider reports as `ran` is what `selected` asks
 /// for. A selection that doesn't say which model it means counts as met.
 fn names_model(provider: &str, selected: &str, ran: &str) -> bool {
+    if provider == "antigravity" {
+        // A selection may name the level too.
+        return split_antigravity_effort(selected).0 == ran;
+    }
     if provider != "claude" {
         return selected == ran;
     }
@@ -385,6 +390,9 @@ mod tests {
             ("claude", "eu.vendor.claude-opus", "claude-opus-5-6", true),
             ("codex", "gpt-6-astra", "gpt-6-astra", true),
             ("codex", "gpt-6-astra", "gpt-6-astra-mini", false),
+            ("antigravity", "gemini-4-neon", "gemini-4-neon", true),
+            ("antigravity", "gemini-4-neon-low", "gemini-4-neon", true),
+            ("antigravity", "gemini-4-carbon", "gemini-4-neon", false),
         ] {
             assert_eq!(
                 names_model(provider, selected, ran),
