@@ -297,6 +297,9 @@ const NATIVE_RESET_CONTINUATION: &str = "Your previous turn stopped at a usage l
 /// after the account switch committed, unless it waits for a person.
 const NATIVE_TARGET_READY_TIMEOUT_MS: i64 = 120_000;
 
+/// When recovery looks again at a terminal whose Host answered too late.
+const HOST_RECHECK_MS: i64 = 15_000;
+
 /// What automatic recovery holds for an Agent after one step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AgentRecoveryHoldV1 {
@@ -600,8 +603,8 @@ async fn may_start(
     let record = match record {
         AgentRecoveryAttemptV1::Native(_) if after_failed_target => return Ok(MayStartV1::Yes),
         AgentRecoveryAttemptV1::Native(record) => {
-            // A Host that timed out decides nothing: the attempt stays
-            // unfinished and the next wake asks again. Any other answer that
+            // A Host that answers too late decides nothing: the attempt stays
+            // unfinished and the next pass asks again. Any other answer that
             // is not this Host generation means the failure is not current.
             let Some((selection, authority, inspection)) =
                 stable_native(state, &record.agent_id).await?
@@ -610,9 +613,10 @@ async fn may_start(
             };
             let inspection = match inspection {
                 Ok(inspection) => inspection,
-                Err(HmuxSessionInspectionFailure::DescriptorTimeout) => {
-                    return Err("agent_recovery_host_unavailable");
-                }
+                Err(
+                    HmuxSessionInspectionFailure::DescriptorTimeout
+                    | HmuxSessionInspectionFailure::DescriptorUnprobed,
+                ) => return Err("agent_recovery_host_unavailable"),
                 Err(_) => return Ok(MayStartV1::Superseded),
             };
             if selection.revision != record.source_selection_revision {
@@ -942,6 +946,16 @@ async fn advance_locked(
                 policy_revision,
             ),
             NativeObservationV1::Nothing => (None, None, false, None, None),
+            // The Host pass reports each episode once, so this looks again. An
+            // unfinished attempt is reported in every pass.
+            NativeObservationV1::Unanswered => {
+                if !resumes_attempt {
+                    return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                        observed_at_ms + HOST_RECHECK_MS,
+                    ));
+                }
+                (None, None, false, None, None)
+            }
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
@@ -1158,7 +1172,7 @@ async fn advance_attempt(
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
             if record.repairs_passing_fault() {
-                let answered = passing_fault::reaches_provider(record.provider_id()).await;
+                let answered = passing_fault::reaches_provider(state, &record).await;
                 let (epoch, episode) = match &record {
                     AgentRecoveryAttemptV1::Conversation(record) => (
                         record.source.timeline_epoch.as_str(),
@@ -1360,8 +1374,10 @@ async fn native_turn_finished_at(
 
 /// What the owner observes of a native terminal Agent's Host now.
 enum NativeObservationV1 {
-    /// No failure the owner acts on, or a Host that could not answer.
+    /// No failure the owner acts on.
     Nothing,
+    /// The Host answered too late, as on a busy computer.
+    Unanswered,
     /// The episode a usage reading decided stands as no newer reading of the
     /// account changes it: the Host was not looked at.
     Unchanged,
@@ -1451,16 +1467,16 @@ async fn observe_native_failure(
         .map_err(|_| "agent_recovery_store_failed")?
         .filter(|policy| policy.active_at(observed_at_ms));
     let reads_quota_groups = reads_quota_groups(&selection.provider_id);
-    // Claude shows its limit in a dialog no hook reports (#2662, #4592), and
-    // records passing API errors (#4529). Read it with recovery off too so
-    // `agent_recovery.waits` reports the limit while recovery does not
-    // continue it.
-    let writes_api_errors = writes_api_errors(selection.provider_id.as_str());
-    if policy.is_none() && !reads_quota_groups && !writes_api_errors {
+    // Claude shows its limit in a dialog no hook reports (#2662, #4592). Read
+    // it with recovery off too so `agent_recovery.waits` reports the limit
+    // while recovery does not continue it. A fault that passes needs no
+    // policy either (#4529).
+    let reads_limit_dialog = writes_api_errors(selection.provider_id.as_str());
+    let repairs_faults = dure_app::repairs_terminal_faults(selection.provider_id.as_str());
+    if policy.is_none() && !reads_quota_groups && !reads_limit_dialog && !repairs_faults {
         return Ok(NativeObservationV1::Nothing);
     }
     let policy_revision = policy.as_ref().map(|policy| policy.revision);
-    let reads_limit_dialog = writes_api_errors;
     let reads_usage = reads_quota_groups || reads_limit_dialog;
     let model = selection.model.as_ref().map(|model| model.as_str());
     // The stamp is taken before the reading, so a reading written in between
@@ -1497,9 +1513,16 @@ async fn observe_native_failure(
     {
         return Ok(NativeObservationV1::Unchanged);
     }
-    // A Host that cannot answer shows no failure; the next wake looks again.
-    let Some((source, authority, Ok(inspection))) = stable_native(state, agent_id).await? else {
+    let Some((source, authority, inspection)) = stable_native(state, agent_id).await? else {
         return Ok(NativeObservationV1::Nothing);
+    };
+    let inspection = match inspection {
+        Ok(inspection) => inspection,
+        Err(
+            HmuxSessionInspectionFailure::DescriptorTimeout
+            | HmuxSessionInspectionFailure::DescriptorUnprobed,
+        ) => return Ok(NativeObservationV1::Unanswered),
+        Err(_) => return Ok(NativeObservationV1::Nothing),
     };
     // The episode is the Host's attention, or, once Claude's dialog was
     // closed, the dialog's: the Host reads the turn it stood over as
@@ -1516,7 +1539,7 @@ async fn observe_native_failure(
         return Ok(NativeObservationV1::Nothing);
     };
     let (reason, reached, group, at_dialog) = match inspection.settled_turn_failure() {
-        Some(AgentTurnFailureReasonV1::ProviderError) if writes_api_errors => {
+        Some(AgentTurnFailureReasonV1::ProviderError) if repairs_faults => {
             return Ok(passing_fault::observe(
                 state,
                 &source,

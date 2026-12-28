@@ -2261,7 +2261,7 @@ async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<V
     Ok(response)
 }
 
-async fn show_session(state: &ServiceState, body: SessionsShowBody) -> Result<Value, String> {
+async fn show_session(state: &ServiceState, body: &SessionsShowBody) -> Result<Value, String> {
     if body.schema_version != 1
         || !valid_token(&body.session_id)
         || body
@@ -2275,7 +2275,21 @@ async fn show_session(state: &ServiceState, body: SessionsShowBody) -> Result<Va
     if let Some(workspace_id) = &body.workspace_id {
         arguments.extend(["--workspace".into(), workspace_id.clone()]);
     }
-    let mut session = query_hmux_sessions(&state.hmux_identity, &arguments).await?;
+    let mut session = match query_hmux_sessions(&state.hmux_identity, &arguments).await {
+        Err(error) if error == "hmux_session_query_failed" && body.workspace_id.is_some() => {
+            // A failed show alone proves nothing. Only exact discovery can confirm
+            // that the manifest is gone. An exited one still shows its record.
+            use hmux_client::{LocalSessionCatalog, SessionSelector};
+            let catalog = LocalSessionCatalog::new(&state.hmux_identity.discovery_root);
+            let selector = SessionSelector::new(&body.session_id, body.workspace_id.clone());
+            let lookup = tokio::task::spawn_blocking(move || catalog.find(&selector));
+            return Err(match timeout(HMUX_QUERY_TIMEOUT, lookup).await {
+                Ok(Ok(Err(e))) if e.is_session_absent() => "hmux_session_not_found".into(),
+                _ => error,
+            });
+        }
+        result => result?,
+    };
     if !session.is_object()
         || session["session_id"] != body.session_id
         || body
@@ -2500,11 +2514,8 @@ async fn show_agent_spawn(
         shown["conversation"] =
             json!(agent_conversation_outcome::observe_agent(state, &receipt.plan.agent_id).await);
     }
-    if observe_first_prompt
-        && let Some(receipt) = &receipt
-        && let Some(answer) = agent_spawn_apply::first_prompt(state, receipt).await.wire()
-    {
-        shown["firstPrompt"] = answer;
+    if observe_first_prompt && let Some(receipt) = &receipt {
+        agent_spawn_children::attach(state, receipt, &mut shown, true, false).await;
     }
     if include_start && let Some(receipt) = &receipt {
         agent_start::add_status(state, receipt, &mut shown).await?;
@@ -3027,7 +3038,7 @@ async fn delegate_once(
             .map_err(workflow_store_error)?;
         let receipt = ensure_delegate_once_effective_launch(state, receipt).await?;
         if !delegate_once_needs_progress(&receipt) {
-            return Ok(json!({ "schemaVersion": 1, "receipt": receipt }));
+            return delegation_receipt(state, receipt).await;
         }
         Some(receipt)
     } else {
@@ -3306,6 +3317,10 @@ async fn deliver_delegate_once_prompt(
         Err(failure) => {
             let message = if failure.code == crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START
             {
+                state.first_prompts.follow(
+                    session,
+                    first_prompt::HeldFor::Delegation(Box::new(claimed.clone())),
+                );
                 "the agent was not ready to take its prompt; the Host holds it and types it once \
                  the agent can take it, so it must not be sent again"
             } else {
@@ -3319,6 +3334,19 @@ async fn deliver_delegate_once_prompt(
             });
         }
     };
+    record_delegate_prompt(state, claimed, session, outcome).await
+}
+
+async fn record_delegate_prompt(
+    state: &ServiceState,
+    claimed: DelegateOnceReceiptV1,
+    session: WorkflowSessionGenerationV1,
+    outcome: WorkflowPromptDeliveryOutcomeV1,
+) -> Result<DelegateOnceReceiptV1, BackendDispatchError> {
+    let prompt = claimed
+        .prompt_delivery
+        .as_ref()
+        .ok_or("workflow_prompt_receipt_missing")?;
     let recorded_at_ms = now_ms()
         .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
         .max(claimed.updated_at_ms);
@@ -3493,7 +3521,52 @@ async fn show_delegate_once(
         .await
         .map_err(workflow_store_error)?;
     let receipt = ensure_delegate_once_effective_launch(state, receipt).await?;
-    Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
+    delegation_receipt(state, receipt).await
+}
+
+/// A bound worker already started. Only a confirmed loss can settle its
+/// uncertain delivery without inventing the PTY receipt required for a write.
+async fn delegation_receipt(
+    state: &ServiceState,
+    mut receipt: DelegateOnceReceiptV1,
+) -> Result<Value, BackendDispatchError> {
+    use first_prompt::FirstPrompt;
+    let mut result = json!({"schemaVersion":1});
+    if let (Some(prompt), Some(session)) = (&receipt.prompt_delivery, &receipt.session) {
+        let uncertain = prompt.state == WorkflowPromptDeliveryStateV1::Uncertain;
+        let stored =
+            serde_json::from_value(json!({"state":"let_go","reason":prompt.error_code})).ok();
+        let mut answer = FirstPrompt::of(stored.as_ref());
+        if uncertain || matches!(answer, FirstPrompt::LetGo(_)) {
+            let epoch = &session.terminal_epoch;
+            let host = agent_inbox::prompt_host(state, session).await;
+            if uncertain {
+                answer = state.first_prompts.standing(epoch, host.as_ref().ok());
+            }
+            let (current, _) = child_result_delivery::after_loss(host.as_ref().ok(), false, answer);
+            result["settlement"] = json!({"state":current});
+        }
+        if let Some(value) = answer.wire() {
+            if uncertain
+                && receipt.status == WorkflowDispatchStateV1::Active
+                && let Some(reason) = value["reason"].as_str()
+                && let Ok(updated) = record_delegate_prompt(
+                    state,
+                    receipt.clone(),
+                    session.clone(),
+                    WorkflowPromptDeliveryOutcomeV1::Failed {
+                        error_code: reason.into(),
+                    },
+                )
+                .await
+            {
+                receipt = updated;
+            }
+            result["firstPrompt"] = value;
+        }
+    }
+    result["receipt"] = json!(receipt);
+    Ok(result)
 }
 
 async fn create_existing_session_run(
@@ -4376,6 +4449,29 @@ where
     Box::pin(start())
 }
 
+impl BackendRequest {
+    fn asks_first_prompt(&self) -> bool {
+        self.expected
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == "agent_spawn.first_prompt.v1")
+    }
+}
+
+fn workflow_response(
+    request: &BackendRequest,
+    response: Result<Value, BackendDispatchError>,
+) -> Result<Value, BackendDispatchError> {
+    let mut value = response?;
+    if !request.asks_first_prompt()
+        && let Some(fields) = value.as_object_mut()
+    {
+        fields.remove("firstPrompt");
+        fields.remove("settlement");
+    }
+    Ok(value)
+}
+
 async fn dispatch_authorized(
     state: &ServiceState,
     authority: BackendRequestAuthority,
@@ -4708,7 +4804,10 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
         }
         agent_spawn_children::OPERATION => {
-            boxed_operation(|| agent_spawn_children::list(state, &request.body)).await
+            boxed_operation(|| {
+                agent_spawn_children::list(state, &request.body, request.asks_first_prompt())
+            })
+            .await
         }
         agent_spawn_parents::OPERATION => {
             let body: agent_spawn_parents::AgentSpawnParentsBodyV1 =
@@ -4922,9 +5021,23 @@ async fn dispatch_authorized(
         "sessions.show" => {
             let body: SessionsShowBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "dure_session_query_invalid".to_string())?;
-            boxed_operation(|| show_session(state, body))
-                .await
-                .map_err(Into::into)
+            let shown = boxed_operation(|| show_session(state, &body)).await;
+            if request.asks_first_prompt()
+                && shown.is_err()
+                && body.schema_version == 1
+                && let Some(workspace) = &body.workspace_id
+                && let Some(answer) = state.first_prompts.remembered(&body.session_id, workspace)
+            {
+                return Ok(answer);
+            }
+            let mut result = shown?;
+            if request.asks_first_prompt()
+                && let Some(epoch) = result["session"]["terminal_epoch"].as_str()
+                && let Some(answer) = state.first_prompts.standing(epoch, None).wire()
+            {
+                result["firstPrompt"] = answer;
+            }
+            Ok(result)
         }
         "orchestration.invoke" => {
             let body: OrchestrationInvokeBody = serde_json::from_value(request.body.clone())
@@ -4934,7 +5047,18 @@ async fn dispatch_authorized(
         "workflow.delegate_once" => {
             let body: DelegateOnceRequestV1 = serde_json::from_value(request.body.clone())
                 .map_err(|_| "workflow_request_invalid".to_string())?;
-            boxed_operation(|| delegate_once(state, body)).await
+            let response = boxed_operation(|| delegate_once(state, body)).await;
+            match response {
+                Err(error)
+                    if request.asks_first_prompt()
+                        && error.code == workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START =>
+                {
+                    Ok(
+                        json!({"schemaVersion":1, "receipt":error.details.unwrap_or_default()["receipt"],"firstPrompt":{"state":"held"}}),
+                    )
+                }
+                other => workflow_response(request, other),
+            }
         }
         "workflow.delegate_once.complete" => {
             let body: DelegateOnceCompleteBody = serde_json::from_value(request.body.clone())
@@ -4944,7 +5068,10 @@ async fn dispatch_authorized(
         "workflow.delegate_once.show" => {
             let body: DelegateOnceShowBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "workflow_request_invalid".to_string())?;
-            boxed_operation(|| show_delegate_once(state, body)).await
+            workflow_response(
+                request,
+                boxed_operation(|| show_delegate_once(state, body)).await,
+            )
         }
         _ => Err("backend_operation_unsupported".into()),
     }

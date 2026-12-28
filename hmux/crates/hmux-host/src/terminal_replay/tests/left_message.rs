@@ -279,6 +279,25 @@ fn an_enter_that_may_answer_something_else_is_not_written() {
     );
 }
 
+/// Behind a Windows ConPTY, Claude never reports its status (#4750).
+#[test]
+fn a_program_its_terminal_silences_gets_the_enter_once_too() {
+    let mut replay = at_a_silent_prompt();
+    replay.read_program_status_with(ProgramStatusAdapter {
+        is_open_review: |_| false,
+        ends_turn: |_| false,
+        silenced: true,
+    });
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, LEFT);
+    let later = Instant::now() + LEFT_MESSAGE_SETTLE + TICK;
+    assert!(replay.claim_resubmit(later));
+    assert!(replay.resubmit_admitted());
+    submits(&mut replay, SubmitWrite::Resubmit);
+    shows(&mut replay, LEFT);
+    assert_eq!(claims_over(&mut replay, later + LONG, LONG), 0);
+}
+
 /// A change between the claim and the write keeps the Host's Enter out.
 #[test]
 fn a_claimed_enter_is_not_written_once_the_line_changed() {

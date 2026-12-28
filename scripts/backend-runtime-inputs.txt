@@ -66,6 +66,8 @@ crates/hebbian-process-sampler/Cargo.toml
 crates/hebbian-process-sampler/src
 hmux/Cargo.toml
 hmux/Cargo.lock
+cli/lib/first-prompt-words.json
+hmux/crates/hmux-cli/src/first_prompt_words.rs
 hmux/crates/hmux-client/Cargo.toml
 hmux/crates/hmux-client/src
 hmux/crates/hmux-host/Cargo.toml
