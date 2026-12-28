@@ -17,6 +17,12 @@ fn codex_sign_in_warning_at(
     dure_provider_profile::sign_in::sign_in_warning(&account, system)
 }
 
+#[tauri::command(async)]
+pub fn antigravity_setup_command(dir: String) -> Option<String> {
+    let (root, _) = crate::app_home::app_root_resolution().ok()?;
+    dure_provider_profile::antigravity_setup_command(&root, &dir)
+}
+
 /// A local app hint only. Neither the settings nor any login leave the host.
 #[tauri::command(async)]
 pub fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
