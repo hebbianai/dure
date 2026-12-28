@@ -3,9 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 import {
   ARCHIVE,
+  CACHED_PARTS,
   CACHE_PREFIX,
   DOWNLOAD,
   STAGING,
@@ -112,6 +114,11 @@ describe("the keys of a part's copy", () => {
     expect(cleanNight({ event: "schedule", now: SUNDAY })).toBe(true);
     expect(cleanNight({ event: "schedule", now: TUESDAY })).toBe(false);
     expect(cleanNight({ event: "workflow_dispatch", now: SUNDAY })).toBe(false);
+  });
+
+  it("keeps a copy for each Mac part of the nightly", () => {
+    const nightly = parse(fs.readFileSync(new URL(`../${WORKFLOW}`, import.meta.url), "utf8"));
+    expect(nightly.jobs.macos.strategy.matrix.part).toEqual([...CACHED_PARTS]);
   });
 
   it("uses only the Cargo target that the lease gave", () => {
