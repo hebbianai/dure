@@ -314,7 +314,7 @@ pub(crate) struct Delivery {
     since: Option<i64>,
 }
 
-fn ids(url: &str, head: &str, attempt: i64) -> InboxMessageIds {
+pub(super) fn ids(url: &str, head: &str, attempt: i64) -> InboxMessageIds {
     let digest = format!("{:x}", Sha256::digest(format!("{url}@{head}:{attempt}")));
     InboxMessageIds {
         interaction_id: format!("message.pr-checks.{}", &digest[..32]),

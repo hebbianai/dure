@@ -98,6 +98,7 @@
   "cli/lib/local-refusals.mjs",
   "cli/lib/refusal-records.mjs",
   "cli/lib/owner-file-read.mjs",
+  "cli/lib/profile-file-staging.mjs",
   "cli/lib/local-backend-error.mjs",
   "cli/lib/backend-records.mjs",
   "cli/lib/run-startup-gate.mjs",

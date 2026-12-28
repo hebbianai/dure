@@ -78,6 +78,7 @@ import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
 import { WholeWords } from "@/components/ui/whole-words";
 import { cn } from "@/lib/utils";
 import { WorkNewRunLine } from "./WorkNewRunLine";
+import { WorkNewBackendLine } from "./WorkNewBackendLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { isTauri } from "@/lib/ipc/core";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -238,6 +239,18 @@ function NewComposer({
 	useLayoutEffect(() => {
 		if (autoFocus) input.current?.focus();
 	}, [state.focusRequest, autoFocus]);
+	// A setup takes minutes, and also ends for someone who types elsewhere by
+	// then, or who only comes back to New: neither loses the keyboard to it.
+	const waitedForSetup = useRef(false);
+	useLayoutEffect(() => {
+		if (state.backendSetup) waitedForSetup.current = true;
+		else if (state.setupFinished && waitedForSetup.current) {
+			waitedForSetup.current = false;
+			const active = document.activeElement;
+			if (!active || active === document.body || input.current?.form?.contains(active))
+				input.current?.focus();
+		}
+	}, [state.backendSetup, state.setupFinished]);
 	const historyScopeKey = useMemo(
 		() => recentSessionHistoryScopeKey(state.hosts),
 		[state.hosts],
@@ -326,7 +339,8 @@ function NewComposer({
 	});
 	// Keep the meter’s warning even on a backend without account previews.
 	const blocked = state.offline || (state.limited && !state.choices.accountChoice);
-	const cannotStart = !state.attempt && (Boolean(problem) || blocked || state.environments?.loading);
+	const cannotStart = Boolean(state.backendSetup) ||
+		(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading));
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
@@ -490,6 +504,9 @@ function NewComposer({
 									</button>
 								)}
 							</div>
+						)}
+						{state.backendSetup && (
+							<WorkNewBackendLine key={state.backendSetup.host.id} {...state.backendSetup} />
 						)}
 						{showMissingLocalProviderBanner && (
 							<Alert

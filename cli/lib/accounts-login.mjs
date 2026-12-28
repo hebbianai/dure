@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import { basename, dirname, join, resolve, sep, win32 } from "node:path";
-import { createPrivateFolder, ownsFolder } from "./app-control-location.mjs";
+import { createPrivateFolder, ownsEntry } from "./app-control-location.mjs";
 import { ownerAbsent } from "./dure-cli-mutation-lock.mjs";
 import { programCandidates, spawn } from "./program-launch.mjs";
 import { tomlStatements } from "./toml-statements.mjs";
@@ -23,7 +23,7 @@ function reap(home) {
     try {
       const stat = fs.lstatSync(folder);
       // A container sharing this home may not see a recent host PID.
-      if (!stat.isDirectory() || Date.now() - stat.mtimeMs < MIN_AGE_MS || !ownsFolder(folder, stat)) continue;
+      if (!stat.isDirectory() || Date.now() - stat.mtimeMs < MIN_AGE_MS || !ownsEntry(folder, stat)) continue;
       const marker = join(folder, "child.pid");
       const child = fs.lstatSync(marker, { throwIfNoEntry: false });
       if (child) {

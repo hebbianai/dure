@@ -808,6 +808,9 @@ export const agents: Record<string, string> = {
 		"エージェントの実行場所でアカウント「{account}」がサインアウトしているため、何も変更していません。",
 	"agents.accountSwitch.targetOtherFolder":
 		"エージェントの実行場所で Codex がアカウント「{account}」のフォルダーを使っていないため、何も変更していません。",
+	"agents.move.unsentText": "{name} のターミナルに未送信のテキストがあります。送信するか消去してから、{to} で続けてください。",
+	"agents.move.conversationUnread": "Dure はこのエージェントの {from} の会話を読み取れないため、{to} はその会話なしで始まることになります。",
+	"agents.move.stays": "{name} は {from} に残ります。",
 	"agents.accountSwitch.stateUnknown": "エージェントが起動してからまだ何も報告していないため、待機中かどうか Dure には分かりません。メッセージを送り、返答が来てから切り替えてください。",
 	"agents.accountSwitch.accountFolder":
 		"そのアカウントのフォルダーには、Dure がプロバイダーのファイルを共有する場所に独自の {entries} がすでにあります。",

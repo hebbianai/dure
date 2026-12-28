@@ -209,6 +209,7 @@ mod tests {
             closed_at: closed.map(Into::into),
             timeline_items: Default::default(),
             is_cross_repository: false,
+            revision: None,
             checks: None,
             reviews: None,
         }

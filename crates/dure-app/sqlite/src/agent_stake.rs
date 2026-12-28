@@ -6,7 +6,82 @@ use crate::agent_queue::not_unconfirmed_fallback_sql;
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
 use crate::error::{corrupt_identifier, map_sqlx, storage};
 
+// A timed start owns a fresh conversation. Only its deterministic first
+// prompt is exempt, even if another message has the same text or timestamp.
+pub(crate) async fn schedule_input_on(
+    connection: &mut sqlx::SqliteConnection,
+    binding: &dure_app::AgentInteractionBindingV1,
+    operation: &OperationIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let (_, initial) = dure_app::structured_prompt_identity(operation)
+        .ok_or_else(|| storage("schedule_input", "invalid prompt identity"))?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM agent_turn_effects WHERE interaction_session_id=?1 AND client_message_id<>?2
+           UNION ALL SELECT 1 FROM agent_queued_turns WHERE interaction_session_id=?1 AND client_message_id<>?2
+           UNION ALL SELECT 1 FROM agent_pending_answer_effects WHERE interaction_session_id=?1
+           UNION ALL SELECT 1 FROM agent_person_inputs WHERE interaction_session_id=?1
+           UNION ALL SELECT 1 FROM agent_timeline_rows WHERE interaction_session_id=?1
+             AND body_type='message' AND json_extract(body_json,'$.role')='user'
+             AND client_message_id IS NOT ?2)",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(initial.as_str())
+    .fetch_one(connection)
+    .await
+    .map_err(|e| map_sqlx("schedule_input", e))
+}
+
+// Follow the exact launch to its worker's deliveries. Enrollment has no
+// message, and reading or acknowledging a delivery never erases the input.
+const TERMINAL_INBOX: &str = "
+    SELECT 1
+    FROM workflow_dispatch_launches AS launch INDEXED BY workflow_dispatch_launches_active_session_idx
+    CROSS JOIN workflow_interaction_authorities AS inbox ON inbox.dispatch_id = launch.dispatch_id
+    CROSS JOIN workflow_interaction_deliveries AS delivery ON delivery.authority_key = inbox.authority_key
+    CROSS JOIN workflow_interaction_events AS event
+      ON event.authority_key = delivery.authority_key AND event.cursor = delivery.event_cursor
+    WHERE launch.state = 'active' AND launch.session_id = ?1 AND launch.workspace_id = ?2
+      AND launch.provider_id = ?3 AND launch.runner_principal = ?4 AND launch.runner_instance = ?5
+      AND launch.channel_epoch = ?6 AND launch.host_instance_id = ?7 AND launch.terminal_epoch = ?8
+      AND json_extract(delivery.delivery_json, '$.receipt.participant') = json_extract(inbox.worker_endpoint_json, '$.participant')
+      AND json_extract(event.event_json, '$.target.dispatchId') = launch.dispatch_id
+      AND json_extract(event.event_json, '$.kind.kind') IN ('interaction_opened', 'decision_answered')
+    LIMIT 1";
+
 impl crate::SqliteDomainStore {
+    pub async fn terminal_has_inbox_input(
+        &self,
+        session: &dure_app::WorkflowSessionGenerationV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query(TERMINAL_INBOX)
+            .bind(&session.session_id)
+            .bind(&session.workspace_id)
+            .bind(session.provider_id.as_str())
+            .bind(&session.runner_principal)
+            .bind(&session.runner_instance)
+            .bind(&session.channel_epoch)
+            .bind(&session.host_instance_id)
+            .bind(&session.terminal_epoch)
+            .fetch_optional(&self.pool)
+            .await
+            .map(|row| row.is_some())
+            .map_err(|e| map_sqlx("schedule_input", e))
+    }
+
+    pub async fn schedule_has_input(
+        &self,
+        binding: &dure_app::AgentInteractionBindingV1,
+        operation: &OperationIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| map_sqlx("schedule_input", e))?;
+        schedule_input_on(&mut connection, binding, operation).await
+    }
+
     /// The Agents a person put directly under this one.
     pub async fn agents_put_under(
         &self,

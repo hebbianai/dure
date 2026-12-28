@@ -71,6 +71,16 @@ impl PullRequestForge for ScriptedForge {
             .lock()
             .unwrap()
             .push((repository.into(), query.branches().to_vec()));
+        if self
+            .pull_requests
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .any(|p| p.state == "OFFLINE")
+        {
+            return Box::pin(async { Err(ForgeUnavailable::Failed.into()) });
+        }
         let answer = match self.refusals.lock().unwrap().get(repository) {
             Some(refusal) => Err(*refusal),
             None => {
@@ -208,6 +218,7 @@ pub(crate) fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequ
         closed_at: merged_at.map(Into::into),
         timeline_items: Default::default(),
         is_cross_repository: false,
+        revision: None,
         checks: None,
         reviews: None,
     }
@@ -1670,4 +1681,16 @@ async fn a_complete_decision_page_rules_out_a_stale_request_even_in_recent_revie
     assert_eq!(messages.len(), 1);
     assert!(messages[0].contains("#pullrequestreview-2"));
     assert!(!messages[0].contains("#pullrequestreview-1"));
+}
+pub(crate) fn review_forge(
+    state: &mut ServiceState,
+) -> impl Fn(&str, dure_source_control::forge::HeadRevision) + use<> {
+    let forge = Arc::new(ScriptedForge::default());
+    state.pull_requests.forge = forge.clone();
+    move |status, revision| {
+        let mut pr = pull_request(12, None);
+        pr.state = status.into();
+        pr.revision = Some(revision);
+        forge.show("agent/untrusted", pr);
+    }
 }

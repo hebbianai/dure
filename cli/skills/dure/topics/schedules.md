@@ -59,9 +59,10 @@ the command with the `--idempotency-key` it printed as `Retry key`.
   resumes it. Clear the cause first where you can; `run-once` tries it.
 - **Runs that started and never reported**, stuck at a prompt, a sign-in or a
   limit, done without a report, or waiting for the person:
-  `dure schedule prune ID` lists them. Read the list; `--yes` removes those
-  agents and keeps their worktrees, of which a clean one goes later, as
-  below.
+  `dure schedule prune ID` lists them, and finished Chat runs, but no agent
+  that is in use or was written to since its start. Read the list and its
+  warnings about terminals; `--yes` looks again, removes those agents and
+  keeps their worktrees, of which a clean one goes later, as below.
 - **"Started" is not "done"**: a run's report says that its task finished
   (`dure schedule inspect RUN_KEY`). A status Dure can't read proves neither
   that the agent ended nor that it finished.

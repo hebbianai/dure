@@ -60,9 +60,6 @@ const MOST_PICTURE_BYTES: u64 = MAX_PROMPT_IMAGES as u64 * MAX_PROMPT_IMAGE_BYTE
 const _: () = {
     assert!(MAX_PROMPT_IMAGES <= dure_private_files::MAX_FILES);
     assert!(MOST_PICTURE_BYTES <= dure_private_files::MAX_BYTES as u64);
-};
-#[cfg(unix)]
-const _: () = {
     assert!(MAX_PROMPT_IMAGES <= hmux_client::session_files::MAX_FILES);
     assert!(MOST_PICTURE_BYTES <= hmux_client::session_files::MAX_BYTES);
 };
@@ -219,22 +216,19 @@ fn rate_limited(wait: Duration) -> HubAgentPromptResult {
 }
 
 /// A new private folder for a prompt's pictures, `announced` bytes in all,
-/// if this computer has a place to save them, routes them to a session
-/// (`session_route::ROUTES_FILES`) and, when it knows the disk's `free`
-/// space, has room for them past `dure_private_files::FREE_SPACE_FLOOR`.
+/// if this computer has a place to save them and room past the disk's floor.
+/// The session route is checked before the prompt is written.
 fn saving(
     attachments: Option<&Path>,
     announced: u64,
     free: Option<u64>,
 ) -> Result<PrivateFiles, HubAgentPromptResult> {
-    let root = attachments
-        .filter(|_| super::session_route::ROUTES_FILES)
-        .ok_or_else(|| {
-            refused(
-                ConversationRefusal::Unavailable,
-                "This computer cannot receive pictures",
-            )
-        })?;
+    let root = attachments.ok_or_else(|| {
+        refused(
+            ConversationRefusal::Unavailable,
+            "This computer cannot receive pictures",
+        )
+    })?;
     if !leaves_the_floor(announced, free) {
         return Err(refused(
             ConversationRefusal::Unavailable,
@@ -451,6 +445,9 @@ mod tests {
         assert_eq!(names, ["0-image.png", "1-image.jpg"]);
         let directory = Path::new(&asked.attachments[0]).parent().unwrap();
         assert_eq!(directory.parent().unwrap(), root);
+        for path in std::iter::once(directory).chain(asked.attachments.iter().map(Path::new)) {
+            assert!(dure_private_files::Entry::at(path).unwrap().owner_only());
+        }
         assert!(
             directory
                 .file_name()
@@ -767,8 +764,9 @@ mod tests {
         assert!(room.directory().starts_with(&root));
         drop(room);
         assert!(left(&root).is_empty());
-        // A disk that does not say is not refused.
-        assert!(saving(Some(&root), 10, None).is_ok());
+        // Windows needs a measurement before it can accept the picture.
+        assert_eq!(saving(Some(&root), 10, None).is_ok(), !cfg!(windows));
+        assert!(left(&root).is_empty());
     }
 
     /// Nothing is read or created for headers past the bounds: no phone

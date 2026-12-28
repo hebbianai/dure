@@ -2,8 +2,9 @@
 //! transcript it shows while the agent writes it. The OS reports each write
 //! to the transcript's file, and each one tells the view that there is more
 //! to read; the view reads it from where its newest read ended (on the
-//! desktop, `read_provider_conversation_transcript`). Nothing is read or
-//! polled here.
+//! desktop, `read_provider_conversation_transcript`). Windows may defer a
+//! notification until a writer closes. There the registry combines events
+//! with one identity and length check per followed file every 500 ms.
 //!
 //! One thread owns one watcher for the whole process, made for the first follow
 //! and dropped with the last. Each followed file is watched once, however
@@ -32,7 +33,7 @@ use std::{
         OnceLock,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{file_identity, reads_appended};
@@ -116,7 +117,35 @@ struct Followed {
     conversation: FollowedConversation,
     /// The file at the followed name when it was last watched.
     identity: String,
+    check: Option<WriteCheck>,
     subscribers: BTreeMap<u64, Subscriber>,
+}
+
+/// Windows reports a write only when the file is closed. Between its reports
+/// the length says whether something was written. A report is passed on at once
+/// and brings the length up to date, so one write is told once.
+struct WriteCheck {
+    length: u64,
+    due: Instant,
+}
+
+const CHECK_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Read identity and length through the same handle. Keep neither the
+/// handle nor a reader between observations, so the writer can replace it.
+fn observe(path: &Path, check_writes: bool) -> std::io::Result<(String, Option<WriteCheck>)> {
+    if !check_writes {
+        return Ok((file_identity(path)?, None));
+    }
+    let file = same_file::Handle::from_path(path)?;
+    let length = file.as_file().metadata()?.len();
+    Ok((
+        crate::handle_identity(&file),
+        Some(WriteCheck {
+            length,
+            due: Instant::now() + CHECK_INTERVAL,
+        }),
+    ))
 }
 
 enum Command {
@@ -155,7 +184,7 @@ fn registry() -> &'static Sender<Command> {
         let events = sender.clone();
         std::thread::Builder::new()
             .name("transcript-follows".into())
-            .spawn(move || Registry::new(events).run(receiver))
+            .spawn(move || Registry::new(events, cfg!(windows)).run(receiver))
             .expect("spawn the transcript follow registry");
         sender
     })
@@ -318,6 +347,7 @@ pub fn followed_path(conversation: FollowedConversation) -> Option<PathBuf> {
 
 struct Registry {
     events: Sender<Command>,
+    check_writes: bool,
     watcher: Option<RecommendedWatcher>,
     followed: HashMap<PathBuf, Followed>,
     paths: HashMap<u64, PathBuf>,
@@ -326,9 +356,10 @@ struct Registry {
 }
 
 impl Registry {
-    fn new(events: Sender<Command>) -> Self {
+    fn new(events: Sender<Command>, check_writes: bool) -> Self {
         Self {
             events,
+            check_writes,
             watcher: None,
             followed: HashMap::new(),
             paths: HashMap::new(),
@@ -337,8 +368,41 @@ impl Registry {
         }
     }
 
+    // Check deadlines even when a busy command queue never times out.
+    // With no follows, wait indefinitely for the next command.
+    fn next_command(&mut self, commands: &Receiver<Command>) -> Option<Command> {
+        while self.check_writes && !self.followed.is_empty() {
+            let next = self.check_due(Instant::now());
+            let Some(next) = next else { break };
+            match commands.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(command) => return Some(command),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        commands.recv().ok()
+    }
+
+    fn check_due(&mut self, now: Instant) -> Option<Instant> {
+        let due: Vec<_> = self
+            .followed
+            .iter()
+            .filter_map(|(path, file)| {
+                let check = file.check.as_ref()?;
+                (check.due <= now).then(|| path.clone())
+            })
+            .collect();
+        for path in due {
+            self.refresh(&path, None);
+        }
+        self.followed
+            .values()
+            .filter_map(|file| Some(file.check.as_ref()?.due))
+            .min()
+    }
+
     fn run(mut self, commands: Receiver<Command>) {
-        for command in commands {
+        while let Some(command) = self.next_command(&commands) {
             match command {
                 Command::Follow {
                     path,
@@ -412,7 +476,7 @@ impl Registry {
             ));
         }
         if !self.followed.contains_key(&path) {
-            let identity = file_identity(&path).map_err(|error| {
+            let (identity, check) = observe(&path, self.check_writes).map_err(|error| {
                 FollowError::new("transcript_follow_not_found", error.to_string())
             })?;
             let watched = self
@@ -428,6 +492,7 @@ impl Registry {
                 Followed {
                     conversation,
                     identity,
+                    check,
                     subscribers: BTreeMap::new(),
                 },
             );
@@ -522,39 +587,58 @@ impl Registry {
             // Reports may have been dropped: every follow reads whole.
             _ => (self.followed.keys().cloned().collect(), true),
         };
+        let message = if lost {
+            FollowMessage::Replaced
+        } else {
+            FollowMessage::Changed
+        };
         for path in paths {
-            let Some(followed) = self.followed.get(&path) else {
-                continue;
-            };
-            let message = match file_identity(&path) {
-                Ok(identity) if identity == followed.identity => {
-                    if lost {
-                        FollowMessage::Replaced
-                    } else {
-                        FollowMessage::Changed
-                    }
-                }
-                // Another file at the name: watch it instead.
-                Ok(identity) => {
+            self.refresh(&path, Some(message));
+        }
+    }
+
+    fn refresh(&mut self, path: &Path, reported: Option<FollowMessage>) {
+        let Some(followed) = self.followed.get_mut(path) else {
+            return;
+        };
+        let message = match observe(path, self.check_writes) {
+            Ok((identity, check)) => {
+                let replaced = followed.identity != identity;
+                let resized = matches!((&followed.check, &check),
+                    (Some(old), Some(new)) if old.length != new.length);
+                followed.identity = identity;
+                followed.check = check;
+                if replaced {
                     let rewatched = self.watcher.as_mut().is_some_and(|watcher| {
-                        let _ = watcher.unwatch(&path);
-                        watcher.watch(&path, RecursiveMode::NonRecursive).is_ok()
+                        let _ = watcher.unwatch(path);
+                        watcher.watch(path, RecursiveMode::NonRecursive).is_ok()
                     });
-                    if let Some(followed) = self.followed.get_mut(&path) {
-                        followed.identity = identity;
-                    }
                     if rewatched {
                         FollowMessage::Replaced
                     } else {
                         FollowMessage::Ended
                     }
+                } else if let Some(message) = reported {
+                    message
+                } else if resized {
+                    FollowMessage::Changed
+                } else {
+                    return;
                 }
-                Err(_) => FollowMessage::Ended,
-            };
-            self.deliver(&path, message);
-            if message == FollowMessage::Ended {
-                self.stop_watching(&path);
             }
+            // Something else holds the file for a moment, as a virus scanner
+            // does after a write. The next check finds what was written.
+            Err(error) if self.check_writes && error.kind() != std::io::ErrorKind::NotFound => {
+                if let Some(check) = &mut followed.check {
+                    check.due = Instant::now() + CHECK_INTERVAL;
+                }
+                return;
+            }
+            Err(_) => FollowMessage::Ended,
+        };
+        self.deliver(path, message);
+        if message == FollowMessage::Ended {
+            self.stop_watching(path);
         }
     }
 

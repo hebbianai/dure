@@ -563,6 +563,21 @@ impl Opened {
         }
     }
 
+    pub(crate) async fn open_questions(
+        &self,
+        home: &HomeId,
+        agent: &AgentRef,
+    ) -> Result<Option<(ResourceId, Vec<u64>)>, PersonalError> {
+        let (at, person, of) = (home.clone(), self.person.clone(), agent.clone());
+        self.look(move |facts| {
+            let principal = facts.agent_principal(&at, &of)?;
+            let conversation = facts.dm_between(&dm_parties(&person, &principal))?;
+            let open = facts.open_asks(&conversation, MAX_OPEN_ASKS);
+            Some((conversation, open))
+        })
+        .await
+    }
+
     /// Withdraws the open questions of `agent`, which this backend removed:
     /// it never reads an answer, and no command of it fetches a value any
     /// more (#2843). Each is withdrawn as the agent would withdraw it, and
@@ -572,16 +587,7 @@ impl Opened {
         home: &HomeId,
         agent: AgentRef,
     ) -> Result<(), PersonalError> {
-        let (at, person, of) = (home.clone(), self.person.clone(), agent.clone());
-        let open = self
-            .look(move |facts| {
-                let principal = facts.agent_principal(&at, &of)?;
-                let conversation = facts.dm_between(&dm_parties(&person, &principal))?;
-                let open = facts.open_asks(&conversation, MAX_OPEN_ASKS);
-                Some((conversation, open))
-            })
-            .await?;
-        let Some((conversation, open)) = open else {
+        let Some((conversation, open)) = self.open_questions(home, &agent).await? else {
             return Ok(());
         };
         for seq in open {

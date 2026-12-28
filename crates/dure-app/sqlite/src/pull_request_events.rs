@@ -138,6 +138,21 @@ impl SqliteDomainStore {
                 .map_err(|error| map_sqlx("write_pull_request_event", error))?
                 .rows_affected();
                 if inserted != 0 {
+                    // The observer reports a close and the reopening after it
+                    // together. A question asked since then still stands.
+                    let reopened = event.kind == dure_app::PullRequestEventKindV1::Closed
+                        && events.iter().any(|later| {
+                            later.kind == dure_app::PullRequestEventKindV1::Reopened
+                                && later.pull_request.url == event.pull_request.url
+                                && later.occurred_at_ms >= event.occurred_at_ms
+                        });
+                    if !reopened && matches!(event.kind, dure_app::PullRequestEventKindV1::Closed | dure_app::PullRequestEventKindV1::Merged) {
+                        sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled'
+                            WHERE state='waiting' AND delivery IN ('waiting','retry','uncertain')
+                            AND slot IN (SELECT slot FROM pull_request_questions WHERE json_extract(review_json,'$.url')=?)")
+                            .bind(&event.pull_request.url).execute(&mut *connection).await
+                            .map_err(|e| map_sqlx("write_pull_request_event", e))?;
+                    }
                     recorded.push(event);
                 }
             }
@@ -637,7 +652,11 @@ mod tests {
 
     use super::*;
 
-    fn event(kind: PullRequestEventKindV1, number: u64, run: &str) -> PullRequestEventV1 {
+    pub(super) fn event(
+        kind: PullRequestEventKindV1,
+        number: u64,
+        run: &str,
+    ) -> PullRequestEventV1 {
         PullRequestEventV1::observed(
             kind,
             PullRequestRefV1 {
@@ -1278,5 +1297,415 @@ mod tests {
                 .runs
                 .is_empty()
         );
+    }
+}
+#[cfg(test)]
+mod pr_review_tests {
+    use super::*;
+    use crate::pr_review::Review;
+
+    async fn reissue(store: &SqliteDomainStore, q: &Review, revision: i64) -> Review {
+        let before = store.review_version(&q.opening).await.unwrap();
+        store
+            .save_review(q, before, Some(revision))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn save(store: &SqliteDomainStore, q: &Review) -> Review {
+        let before = store.review_version(&q.opening).await.unwrap();
+        store.save_review(q, before, None).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn pr_review_reopens_with_one_question_one_exact_answer_and_dies_with_the_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let event = tests::event(dure_app::PullRequestEventKindV1::Opened, 12, "spawn-1");
+        store
+            .record_pull_request_events(std::slice::from_ref(&event))
+            .await
+            .unwrap();
+        let question = Review::ask(
+            &event,
+            AgentIdV1::new("reader").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            1,
+        );
+        let one = save(&store, &question).await;
+        let two = save(&store, &question).await;
+        assert_eq!(one.id, two.id);
+        assert_eq!(store.pending_reviews(100).await.unwrap().len(), 1);
+        store
+            .review_delivery(one.revision, "told", 0)
+            .await
+            .unwrap();
+        store.close().await;
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(save(&store, &question).await.id, one.id);
+        assert!(store.pending_reviews(100).await.unwrap().is_empty());
+        let mut answer = one.clone();
+        answer.state = "not-yet".into();
+        answer.details.reason = Some("  \"이전\"\n기록 ".into());
+        answer.details.answered = Some(2);
+        let answer = save(&store, &answer).await;
+        store
+            .review_delivery(one.revision, "told", 0)
+            .await
+            .unwrap();
+        assert_eq!(store.pending_reviews(100).await.unwrap().len(), 1);
+        store
+            .review_delivery(answer.revision, "told", 0)
+            .await
+            .unwrap();
+        store.close().await;
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let copy = save(&store, &answer).await;
+        assert_eq!(copy.details.reason, answer.details.reason);
+        assert!(store.pending_reviews(100).await.unwrap().is_empty());
+        sqlx::query("DELETE FROM pull_request_events")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert!(store.review(one.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn pr_review_new_head_cancels_only_waiting_and_latest_yes_survives_intermediate_heads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let opened = tests::event(dure_app::PullRequestEventKindV1::Opened, 12, "spawn-1");
+        store
+            .record_pull_request_events(std::slice::from_ref(&opened))
+            .await
+            .unwrap();
+        let q = |c: char| {
+            Review::ask(
+                &opened,
+                AgentIdV1::new("finch").unwrap(),
+                c.to_string().repeat(40),
+                "main".into(),
+                1,
+            )
+        };
+        let mut a = save(&store, &q('a')).await;
+        a.state = "yes".into();
+        a.details.answered = Some(2);
+        save(&store, &a).await;
+        let b = save(&store, &q('b')).await;
+        save(&store, &q('c')).await;
+        assert_eq!(
+            store.review(b.id).await.unwrap().unwrap().delivery,
+            "cancelled"
+        );
+        assert_eq!(store.pending_reviews(100).await.unwrap().len(), 2);
+        assert_eq!(
+            store
+                .latest_yes(&opened.event_id, &a.reader, "main")
+                .await
+                .unwrap()
+                .unwrap()
+                .head,
+            a.head
+        );
+        let reasked = reissue(&store, &q('b'), b.revision).await;
+        assert_eq!(
+            store.review(reasked.id).await.unwrap().unwrap().delivery,
+            "waiting"
+        );
+    }
+
+    #[tokio::test]
+    async fn pr_review_replacement_invalidates_the_old_id_and_cannot_overwrite_a_concurrent_answer()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let opened = tests::event(dure_app::PullRequestEventKindV1::Opened, 12, "spawn-1");
+        store
+            .record_pull_request_events(std::slice::from_ref(&opened))
+            .await
+            .unwrap();
+        let mut q = Review::ask(
+            &opened,
+            AgentIdV1::new("finch").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            1,
+        );
+        let first = save(&store, &q).await;
+        q.reader = AgentIdV1::new("wren").unwrap();
+        let mut other = save(&store, &q).await;
+        assert_ne!(first.id, other.id);
+        assert!(store.review(first.id).await.unwrap().is_none());
+        assert_eq!(store.pending_reviews(100).await.unwrap().len(), 1);
+        let stale = other.clone();
+        other.state = "yes".into();
+        other.details.answered = Some(3);
+        save(&store, &other).await;
+        let mut later = stale.clone();
+        later.state = "not-yet".into();
+        later.details.reason = Some("no".into());
+        later.details.answered = Some(4);
+        assert!(
+            store
+                .save_review(&later, stale.revision, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.review(other.id).await.unwrap().unwrap().state, "yes");
+    }
+
+    #[tokio::test]
+    async fn pr_review_closed_cancels_reopened_needs_review_and_only_ninety_day_old_closures_expire()
+     {
+        use dure_app::PullRequestEventKindV1::*;
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store"))
+            .await
+            .unwrap();
+        let opened = tests::event(Opened, 12, "run");
+        let record = async |kind, at| {
+            let e = dure_app::PullRequestEventV1::observed(
+                kind,
+                opened.pull_request.clone(),
+                opened.subject.clone(),
+                at,
+                at,
+            );
+            store.record_pull_request_events(&[e]).await.unwrap();
+        };
+        record(Opened, 10).await;
+        let q = Review::ask(
+            &opened,
+            AgentIdV1::new("finch").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            20,
+        );
+        let current = save(&store, &q).await;
+        record(Closed, 30).await;
+        let window = 90 * 86400000_i64;
+        store.sweep_reviews(window + 30).await.unwrap();
+        assert!(store.pending_reviews(40).await.unwrap().is_empty());
+        assert_eq!(
+            store.review(current.id).await.unwrap().unwrap().delivery,
+            "cancelled"
+        );
+        record(Reopened, 60).await;
+        store.sweep_reviews(window + 61).await.unwrap();
+        assert!(store.pending_reviews(window + 61).await.unwrap().is_empty());
+        assert_eq!(save(&store, &q).await.delivery, "cancelled");
+        let reasked = reissue(&store, &q, current.revision).await;
+        assert_ne!(reasked.revision, current.revision);
+        assert_eq!(reasked.id, current.id);
+        assert_eq!(store.pending_reviews(window + 61).await.unwrap().len(), 1);
+        record(Merged, 80).await;
+        assert!(store.pending_reviews(window + 80).await.unwrap().is_empty());
+        assert_eq!(
+            store.review(current.id).await.unwrap().unwrap().delivery,
+            "cancelled"
+        );
+        store.sweep_reviews(window + 81).await.unwrap();
+        assert!(store.review(current.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn pr_review_backoff_grows_and_an_old_live_read_cannot_cancel_a_newer_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let opened = tests::event(dure_app::PullRequestEventKindV1::Opened, 12, "spawn-1");
+        store
+            .record_pull_request_events(std::slice::from_ref(&opened))
+            .await
+            .unwrap();
+        let mut q = Review::ask(
+            &opened,
+            AgentIdV1::new("finch").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            1,
+        );
+        let first = save(&store, &q).await;
+        q.head = "b".repeat(40);
+        assert!(store.save_review(&q, 0, None).await.unwrap().is_none());
+        for (now, delay) in [(0, 15000), (15000, 30000), (45000, 60000)] {
+            assert!(
+                store
+                    .review_delivery(first.revision, "retry", now)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                store
+                    .pending_reviews(now + delay - 1)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(store.pending_reviews(now + delay).await.unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn pr_review_a_close_reported_with_its_reopening_keeps_the_question() {
+        use dure_app::PullRequestEventKindV1::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let opened = tests::event(Opened, 12, "run");
+        let at = |kind, at| {
+            dure_app::PullRequestEventV1::observed(
+                kind,
+                opened.pull_request.clone(),
+                opened.subject.clone(),
+                at,
+                at,
+            )
+        };
+        store
+            .record_pull_request_events(std::slice::from_ref(&opened))
+            .await
+            .unwrap();
+        let q = Review::ask(
+            &opened,
+            AgentIdV1::new("finch").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            40,
+        );
+        let asked = save(&store, &q).await;
+        store
+            .record_pull_request_events(&[at(Closed, 20), at(Reopened, 30)])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.review(asked.id).await.unwrap().unwrap().delivery,
+            "waiting"
+        );
+        store
+            .record_pull_request_events(&[at(Closed, 50)])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.review(asked.id).await.unwrap().unwrap().delivery,
+            "cancelled"
+        );
+    }
+
+    #[tokio::test]
+    async fn pr_review_waiting_is_a_fixed_pause_even_when_the_reader_stays_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let event = tests::event(dure_app::PullRequestEventKindV1::Opened, 12, "run");
+        store
+            .record_pull_request_events(std::slice::from_ref(&event))
+            .await
+            .unwrap();
+        let q = save(
+            &store,
+            &Review::ask(
+                &event,
+                AgentIdV1::new("finch").unwrap(),
+                "a".repeat(40),
+                "main".into(),
+                1,
+            ),
+        )
+        .await;
+        for now in [1, 15001, 30001, 45001] {
+            assert!(
+                store
+                    .review_delivery(q.revision, "waiting", now)
+                    .await
+                    .unwrap()
+            );
+            assert!(store.pending_reviews(now + 14999).await.unwrap().is_empty());
+            assert_eq!(store.pending_reviews(now + 15000).await.unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn pr_review_a_late_answer_does_not_block_a_new_base_question_for_the_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let event = tests::event(dure_app::PullRequestEventKindV1::Opened, 12, "run");
+        store
+            .record_pull_request_events(std::slice::from_ref(&event))
+            .await
+            .unwrap();
+        let mut q = Review::ask(
+            &event,
+            AgentIdV1::new("finch").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            1,
+        );
+        let mut answer = save(&store, &q).await;
+        answer.state = "yes".into();
+        answer.details.answered = Some(2);
+        let sent = save(&store, &answer).await;
+        store
+            .review_delivery(sent.revision, "retry", 2)
+            .await
+            .unwrap();
+        q.details.base = "stable".into();
+        let moved = save(&store, &q).await;
+        let due = store.pending_reviews(3).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, moved.revision);
+        assert_eq!(store.pending_reviews(15002).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn pr_review_an_ordinary_save_never_reissues_uncertain_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let event = tests::event(dure_app::PullRequestEventKindV1::Opened, 12, "run");
+        store
+            .record_pull_request_events(std::slice::from_ref(&event))
+            .await
+            .unwrap();
+        let q = Review::ask(
+            &event,
+            AgentIdV1::new("finch").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            1,
+        );
+        let mut answer = save(&store, &q).await;
+        store
+            .review_delivery(answer.revision, "uncertain", 0)
+            .await
+            .unwrap();
+        assert_eq!(save(&store, &q).await.revision, answer.revision);
+        answer.state = "yes".into();
+        answer.details.answered = Some(2);
+        let answered = save(&store, &answer).await;
+        store
+            .review_delivery(answered.revision, "uncertain", 0)
+            .await
+            .unwrap();
+        assert_eq!(save(&store, &answered).await.revision, answered.revision);
+        let resent = reissue(&store, &answered, answered.revision).await;
+        assert_ne!(resent.revision, answered.revision);
+        assert_eq!(resent.id, answered.id);
+        assert_eq!(store.pending_reviews(100).await.unwrap().len(), 1);
     }
 }

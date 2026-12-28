@@ -143,9 +143,10 @@ account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
 whose provider exits as it starts is saved but not running; it reports
 agent_runtime_target_exited with the dure runs resume command that restarts it.
---provider moves a Chat agent to another provider's Chat, now Claude to Codex,
-on the account --account names there. It stays the same agent and goes on in a
-new conversation, told what was done so far; the earlier one stays readable.
+--provider moves an agent to another provider, now Claude to Codex, on the account
+--account names there: a Chat to its Chat, a terminal to its terminal. It stays the
+same agent and goes on in a new conversation, told what was done so far. A terminal
+with unsent text, or whose conversation Dure can't read, is refused and keeps running.
 Its permission mode stays, or the nearest stricter one that provider has; the
 model and effort are that provider's own. Only work on a personal login moves,
 whoever asks: work never goes from a company login to a personal one or to
@@ -172,6 +173,8 @@ After response loss, inspect with get before taking another action. Reusing
 const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
 /** The backend moves an agent to another provider (#2857). */
 const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
+/** And one in a terminal to the other provider's terminal. */
+const TERMINAL_PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.terminal.v1";
 /** The backend keeps the login an agent still runs on, ending a switch to
  * another that waits (#3836). */
 export const KEEP_CURRENT_LOGIN_CAPABILITY = "agent_runtime.transition.keep_current_login.v1";
@@ -327,7 +330,7 @@ export async function collectAgentRuntimeCommand({
     (stay && (!accountSwitch || !expectedOperationId || !Number.isSafeInteger(expectedJournalRevision) ||
       expectedJournalRevision < 1 || onlyIfEnded || shareConversations || provider !== undefined)) ||
     (account !== undefined && !accountSwitch) ||
-    (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
+    (provider !== undefined && (!accountSwitch || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
     (changesLaunch && (action !== "switch" || provider !== undefined || launchSelection !== undefined || model === undefined ||
       invalidLaunchSelection({ model, effort }))) ||
@@ -368,7 +371,8 @@ export async function collectAgentRuntimeCommand({
         requestId,
         operation,
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
-          ...(provider === undefined ? [] : [PROVIDER_MOVE_CAPABILITY]),
+          ...(provider === undefined ? [] :
+            [target === "terminal" ? TERMINAL_PROVIDER_MOVE_CAPABILITY : PROVIDER_MOVE_CAPABILITY]),
           ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
           ...(atRest ? [AGENT_RUNTIME_AT_REST_CAPABILITY] : []),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : []),
