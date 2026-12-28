@@ -49,7 +49,7 @@ export function NativeAgentChatView({
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const { runtime } = record;
 	// The pane keeps the conversation's read, so showing the view again at
-	// the same cursor reuses it.
+	// the same cursor reuses it, unless the agent worked in between.
 	const { page, older } = useNativeAgentTranscriptPage({
 		source: record.source,
 		ownerKey,
