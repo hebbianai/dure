@@ -1807,14 +1807,26 @@ fn hidden_framed_editor() -> String {
 fn qwens_editor_two_columns_in_takes_the_first_message() {
     let rule = "─".repeat(56);
     let label = "────── ⏸ Ask permissions (shift + tab to cycle) ──";
+    let named = "  ──────────────────────────────────── Fix login bug ──";
     let marker =
         "\x1b[39m  \x1b[38;5;183m> \x1b[4m\x1b[39m \x1b[0m\x1b[38;5;145m Type your message";
     for (above, line, below, column, takes_it) in [
         (format!("  {rule}"), marker, format!("  {rule}"), 5, true),
         (format!("  {rule}"), marker, format!("  {label}"), 5, true),
+        (named.into(), marker, format!("  {label}"), 5, true),
         (rule.clone(), ">   Message", label.into(), 3, true),
-        // Another place of the cursor, no rule, another frame, a menu.
+        // Another place of the cursor, text typed before it, no rule, words
+        // that only start and end alike, another frame, a menu.
         (format!("  {rule}"), marker, format!("  {label}"), 3, false),
+        (
+            format!("  {rule}"),
+            "  > hello",
+            format!("  {label}"),
+            10,
+            false,
+        ),
+        (format!("  {rule}"), marker, "  ─ ─".into(), 5, false),
+        ("  a".into(), marker, "  a b a".into(), 5, false),
         (
             "  Trust this folder?".into(),
             marker,
