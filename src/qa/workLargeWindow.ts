@@ -1,7 +1,7 @@
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
-import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
@@ -19,10 +19,8 @@ import {
 	agentSessionSourceIsOpen,
 	rememberAgentSessionSource,
 } from "@/lib/workspace/window/agentSessionWindowSource";
-import { waitForSecondaryWindowCreation } from "@/lib/workspace/window/secondaryWindowOperation";
 import { agentSessionWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { windowRoleUrl } from "@/lib/workspace/window/windowRole";
-import { GLASS_WINDOW_NATIVE_OPTIONS } from "@/lib/workspace/window/windows";
 import { durableAppStorage, useStore } from "@/store";
 
 /** Inside the real App in WKWebView (#1197): the client starts one lead with
@@ -133,8 +131,8 @@ function windowFacts(started: Started, source: AgentSessionSource) {
 async function openLargeWindow(started: Started, source: AgentSessionSource) {
 	rememberAgentSessionSource(started.agentId, source);
 	const label = agentSessionWindowLabel(started.agentId);
-	const opened = new WebviewWindow(label, {
-		...(await webviewStorageOptions()),
+	await openQaWindow({
+		label,
 		url: windowRoleUrl({
 			kind: "sessionWindow",
 			agentId: started.agentId,
@@ -145,17 +143,13 @@ async function openLargeWindow(started: Started, source: AgentSessionSource) {
 		height: 600,
 		x: -4000,
 		y: -2000,
-		titleBarStyle: "overlay",
-		hiddenTitle: true,
-		dragDropEnabled: false,
-		...GLASS_WINDOW_NATIVE_OPTIONS,
 		visible: true,
 		focus: false,
 		focusable: false,
+		inheritMainChrome: true,
 	});
-	const large = await waitForSecondaryWindowCreation(opened, () =>
-		WebviewWindow.getByLabel(label),
-	);
+	const large = await WebviewWindow.getByLabel(label);
+	check(large, "The large window did not open");
 	await settle("The large window never took the pane's view", () => {
 		const facts = windowFacts(started, source);
 		lastFacts = facts;

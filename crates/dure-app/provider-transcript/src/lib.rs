@@ -39,7 +39,8 @@ mod tools;
 mod transcript_file;
 pub use accounts::{
     CONVERSATION_NOT_FOUND, MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES,
-    account_profile_directories, newest_conversation_file, read_newest,
+    account_profile_directories, account_profile_directories_in, newest_conversation_file,
+    read_newest,
 };
 pub use antigravity::{
     ANTIGRAVITY_EFFORT_LEVELS, AntigravityWorkInputs, antigravity_turn,
@@ -59,7 +60,7 @@ pub use images::{
     transcript_record_words,
 };
 use inbox_wake::InboxWake;
-pub use pi::{find_pi_conversation, pi_turn};
+pub use pi::{find_pi_conversation, pi_project_directory_name, pi_turn};
 pub use tools::{
     ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
     ProviderConversationActivity, ProviderToolCall, ProviderToolResult, ProviderToolState,
@@ -68,6 +69,7 @@ pub use tools::{
 };
 pub use transcript_file::{
     MAX_WINDOWS_DECODED_BYTES, TranscriptWindows, bounded_windows, transcript_name,
+    transcript_plain_name,
 };
 use transcript_file::{Tail, TranscriptFile, seek_tail};
 
@@ -1282,6 +1284,18 @@ fn settle_last_turn(
         }
     }
     Ok(())
+}
+
+/// Gemini CLI's `.gemini` configuration and session folder for `home`,
+/// honoring `GEMINI_CLI_HOME` (which names the parent home root, so Gemini
+/// keeps its state under `$GEMINI_CLI_HOME/.gemini`).
+#[must_use]
+pub fn gemini_config_dir(home: &Path, var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    var("GEMINI_CLI_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.to_path_buf())
+        .join(".gemini")
 }
 
 /// Where each provider keeps its conversations' transcripts.

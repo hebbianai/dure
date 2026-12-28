@@ -32,7 +32,6 @@ import {
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import { usePaneLaunchState } from "@/components/workspace/usePaneLaunchState";
 import { listProviderConversations } from "@/lib/agents/providerConversationDiscovery";
-import { pathBasename } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import {
@@ -116,7 +115,6 @@ export function DesktopWatermark() {
 		const plan = terminalLaunchPlan(directory);
 		if (plan.kind === "terminal" && plan.cwd) {
 			quickAdd.onAddRepositoryTerminal(desktopId, {
-				label: pathBasename(plan.cwd),
 				path: plan.cwd,
 			});
 			return;
@@ -130,7 +128,7 @@ export function DesktopWatermark() {
 		if (plan.kind === "agent-quick") {
 			void quickAdd.onAddRepositoryAgent(
 				desktopId,
-				{ label: pathBasename(plan.path), path: plan.path },
+				{ path: plan.path },
 				provider,
 			);
 			return;

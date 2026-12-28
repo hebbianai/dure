@@ -300,6 +300,21 @@ describe("durable Run commands", () => {
     expect(report).toMatchObject({ ok: true, runs: [{ recovery: "unknown", liveness: "unknown" }] });
     expect(formatRunsCommand(report)).toContain("\tunknown\tunknown\t");
   });
+  it.each(["claim", "run", undefined])("shows pull requests with source %s and keeps the backend JSON", async (source) => {
+    const f = fixture();
+    const pr = { number: 7, url: "https://github.com/example/app/pull/7", state: "opened", openedAtMs: 1000,
+      ...(source && { source }) };
+    f.entry.pullRequests = [pr];
+    const list = await collectRunsCommand({ ...f, opts: parseRunsOptions(["list", "--json"]) });
+    const show = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(formatRunsCommand(list, 3_601_000)).toContain("\t#7 opened");
+    expect(formatRunsCommand(show, 3_601_000)).toContain(`Pull request #7: opened 1h ago (${pr.url})`);
+    expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
+    expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
+    expect(RUNS_HELP).toContain("pullRequests[].source");
+    expect(RUNS_HELP).toContain("one the agent claimed");
+    expect(formatRunsCommand(show, 3_601_000).includes("claimed branch")).toBe(source === "claim");
+  });
   it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
     const f = fixture();
     const now = Date.UTC(2026, 11, 6, 12);
@@ -7065,7 +7080,7 @@ it("does not send context commands to a remote backend", async () => {
 describe("dure runs follow-checks", () => {
   const capability = "agent_runtime.follow_checks.v1";
   const pr = { number: 12, url: "https://github.com/example/app/pull/12", state: "opened" };
-  function following() {
+  function following(eligibility = {}) {
     const f = fixture();
     f.backend.profile.expected = { capabilities: [capability] };
     f.entry.followChecks = { enabled: false, branch: "agent/fix" };
@@ -7077,10 +7092,32 @@ describe("dure runs follow-checks", () => {
         throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_follow_checks_no_branch" } });
       }
       if (wire.operation.endsWith(".set")) enabled = wire.body.followChecks;
-      return { result: { schemaVersion: 1, agentId: f.entry.agentId, followChecks: enabled } };
+      return { result: { schemaVersion: 1, agentId: f.entry.agentId, followChecks: enabled, ...eligibility } };
     });
     return f;
   }
+
+  it("names the newer claimant when follow-pr on is refused", async () => {
+    const f = following({ canFollow: false, claimedBy: "Reviewer" });
+    f.entry.followChecks.branch = undefined;
+    const report = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-pr", f.entry.name, "on"]) });
+    expect(report.ok).toBe(false);
+    expect(report.error.code).toBe("agent_follow_checks_no_branch");
+    expect(formatRunsCommand(report)).toContain("Reviewer now claims the branch");
+    expect(formatRunsCommand(report)).not.toContain("no branch of its own");
+  });
+
+  it.each([undefined, "Reviewer"])("reports a suspended switch and the newer claimant %s", async (claimedBy) => {
+    const status = { canFollow: true };
+    const f = following(status);
+    const run = (...args) => collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-pr", f.entry.name, ...args]) });
+    expect((await run("on")).ok).toBe(true);
+    Object.assign(status, { canFollow: false, claimedBy });
+    const report = await run();
+    expect(formatRunsCommand(report)).toContain("on, but no branch right now");
+    if (claimedBy) expect(formatRunsCommand(report)).toContain("Reviewer");
+    expect(report.canFollow).toBe(false);
+  });
 
   it.each(["follow-pr", "follow-checks"])("%s reports what each backend follows in words and JSON", async action => {
     for (const reviewsSupported of [true, false]) {
@@ -7134,6 +7171,7 @@ describe("dure runs follow-checks", () => {
     const result = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-checks", f.entry.name, "on"]) });
     expect(result.ok).toBe(false);
     expect(formatRunsCommand(result)).toContain("This agent has no branch of its own to follow.");
+    expect(formatRunsCommand(result)).toContain("dure claim");
     expect(operations(f)).toContain("agent_runtime.follow_checks.set");
   });
 

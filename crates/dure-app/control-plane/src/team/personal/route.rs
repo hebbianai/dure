@@ -31,6 +31,7 @@ pub(crate) struct Mention {
     pub(crate) item: InboxItem,
     /// The message's place in its channel.
     pub(crate) seq: u64,
+    pub(crate) delivery: Delivery,
     /// The channel's name now, if it has one.
     pub(crate) channel: Option<String>,
     /// The agent of this backend that wrote it; `None` when the person did.
@@ -160,6 +161,32 @@ impl Planned {
         self
     }
 
+    /// Drops one delivery whose queued input was withdrawn during hand-on, so
+    /// settlement never marks a withdrawn message as seen or taken.
+    pub(crate) fn drop_delivery(&mut self, delivery: &DeliveryId) {
+        self.settled.retain(|(id, _)| id != delivery);
+        self.at_home.retain(|change| {
+            !matches!(
+                change,
+                HomeChange::Release {
+                    held: InboxRef::Delivery(id),
+                    ..
+                } | HomeChange::Seen(InboxRef::Delivery(id))
+                    if id == delivery
+            )
+        });
+        let has_delivery_work = self.at_home.iter().any(|change| {
+            matches!(
+                change,
+                HomeChange::Release { .. } | HomeChange::Seen(InboxRef::Delivery(_))
+            )
+        });
+        if !has_delivery_work {
+            self.at_home
+                .retain(|change| !matches!(change, HomeChange::SetTurn { .. }));
+        }
+    }
+
     /// Whether anything but the inbox's share is to be kept.
     pub(crate) fn keeps(&self) -> bool {
         !(self.at_home.is_empty() && self.settled.is_empty())
@@ -207,7 +234,13 @@ impl Opened {
                 .filter(|_| settled)
                 .and_then(|found| {
                     let message = host.facts.message(&found.conversation, found.seq)?;
-                    unconfirmed(&message.not_delivered, found).then_some((found, message))
+                    (unconfirmed(&message.not_delivered, found)
+                        && host
+                            .facts
+                            .message_deliveries(&found.conversation, found.seq)
+                            .iter()
+                            .any(|current| current.id == found.id))
+                    .then_some((found, message))
                 })
                 .map(|(found, mut message)| {
                     message.not_delivered.retain(|notice| {
@@ -544,6 +577,32 @@ impl Opened {
     }
 }
 
+/// A typing notice belongs to the old input. Retire it in the same
+/// transaction as the new deliveries, only for their recipients. A refused
+/// or whitespace-only edit has no replacement and keeps its notices.
+pub(super) fn superseded_attempts(
+    facts: &dyn HostFacts,
+    changes: &[dure_team::host::Change],
+) -> Option<HomeChange> {
+    let mut replacements = changes.iter().filter_map(|change| match change {
+        dure_team::host::Change::AddDelivery(d) if d.update.is_some() => Some(d),
+        _ => None,
+    });
+    let first = replacements.next()?;
+    let mut message = facts.message(&first.conversation, first.seq)?;
+    let before = message.not_delivered.len();
+    message.not_delivered.retain(|notice| {
+        notice.limit.as_str() != UNCONFIRMED
+            || (notice.agent != first.principal
+                && !replacements.clone().any(|d| d.principal == notice.agent))
+    });
+    (message.not_delivered.len() != before).then_some(HomeChange::DeliveryNotices {
+        starting: false,
+        message: message.id,
+        notices: message.not_delivered,
+    })
+}
+
 fn unconfirmed(notices: &[NotDelivered], delivery: &Delivery) -> bool {
     notices
         .iter()
@@ -573,7 +632,11 @@ fn mention(
     let by_agent = (author != person)
         .then(|| facts.agent_home(author).map(|(_, agent)| agent))
         .flatten();
-    let answers = answered(facts, &item, message.answers);
+    let answers = if delivery.update.is_none() {
+        answered(facts, &item, message.answers)
+    } else {
+        None
+    };
     Some(Mention {
         item,
         seq,
@@ -581,7 +644,8 @@ fn mention(
         by_agent,
         answers,
         message: message.id,
-        principal: delivery.principal,
+        principal: delivery.principal.clone(),
+        delivery,
         notices: message.not_delivered,
     })
 }

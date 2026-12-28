@@ -171,16 +171,29 @@ describe("dure notify", () => {
     expect(requests).toEqual([]);
   });
 
-  it("gives the command reminder once in the help and once on the guide's page about the person", async () => {
+  it("gives the command reminder once in the help", async () => {
     const { run } = await fixture();
-    const help = await run(["--help"]);
-    const topic = readFileSync(new URL("../cli/skills/dure/topics/person.md", import.meta.url), "utf8");
-    for (const text of [help.stdout, topic]) {
-      const words = text.replace(/\s+/g, " ");
-      expect(words.split("Give a command the person should run in a fenced code block of its own: "
-        + "the exact text to paste, without `$`. Say why first.")).toHaveLength(2);
-      expect(words).toContain("copy button");
+    const words = (await run(["--help"])).stdout.replace(/\s+/g, " ");
+    expect(words.split("Give a command the person should run in a fenced code block of its own: "
+      + "the exact text to paste, without `$`. Say why first.")).toHaveLength(2);
+    expect(words).toContain("copy button");
+  });
+
+  it("says where a message for another agent goes, and prints the forms and not the whole help after a mistake", async () => {
+    const { run, requests } = await fixture();
+    for (const args of [["--to", "worker", "the tests pass"], ["--to=worker", "the tests pass"]]) {
+      const result = await run(args);
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.stderr).toBe('dure notify reaches the person and takes no --to. For another agent: '
+        + 'dure send AGENT "text". Nothing was sent.\n');
     }
+    for (const args of [["--frm", "x", "hi"], []]) {
+      const result = await run(args);
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.stderr).toContain("dure notify --withdraw SEQ [--json]\n\ndure notify --help has the rest.\n");
+      expect(result.stderr).not.toContain("Send the person one short message");
+    }
+    expect(requests).toEqual([]);
   });
 
   it("provides help without an app and reports a missing app clearly", async () => {
@@ -407,12 +420,13 @@ describe("dure notify through this host's backend", () => {
     const command = withBackend({ answer: () => ({ result: { ...told, status: "not_delivered" } }), app: APP });
     expect(await command.run(["hi"])).toBe(1);
     const parts = "desktop unconfirmed (the app was told and has not said whether it showed it), "
-      + "phone not alerted (these notifications are off in Settings).\n";
-    expect(command.output.stdout).toBe(`Sent from a command: ${parts}`);
+      + "phone not alerted (these notifications are off in Settings).";
+    expect(command.output.stdout).toBe(`Sent from a command: ${parts} It may have been shown: don't send it again.\n`);
     const agent = withBackend({ answer: () => ({ result: { ...told, status: "kept", alerted: false,
       agent: { id: "agent-1", name: "Builder" }, kept: { organizationId: "org-1", conversation: "cnv-1", seq: 9 } } }), app: APP });
     expect(await agent.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
-    expect(agent.output.stdout).toBe(`Kept for the person from Builder: ${parts}This is message 9.\n`);
+    expect(agent.output.stdout)
+      .toBe(`Kept for the person from Builder: ${parts} The person reads it in your conversation: don't send it again.\nThis is message 9.\n`);
     expect([...command.appRequests, ...agent.appRequests]).toEqual([]);
   });
 
@@ -489,7 +503,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(quiet.appRequests).toEqual([]);
     expect(quiet.output.stdout).toBe(
       "Kept for the person from Builder, with no notification: desktop not shown and phone not alerted "
-      + "(this computer's notification limits held it back).\nThis is message 9.\n");
+      + "(this computer's notification limits held it back). The person reads it in your conversation: don't send it again.\nThis is message 9.\n");
 
     // A backend that names the limit says which, shared by every agent on
     // this computer, and when notifications go again (#3151).
@@ -511,7 +525,8 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     for (const [computerLimit, words] of said) {
       const named = withBackend({ answer: () => ({ result: { ...held, computerLimit } }) });
       expect(await named.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
-      expect(named.output.stdout).toBe(`Kept for the person from Builder, with no notification: ${words}.\nThis is message 9.\n`);
+      expect(named.output.stdout).toBe(`Kept for the person from Builder, with no notification: ${words}.`
+        + " The person reads it in your conversation: don't send it again.\nThis is message 9.\n");
     }
     const unknown = withBackend({ answer: () => ({ result: { ...held, computerLimit: { limit: "week", most: 1 } } }) });
     await unknown.run(["hi"], { DURE_AGENT_ID: "agent-1" });
@@ -538,7 +553,8 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(await waiting.run(["hi"])).toBe(0);
     expect(waiting.appRequests).toEqual([]);
     expect(waiting.output.stdout).toBe(
-      "Kept for the person from Builder. Alert bundled in the Work summary scheduled for 13:10:00 UTC.\nThis is message 9.\n");
+      "Kept for the person from Builder. Alert bundled in the Work summary scheduled for 13:10:00 UTC."
+      + " The person reads it in your conversation: don't send it again.\nThis is message 9.\n");
 
     const summary = { count: 2, atMs, pending: false };
     const noApp = { ...result, summary, desktop: notSent("no_app"), phone: notSent("no_phone"),
@@ -610,7 +626,8 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(busy.pauses).toEqual([250, 1_000]);
     expect(busy.output.stdout).toBe("Kept for the person from Builder, with no notification: "
       + "desktop not shown (no Dure app is connected to this host), "
-      + "phone not alerted (no phone paired with this host gets messages).\nThis is message 9.\n");
+      + "phone not alerted (no phone paired with this host gets messages)."
+      + " The person reads it in your conversation: don't send it again.\nThis is message 9.\n");
 
     // Still busy: the message is fine and was not kept, so the same command
     // is the next step, not a shorter message.

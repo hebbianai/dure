@@ -482,5 +482,9 @@ INSERT INTO pull_request_review_messages (id, slot, state, speaker, reason, deli
 VALUES (1, 1, 'not-yet', 'agent-2', 'Please check the release build.', 'retry', 1, 10);
 
 -- step 118 -> 119
+UPDATE work_claims SET proven_agent_id = 'agents.agent_id', proof_updated_at_ms = 1
+WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
+
+-- step 119 -> 120
 UPDATE agent_spawn_events SET start_folder = '/workspace/project/packages/app';
 UPDATE agent_runtime_transitions SET start_folder = '/workspace/project/packages/app';

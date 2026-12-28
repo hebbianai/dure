@@ -43,6 +43,7 @@ mod reclaim;
 mod storage;
 mod subfolder;
 mod worktree_link;
+pub use background::in_background;
 pub use build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaim_build_output};
 pub use disposable::git_checkout_is_disposable;
 #[cfg(test)]

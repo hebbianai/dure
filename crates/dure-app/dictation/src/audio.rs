@@ -1,4 +1,4 @@
-use crate::Captured;
+use crate::{Captured, PhraseEnd};
 
 /// The rate speech engines take: 16 kHz, one channel.
 pub const SPEECH_RATE: u32 = 16_000;
@@ -6,10 +6,12 @@ pub const SPEECH_RATE: u32 = 16_000;
 /// Below this the recording holds no voice: a room's noise floor, or a muted
 /// microphone. An engine asked to read silence writes words nobody said.
 const SILENCE_RMS: f32 = 0.002;
-/// A moment this much quieter than the loudest one is the room, not the voice.
-const QUIET_SHARE: f32 = 0.02;
+const FRAMES_PER_SECOND: usize = 50;
+
 /// Shorter than this is a click on the button, not a word.
-const SHORTEST_SPEECH_SAMPLES: usize = SPEECH_RATE as usize * 3 / 10;
+pub(crate) const SHORTEST_SPEECH: std::time::Duration = std::time::Duration::from_millis(300);
+const SHORTEST_SPEECH_SAMPLES: usize =
+    SPEECH_RATE as usize * SHORTEST_SPEECH.as_millis() as usize / 1000;
 
 /// Mono 16 kHz samples in -1..1, the one shape every engine is handed.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,8 +25,12 @@ impl Speech {
     }
 
     pub(crate) fn from_prefix(captured: &Captured, end: usize) -> Self {
+        Self::from_frames(captured, &captured.samples[..end])
+    }
+
+    fn from_frames(captured: &Captured, frames: &[f32]) -> Self {
         let channels = usize::from(captured.channels.max(1));
-        let mono: Vec<f32> = captured.samples[..end]
+        let mono: Vec<f32> = frames
             .chunks_exact(channels)
             .map(|frame| frame.iter().sum::<f32>() / channels as f32)
             .collect();
@@ -50,21 +56,21 @@ impl Speech {
 
     /// Whether there is anything in it worth an engine's time.
     pub fn has_voice(&self) -> bool {
-        if self.0.len() < SHORTEST_SPEECH_SAMPLES {
-            return false;
-        }
-        // By its loudest moment: one word in a long quiet is still a word.
-        loudness(&self.0).any(|moment| moment >= SILENCE_RMS)
+        self.0.len() >= SHORTEST_SPEECH_SAMPLES && audible(&self.0)
     }
 }
 
-/// How loud each moment is, a moment being as long as the shortest word.
-fn loudness(samples: &[f32]) -> impl DoubleEndedIterator<Item = f32> + ExactSizeIterator + '_ {
-    samples.chunks(SHORTEST_SPEECH_SAMPLES).map(rms)
+/// Use the same complete 20 ms frames as the pause detector. Averaging a
+/// soft word with the quiet after it can silence it.
+fn audible(samples: &[f32]) -> bool {
+    samples
+        .chunks_exact(SPEECH_RATE as usize / FRAMES_PER_SECOND)
+        .any(voiced)
 }
 
-fn rms(samples: &[f32]) -> f32 {
-    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+fn voiced(frame: &[f32]) -> bool {
+    let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
+    power.sqrt() >= SILENCE_RMS
 }
 
 /// Scan complete 20 ms frames once, even if a device splits a frame across
@@ -82,13 +88,25 @@ impl Pause {
         self.waiting_for_voice || self.quiet >= 8
     }
 
-    pub fn boundary(&mut self, sound: &Captured) -> Option<usize> {
-        let frame = (sound.sample_rate as usize / 50).max(1) * usize::from(sound.channels.max(1));
+    pub fn boundary(&mut self, sound: &Captured) -> Option<(usize, PhraseEnd)> {
+        let frame = (sound.sample_rate as usize / FRAMES_PER_SECOND).max(1)
+            * usize::from(sound.channels.max(1));
         for moment in sound.samples[self.scanned..].chunks_exact(frame) {
             self.scanned += frame;
-            if rms(moment) >= SILENCE_RMS {
+            if voiced(moment) {
+                // Prefer a clear pause. If we are two thirds of the way
+                // through the model window, use even a 40 ms gap when
+                // speech resumes. Leave the resumed frame for the next read.
+                let gap = !self.waiting_for_voice
+                    && self.quiet >= 2
+                    && self.scanned >= frame * FRAMES_PER_SECOND * 20;
                 self.waiting_for_voice = false;
                 self.quiet = 0;
+                // A signal present on just one channel can fall below
+                // the voice threshold in mono. Keep it with the phrase.
+                if gap && audible(Speech::from_frames(sound, moment).samples()) {
+                    return Some((self.scanned - frame, PhraseEnd::Cut));
+                }
                 continue;
             }
             if self.waiting_for_voice {
@@ -97,10 +115,15 @@ impl Pause {
             self.quiet += 1;
             // Prefer a 600 ms pause. After ten seconds accept a shorter
             // 80 ms gap, without ever cutting through continuous voice.
-            if self.quiet >= 30 || (self.scanned >= frame * 500 && self.quiet >= 4) {
-                self.waiting_for_voice = true;
-                return Some(self.scanned);
-            }
+            let end = if self.quiet >= 30 {
+                PhraseEnd::Pause
+            } else if self.scanned >= frame * FRAMES_PER_SECOND * 10 && self.quiet >= 4 {
+                PhraseEnd::Cut
+            } else {
+                continue;
+            };
+            self.waiting_for_voice = true;
+            return Some((self.scanned, end));
         }
         None
     }
@@ -109,11 +132,12 @@ impl Pause {
 /// An engine fills a long quiet with words nobody said. One quiet moment stays
 /// at each end, for a word that starts or ends softly.
 fn without_quiet_ends(mut samples: Vec<f32>) -> Vec<f32> {
-    let loudest = loudness(&samples).fold(0.0, f32::max);
-    let voiced = |moment: f32| moment >= SILENCE_RMS.max(loudest * QUIET_SHARE);
+    // Keep a soft word even when a later word is much louder. A phrase
+    // boundary can put either of them right at the edge of the recording.
+    let mut moments = samples.chunks(SHORTEST_SPEECH_SAMPLES);
     let (Some(first), Some(last)) = (
-        loudness(&samples).position(voiced),
-        loudness(&samples).rposition(voiced),
+        moments.clone().position(audible),
+        moments.rposition(audible),
     ) else {
         return samples;
     };

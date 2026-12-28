@@ -126,6 +126,14 @@ impl Link<'_> {
     /// Carries every delivery waiting for this backend to its home, and the
     /// home's answer back. Returns what reached an agent's inbox now.
     pub fn deliver(&mut self, now_ms: i64) -> Vec<InboxItem> {
+        let host = self.host.hosting(self.policy);
+        self.home.refresh(
+            self.host.organization(),
+            |held| match crate::host::dispatch(&host, &held.delivery, now_ms) {
+                crate::host::Dispatch::Send(current) => Some(current),
+                crate::host::Dispatch::Cancel(_) => None,
+            },
+        );
         let mut inbox = Vec::new();
         let home = self.home.id().clone();
         for deliver in self.host.outgoing(self.policy, &home, now_ms) {

@@ -584,9 +584,7 @@ export async function runNativeScenarioAction(action) {
       "native media window bridge",
     );
     const createCommand = "open_secondary_window";
-    const focusCommand = "plugin:window|set_focus";
     const createdBefore = bridge?.completedCounts?.[createCommand] ?? 0;
-    const focusedBefore = bridge?.completedCounts?.[focusCommand] ?? 0;
     if (!(button instanceof HTMLButtonElement)) {
       throw new Error(`native media session tile is invalid: ${action.agentId}`);
     }
@@ -598,7 +596,6 @@ export async function runNativeScenarioAction(action) {
         const creation = current?.lastResults?.[createCommand];
         return (
           current?.completedCounts?.[createCommand] > createdBefore &&
-          current?.completedCounts?.[focusCommand] > focusedBefore &&
           creation?.state === "created" &&
           creation.requestKind === "agent-session-window-v1"
         );

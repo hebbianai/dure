@@ -26,6 +26,9 @@ const SHORTEST_PART: usize = 16;
 /// extensions, so none can collide with one of the protocol's.
 pub(crate) const PROMPT_STATUS_METHOD: &str = "_dure/prompt_status";
 pub(crate) const OPEN_REQUESTS_METHOD: &str = "_dure/open_requests";
+/// Adds a prompt to the running turn. The answer says whether the agent took
+/// it; the turn's end is still the answer to the turn's own `session/prompt`.
+pub(crate) const STEER_METHOD: &str = "_dure/steer";
 
 /// The client methods a managed Chat runtime sends on. Signing in and out
 /// stay with Dure's own account flows, so `authenticate` is not among them.
@@ -43,6 +46,8 @@ enum RouteKind {
     Initialize,
     Load,
     Prompt(String),
+    /// A prompt for the running turn that the agent hasn't taken yet.
+    Steer,
 }
 
 struct Route {
@@ -152,6 +157,8 @@ pub(super) struct AcpRelay {
     connection: u64,
     routes: BTreeMap<String, Route>,
     prompts: PromptReceipts,
+    /// Whether the running turn was told to stop.
+    stopping: bool,
     /// The agent's requests the client has not answered, oldest first.
     open: Vec<OpenRequest>,
     /// The agent's answer to the one `initialize` it took.
@@ -177,6 +184,7 @@ impl Relay for AcpRelay {
         let Some(id) = message.get("id").cloned() else {
             // The only notification a managed runtime sends.
             return Ok(if method == "session/cancel" {
+                self.stopping = self.prompts.pending();
                 vec![Output::Agent(
                     json!({"jsonrpc": "2.0", "method": method, "params": params}),
                 )]
@@ -193,6 +201,7 @@ impl Relay for AcpRelay {
             "initialize" => self.initialize(id, params),
             "session/prompt" => self.prompt(id, params),
             "session/load" => self.load(id, params),
+            STEER_METHOD => self.steer(id, params),
             method if FORWARDED_REQUESTS.contains(&method) => {
                 self.forward(id, method, params, RouteKind::Forward)
             }
@@ -353,8 +362,21 @@ impl AcpRelay {
         };
         let answer = answer(message);
         let mut outputs = Vec::new();
+        if matches!(route.kind, RouteKind::Prompt(_))
+            && let Some(steer) = self.steering()
+        {
+            // The agent (agy 1.6.4) answers a prompt as soon as it takes one
+            // more, and goes on with both. The turn ends with the later one.
+            let taken = std::mem::replace(steer, route);
+            return if taken.connection == self.connection {
+                vec![Output::Client(reply(taken.id, json!({})))]
+            } else {
+                Vec::new()
+            };
+        }
         match &route.kind {
-            RouteKind::Forward => {}
+            // A steer answered before the turn's prompt was refused.
+            RouteKind::Forward | RouteKind::Steer => {}
             // A failed initialize is not kept: the next one reaches the agent.
             RouteKind::Initialize if answer.get("result").is_some() => {
                 self.initialized = Some(answer.clone());
@@ -363,6 +385,7 @@ impl AcpRelay {
             // The turn has ended, and with it what the agent asked during it.
             RouteKind::Prompt(key) => {
                 self.prompts.answer(key, answer.clone());
+                self.stopping = false;
                 self.open.clear();
                 if self.loading.is_none() {
                     self.writing.clear();
@@ -430,6 +453,31 @@ impl AcpRelay {
             Admission::Conflict => vec![refusal(id, "ACP prompt identity conflict")],
             Admission::Busy => vec![refusal(id, "ACP prompt admission unavailable")],
         }
+    }
+
+    fn steering(&mut self) -> Option<&mut Route> {
+        self.routes
+            .values_mut()
+            .find(|route| route.kind == RouteKind::Steer)
+    }
+
+    /// Sends the agent one more prompt for the turn that the prompt
+    /// `joinsClientMessageId` began. After that turn's end, or a stop, it
+    /// would start a turn nobody asked for.
+    fn steer(&mut self, id: Value, mut params: Value) -> Vec<Output> {
+        let fields = params.as_object_mut();
+        let joined = fields.and_then(|fields| fields.remove("joinsClientMessageId"));
+        let runs = joined
+            .as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|key| self.prompts.get(key) == Some(None));
+        if !runs || self.stopping {
+            return vec![refusal(id, "no ACP turn takes another prompt now")];
+        }
+        if self.steering().is_some() {
+            return vec![refusal(id, "another ACP prompt is joining the turn")];
+        }
+        self.forward(id, "session/prompt", params, RouteKind::Steer)
     }
 
     /// Hands the answer the agent still owes an earlier connection for

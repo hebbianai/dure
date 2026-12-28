@@ -21,7 +21,7 @@ import {
 	recoverPanesInTurn,
 } from "@/lib/sessions/managed/recoverPanesInTurn";
 import type { RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
-import { openAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
+import { resolvePaneById } from "@/lib/workspace/dock";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -319,19 +319,3 @@ export async function requireRemoteSessionEnded(
 }
 
 const SESSION_END_UNCONFIRMED = "managed_exited_conversation_recovery_required";
-
-/** Resume of an Agent from the Spaces list: opens its pane and, when its
- * session was never created, starts it. The pane shows it as being brought
- * back until the start ends. A failed start leaves its cause on the pane's
- * health (shown in the pane body), where the pane asks about a sign-in its
- * server is missing; the pane's Reconnect starts it again. */
-export async function resumeAgentPanel(
-	desktopId: string,
-	agent: Agent,
-): Promise<void> {
-	const panelId = openAgentPanel(desktopId, agent);
-	if (!panelId || !managedAgentAwaitsFirstStart(agent)) return;
-	await startShownInPane(desktopId, panelId, () =>
-		startManagedAgentFirstSession(agent.id),
-	).catch(() => {});
-}

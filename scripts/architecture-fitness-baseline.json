@@ -63,7 +63,6 @@
     "src/components/settings/TerminalPage.tsx": 1,
     "src/components/sidebar/ActivityRail.tsx": 1,
     "src/components/sidebar/RecentFileOpensSection.tsx": 1,
-    "src/components/spaces/UnopenedAgentDetails.tsx": 1,
     "src/components/terminal/TerminalFontPreview.tsx": 1,
     "src/components/usage/ProviderUsagePopoverContent.tsx": 1,
     "src/components/usage/ResourceMonitor.tsx": 1,
@@ -120,8 +119,8 @@
     "src/components/sidebar/ActivityRail.test.tsx": 1,
     "src/components/sidebar/Sidebar.overflow.test.ts": 3,
     "src/components/sidebar/SidebarItems.test.ts": 6,
-    "src/components/spaces/DesktopAddMenuButton.test.tsx": 4,
-    "src/components/spaces/SpacesEmptyState.test.tsx": 2,
+    "src/components/spaces/DesktopAddMenuButton.test.tsx": 3,
+    "src/components/spaces/SpacesEmptyState.test.tsx": 1,
     "src/components/spaces/SpacesGroupHeader.test.tsx": 1,
     "src/components/ui/badge.test.tsx": 2,
     "src/components/ui/button.test.tsx": 2,
@@ -248,7 +247,6 @@
     "src/lib/workspace/performance/workspaceCachePolicy.test.ts": 6,
     "src/lib/workspace/performance/workspacePerformance.test.ts": 1,
     "src/lib/workspace/window/popoutReturnLayout.test.ts": 3,
-    "src/lib/workspace/window/windows.test.ts": 6,
     "src/lib/workspace/window/windowShellShape.test.ts": 20,
     "src/store.fileTree.test.ts": 4
   }
