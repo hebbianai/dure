@@ -133,9 +133,28 @@ it.each([false, true])("opens the next diff with the last layout and tree (saved
     defaultDiffFileTree: split ? "shown" : "hidden",
   });
   view.unmount();
-  render(<DiffReview params={{ cwd: "/repo" }} reviewId="next" paneId="work" lineAction={() => null} />);
+  render(<DiffPanel {...panelProps({ reviewId: "next", cwd: "/repo" })} />);
   expect(layout(!split)).toBeTruthy();
   expect(tree(!split)).toBeTruthy();
+  await waitFor(() => expect(diffReviewSnapshot).toHaveBeenCalled());
+});
+
+it.each([false, true])("keeps Work line reviews inline with a local file list (wide split: %s)", async (split) => {
+  const wide = {
+    defaultDiffView: split ? "split" : "inline",
+    defaultDiffFileTree: split ? "hidden" : "shown",
+  } as const;
+  useStore.getState().setUiPrefs(wide);
+  const work = render(<DiffReview params={{ cwd: "/repo" }} reviewId="work" paneId="work" lineAction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: t("panels.diff.sideBySideView") }));
+  fireEvent.click(screen.getByRole("button", { name: t("panels.diff.fileList.hide") }));
+  expect(screen.getByRole("button", { name: t("panels.diff.inlineView") })).toBeTruthy();
+  expect(screen.getByRole("button", { name: t("panels.diff.fileList.show") })).toBeTruthy();
+  expect(useStore.getState().uiPrefs).toMatchObject(wide);
+  work.unmount();
+  render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
+  expect(screen.getByRole("button", { name: t(split ? "panels.diff.inlineView" : "panels.diff.sideBySideView") })).toBeTruthy();
+  expect(screen.getByRole("button", { name: t(split ? "panels.diff.fileList.show" : "panels.diff.fileList.hide") })).toBeTruthy();
   await waitFor(() => expect(diffReviewSnapshot).toHaveBeenCalled());
 });
 

@@ -7,8 +7,6 @@ import { WindowContentPainted } from "./components/workspace/WindowContentPainte
 import { WindowMotion } from "./components/workspace/WindowMotion";
 import "dockview-react/dist/styles/dockview.css";
 import "./index.css";
-import { setUsageLogStateReader } from "@/lib/ipc/system";
-import { useStore } from "@/store";
 import { startCliServer } from "@/lib/cli/cliServer";
 import { removeRetiredInteractionInboxProjection } from "@/lib/persistence/persistStorage";
 import { autoReloadForStaleModule } from "@/lib/platform/staleModuleReload";
@@ -34,10 +32,7 @@ if (!quickMessageBox) removeRetiredInteractionInboxProjection();
 void markMissingBackdropBlur();
 // A development build keeps the web view's menu, for Inspect Element.
 if (!import.meta.env.DEV) installWebViewMenuRule();
-if (!quickMessageBox) {
-	setUsageLogStateReader(useStore.getState);
-	installQa();
-}
+if (!quickMessageBox) installQa();
 const restartParticipant = inFullWindows(installAppRestartParticipant).catch((error) => {
 	console.error("[app-restart] window preparation unavailable", error);
 	return undefined;

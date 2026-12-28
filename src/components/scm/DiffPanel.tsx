@@ -97,9 +97,10 @@ export function DiffReview(props: {
   const diffText = stat?.diff ?? "";
   const resolvedWorktreePath = stat?.worktreePath ?? "";
   const [selected, setSelected] = useState<string | null>(null);
-  // Only a new review takes the last choices. Open reviews keep their own view.
-  const [showFileList, setShowFileList] = useState(defaultDiffFileTree === "shown");
-  const [diffView, setDiffView] = useState(defaultDiffView);
+  // Work's narrow line review has its own local controls. Only wide diffs
+  // remember the layout and tree for the next opening.
+  const [showFileList, setShowFileList] = useState(!!lineAction || defaultDiffFileTree === "shown");
+  const [diffView, setDiffView] = useState(lineAction ? "inline" as const : defaultDiffView);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
@@ -283,7 +284,7 @@ export function DiffReview(props: {
             onClick={() => {
               const next = diffView === "inline" ? "split" : "inline";
               setDiffView(next);
-              setUiPrefs({ defaultDiffView: next });
+              if (!lineAction) setUiPrefs({ defaultDiffView: next });
             }}
             title={diffView === "inline" ? t("panels.diff.sideBySideView") : t("panels.diff.inlineView")}
             pressed={diffView === "split"}
@@ -294,7 +295,7 @@ export function DiffReview(props: {
             className="size-5 rounded hover:bg-accent"
             onClick={() => {
               setShowFileList(!showFileList);
-              setUiPrefs({ defaultDiffFileTree: showFileList ? "hidden" : "shown" });
+              if (!lineAction) setUiPrefs({ defaultDiffFileTree: showFileList ? "hidden" : "shown" });
             }}
             title={showFileList ? t("panels.diff.fileList.hide") : t("panels.diff.fileList.show")}
             pressed={showFileList}

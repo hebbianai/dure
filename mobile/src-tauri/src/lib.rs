@@ -28,7 +28,6 @@ pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
 mod held_hosts;
-mod hub_agent_context;
 mod hub_agent_spawn;
 pub mod hub_client;
 pub mod hub_conversation;
@@ -3738,7 +3737,6 @@ pub fn run() {
             hub_conversation::hub_conversation_image,
             hub_conversation::hub_agent_chat_timeline,
             hub_conversation::hub_agent_chat_action,
-            hub_agent_context::hub_agent_context,
             hub_watch::hub_agent_chat_watch,
             hub_watch::hub_conversation_watch,
             hub_watch::hub_personal_watch,
@@ -3757,6 +3755,7 @@ pub fn run() {
             push::sync_push_notifications,
             push::push_activations,
             push::push_alert_actions,
+            push::prepare_chat_alert,
             ssh_file_diff,
             hub_scm_write,
             hub_commit_detail,
@@ -3859,7 +3858,6 @@ mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -3904,7 +3902,6 @@ mod tests {
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
-                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
@@ -3958,7 +3955,6 @@ mod tests {
             (None, None, None),
         ] {
             let ack = dure_hub_protocol::hello::HubHelloAck {
-                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
@@ -4000,7 +3996,6 @@ mod tests {
         nameless.server = None;
         catalog.server_folder_questions.push(nameless);
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4030,7 +4025,6 @@ mod tests {
         let catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let ack = || dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4136,7 +4130,6 @@ mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4217,7 +4210,6 @@ mod tests {
 
     fn probe_of(catalog: &dure_hub_protocol::HubCatalog) -> HubProbe {
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4230,7 +4222,7 @@ mod tests {
     #[test]
     fn catalog_answer_clock_reaches_the_phone_only_when_sent() {
         let catalog = catalog_with_a_chat_agent();
-        let older = serde_json::to_value(probe_of(&catalog)).unwrap();
+        let mut older = serde_json::to_value(probe_of(&catalog)).unwrap();
         assert!(older.get("now_unix_ms").is_none());
         let mut wire = serde_json::to_value(catalog).unwrap();
         wire["now_unix_ms"] = serde_json::json!(1_750_000_000_000_u64);
@@ -4238,6 +4230,15 @@ mod tests {
         let mut shown = serde_json::to_value(probe_of(&newer)).unwrap();
         assert_eq!(shown["now_unix_ms"].take(), 1_750_000_000_000_u64);
         shown.as_object_mut().unwrap().remove("now_unix_ms");
+        // The host label revision is one counter for the whole process, and
+        // tests running beside this one rename hosts and move it on between
+        // the two descriptions; it is not what the catalog's clock changes.
+        for description in [&mut older, &mut shown] {
+            description
+                .as_object_mut()
+                .unwrap()
+                .remove("host_labels_revision");
+        }
         assert_eq!(shown, older);
     }
 

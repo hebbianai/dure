@@ -307,6 +307,7 @@ mod tests {
 
     /// The stub is Codex 0.128 on a host without a sandbox: it takes only the
     /// second form, and only on the login in `/login`.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_probe_runs_on_the_login_and_finds_the_older_syntax() {
         let stub = Path::new(env!("CARGO_MANIFEST_DIR"))

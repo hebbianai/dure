@@ -1355,7 +1355,6 @@ fn ssh_find_file_candidates(
 /// 최근 N시간 Claude/Codex 토큰 사용량 (로컬 세션 로그 집계).
 #[tauri::command]
 async fn usage_recent_snapshot(
-    sources: usage::LogSources,
     app: tauri::AppHandle,
     runtime: tauri::State<'_, usage_recent_runtime::UsageRecentRuntime>,
     collector: tauri::State<'_, account_usage_collector::AccountUsageCollector>,
@@ -1378,7 +1377,11 @@ async fn usage_recent_snapshot(
     };
     let runtime = runtime.inner().clone();
     let mut snapshot = tauri::async_runtime::spawn_blocking(move || {
-        runtime.snapshot(sources, refresh.is_some())
+        if refresh.is_some() {
+            runtime.refresh()
+        } else {
+            runtime.snapshot()
+        }
     })
     .await
     .map_err(|error| format!("usage snapshot task failed: {error}"))?;
@@ -1391,7 +1394,6 @@ async fn usage_recent_snapshot(
 
 #[tauri::command]
 async fn usage_recent(
-    sources: usage::LogSources,
     hours: u64,
     runtime: tauri::State<'_, usage_recent_runtime::UsageRecentRuntime>,
     collector: tauri::State<'_, account_usage_collector::AccountUsageCollector>,
@@ -1399,12 +1401,12 @@ async fn usage_recent(
     let hours = hours.clamp(1, 24 * 30);
     let mut report = if hours == 5 || hours == 24 {
         let runtime = runtime.inner().clone();
-        let snapshot = tauri::async_runtime::spawn_blocking(move || runtime.snapshot(sources, false))
+        let snapshot = tauri::async_runtime::spawn_blocking(move || runtime.snapshot())
             .await
             .map_err(|error| format!("usage snapshot task failed: {error}"))?;
         if hours == 5 { snapshot.five_hours } else { snapshot.twenty_four_hours }
     } else {
-        tauri::async_runtime::spawn_blocking(move || usage::usage_recent(hours, sources))
+        tauri::async_runtime::spawn_blocking(move || usage::usage_recent(hours))
             .await
             .map_err(|error| format!("usage scan task failed: {error}"))?
     };
@@ -2452,6 +2454,7 @@ pub fn run() {
             durable_writes::durable_write_newest,
             durable_writes::durable_write_unseen,
             full_window::open_desktop_window,
+            full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,

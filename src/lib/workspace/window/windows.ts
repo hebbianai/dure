@@ -8,16 +8,11 @@ import { emitTo } from "@tauri-apps/api/event";
 import {
   currentMonitor,
   getCurrentWindow,
-  type BackgroundThrottlingPolicy,
   type Effect,
   type EffectState,
 } from "@tauri-apps/api/window";
 import { setShellGlass, setTrafficLightDrop } from "@/lib/ipc";
-import { POPOUT_WINDOW_GEOMETRY } from "@/lib/workspace/window/popoutWindowGeometry";
-import {
-  PRESENTATION_WINDOW_MIN_SIZE,
-  presentationWindowGeometry,
-} from "@/lib/workspace/window/presentationWindowGeometry";
+import { presentationWindowGeometry } from "@/lib/workspace/window/presentationWindowGeometry";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import {
@@ -51,17 +46,22 @@ import { paneRecoveryWindowMirror } from "@/lib/workspace/window/paneRecoveryWin
 import { subscribeAgentSessionWindowCommands } from "@/lib/workspace/window/agentSessionWindowCommand";
 import { executeAgentSessionWindowCommand } from "@/lib/workspace/window/agentSessionWindowCommandRuntime";
 import {
-	type CreatedSecondaryWindow,
 	lookupSecondaryWindow,
 	pollForWindow,
 	revealSecondaryWindow,
+	SECONDARY_WINDOW_EVENT_TIMEOUT_MS,
+	SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
 	SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
 	secondaryWindowOpening,
 	SecondaryWindowOperationTimeout,
-	waitForSecondaryWindowCreation,
 } from "@/lib/workspace/window/secondaryWindowOperation";
 import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
-import { openNativeDesktopWindow, webviewStorageOptions } from "@/lib/ipc/core";
+import {
+	type NativeSecondaryWindowFrame,
+	type NativeSecondaryWindowRole,
+	openNativeDesktopWindow,
+	openNativeSecondaryWindow,
+} from "@/lib/ipc/core";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
 import { savedWindowFrameOptions } from "@/lib/workspace/window/windowSavedFrameRuntime";
 import {
@@ -69,10 +69,7 @@ import {
 	popoutWindowLabel,
 	SECONDARY_WINDOW_LABEL_PREFIX,
 } from "@/lib/workspace/window/windowLabel";
-import {
-	currentWindowRole,
-	windowRoleUrl,
-} from "@/lib/workspace/window/windowRole";
+import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import {
 	LOADING_WINDOW_WAIT_MS,
 	waitForMountedWorkspaceWindow,
@@ -296,10 +293,7 @@ export async function openDesktopWindow(desktopId: string) {
  *  desktop 창과 마찬가지로 label은 "win-" 접두사(capabilities glob)와 overlay
  *  타이틀바를 쓴다. 같은 에이전트로 다시 열면 기존 창을 포커스한다. */
 const openingSecondaryWindows = new Set<string>();
-const uncertainSessionWindows = new Map<
-	string,
-	{ window: CreatedSecondaryWindow; expiresAt: number }
->();
+const uncertainSessionWindows = new Map<string, number>();
 /** How long a window whose creation was given up on can still appear. */
 const LATE_WINDOW_MS = 10_000;
 
@@ -315,31 +309,15 @@ export async function restoreWindowAfterSecondaryClose(windowLabel = "main") {
   await revealSecondaryWindow(sourceWindow);
 }
 
-/** Per-surface frame options for a single-instance secondary window.
- *  The shared flow owns navigation, focus, throttling, and storage. */
-type SecondaryWindowFrameOptions = Omit<
-  NonNullable<
-    ConstructorParameters<
-      typeof import("@tauri-apps/api/webviewWindow").WebviewWindow
-    >[1]
-  >,
-  | "url"
-  | "title"
-  | "focus"
-  | "backgroundThrottling"
-  | "dataStoreIdentifier"
-  | "dataDirectory"
->;
-
 /** What the shared flow did: revealed the existing window, created one, or
  *  left the label to an opening already in flight. */
 type SecondaryWindowOpening = "revealed" | "created" | "busy";
 
 interface SecondaryWindowConfig {
   label: string;
-  url: string;
+  role: NativeSecondaryWindowRole;
   title: string;
-  frame: SecondaryWindowFrameOptions;
+  frame?: NativeSecondaryWindowFrame;
   /** Whether the window takes the keyboard, as one a person just opened does.
    *  With `false` a new window is created without it and is not shown again,
    *  since showing a window gives it the keyboard on macOS; one that is
@@ -349,12 +327,12 @@ interface SecondaryWindowConfig {
 
 /** Shared open-or-focus flow for single-instance secondary windows
  *  (diff / popout / source control / presentation): reveal the existing window
- *  with the same stable label, otherwise create one with the shared glass-shell
- *  options. Callers differ only in label, url, title and frame options.
+ *  with the same stable label, otherwise ask the native app to open it by
+ *  typed role with its platform chrome and storage.
  *  Rejects when the window can be neither revealed nor created. */
 async function revealOrCreateSecondaryWindow({
   label,
-  url,
+  role,
   title,
   frame,
   focus = true,
@@ -371,21 +349,22 @@ async function revealOrCreateSecondaryWindow({
       if (focus) await opening.reveal(existing);
       return "revealed";
     }
-    const w = new WebviewWindow(label, {
-      ...(await webviewStorageOptions()),
-      url,
-      title,
-      ...frame,
-      // A window whose size and place were saved comes back there.
-      ...(await savedWindowFrameOptions(label)),
-      ...GLASS_WINDOW_NATIVE_OPTIONS,
-      ...keepOnTopWindowOptions(label),
-      focus,
-      backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
-    });
-    const created = await opening.creation(w, () => WebviewWindow.getByLabel(label));
-    if (focus) await opening.reveal(created);
-    return "created";
+    const saved = await savedWindowFrameOptions(label);
+    const mergedFrame =
+      frame || Object.keys(saved).length > 0 ? { ...frame, ...saved } : undefined;
+    const { alwaysOnTop } = keepOnTopWindowOptions(label);
+    const opened = await opening.create(() =>
+      openNativeSecondaryWindow(role, title, {
+        focus,
+        alwaysOnTop,
+        ...(mergedFrame ? { frame: mergedFrame } : {}),
+      }),
+    );
+    if (focus) {
+      const target = await opening.lookup(() => WebviewWindow.getByLabel(label));
+      if (target) await opening.reveal(target);
+    }
+    return opened.created ? "created" : "revealed";
   } finally {
     openingSecondaryWindows.delete(label);
   }
@@ -409,17 +388,8 @@ async function openOrFocusSecondaryWindow(
 export async function openAgentDiffWindow(agentId: string, title?: string) {
   await openOrFocusSecondaryWindow({
     label: `${SECONDARY_WINDOW_LABEL_PREFIX}diff-${agentId}`,
-    url: windowRoleUrl({ kind: "diff", agentId }),
+    role: { kind: "diff", agentId },
     title: title ? `Diff — ${title}` : "Diff",
-    frame: {
-      width: 1100,
-      height: 860,
-      minWidth: 640,
-      minHeight: 420,
-      titleBarStyle: "overlay",
-      hiddenTitle: true,
-      dragDropEnabled: false,
-    },
     failureLog: "Failed to open the Diff window:",
   });
 }
@@ -469,15 +439,19 @@ export async function openAgentSessionWindow(
       await opening.reveal(existing);
       return;
     }
-		const uncertain = uncertainSessionWindows.get(label);
-		if (uncertain && uncertain.expiresAt > Date.now()) {
+		const uncertainUntil = uncertainSessionWindows.get(label);
+		if (uncertainUntil !== undefined && uncertainUntil > Date.now()) {
 			// The opening that gave this window up waited its whole time for
-			// it; this one only looks whether it has come since.
-			const recovered = await waitForSecondaryWindowCreation(
-				uncertain.window,
-				() => WebviewWindow.getByLabel(label),
+			// it; this one only looks briefly whether it has come since.
+			const recovered = await pollForWindow(
+				() => WebviewWindow.getByLabel(label).catch(() => null),
+				SECONDARY_WINDOW_EVENT_TIMEOUT_MS + SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
+				200,
 			);
 			uncertainSessionWindows.delete(label);
+			if (!recovered) {
+				throw new SecondaryWindowOperationTimeout("secondary window creation");
+			}
 			void publishAgentSessionSource(
 				label,
 				agentId,
@@ -490,38 +464,37 @@ export async function openAgentSessionWindow(
 		if (followedSessionWindowAgent(label)) {
 			await forgetFollowedSessionWindow(label);
 		}
-    const w = new WebviewWindow(label, {
-      ...(await webviewStorageOptions()),
-      url: windowRoleUrl({ kind: "sessionWindow", agentId, source }),
-      title: title ? `Dure — ${title}` : "Dure",
-      width: 1180,
-      height: 880,
-      minWidth: 720,
-      minHeight: 480,
-      titleBarStyle: "overlay",
-      hiddenTitle: true,
-      dragDropEnabled: false,
-      ...GLASS_WINDOW_NATIVE_OPTIONS,
-      ...keepOnTopWindowOptions(label),
-      focus: true,
-      backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
-    });
-		let created: CreatedSecondaryWindow;
+		const { alwaysOnTop } = keepOnTopWindowOptions(label);
+		let opened: { label: string; created: boolean };
 		try {
-			created = await opening.creation(w, () =>
-				WebviewWindow.getByLabel(label),
+			opened = await opening.create(() =>
+				openNativeSecondaryWindow(
+					{
+						kind: "sessionWindow",
+						agentId,
+						sourceWindow: source.windowLabel,
+						...(source.paneOwnerId ? { sourcePane: source.paneOwnerId } : {}),
+					},
+					title ? `Dure — ${title}` : "Dure",
+					{ focus: true, alwaysOnTop },
+				),
 			);
 		} catch (error) {
 			if (error instanceof SecondaryWindowOperationTimeout) {
-				uncertainSessionWindows.set(label, {
-					window: w,
-					expiresAt: Date.now() + LATE_WINDOW_MS,
-				});
+				uncertainSessionWindows.set(label, Date.now() + LATE_WINDOW_MS);
 			}
 			throw error;
 		}
 		uncertainSessionWindows.delete(label);
-    await opening.reveal(created);
+		if (!opened.created) {
+			void publishAgentSessionSource(
+				label,
+				agentId,
+				source,
+			).catch(() => {});
+		}
+		const target = await opening.lookup(() => WebviewWindow.getByLabel(label));
+    if (target) await opening.reveal(target);
   } catch (e) {
     console.error("Failed to open the session window:", e);
   } finally {
@@ -541,15 +514,9 @@ export async function openPopoutWindow(
 ) {
   return openOrFocusSecondaryWindow({
     label: popoutWindowLabel(desktopId),
-    url: windowRoleUrl({ kind: "popout", desktopId }),
+    role: { kind: "popout", desktopId },
     title: title || "Dure",
     focus,
-    frame: {
-      ...POPOUT_WINDOW_GEOMETRY,
-      titleBarStyle: "overlay",
-      hiddenTitle: true,
-      dragDropEnabled: false,
-    },
     failureLog: "Failed to open the popout window:",
   });
 }
@@ -656,20 +623,13 @@ export async function closePopoutWindow(desktopId: string) {
 export async function openSourceControlWindow() {
   await openOrFocusSecondaryWindow({
     label: `${SECONDARY_WINDOW_LABEL_PREFIX}source-control`,
-    url: windowRoleUrl({ kind: "panel", panel: "source-control" }),
+    role: { kind: "sourceControl" },
     title: t("common.sourceControl"),
-    frame: {
-      // 상세(diff) 영역이 오른쪽 컬럼으로 붙으므로 기본 폭을 넉넉히 (사용자 요청)
-      width: 980,
-      height: 720,
-      minWidth: 320,
-      minHeight: 400,
-    },
     failureLog: "Failed to open the source control window:",
   });
 }
 
-/** Must match PRESENTATION_WINDOW_LABEL in src-tauri/src/presented_media.rs. */
+/** Must match PRESENTATION_WINDOW_LABEL in src-tauri/src/full_window.rs. */
 export const FILE_PRESENTATION_WINDOW_LABEL = `${SECONDARY_WINDOW_LABEL_PREFIX}presentation`;
 
 /** The one window an agent presents a file in (?panel=presentation). A new
@@ -682,15 +642,9 @@ export async function openFilePresentationWindow(
   const monitor = await currentMonitor().catch(() => null);
   const opening = await revealOrCreateSecondaryWindow({
     label: FILE_PRESENTATION_WINDOW_LABEL,
-    url: windowRoleUrl({ kind: "panel", panel: "presentation" }),
+    role: { kind: "presentation" },
     title,
-    frame: {
-      ...presentationWindowGeometry(monitor),
-      ...PRESENTATION_WINDOW_MIN_SIZE,
-      titleBarStyle: "overlay",
-      hiddenTitle: true,
-      dragDropEnabled: false,
-    },
+    frame: presentationWindowGeometry(monitor),
   });
   if (opening === "busy") throw new Error("The presentation window is already opening");
   return opening;

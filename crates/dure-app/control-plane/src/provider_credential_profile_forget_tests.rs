@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -26,8 +27,7 @@ fn claude() -> ProviderIdV1 {
 }
 
 fn owner_directory_at(path: &Path) {
-    fs::create_dir(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(path).unwrap();
 }
 
 fn marker_path(folder: &Path) -> PathBuf {
@@ -303,8 +303,10 @@ async fn two_folders_with_one_generation_are_refused() {
     let profile = register(&registry, "acc-work", "claude-work").await;
     forget(&registry, "acc-work").await;
     let copy = marker_path(&home.folder("claude-copy"));
-    fs::copy(marker_path(&home.folder("claude-work")), &copy).unwrap();
-    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(
+        &copy,
+        fs::read(marker_path(&home.folder("claude-work"))).unwrap(),
+    );
 
     let refusal = bound_refusal(&registry, &profile).await;
     assert_eq!(refusal.error, ProviderCredentialProfileErrorV1::Unavailable);
@@ -372,6 +374,7 @@ async fn a_folder_without_the_marker_is_refused() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_linked_folder_is_never_found() {
     let home = Home::with(&["claude-work"]).await;

@@ -21,7 +21,7 @@ import type { AgentKind, LaunchTarget } from "@/lib/hub/launchOfferWire";
 import type { HubSessionAccountReply } from "@/lib/hub/sessionAccountWire";
 import type { SidebarLayout } from "@/lib/hub/sidebarLayout";
 import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
-import { type ScannableProvider, type UsageLogState, usageLogProviders } from "@/lib/usage/usageScope";
+import type { ScannableProvider } from "@/lib/usage/usageScope";
 import type { ProvStats } from "@/lib/usage/providerStats";
 import {
 	createRecentUsageClient,
@@ -207,41 +207,24 @@ interface UsageRecentSnapshot {
 	refresh?: UsageRefreshOutcome;
 }
 
-function logSources(providers: readonly ScannableProvider[]) {
-	return { claude: providers.includes("claude"), codex: providers.includes("codex") };
-}
+const recentUsageClient = createRecentUsageClient<
+	UsageRecentReport,
+	UsageScanTelemetry
+>((refresh) => invokePageRead<UsageRecentSnapshot>("usage_recent_snapshot", { refresh }));
 
-function recentClient(sources: ReturnType<typeof logSources>) {
-	return createRecentUsageClient<UsageRecentReport, UsageScanTelemetry>((refresh) =>
-		invokePageRead<UsageRecentSnapshot>("usage_recent_snapshot", { refresh, sources }),
-	);
-}
-
-// Only share cached or in-flight windows for the same set of logs.
-let current: { key: string; client: ReturnType<typeof recentClient> } | undefined;
-let readLogState: (() => UsageLogState) | undefined;
-
-// Desktop startup supplies the live store. Other clients can still check
-// accounts, but cannot open local logs without the person's preferences.
-export function setUsageLogStateReader(read: typeof readLogState) {
-	readLogState = read;
-	current = undefined;
-}
-
-function recentUsageClient() {
-	const providers = readLogState ? usageLogProviders(readLogState()) : [];
-	const key = providers.join(",");
-	if (current?.key !== key) current = { key, client: recentClient(logSources(providers)) };
-	return current.client;
-}
-
-export const usageRecent = (hours: number) => recentUsageClient().get(hours);
+/** 5시간/24시간 사용량을 한 backend snapshot으로 공유한다. 느린 refresh가
+ * 2분 poll을 넘겨도 다음 호출은 같은 in-flight 작업에 합류한다. */
+export const usageRecent = (hours: number) => recentUsageClient.get(hours);
 
 export const usageRefresh = (provider: UsageRefreshProvider) =>
-	recentUsageClient().refresh(provider);
+	recentUsageClient.refresh(provider);
 
+/** Only the statistics report filters local logs. */
 export const usageStats = (days: number, providers: readonly ScannableProvider[]) =>
-	invokePageRead<UsageStatsReport>("usage_stats", { days, sources: logSources(providers) });
+	invokePageRead<UsageStatsReport>("usage_stats", {
+		days,
+		sources: { claude: providers.includes("claude"), codex: providers.includes("codex") },
+	});
 
 export interface UsageStatsReport {
 	claude: ProvStats;

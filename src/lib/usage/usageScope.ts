@@ -30,13 +30,18 @@ export function scanningProviders(
   return SCANNABLE_PROVIDERS.filter((p) => installed.includes(p) && (!saved || saved.includes(p)));
 }
 
-export interface UsageLogState {
+interface UsageLogState {
+  installedAgentsDetected: boolean;
   installedAgents: readonly string[];
   uiPrefs: { usageScanProviders?: string[] };
 }
 
 export function usageLogProviders(state: UsageLogState) {
-  return scanningProviders(state.uiPrefs.usageScanProviders, state.installedAgents);
+  // An empty list means no installations only after a successful check.
+  return scanningProviders(
+    state.uiPrefs.usageScanProviders,
+    state.installedAgentsDetected ? state.installedAgents : undefined,
+  );
 }
 
 export function isScanning(saved: readonly string[] | undefined, p: ScannableProvider): boolean {

@@ -6,12 +6,21 @@ import {
   providersInScope,
   scanningProviders,
   toggleScanning,
+  usageLogProviders,
 } from "@/lib/usage/usageScope";
 
 describe("scanningProviders", () => {
   it("treats an absent preference as everything on", () => {
     // 기본값을 꺼짐으로 두면 기존 사용자의 화면이 갑자기 비어버린다.
     expect(scanningProviders(undefined)).toEqual(["claude", "codex"]);
+  });
+
+  it("uses only saved choices while detection is pending or failed", () => {
+    const unknown = { installedAgentsDetected: false, installedAgents: [] };
+    expect(usageLogProviders({ ...unknown, uiPrefs: {} })).toEqual(["claude", "codex"]);
+    expect(usageLogProviders({ ...unknown, uiPrefs: { usageScanProviders: ["claude"] } })).toEqual(["claude"]);
+    expect(usageLogProviders({ ...unknown, uiPrefs: { usageScanProviders: [] } })).toEqual([]);
+    expect(usageLogProviders({ ...unknown, installedAgentsDetected: true, uiPrefs: {} })).toEqual([]);
   });
 
   it("intersects saved choices with a successful probe, including no installations", () => {

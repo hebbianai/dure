@@ -6,8 +6,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    account_usage, agent_compaction, agent_conversation_api, agent_spawn_discard, agent_start,
-    client_link, client_outbox, folder_questions, signed_folder_trust, storage_api,
+    account_usage, agent_conversation_api, agent_spawn_discard, agent_start, client_link,
+    client_outbox, folder_questions, signed_folder_trust, storage_api,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,7 +118,6 @@ pub(super) fn policy_for(
         | "agent_runtime.wake"
         | "agent_runtime.stop"
         | "agent_runtime.remove"
-        | agent_compaction::handover::OPERATION
         | agent_conversation_api::RECOVER_OPERATION
         | agent_conversation_api::START_TURN_OPERATION
         | agent_conversation_api::CONTINUE_TURN_OPERATION
@@ -348,7 +347,6 @@ mod tests {
             "agent_runtime.wake",
             "agent_runtime.stop",
             "agent_runtime.remove",
-            agent_compaction::handover::OPERATION,
             agent_conversation_api::RECOVER_OPERATION,
             agent_conversation_api::START_TURN_OPERATION,
             agent_conversation_api::CONTINUE_TURN_OPERATION,
@@ -382,7 +380,7 @@ mod tests {
     /// still relays the answer. Only a full close means nobody is left.
     #[tokio::test]
     async fn an_operation_that_ends_with_its_client_outlives_a_half_close() {
-        let (mut client, server) = LocalStream::pair().unwrap();
+        let (mut client, server) = crate::fixture_stream::pair().await;
         let slots = Arc::new(Semaphore::new(1));
         let permit = Arc::clone(&slots).try_acquire_owned().unwrap();
         let (operation_tx, operation_rx) = oneshot::channel::<()>();
@@ -416,7 +414,7 @@ mod tests {
     /// Other requests finish even for a client that sends one and leaves.
     #[tokio::test]
     async fn an_ordinary_operation_finishes_without_its_client() {
-        let (client, server) = LocalStream::pair().unwrap();
+        let (client, server) = crate::fixture_stream::pair().await;
         drop(client);
         let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
         let policy = policy_for(

@@ -78,7 +78,7 @@ export interface UiPrefs {
   /** diff 창 좌측 파일 목록 패널 폭(px). 창을 다시 열어도 유지된다 — 매번
    *  다시 끌게 만들면 조절 기능이 없는 것과 크게 다르지 않다. */
   diffFileListWidth: number;
-  /** Optional allowlist of local logs. Installation never rewrites it. */
+  /** Local logs included in statistics only. Installation never rewrites this list. */
   usageScanProviders?: string[];
   /** 통계 및 사용량의 집계 기간(일). 미지정이면 DEFAULT_SCAN_DAYS.
    *  긴 기간은 첫 스캔이 분 단위로 걸리므로 명시적으로 고른 사람만 받는다. */

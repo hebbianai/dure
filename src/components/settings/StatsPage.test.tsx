@@ -223,6 +223,19 @@ describe("StatsPage", () => {
     expect(screen.getByText(t("usage.attribution.noneTotal"))).toBeTruthy();
   });
 
+  it("uses saved statistics choices until the first successful installation check", async () => {
+    useStore.setState({ installedAgents: [], installedAgentsDetected: false });
+    useStore.getState().setUiPrefs({ usageScanProviders: ["codex"] });
+    render(<StatsPage />);
+    expect(usageStatsMock).toHaveBeenCalledWith(DEFAULT_SCAN_DAYS, ["codex"]);
+    await act(async () => { useStore.getState().setInstalledAgents([]); });
+    expect(usageStatsMock).toHaveBeenCalledTimes(1);
+    await act(async () => { useStore.getState().setInstalledAgents(["claude", "codex"]); });
+    expect(usageStatsMock).toHaveBeenCalledTimes(2);
+    expect(usageStatsMock).toHaveBeenLastCalledWith(DEFAULT_SCAN_DAYS, ["codex"]);
+    expect(useStore.getState().uiPrefs.usageScanProviders).toEqual(["codex"]);
+  });
+
   it("scans only installed supported agents and offers no switches in an empty report", async () => {
     useStore.getState().setInstalledAgents(["claude", "gemini"]);
     render(<StatsPage />);
