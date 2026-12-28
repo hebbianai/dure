@@ -7,14 +7,14 @@ use dure_app::{AgentTimelineMessageRoleV1, AgentTimelineRowV1};
 
 /// The conversation's newest rows as a client shows them.
 async fn shown(store: &SqliteDomainStore) -> Vec<AgentTimelineRowV1> {
-    let read = store.read_agent_timeline_shown(&AgentTimelineReadRequestV1 {
+    let tail = AgentTimelineReadRequestV1 {
         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
         interaction_session_id: session(),
         direction: AgentTimelineReadDirectionV1::Tail,
         cursor: None,
         limit: 128,
-    });
-    match read.await.unwrap() {
+    };
+    match store.read_agent_timeline_shown(&tail).await.unwrap() {
         AgentTimelineReadV1::Page { page } => page.rows,
         AgentTimelineReadV1::Reset { .. } => panic!("tail read unexpectedly reset"),
     }
@@ -93,7 +93,8 @@ async fn a_message_its_sender_deleted_reads_as_deleted_to_a_client() {
     let message = id("client-message-steered");
     let withdrawn = store.withdraw_held_agent_input(&session, &message, 125);
     assert!(!withdrawn.await.unwrap());
-    let waits = store.say_agent_input_deleted(&session, &id("client-message-later"), 126);
+    let waits = id("client-message-later");
+    let waits = store.say_agent_input_deleted(&session, &waits, 126);
     assert!(!waits.await.unwrap(), "no turn took it");
     assert_eq!(shown(&store).await, before);
 
@@ -140,7 +141,8 @@ async fn a_deleted_message_that_was_given_again_reads_as_deleted_where_its_copy_
         .await
         .unwrap();
     provider_is_up(&store, 2, 1).await;
-    let again = store.prepare_queued_agent_turn(&session, &runtime(2), 170);
+    let next = runtime(2);
+    let again = store.prepare_queued_agent_turn(&session, &next, 170);
     again.await.unwrap().expect("the new runtime starts it");
     acknowledge(&store, 2, "client-message-1-queued").await;
     let before = tail(&store).await.rows;
@@ -173,7 +175,8 @@ async fn a_notice_of_several_messages_that_a_turn_took_is_not_one_deleted_messag
     let store = provision(&root.path().join("deleted-in-notice.sqlite")).await;
     let session = session();
     let (whole, _) = notice_of_a_cut_waits(&store, None, false, false).await;
-    let given = store.prepare_queued_agent_turn(&session, &runtime(2), 190);
+    let next = runtime(2);
+    let given = store.prepare_queued_agent_turn(&session, &next, 190);
     let given = given.await.unwrap().expect("the notice starts a turn");
     assert_eq!(given.intent.client_message_id, whole.client_message_id);
     acknowledge(&store, 2, "client-message-1-queued").await;
@@ -185,7 +188,8 @@ async fn a_notice_of_several_messages_that_a_turn_took_is_not_one_deleted_messag
             vec!["client-message-1", "client-message-1-edited-1"],
         ),
     ] {
-        let said = store.say_agent_input_deleted(&session, &id(deleted), 200);
+        let message = id(deleted);
+        let said = store.say_agent_input_deleted(&session, &message, 200);
         assert!(said.await.unwrap(), "{deleted}");
         let seen = shown(&store).await;
         for message in read_so {
