@@ -38,12 +38,11 @@ import { endLine } from "../src/secretEnds";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
 import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import { element } from "../src/dom";
-import { t } from "../src/i18n";
 import { incomingWaits, renderIncoming } from "../src/incomingBanner";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { placeId } from "../src/personalPlaces";
-import { drawerParts, waitingElsewhere } from "../src/workDrawer";
+import { createWorkspace, waitingElsewhere } from "../src/workDrawer";
 import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
 import { withChatDiff } from "./chatDiff";
@@ -253,34 +252,24 @@ const actions: CensusActions = {
 function draw(): void {
 	const view = element("div", "view");
 	if (alone) {
-		const workspace = element("div", "workspace workspace--detail");
-		const detail = element("div", "workspace__detail");
-		detail.append(conversation());
-		workspace.append(detail);
-		view.append(workspace);
+		const workspace = createWorkspace();
+		workspace.showScreen([conversation()]);
+		view.append(workspace.node);
 		root.replaceChildren(view);
 		return;
 	}
 	const under = !failed && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "turn-failed" && scene !== "unconfirmed";
-	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
-	const sidebar = element("aside", "workspace__list");
+	const workspace = createWorkspace();
+	const { sidebar } = workspace;
 	sidebar.append(renderHomeScreen(model, actions));
 	if (scene === "stopped" || scene === "unnamed") {
 		const name = scene === "stopped" ? "release-review-and-publishing-assistant" : undefined;
 		const notice = endLine(model.hubs[0].hubLabel, name, () => notice.remove());
 		sidebar.querySelector(".home__pull")?.after(notice);
 	}
-	const detail = element("div", "workspace__detail");
-	const empty = element("section", "workspace__empty");
-	empty.append(element("h1", undefined, t("workspace.selectSession")));
-	detail.append(empty);
-	workspace.append(sidebar, detail);
-	if (under) {
-		const parts = drawerParts(conversation(), OPEN_TALK.agent, () => {});
-		detail.append(parts.behind);
-		workspace.append(parts.peek);
-	}
-	view.append(workspace);
+	if (under) workspace.showList({ title: OPEN_TALK.agent, machine: "MacBook Pro", open: () => {} }, conversation());
+	else workspace.showList();
+	view.append(workspace.node);
 	if (failed && scene !== "failed" && scene !== "declined" && scene !== "declined-restart") {
 		const start = workItems(projectWork(model).list).find((row) => row.failedStart)?.failedStart;
 		if (!start) throw new Error("Missing failed start");

@@ -355,7 +355,39 @@ describe("the plan for removing a backend", () => {
   ])("refuses for %s", async (_what, server, code) => {
     const report = await computer(server).plan();
     expect(report.refusal?.code).toBe(code);
-    expect(formatBackendRemovalPlan(report)).toContain(`It can't be removed now: ${report.refusal.message}.`);
+    const why = code === "backend_remove_nothing_there" ? "Nothing to stop or remove" : "It can't be removed now";
+    expect(formatBackendRemovalPlan(report)).toContain(`${why}: ${report.refusal.message}.`);
+  });
+
+  it("says only what stays, and the one command left to run, once nothing is there any more", async () => {
+    const report = await computer({
+      facts: "system=Linux\nhome=/home/dure\ndataKiB=2048\nskills=present\nread=all\n",
+      answers: { "backend.ping": { refused: "backend_gone" } },
+    }).plan();
+    const text = formatBackendRemovalPlan(report);
+    expect(text).toContain("dure profiles remove build forgets it on this computer");
+    expect(text).toContain("/home/dure/.dure (2 MB): sign-ins and history");
+    expect(text).toContain("Delete the folders there whose names start with dure yourself");
+    expect(text).not.toMatch(/What stops|Removed from|Left there|unknown|too old|uninstall first|<ID>/);
+  });
+
+  it("keeps naming what is left of Dure after its backend went", async () => {
+    const report = await computer({
+      facts: `system=Linux\nhome=/home/dure\nrelease=271360 ${RELEASE}\nchatRuntimeKiB=2048\nsettings=~/.claude.json\naside=1024 0.2.143+aa.123\nread=all\n`,
+      answers: { "backend.ping": { refused: "backend_gone" } },
+    }).plan();
+    const text = formatBackendRemovalPlan(report);
+    expect(text).toContain("Left there of Dure, for you to delete:");
+    expect(text).toContain(`Dure ${RELEASE} (265 MB), once nothing there uses it, which can't be told now`);
+    expect(text).toContain("what an earlier cleanup left of Dure 0.2.143+aa.123 (1 MB), once nothing there uses it");
+    expect(text).toContain("the Claude chat runtime (2 MB)");
+    expect(text).toContain("Dure's own entries in ~/.claude.json");
+  });
+
+  it("says how to stop an agent on that backend", async () => {
+    const sessions = [hmuxSession(1, { provider_id: "claude", health: "healthy" })];
+    const report = await computer({ answers: { "sessions.list": { schemaVersion: 1, complete: true, sessions } } }).plan();
+    expect(report.refusal.message).toContain("dure stop <AGENT> --keep --backend build");
   });
 
   const listing = (more) =>
@@ -421,7 +453,7 @@ describe("the plan for removing a backend", () => {
     expect(report.stops.agents.map(({ provider }) => provider)).toEqual(["claude", "codex"]);
     expect(report.refusal.code).toBe("backend_remove_agents_running");
     expect(formatBackendRemovalPlan(report)).toContain(
-      "2 agents: claude in /repo/worktree, codex in /repo/worktree",
+      "2 agents: claude session session-1 in /repo/worktree, codex session session-4 in /repo/worktree",
     );
   });
 
@@ -513,6 +545,14 @@ describe("the plan for removing a backend", () => {
     await expect(computer({ ssh }).plan()).rejects.toMatchObject({ code: "backend_remove_host_unreadable" });
   });
 
+  it("distinguishes a refused login from an unreachable server", async () => {
+    const ssh = { kind: "nonzero", code: 255, loginDenied: true };
+    await expect(computer({ ssh }).plan()).rejects.toMatchObject({
+      code: "backend_remove_ssh_failed",
+      message: expect.stringMatching(/^(?!.*can't be reached).*Key file/),
+    });
+  });
+
   it("says only that it changed nothing on a server it can't reach, which may be off", async () => {
     await expect(computer({ ssh: { kind: "nonzero", code: 255 } }).plan()).rejects.toMatchObject({
       code: "backend_remove_ssh_failed",
@@ -537,7 +577,21 @@ describe("the plan for removing a backend", () => {
       const runs = (agentId) => [{ agentId, name: agentId === "agent-session-1" ? "fix-login" : "claude-7f3", agentNameSupplied: agentId === "agent-session-1" }];
       const report = await computer({ capabilities: NAMING, answers: named(runs) }).plan();
       expect(names(report)).toEqual(["fix-login", null]);
-      expect(formatBackendRemovalPlan(report)).toContain("2 agents: fix-login (claude) in /repo/worktree, claude in /repo/worktree");
+      expect(formatBackendRemovalPlan(report)).toContain("2 agents: fix-login (claude) in /repo/worktree, claude session session-2 in /repo/worktree");
+    });
+
+    it("names a Chat's agent as the listing does, and asks nothing more for it", async () => {
+      const chat = {
+        agentId: "agent-chat", name: "fix-login", interactionSessionId: "chat-1", timelineEpoch: "timeline-1",
+        lifecycle: "running", activity: "waiting", attention: "none", turnCompletedSequence: "1",
+        executionProfile: { kind: "provider_default" },
+      };
+      const { plan, asked } = computer({
+        capabilities: NAMING,
+        answers: { ...named(() => []), "sessions.list": { schemaVersion: 1, complete: true, sessions: [agent(1, { chatRuntime: chat })] } },
+      });
+      expect(names(await plan())).toEqual(["fix-login"]);
+      expect(asked).not.toContain("agent_spawn.list");
     });
 
     it.each([

@@ -315,7 +315,7 @@ describe("a secondary window that opens on a busy machine", () => {
 	type Opening = ReturnType<typeof secondaryWindowOpening>;
 	it.each<[string, (opening: Opening, window: CreatedSecondaryWindow) => Promise<unknown>]>([
 		["lookup", (opening) => opening.lookup(() => new Promise(() => {}))],
-		["creation", (opening, window) => opening.creation(window, async () => null)],
+		["creation", (opening) => opening.create(() => new Promise(() => {}))],
 		["reveal", (opening, window) => opening.reveal(window)],
 	])(
 		"gives a secondary window %s what an earlier step left of its opening's time",

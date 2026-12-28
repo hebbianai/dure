@@ -47,6 +47,7 @@ export function useWorkFound(
 				row.key,
 				{
 					name: names[index],
+					agent: row.agent?.app,
 					project: projects.find((each) => each.id === row.agent?.app.projectId)?.name,
 					messagesSearched: row.direct !== undefined && directConversations().searches(row.direct.source.profile),
 				},

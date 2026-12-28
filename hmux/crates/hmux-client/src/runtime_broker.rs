@@ -49,6 +49,8 @@ where
         // The Hosts this runtime starts run the person's agents and shells.
         #[cfg(unix)]
         hebbian_bounded_process::person_launch::restore(command);
+        #[cfg(windows)]
+        command.envs(hebbian_bounded_process::person_launch::path_override());
         let mut child = without_console_window(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

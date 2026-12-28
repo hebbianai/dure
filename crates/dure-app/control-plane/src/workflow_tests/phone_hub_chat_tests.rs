@@ -195,6 +195,82 @@ async fn a_phone_lists_reads_watches_and_messages_a_chat_agent_with_no_app() {
     state.phone_hub.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn one_chat_alert_press_reaches_the_provider_once_even_when_the_answers_race() {
+    use crate::phone_hub::test_support::phone_registry;
+    use dure_hub_protocol::{
+        agent_chat::AgentChatAnswer,
+        allow::{ALLOW_ONCE, AllowShown},
+    };
+
+    for race in [false, true] {
+        let (_root, state, _, _) = fixture(Vec::new()).await;
+        let (mut conversation, provider) = chat_coordinator(&state).await;
+        *provider.answers.lock().unwrap() = Some(Vec::new());
+        let mut ask = conversation.ask("permission-1", AgentPendingRequestKindV1::Permission);
+        let dure_app::AgentTimelineMutationV1::PutPending { request } = &mut ask else {
+            unreachable!()
+        };
+        request.payload =
+            json!({"toolName":"Bash","input":{"command":"ls"},"presentation":{"whole":true}});
+        conversation.commit(&state, vec![ask]).await;
+        let (state, phone) = hosted(state).await;
+        let page = timeline(&phone).await.timeline.unwrap();
+        assert_eq!(page.pending[0].request_id, "permission-1");
+        assert_eq!(
+            page.interaction_session_id.as_deref(),
+            Some(conversation.binding.interaction_session_id.as_str())
+        );
+        let registry = phone_registry(&state.phone_hub).await;
+        assert!(
+            registry
+                .decide_answers(phone.field("deviceId"), true)
+                .unwrap()
+        );
+        let press = |allow: bool| {
+            phone.ask::<HubAgentChatActionResult>(HubRequest::AgentChatAlertAnswerV1 {
+                interaction_session_id: page.interaction_session_id.clone().unwrap(),
+                box_id: THIS_BOX_ID.into(),
+                agent_id: AGENT.into(),
+                action_id: "alert-1".into(),
+                request_id: "permission-1".into(),
+                answer: AgentChatAnswer::Permission {
+                    allow,
+                    shown: allow.then(|| AllowShown {
+                        scope: ALLOW_ONCE.into(),
+                        partial: false,
+                        rule: None,
+                        files: false,
+                        diffs: false,
+                    }),
+                },
+            })
+        };
+        let (first, second) = if race {
+            tokio::join!(press(true), press(false))
+        } else {
+            (press(true).await, press(true).await)
+        };
+        let allowed = first.state == AgentChatActionState::Done;
+        if race {
+            assert_ne!(
+                allowed,
+                second.state == AgentChatActionState::Done,
+                "{first:?} {second:?}"
+            );
+        } else {
+            assert!(allowed, "{first:?}");
+        }
+        assert_eq!(
+            *provider.answers.lock().unwrap(),
+            Some(vec![
+                json!({"decision": if allowed { "allow" } else { "deny" }})
+            ])
+        );
+        state.phone_hub.shutdown().await;
+    }
+}
+
 /// A pause the person caused, by declining or by their Pause, holds an
 /// agent's change of its goal until the person writes to it again (#2239).
 /// Their message from their paired phone, through this backend's hub, lifts

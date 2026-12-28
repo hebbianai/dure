@@ -114,6 +114,7 @@ pub(super) fn policy_for(
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
+        | crate::agent_compaction::hand_off::OPERATION
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
         | "agent_runtime.stop"
@@ -128,6 +129,12 @@ pub(super) fn policy_for(
         | agent_conversation_api::ANSWER_PENDING_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
             action: ResponseDeadlineAction::FinishJournaledOperation,
+        },
+        // The desktop serves one request at a time. Allow the bounded
+        // queue to drain but skip requests whose clients have left.
+        operation if crate::apps::operation(operation) => RequestExecutionPolicy {
+            response_deadline: workflow_deadline,
+            action: ResponseDeadlineAction::CancelWithClient,
         },
         _ => RequestExecutionPolicy {
             response_deadline: request_deadline,
@@ -196,21 +203,23 @@ mod tests {
 
     use super::*;
 
+    const REQUEST: Duration = Duration::from_secs(20);
+    const WORKFLOW: Duration = Duration::from_secs(180);
+
+    fn policy(operation: &str) -> RequestExecutionPolicy {
+        policy_for(operation, REQUEST, WORKFLOW)
+    }
+
     /// A computer's outbox read may wait 25 s for a first entry, so it has an
     /// ordinary request's 20 s and those 25 s: 45 s, inside what the gateway
     /// relays.
     #[test]
     fn an_outbox_read_has_its_wait_beyond_an_ordinary_deadline() {
-        let request = Duration::from_secs(20);
-        let workflow = Duration::from_secs(180);
-        let read = policy_for(client_outbox::READ, request, workflow);
+        let read = policy(client_outbox::READ);
         assert_eq!(read.response_deadline, Duration::from_secs(45));
         assert_eq!(read.action, ResponseDeadlineAction::CancelOperation);
-        assert!(read.response_deadline <= longest_response_deadline(request, workflow));
-        assert_eq!(
-            policy_for(client_outbox::SEND, request, workflow).response_deadline,
-            request
-        );
+        assert!(read.response_deadline <= longest_response_deadline(REQUEST, WORKFLOW));
+        assert_eq!(policy(client_outbox::SEND).response_deadline, REQUEST);
     }
 
     /// A usage refresh may wait 60 s for its round, so it has an ordinary
@@ -218,46 +227,46 @@ mod tests {
     /// before the request's deadline, inside what the gateway relays.
     #[test]
     fn a_usage_refresh_has_its_wait_beyond_an_ordinary_deadline() {
-        let request = Duration::from_secs(20);
-        let workflow = Duration::from_secs(180);
-        let refresh = policy_for(account_usage::REFRESH_OPERATION, request, workflow);
+        let refresh = policy(account_usage::REFRESH_OPERATION);
         assert_eq!(refresh.response_deadline, Duration::from_secs(80));
         assert!(refresh.response_deadline > account_usage::REFRESH_DEADLINE);
         assert_eq!(refresh.action, ResponseDeadlineAction::CancelOperation);
-        assert!(refresh.response_deadline <= longest_response_deadline(request, workflow));
+        assert!(refresh.response_deadline <= longest_response_deadline(REQUEST, WORKFLOW));
     }
 
     #[test]
     fn choosing_a_place_answers_before_its_request_ends() {
-        let request = Duration::from_secs(20);
-        let workflow = Duration::from_secs(180);
         for operation in [agent_start::CHOOSE_PLACE, agent_start::CLOUD_OFFER] {
-            let choose = policy_for(operation, request, workflow);
+            let choose = policy(operation);
             assert!(choose.response_deadline > agent_start::CHOOSE_PLACE_CHECKS);
-            assert!(choose.response_deadline <= longest_response_deadline(request, workflow));
+            assert!(choose.response_deadline <= longest_response_deadline(REQUEST, WORKFLOW));
         }
     }
 
     #[test]
     fn waiting_for_consent_has_the_prompts_wait_beyond_an_ordinary_deadline() {
-        let request = Duration::from_secs(20);
-        let workflow = Duration::from_secs(180);
-        let wait = policy_for(client_link::CONSENT_WAIT, request, workflow);
+        let wait = policy(client_link::CONSENT_WAIT);
         assert_eq!(wait.response_deadline, Duration::from_secs(140));
         assert_eq!(wait.action, ResponseDeadlineAction::CancelOperation);
-        assert!(wait.response_deadline <= longest_response_deadline(request, workflow));
+        assert!(wait.response_deadline <= longest_response_deadline(REQUEST, WORKFLOW));
         for quick in [client_link::CONSENT_ASK, client_link::CONSENT_PUT] {
-            assert_eq!(
-                policy_for(quick, request, workflow).response_deadline,
-                request
-            );
+            assert_eq!(policy(quick).response_deadline, REQUEST);
+        }
+    }
+
+    #[test]
+    fn queued_mail_reads_can_wait_for_the_desktop_only_while_the_agent_is_listening() {
+        for operation in ["apps.read", "apps.search"] {
+            let read = policy(operation);
+            assert_eq!(read.action, ResponseDeadlineAction::CancelWithClient);
+            assert_eq!(read.response_deadline, WORKFLOW);
         }
     }
 
     #[test]
     fn the_longest_response_deadline_bounds_every_policy() {
-        let longest = longest_response_deadline(Duration::from_secs(20), Duration::from_secs(180));
-        assert_eq!(longest, Duration::from_secs(180));
+        let longest = longest_response_deadline(REQUEST, WORKFLOW);
+        assert_eq!(longest, WORKFLOW);
         for operation in [
             "backend.ping",
             "agent_spawn.preview",
@@ -267,9 +276,7 @@ mod tests {
             agent_conversation_api::INTERRUPT_TURN_OPERATION,
         ] {
             assert!(
-                policy_for(operation, Duration::from_secs(20), Duration::from_secs(180))
-                    .response_deadline
-                    <= longest,
+                policy(operation).response_deadline <= longest,
                 "{operation}",
             );
         }
@@ -288,39 +295,22 @@ mod tests {
             agent_conversation_api::ANSWER_PENDING_OPERATION,
             agent_conversation_api::INTERRUPT_TURN_OPERATION,
         ] {
-            assert_eq!(
-                policy_for(operation, Duration::from_secs(20), Duration::from_secs(180))
-                    .response_deadline,
-                Duration::from_secs(180),
-            );
+            assert_eq!(policy(operation).response_deadline, WORKFLOW);
         }
         assert_eq!(
-            policy_for(
-                agent_conversation_api::READ_OPERATION,
-                Duration::from_secs(20),
-                Duration::from_secs(180),
-            )
-            .response_deadline,
-            Duration::from_secs(20),
+            policy(agent_conversation_api::READ_OPERATION).response_deadline,
+            REQUEST,
         );
     }
 
     #[test]
     fn dispatch_stop_separates_preview_from_journaled_apply() {
-        let preview = policy_for(
-            "dispatch.stop.preview",
-            Duration::from_secs(20),
-            Duration::from_secs(180),
-        );
-        assert_eq!(preview.response_deadline, Duration::from_secs(180));
+        let preview = policy("dispatch.stop.preview");
+        assert_eq!(preview.response_deadline, WORKFLOW);
         assert_eq!(preview.action, ResponseDeadlineAction::CancelOperation);
 
-        let apply = policy_for(
-            "dispatch.stop.apply",
-            Duration::from_secs(20),
-            Duration::from_secs(180),
-        );
-        assert_eq!(apply.response_deadline, Duration::from_secs(180));
+        let apply = policy("dispatch.stop.apply");
+        assert_eq!(apply.response_deadline, WORKFLOW);
         assert_eq!(
             apply.action,
             ResponseDeadlineAction::FinishJournaledOperation,
@@ -357,21 +347,16 @@ mod tests {
             agent_conversation_api::ANSWER_PENDING_OPERATION,
         ] {
             assert_eq!(
-                policy_for(operation, Duration::from_secs(20), Duration::from_secs(180)),
+                policy(operation),
                 RequestExecutionPolicy {
-                    response_deadline: Duration::from_secs(180),
+                    response_deadline: WORKFLOW,
                     action: ResponseDeadlineAction::FinishJournaledOperation,
                 },
                 "{operation}",
             );
         }
         assert_eq!(
-            policy_for(
-                agent_conversation_api::INTERRUPT_TURN_OPERATION,
-                Duration::from_secs(20),
-                Duration::from_secs(180),
-            )
-            .action,
+            policy(agent_conversation_api::INTERRUPT_TURN_OPERATION).action,
             ResponseDeadlineAction::CancelOperation,
         );
     }
@@ -380,7 +365,7 @@ mod tests {
     /// still relays the answer. Only a full close means nobody is left.
     #[tokio::test]
     async fn an_operation_that_ends_with_its_client_outlives_a_half_close() {
-        let (mut client, server) = LocalStream::pair().unwrap();
+        let (mut client, server) = crate::fixture_stream::pair().await;
         let slots = Arc::new(Semaphore::new(1));
         let permit = Arc::clone(&slots).try_acquire_owned().unwrap();
         let (operation_tx, operation_rx) = oneshot::channel::<()>();
@@ -414,7 +399,7 @@ mod tests {
     /// Other requests finish even for a client that sends one and leaves.
     #[tokio::test]
     async fn an_ordinary_operation_finishes_without_its_client() {
-        let (client, server) = LocalStream::pair().unwrap();
+        let (client, server) = crate::fixture_stream::pair().await;
         drop(client);
         let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
         let policy = policy_for(

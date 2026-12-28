@@ -1,11 +1,130 @@
 //! Whether removing a finished automated checkout could lose anything.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::GitCheckoutInstanceError;
 use super::git_process::{GIT_TIMEOUT, capture_git_output, checkout_is_clean_for_plain_remove};
 
 const ORIGIN_REFS: &str = "refs/remotes/origin/";
+
+/// Per-repository default-branch facts loaded once per scan so checking
+/// hundreds of worktrees avoids re-resolving `origin/HEAD`, `<tip>^{tree}`,
+/// and `merge-base --is-ancestor` for every merged branch (#4806).
+pub(super) struct DefaultBranchContext {
+    tips: Vec<(String, Option<String>)>,
+    merged_oids: HashSet<String>,
+    merged_set_complete: bool,
+}
+
+impl DefaultBranchContext {
+    pub(super) fn load(repository: &Path) -> Self {
+        let tip_refs = default_branch_tips(repository).unwrap_or_default();
+        let mut tips = Vec::with_capacity(tip_refs.len());
+        let mut seen_tip_oids = HashSet::new();
+        let mut merged_oids = HashSet::new();
+        let mut merged_set_complete = true;
+        for reference in tip_refs {
+            if let Ok(Some(oid)) = query(
+                repository,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{reference}^{{commit}}"),
+                ],
+            ) {
+                merged_oids.insert(oid.clone());
+                if !seen_tip_oids.insert(oid) {
+                    continue;
+                }
+            }
+            let tree = query(
+                repository,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{reference}^{{tree}}"),
+                ],
+            )
+            .ok()
+            .flatten();
+            if let Ok(output) = capture_git_output(
+                repository,
+                &[
+                    "for-each-ref",
+                    "--merged",
+                    &reference,
+                    "--format=%(objectname)",
+                    "refs/heads",
+                    "refs/tags",
+                    "refs/remotes",
+                ],
+                None,
+                GIT_TIMEOUT,
+            ) && output.status.success()
+            {
+                merged_oids.extend(
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned),
+                );
+            } else {
+                merged_set_complete = false;
+            }
+            tips.push((reference, tree));
+        }
+        Self {
+            tips,
+            merged_oids,
+            merged_set_complete,
+        }
+    }
+
+    pub(super) fn head_is_known_merged(&self, head: Option<&str>) -> bool {
+        head.is_some_and(|oid| self.merged_oids.contains(oid))
+    }
+
+    pub(super) fn head_is_merged(
+        &self,
+        repository: &Path,
+        checkout: &Path,
+        head: Option<&str>,
+        is_named_branch: bool,
+    ) -> Result<bool, GitCheckoutInstanceError> {
+        if self.tips.is_empty() {
+            return Ok(false);
+        }
+        let Some(head) = head.filter(|oid| oid.bytes().all(|byte| byte.is_ascii_hexdigit())) else {
+            return head_is_merged_into_default_branch(checkout);
+        };
+        if self.merged_oids.contains(head) {
+            return Ok(true);
+        }
+        for (reference, tree) in &self.tips {
+            if (!is_named_branch || !self.merged_set_complete)
+                && query(
+                    repository,
+                    &["merge-base", "--is-ancestor", head, reference],
+                )?
+                .is_some()
+            {
+                return Ok(true);
+            }
+            if let Some(tip_tree) = tree.as_deref()
+                && query(repository, &["merge-tree", "--write-tree", reference, head])?
+                    .and_then(|out| out.lines().next().map(str::to_owned))
+                    .as_deref()
+                    == Some(tip_tree)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
 
 /// True only when removing this linked checkout cannot lose work: it is still
 /// on `branch`, has no uncommitted or untracked changes, and every commit on it
@@ -17,8 +136,7 @@ pub fn git_checkout_is_disposable(
 ) -> Result<bool, GitCheckoutInstanceError> {
     // Another branch or a detached HEAD means someone moved this checkout on.
     let expected = format!("refs/heads/{branch}");
-    if query(checkout, &["symbolic-ref", "--quiet", "HEAD"])?.as_deref() != Some(expected.as_str())
-    {
+    if head_branch(checkout)?.as_deref() != Some(expected.as_str()) {
         return Ok(false);
     }
     for tip in default_branch_tips(checkout)? {
@@ -28,6 +146,10 @@ pub fn git_checkout_is_disposable(
         }
     }
     Ok(false)
+}
+
+pub(super) fn head_branch(checkout: &Path) -> Result<Option<String>, GitCheckoutInstanceError> {
+    query(checkout, &["symbolic-ref", "--quiet", "HEAD"])
 }
 
 /// True when everything HEAD changed is already on the repository's default

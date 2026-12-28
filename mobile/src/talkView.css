@@ -17,15 +17,27 @@
   margin-top: -6px;
 }
 
+.talk .chat__meta {
+  gap: 12px;
+}
+
 .talk .chat__row--agent > .chat__meta {
   justify-content: flex-start;
   max-width: 100%;
 }
 
-/* Quiet 16 px Reply icon button on the time's line (#4837). Its tap area uses
-   only the free space around the line — exact 6 px ceiling up to the message
-   text (never covering it), down into the gap, and wider at the sides. */
-.talk__reply {
+.talk__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 28px;
+}
+
+/* Quiet 16 px Copy and Reply icon buttons on the time's line (#4837). Their
+   tap areas use only free space around the line — exact 6 px ceiling up to the
+   message text (never covering text selection or links), down into the gap,
+   and 14 px sideways (44 px wide each, meeting cleanly across the 28 px gap
+   without overlap). */
+.talk__action {
   position: relative;
   display: inline-grid;
   place-items: center;
@@ -38,19 +50,20 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-.talk__reply::after {
+.talk__action::after {
   content: "";
   position: absolute;
   inset: -6px -14px -10px;
 }
 
 /* On a grouped row, stop at the 6 px gap before the next message's text. */
-.talk .chat__row:has(+ .talk__row--grouped) > .chat__meta .talk__reply::after {
+.talk .chat__row:has(+ .talk__row--grouped) > .chat__meta .talk__action::after {
   bottom: -6px;
 }
 
-.talk__reply:active,
-.talk__reply[aria-pressed="true"] {
+.talk__action:active,
+.talk__reply[aria-pressed="true"],
+.talk__copy[data-copied="true"] {
   color: var(--foreground);
 }
 
@@ -319,12 +332,25 @@
   color: var(--muted-foreground);
 }
 
+/* What Dure offers: the agent waits for nothing, so no colour of a wait. */
+.talk__asks > .talk-ask--offer {
+  border-color: var(--border);
+  background: none;
+  color: var(--foreground);
+}
+
+.talk-ask--offer > .needs-you__problem {
+  margin-top: 4px;
+  color: var(--error);
+}
+
 /* The same line for one that stands still until the person writes to it. */
 .talk__asks > .talk-ask--untold {
   color: var(--foreground);
 }
 
 .talk-ask__why > p,
+.talk-ask--offer > p,
 .talk-ask--goes-on > p {
   margin: 0;
 }
@@ -344,6 +370,7 @@
   color: var(--status-blocked);
 }
 
+.talk-ask--goes-on .talk-ask__why > .needs-you__ask,
 .talk-ask--unconfirmed .talk-ask__why > .needs-you__ask {
   color: var(--foreground);
 }

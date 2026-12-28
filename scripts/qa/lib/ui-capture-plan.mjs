@@ -103,6 +103,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["en", "ko", "fr"],
     viewport: { width: 320, height: 680 },
   },
+  mail: {
+    page: "scripts/qa/mail.fixture.html",
+    viewport: { width: 740, height: 600 },
+    scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
+    about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
+  },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
     viewport: { width: 760, height: 760 },
@@ -180,6 +186,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
+  },
+  "backend-login-denied": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 560 },
+    scenes: ["login-denied-en", "login-denied-ko"],
+    about: "Settings → Servers with a backend whose server accepted none of this computer's SSH keys",
   },
   "chat-ended": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -349,6 +361,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 460, height: 360 },
     scenes: ["one", "few", "many", "one-ko", "few-ko"],
     about: "Bundled 3-day sign-in expiry corner notice with one, few, and many expiring logins",
+  },
+  "account-folder-conflict": {
+    page: "scripts/qa/account-folder-conflict.fixture.html",
+    viewport: { width: 480, height: 640 },
+    scenes: ["menu", "empty", "few", "many", "few-ko"],
+    about: "Account switcher disclosing an occupied target folder (Folder in use) and offering an alternative account and separate sign-in",
   },
   "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
   "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },

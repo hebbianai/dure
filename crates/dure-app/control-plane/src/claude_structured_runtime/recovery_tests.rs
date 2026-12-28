@@ -1,31 +1,44 @@
+#[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::Arc;
 
+#[cfg(unix)]
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentHistorySnapshotV1, AgentIdV1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeLaunchSelectionV1,
+    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStateV1, OperationIdV1,
+    PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
+    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileV1, RuntimeKindIdV1,
+    SessionBindingRecordV1,
+};
+use dure_app::{
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentHistorySnapshotV1, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionProfileV1, AgentProviderRuntimeFenceV1,
-    AgentRecordV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeLaunchSelectionV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionAdvanceRequestV1,
-    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStateV1,
-    AgentTimelineEpochV1, OperationIdV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
-    ProjectIdV1, ProjectRecordV1, ProviderCredentialProfileDirectoryNameV1,
-    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileV1, ProviderIdV1,
-    ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1,
-    WorkspaceRecordV1,
+    AgentRecordV1, AgentRuntimeSelectionV1, AgentTimelineEpochV1, ProjectIdV1, ProjectRecordV1,
+    ProviderIdV1, ProviderPermissionModeV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{
-    EndpointDescriptor, EndpointKind, LocalSessionCatalog, MANAGED_CREATE_RETIRED_EXACT_CODE,
-    ManagedCreateBrokerResponse, ManagedStopRequest, ProcessDescriptor, ProtocolVersion,
-    SessionClass, SessionDescriptor, SessionLifecycle, VersionRange, write_managed_create_response,
+    EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion, SessionClass,
+    SessionDescriptor, SessionLifecycle, VersionRange,
 };
+#[cfg(unix)]
+use hmux_client::{
+    LocalSessionCatalog, MANAGED_CREATE_RETIRED_EXACT_CODE, ManagedCreateBrokerResponse,
+    ManagedStopRequest, write_managed_create_response,
+};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use tokio::time::{Duration, Instant};
 
 use super::*;
@@ -37,11 +50,7 @@ use crate::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 
 #[tokio::test]
 async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receipt() {
-    let root = tempfile::Builder::new()
-        .prefix("dcrt-history-projection-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
     let host_state_root = root.path().join("host-state");
@@ -54,8 +63,7 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
         &host_runtime_root,
         &runtime_state_root,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
     let store = Arc::new(
@@ -262,11 +270,7 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
 
 #[tokio::test]
 async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live() {
-    let root = tempfile::Builder::new()
-        .prefix("dcrt-attached-finalize-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
     let host_state_root = root.path().join("host-state");
@@ -279,8 +283,7 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
         &host_runtime_root,
         &runtime_state_root,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
     let store = Arc::new(
@@ -384,7 +387,8 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
     let mut prepared = manager
         .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
         .unwrap();
-    let _relay = tokio::net::UnixListener::bind(&prepared.files.endpoint).unwrap();
+    let _relay =
+        dure_backend_client::local_stream::LocalListener::bind(&prepared.files.endpoint).unwrap();
     let process_id = std::process::id();
     prepared.journal.relay_ready(SessionDescriptor {
         schema_version: 1,
@@ -420,7 +424,11 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
             start_marker: format!("{process_id}-provider"),
         },
         endpoint: EndpointDescriptor {
-            kind: EndpointKind::UnixSocket,
+            kind: if cfg!(windows) {
+                EndpointKind::WindowsNamedPipe
+            } else {
+                EndpointKind::UnixSocket
+            },
             address: prepared.files.endpoint.to_string_lossy().into_owned(),
         },
         created_unix_ms: "1".into(),
@@ -477,6 +485,7 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
 }
 
 /// A relay session whose processes have exited and which Hmux doesn't know.
+#[cfg(unix)]
 fn dead_relay(files: &ClaudeRuntimeFiles, workspace_id: &str) -> SessionDescriptor {
     let mut exited = Command::new("/usr/bin/true").spawn().unwrap();
     let dead_process_id = exited.id();
@@ -527,6 +536,7 @@ fn dead_relay(files: &ClaudeRuntimeFiles, workspace_id: &str) -> SessionDescript
 
 /// The pinned Node and the SDK host's entrypoint, with a stand-in Claude
 /// installed under `runtime_root`.
+#[cfg(unix)]
 fn install_sdk_host(runtime_root: &Path) -> (PathBuf, PathBuf) {
     let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
         .canonicalize()
@@ -556,6 +566,7 @@ fn install_sdk_host(runtime_root: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// A manager on an empty store whose Hmux refuses every request.
+#[cfg(unix)]
 struct RefusedHmuxFixture {
     root: tempfile::TempDir,
     manager: ClaudeStructuredRuntimeManager<SqliteDomainStore>,
@@ -566,6 +577,7 @@ struct RefusedHmuxFixture {
     workspace: PathBuf,
 }
 
+#[cfg(unix)]
 async fn refused_hmux_fixture() -> RefusedHmuxFixture {
     refused_hmux_fixture_with(|_| {
         // No SDK host starts from this program.
@@ -577,14 +589,11 @@ async fn refused_hmux_fixture() -> RefusedHmuxFixture {
 
 /// The fixture whose SDK host runs the program and entrypoint that
 /// `sdk_host` gives for the host's runtime directory.
+#[cfg(unix)]
 async fn refused_hmux_fixture_with(
     sdk_host: impl FnOnce(&Path) -> (PathBuf, PathBuf),
 ) -> RefusedHmuxFixture {
-    let root = tempfile::Builder::new()
-        .prefix("dcrt-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
     let host_state_root = root.path().join("host-state");
@@ -597,8 +606,7 @@ async fn refused_hmux_fixture_with(
         &host_runtime_root,
         &runtime_state_root,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
     let store = Arc::new(
@@ -759,6 +767,7 @@ async fn refused_hmux_fixture_with(
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn retired_exact_crash_replay_parks_the_published_generation_without_rotation() {
     let RefusedHmuxFixture {
@@ -825,6 +834,7 @@ async fn retired_exact_crash_replay_parks_the_published_generation_without_rotat
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn failed_launch_cleanup_finishes_for_a_relay_proven_gone() {
     let RefusedHmuxFixture {
@@ -865,6 +875,7 @@ async fn failed_launch_cleanup_finishes_for_a_relay_proven_gone() {
 /// Automatic recovery parks on a recorded launch failure. A Resume starts the
 /// same conversation again, and after three failed starts in a row none more
 /// for a while, since an open Chat asks by itself (#3870).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_resume_relaunches_a_recorded_failure_until_its_starts_keep_failing() {
     let RefusedHmuxFixture {
@@ -984,6 +995,7 @@ async fn a_resume_relaunches_a_recorded_failure_until_its_starts_keep_failing() 
 
 /// The next automatic attach names a recorded cause someone must fix as the
 /// failed start did, not as an attach a Resume starts again.
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_recorded_cause_someone_must_fix_keeps_its_name_and_still_opens() {
     for (reason, expected) in [
@@ -1057,23 +1069,27 @@ async fn a_recorded_cause_someone_must_fix_keeps_its_name_and_still_opens() {
 
 /// The explicit starts a recorded launch failure waits for.
 #[derive(Clone, Copy, Debug)]
+#[cfg(unix)]
 enum ExplicitStart {
     Open,
     Resume,
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires built Hmux, relay, pinned Node, and Claude driver dependencies"]
 async fn failed_published_target_parks_until_the_next_explicit_open() {
     failed_published_target_parks_until(ExplicitStart::Open).await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires built Hmux, relay, pinned Node, and Claude driver dependencies"]
 async fn failed_published_target_parks_until_the_next_resume() {
     failed_published_target_parks_until(ExplicitStart::Resume).await;
 }
 
+#[cfg(unix)]
 async fn failed_published_target_parks_until(start: ExplicitStart) {
     let hmux_runtime = PathBuf::from(std::env::var_os("DURE_HMUX_RUNTIME_BIN").unwrap())
         .canonicalize()
@@ -1081,11 +1097,7 @@ async fn failed_published_target_parks_until(start: ExplicitStart) {
     let relay = PathBuf::from(std::env::var_os("DURE_CLAUDE_PROCESS_RELAY_BIN").unwrap())
         .canonicalize()
         .unwrap();
-    let root = tempfile::Builder::new()
-        .prefix("dcfr-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
     let host_state_root = root.path().join("host-state");
@@ -1101,8 +1113,7 @@ async fn failed_published_target_parks_until(start: ExplicitStart) {
         &accounts_root,
         &credential_directory,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
     let (node, entrypoint) = install_sdk_host(&runtime_root);
@@ -1648,9 +1659,12 @@ async fn failed_published_target_parks_until(start: ExplicitStart) {
     assert!(!provider_process_is_live(provider_processes[1]));
 }
 
+#[cfg(unix)]
 mod predecessor_retirement;
+#[cfg(unix)]
 mod query_retirement;
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires native Hmux, relay, pinned Node and Claude driver dependencies"]
 async fn query_retirement_is_durable_before_an_exact_hmux_stop_refusal() {
@@ -1663,14 +1677,11 @@ async fn query_retirement_is_durable_before_an_exact_hmux_stop_refusal() {
 /// record to retire) must retire through the proven-absence reconcile instead
 /// of failing forever. A wedged chat-to-terminal switch retried this exact
 /// stop for hours (2026-08-31).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the pinned Node and Claude driver dependencies"]
 async fn dead_attached_query_retires_by_absence_proof() {
-    let root = tempfile::Builder::new()
-        .prefix("dcds-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
     let host_state_root = root.path().join("host-state");
@@ -1682,8 +1693,7 @@ async fn dead_attached_query_retires_by_absence_proof() {
         &host_state_root,
         &relay_state_root,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
     let (node, entrypoint) = install_sdk_host(&runtime_root);
@@ -1846,11 +1856,7 @@ async fn dead_attached_query_retires_by_absence_proof() {
 
 #[tokio::test]
 async fn terminal_stop_converges_when_retired_sources_allowed_target_was_never_created() {
-    let root = tempfile::Builder::new()
-        .prefix("dcrt-abandoned-target-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
     let host_state_root = root.path().join("host-state");
@@ -1863,8 +1869,7 @@ async fn terminal_stop_converges_when_retired_sources_allowed_target_was_never_c
         &host_runtime_root,
         &runtime_state_root,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
     let store = Arc::new(
@@ -2016,8 +2021,7 @@ async fn terminal_stop_converges_when_retired_sources_allowed_target_was_never_c
         &abandoned_target,
     )
     .unwrap();
-    fs::create_dir_all(&target_dir).unwrap();
-    fs::set_permissions(&target_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&target_dir).unwrap();
     let target_journal = ClaudeRuntimeLaunchJournalV1::prepared(
         &target_binding,
         workspace_id.as_str(),

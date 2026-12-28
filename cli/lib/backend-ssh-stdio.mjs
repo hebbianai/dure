@@ -1,7 +1,13 @@
 import { spawn } from "./program-launch.mjs";
+import { killOwnedChild, trackOwnedChild } from "./process-interrupt.mjs";
 import { isReadable } from "node:stream";
 
 export { exchangeCommandStdio as exchangeSshStdio };
+
+const LOGIN_DENIED = [
+  Buffer.from("Permission denied ("),
+  Buffer.from("Too many authentication failures"),
+];
 
 /** Local gateways and SSH share the same bounded, cancellable child.
  * Settle only after close, so the connection can release its SSH material.
@@ -18,10 +24,14 @@ export function exchangeCommandStdio(
       resolve({ kind: "aborted", stdout: Buffer.alloc(0) });
       return;
     }
+    const grouped = spawnProcess === spawn && process.platform !== "win32";
     let child;
+    let releaseChild;
     let failure;
     let stdoutSize = 0;
     let stderrSize = 0;
+    const matched = LOGIN_DENIED.map(() => 0);
+    let loginDenied = false;
     const stdout = [];
     const sensitive = clearResponse ? Buffer.alloc(maxResponseBytes) : null;
     const stop = (kind) => {
@@ -29,9 +39,11 @@ export function exchangeCommandStdio(
       failure = kind;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      if (child && child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGKILL");
-      }
+      killOwnedChild(child, grouped);
+      if (isReadable(input) && child?.stdin) input.unpipe(child.stdin);
+      child?.stdin?.destroy();
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
     };
     const onAbort = () => stop("aborted");
     const timer = setTimeout(() => stop("timeout"), deadlineMs);
@@ -39,10 +51,12 @@ export function exchangeCommandStdio(
     const finish = (code, closeSignal) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      releaseChild?.();
       if (sensitive && (failure || code !== 0)) sensitive.fill(0);
       resolve({
         kind: failure ?? (code === 0 ? "success" : "nonzero"),
         ...(failure ? {} : { code, signal: closeSignal }),
+        ...(!failure && code === 255 && loginDenied && { loginDenied: true }),
         stdout: sensitive?.subarray(0, stdoutSize) ?? Buffer.concat(stdout),
       });
     };
@@ -50,8 +64,10 @@ export function exchangeCommandStdio(
       child = spawnProcess(argv[0], argv.slice(1), {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        ...(grouped && { detached: true }),
         ...(environment && { env: environment }),
       });
+      releaseChild = trackOwnedChild(child, grouped);
       child.stdout.on("data", (chunk) => {
         try {
           if (failure) return;
@@ -68,7 +84,17 @@ export function exchangeCommandStdio(
       child.stderr.on("data", (chunk) => {
         if (failure) return;
         stderrSize += chunk.byteLength;
-        if (stderrSize > maxResponseBytes) stop("output_limit");
+        if (stderrSize > maxResponseBytes) return stop("output_limit");
+        // Keep only the length of each matched prefix across reads.
+        if (loginDenied) return;
+        loginDenied = LOGIN_DENIED.some((phrase, index) => {
+          for (const byte of chunk) {
+            const prefix = matched[index];
+            matched[index] = byte === phrase[prefix] ? prefix + 1 : Number(byte === phrase[0]);
+            if (matched[index] === phrase.length) return true;
+          }
+          return false;
+        });
       });
       child.once("error", () => stop("unavailable"));
       child.once("close", finish);

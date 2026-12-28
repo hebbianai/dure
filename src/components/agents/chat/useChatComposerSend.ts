@@ -208,7 +208,7 @@ export function useChatComposerSend({
 	const final = providerExit !== undefined && cloudChatIsFinal(session.page);
 	const closed = disabled || final;
 	blockedRef.current = closed || replacementInFlight || draftMoving;
-	const { deferSubmit, attachments, clear: clearAttachments, remove: removeAttachment, inputProps: attachmentInput } = usePromptAttachments({
+	const { deferSubmit, holdSubmit, attachments, clear: clearAttachments, remove: removeAttachment, inputProps: attachmentInput } = usePromptAttachments({
 		attachments: composed.attachments,
 		setAttachments,
 		scope: closed || replacementInFlight || draftMoving || !authority ? null : `${authority}:${draftEpoch}`,
@@ -502,6 +502,8 @@ export function useChatComposerSend({
 		/** The draft's text, and its edits through the fence a move between
 		 * windows holds. */
 		draft,
+		draftEpoch,
+		holdSubmit,
 		setDraft,
 		mayEditDraft,
 		draftMoving,

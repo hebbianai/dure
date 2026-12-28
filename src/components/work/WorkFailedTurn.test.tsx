@@ -29,6 +29,7 @@ import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/m
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -819,6 +820,78 @@ it.each(["terminal", "chat"])("names the group a %s agent's login used up, and g
 	expect(calls.tell).toHaveBeenCalledOnce();
 	// It was told: a second press would tell it twice.
 	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+});
+
+it("offers the model to a terminal agent that goes on by itself after the reset, and its line without one (#4621)", async () => {
+	calls.tell.mockResolvedValue({ taken: true });
+	const continuesAtMs = resetsAtMs + 60_000;
+	const waiting = (failedAtMs: number, waitsAt = `failed-${failedAtMs}`) => {
+		const shown = failedInTerminal(undefined, true, failedAtMs, grouped);
+		act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: continuesAtMs }, recoveryLimits: {}, waitedLimits: { chatty: { agentId: "chatty", terminalEpoch: "epoch-1", attentionId: waitsAt, resetsAtMs } } }));
+		return shown;
+	};
+	const switched = groupLimit(2);
+	const card = waiting(14_050);
+	await screen.findByRole("button", { name: withNeon });
+	expect(screen.queryByText("the line")).toBeNull();
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.groupLimit", { model: claudeGroup }));
+	// It still says that it goes on by itself, and no other time.
+	expect(screen.queryByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }))).toBeNull();
+	expect(screen.getByText(t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLang()) }), { exact: false })).toBeTruthy();
+	// The phone is offered the same.
+	const phone = render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer).toMatchObject({ group: claudeGroup, model: "gemini-4-neon" }));
+	phone.unmount();
+	await press(withNeon);
+	expect(switched).toHaveBeenCalledOnce();
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+
+	// No group has room.
+	groupLimit(100);
+	const full = waiting(14_051);
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+	expect(screen.queryByRole("button")).toBeNull();
+	full.unmount();
+
+	// The wait was for an earlier stop: this error is another one.
+	groupLimit(2);
+	waiting(14_052, "failed-earlier");
+	render(<HubModelOffers />);
+	await act(async () => {});
+	expect(useModelOffers.getState().chatty).toBeUndefined();
+	expect(screen.getByText("the line")).toBeTruthy();
+	expect(screen.queryByRole("button")).toBeNull();
+	act(() => useAgentAttention.setState({ recoveryWaits: {}, waitedLimits: {} }));
+});
+
+it("offers the model to a Chat that goes on by itself after the reset too (#4621)", async () => {
+	calls.tell.mockResolvedValue({ taken: true });
+	const waiting = (failedAtMs: number, faults = {}) => {
+		const shown = failed("usage_limit", {}, groupedChat, true, failedAtMs);
+		act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: resetsAtMs + 60_000 }, recoveryFaults: faults }));
+		return shown;
+	};
+	const switched = groupLimit(2);
+	const card = waiting(14_053);
+	await press(await screen.findByRole("button", { name: withNeon }).then(() => withNeon));
+	expect(switched).toHaveBeenCalledOnce();
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+
+	groupLimit(100);
+	const full = waiting(14_054);
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+	full.unmount();
+
+	// It waits after a passing fault, not for a reset.
+	groupLimit(2);
+	waiting(14_055, { chatty: { cause: "overloaded" } });
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+	act(() => useAgentAttention.setState({ recoveryWaits: {}, recoveryFaults: {} }));
 });
 
 it.each(["refused", "failed", "pending"] as const)("tells the agent nothing while its model hasn't changed: %s (#4621)", async (outcome) => {

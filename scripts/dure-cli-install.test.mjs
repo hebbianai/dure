@@ -1645,8 +1645,13 @@ describe("Dure CLI installation", () => {
       ));
       expect(guide.markdown).toBe(fs.readFileSync(path.join(fixtureRepository, "cli", "skills", name, "GUIDE.md"), "utf8"));
       expect(guide.cli.buildId).toBe(path.basename(fs.realpathSync(path.join(globalRoot, "current"))));
-      if (name === "dure") expect(guide.markdown).toContain("dure client workspace open");
+      if (name === "dure") expect(guide.markdown).toContain("dure skills get dure <topic>");
     }
+    // A guide's topic pages are part of the same bundle.
+    expect(JSON.parse(execFileSync(
+      path.join(globalCommands, "dure"), ["skills", "get", "dure", "panes", "--json"],
+      { encoding: "utf8", cwd: root, env: { ...fixtureEnvironment, HOME: root, DURE_APP_CHANNEL: "stable" } },
+    )).markdown).toContain("dure client workspace open");
     const explicitModuleBoundary = spawnSync(
       process.execPath,
       [

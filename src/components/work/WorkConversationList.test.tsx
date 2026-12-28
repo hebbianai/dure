@@ -13,6 +13,7 @@ import { restingText } from "@/lib/agents/restingWords";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { compactDuration } from "@/lib/ui/moment";
@@ -751,6 +752,52 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("done")).toBe("done says");
 		expect(said("done")).toContain(t("work.conversations.notRunning"));
+	});
+
+	it("names each unreachable server in the row, its accessible name and the full hover text", async () => {
+		const long = `studio-${"west".repeat(18)}`;
+		const list = directConversations();
+		const read = vi.spyOn(list, "getState").mockReturnValue({
+			...list.getState(),
+			sources: [
+				{ profile: "p2", server: long, state: "ready", notSent: [] },
+				{ profile: "p1", server: "studio", state: "unreachable", notSent: [] },
+			],
+		});
+		const language = currentLang();
+		try {
+			setLang("en");
+			useBackendCompatibilityStore.setState({ backends: [server("p2", "unreachable")] });
+			rows([
+				["quiet", "unknown", 0, undefined, "p1"],
+				["queued", "unknown", 0, mine, "p2"],
+				["unread", "unknown", 1, undefined, "p1"],
+			]);
+			listed.rows = listed.rows.map((each) => each.key === "quiet" ? { ...each, direct: undefined } : each);
+			render(<WorkConversationList />);
+			expect(words("quiet")).toBe("Can't reach studio");
+			const waits = `Can't reach ${long} · your message waits`;
+			expect(words("queued")).toBe(waits);
+			expect(words("unread")).toBe("unread says");
+			expect(screen.getByRole("button", { name: /unread.*Can't reach studio/ })).toBeTruthy();
+			const queued = screen.getByText("queued");
+			fireEvent.pointerMove(queued, { pointerType: "mouse" });
+			const card = await screen.findByText(waits, { selector: '[data-slot="work-row-hover-card"] *' });
+			expect(card.classList.contains("truncate")).toBe(false);
+			fireEvent.pointerLeave(queued);
+			act(() => useWorkListViewStore.setState({ showPreviews: false }));
+			expect(said("queued")).toContain(waits);
+			await ensureLangLoaded("ko");
+			act(() => setLang("ko"));
+			expect(said("quiet")).toContain("studio에 연결할 수 없음");
+			expect(said("queued")).toContain(`${long}에 연결할 수 없음 · 메시지가 기다리는 중`);
+		} finally {
+			read.mockRestore();
+			act(() => {
+				setLang(language);
+				useWorkListViewStore.setState({ showPreviews: true });
+			});
+		}
 	});
 
 	it("says a server can't be reached where Settings says so, and never calls its agent ended", () => {

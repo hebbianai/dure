@@ -9,6 +9,7 @@ import { type MessageQuote, messageQuote } from "@/lib/team/messageQuote";
 import { isSentSecret, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
 import iconReply from "./assets/icon-reply.svg";
 import iconX from "./assets/icon-x.svg";
+import { type CopyText, createCopyButtons } from "./copyButton";
 import { element, glyph, withMessageLang } from "./dom";
 import { t } from "./i18n";
 
@@ -68,6 +69,24 @@ export const REPLY_PROBLEMS: ReadonlySet<string> = new Set([
 	"talk.refused.replyNotAllowed",
 ]);
 
+/** Whole-message Copy action for a Work conversation, preserving check feedback across row redraws. */
+export function createTalkCopy(copyText: CopyText, now: () => number = Date.now) {
+	const copies = createCopyButtons(now);
+	return {
+		button(id: string, text: string): HTMLButtonElement {
+			return copies.button({
+				key: id,
+				text,
+				label: t("common.copy"),
+				className: "talk__action talk__copy",
+				glyphPx: 16,
+				copyText,
+			});
+		},
+		dispose: () => copies.dispose(),
+	};
+}
+
 /** Quiet Reply icon button under a message, with the word kept as its accessible name. */
 export function replyButton(
 	seq: number,
@@ -75,7 +94,7 @@ export function replyButton(
 	onClick: () => void,
 	disabled = false,
 ): HTMLButtonElement {
-	const button = element("button", "talk__reply");
+	const button = element("button", "talk__action talk__reply");
 	button.type = "button";
 	button.dataset.replySeq = String(seq);
 	button.disabled = disabled;
@@ -86,13 +105,17 @@ export function replyButton(
 	return button;
 }
 
-/** Arranges caption and Reply action in the message meta row (agent: time then arrow; user: arrow then time). */
+/** Arranges caption and Copy/Reply actions in the message meta row. */
 export function talkMetaNodes(
 	role: "agent" | "user",
 	captionEl: HTMLElement | undefined,
+	copyEl: HTMLButtonElement | undefined,
 	replyEl: HTMLButtonElement | undefined,
 ): Node[] {
-	const ordered = role === "agent" ? [captionEl, replyEl] : [replyEl, captionEl];
+	const actions = [copyEl, replyEl].filter((node): node is HTMLButtonElement => node !== undefined);
+	const group = actions.length > 0 ? element("span", "talk__actions") : undefined;
+	if (group) group.append(...actions);
+	const ordered = role === "agent" ? [captionEl, group] : [group, captionEl];
 	return ordered.filter((node): node is HTMLElement => node !== undefined);
 }
 

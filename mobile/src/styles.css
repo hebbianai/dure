@@ -187,8 +187,7 @@ body {
 /* The single-column routes stay intact below 840 CSS px. A width rule, not a
    device/orientation rule: 320px for the existing list leaves 520px for work.
    It follows the WebView window on iOS and Android, including split windows. */
-.workspace--detail > .workspace__list,
-.workspace:not(.workspace--detail) > .workspace__detail {
+.workspace:not(.workspace--detail, .workspace--drawer) > .workspace__detail {
   display: none;
 }
 
@@ -2549,6 +2548,14 @@ html[data-screen="session"] .session > .session__header {
   border: 0;
   border-radius: 0;
   background: var(--glass-pane);
+}
+
+/* What the terminal last showed, over the one attached again until that draws. */
+.session__terminal--picture {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
 }
 
 /* Figma 3021:81309, pill 3099:80642 — a row of arrows in the transcript's

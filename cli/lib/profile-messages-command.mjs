@@ -205,6 +205,9 @@ function describeLink(link) {
   if (!link) return "Not linked yet.";
   const why = LINK_FAILURES[link.lastFailure] ?? "it failed";
   if (link.phase === "parked") {
+    if (link.loginDenied === true) {
+      return "Not linked: that server accepted none of this computer's SSH keys. It tries again within an hour, or at once when a key or this Host changes.";
+    }
     return `Not linked: ${why}. It tries again in a few minutes, or when a consent changes.`;
   }
   if (link.phase === "retrying") {

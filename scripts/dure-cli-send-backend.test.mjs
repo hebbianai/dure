@@ -68,6 +68,7 @@ const TYPED = { sessionId: "session-term", workspaceId: "workspace-term", receip
  * can't say). */
 async function command(args, { f = headless(), named = remote(f), environment = {}, client = CLIENT,
   sendTracked = vi.fn(async () => ACCEPTED), send = vi.fn(async () => TYPED), introduced = client,
+  identify = vi.fn(async () => client),
   requestBackend = f.requestBackend, listed = [], placed = null, here = null, messagesOn = true, ownBackend, readSession } = {}) {
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -77,7 +78,7 @@ async function command(args, { f = headless(), named = remote(f), environment = 
     resolveAgent: (registry, query) => registry.agents.find((agent) => agent.name === query) ?? query,
     send, sendExactSession: vi.fn(), sendTracked, sendDelivery: vi.fn(async () => null),
     targetBackend: vi.fn(async () => placed), callerBackend: async () => here,
-    namedBackend: vi.fn(async () => named), identify: vi.fn(async () => client), introduce: vi.fn(async () => introduced),
+    namedBackend: vi.fn(async () => named), identify, introduce: vi.fn(async () => introduced),
     messagesFrom: vi.fn(async () => messagesOn), requestBackend, fail: (message) => failures.push(message), environment,
     ...(ownBackend ? { ownBackend } : {}), ...(readSession ? { readSession } : {}),
   };
@@ -181,6 +182,19 @@ describe("dure send --backend from an agent of this computer to a remote backend
     expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
   });
 
+  it("uses the app's sender after one unsuccessful client lookup on a remote send", async () => {
+    const here = headless({ capabilities: ["client_link.v1"] });
+    const c = await command(["--backend", "build-box", "worker", "hello"], {
+      environment: CALLER_ENV, client: null, here: here.backend,
+      listed: [{ id: "agent-local", name: "lead", sessionId: CALLER.sessionId }],
+    });
+    expect(c.failures).toEqual([]);
+    expect(c.identify).toHaveBeenCalledTimes(1);
+    expect(c.f.operations()).not.toContain("client_link.client");
+    expect(c.sendTracked.mock.calls[0][2].messageTitle).toBe("[dure send · from lead]");
+    expect(c.introduce).not.toHaveBeenCalled();
+  });
+
   it("introduces nobody when that backend refused the message", async () => {
     const refused = Object.assign(new Error("The backend refused the message (orchestration_request_invalid). " +
       "Nothing was stored, so it is safe to send again once the cause is resolved."), { code: "message_submission_refused" });
@@ -253,11 +267,23 @@ describe("dure send --backend from an agent of this computer to a remote backend
     expect(c.introduce).not.toHaveBeenCalled();
   });
 
+  it("does not revive a rejected Chat ID from a listed Run on a remote send", async () => {
+    const here = sendBackend({ capabilities: ["client_link.v1"], runs: [runOf({ agentId: "agent-local", name: "lead" })] });
+    const c = await command(["--backend", "build-box", "worker", "hello"], {
+      client: null, here: here.backend, environment: { DURE_AGENT_ID: "agent-local" },
+      listed: [{ id: "agent-local", name: "lead" }],
+    });
+    expect(c.sendTracked.mock.calls[0][2].messageTitle).toBe("[dure send · unregistered]");
+    expect(c.identify).toHaveBeenCalledTimes(1);
+    expect(c.introduce).not.toHaveBeenCalled();
+  });
+
   it("names the sender by its Run name on this computer when it can't be named as a client", async () => {
     const f = headless();
     const here = sendBackend({ runs: [runOf({ agentId: "agent-local", name: "release-lead" })] });
     const c = await command(["--backend", "build-box", "worker", "hello"], {
-      f, client: null, here: here.backend, environment: { ...CALLER_ENV, DURE_AGENT_ID: "agent-local" },
+      // This backend predates client_link. It cannot reject the Chat ID.
+      f, identify: async () => undefined, here: here.backend, environment: { ...CALLER_ENV, DURE_AGENT_ID: "agent-local" },
       requestBackend: (profile, request) => (profile.id === "build-box" ? f : here).requestBackend(profile, request),
     });
     expect(c.failures).toEqual([]);

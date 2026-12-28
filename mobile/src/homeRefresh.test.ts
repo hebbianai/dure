@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { t } from "./i18n";
 import type { HubProbe, HubProbeSession } from "./ipc";
+import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ServerReport } from "./census";
 
 const native = vi.hoisted(() => ({
@@ -8,6 +12,8 @@ const native = vi.hoisted(() => ({
   listServers: vi.fn(),
   takeSessionCensus: vi.fn(),
   hubOpen: vi.fn(),
+  attachHubSession: vi.fn(),
+  hubSessionAccounts: vi.fn(),
 }));
 vi.mock("./ipc", () => ({ ipc: native }));
 vi.mock("@tauri-apps/plugin-biometric", () => ({
@@ -16,6 +22,7 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 }));
 
 import { startApp } from "./app";
+import { HOLD_DELAY_MS } from "./pressHold";
 
 const hub = { id: "qa-hub", box_label: "QA computer", endpoint: "qa", relay_offered: true };
 function session(id: string, boxId = "local"): HubProbeSession {
@@ -179,6 +186,137 @@ it.each(["local", "ssh-tail"])("shows a desktop-created %s agent on visible Home
   expect(root.textContent).toContain("desktop-created");
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
   expect(root.querySelector(".home__pull--busy")).toBeNull();
+});
+
+it.each([".work-row__open", ".work-fold"])("guards %s against native selection while allowing scrolling", (selector) => {
+  // Read the source because jsdom aliases user-select and drops the iOS callout property.
+  const workStyles = readFileSync(join(import.meta.dirname, "workList.css"), "utf8");
+  const rules = workStyles.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g);
+  const declarations = [...rules]
+    .filter(([, selectors]) => selectors.split(",").some((part) => part.trim() === selector))
+    .flatMap(([,, body]) => body.split(";").map((part) => part.trim()));
+  expect(declarations).toEqual(expect.arrayContaining([
+    "touch-action: pan-y", "user-select: none", "-webkit-user-select: none", "-webkit-touch-callout: none",
+  ]));
+});
+
+it.each(["hold", "pointerup", "pointercancel", "removed"])("keeps a Work row through a refresh until %s", async (end) => {
+  await launch();
+  const release = holdHub();
+  await vi.advanceTimersByTimeAsync(2_000);
+  const row = button(".work-row__open");
+  const pointer = { pointerType: "touch", pointerId: 1, bubbles: true };
+  row.dispatchEvent(new PointerEvent("pointerdown", pointer));
+  await vi.advanceTimersByTimeAsync(300);
+  release(end === "removed" ? [session("desktop-created")] : undefined);
+  await settle();
+  expect(row.isConnected).toBe(true);
+  expect(root.textContent).not.toContain("desktop-created");
+  if (end === "removed") {
+    row.dispatchEvent(new PointerEvent("pointerup", pointer));
+    row.click();
+    expect(native.attachHubSession).not.toHaveBeenCalled();
+  } else if (end !== "hold") row.dispatchEvent(new PointerEvent(end, pointer));
+  await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS - 300);
+  expect(root.querySelectorAll(".row-menu")).toHaveLength(end === "hold" ? 1 : 0);
+  if (end === "hold") expect(root.querySelector("#row-menu-title")?.textContent).toContain("existing");
+  expect(root.textContent).toContain("desktop-created");
+});
+
+it("never transfers a hold to a different Host with the same session id", async () => {
+  const host = { ...hub, id: "other", account: { user: "qa", host_key_fingerprints: ["SHA256:qa"] } };
+  native.hubList.mockResolvedValue([hub, host]);
+  native.hubOpen.mockImplementation(async (id) => probe(id === hub.id ? [session("existing")] : []));
+  await launch();
+  await vi.advanceTimersByTimeAsync(1_700);
+  const row = button(".work-row__open");
+  row.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1 }));
+  const other = { ...session("existing", "this-laptop"), session_name: "other session" };
+  native.hubOpen.mockImplementation(async (id) => probe(id === host.id ? [other] : []));
+  await vi.advanceTimersByTimeAsync(300);
+  expect(row.isConnected).toBe(true);
+  await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS - 300);
+  expect(root.querySelector(".row-menu")).toBeNull();
+  expect(button(".work-row__open").textContent).toContain("other session");
+});
+
+it.each(["answer", "error"])("ignores a late account %s after opening another Host's same-id row", async (late) => {
+  const hosts = ["alpha", "beta"].map((id) => ({
+    ...hub, id, box_label: id, account: { user: id, host_key_fingerprints: [`SHA256:${id}`] },
+  }));
+  native.hubList.mockResolvedValue(hosts);
+  native.hubOpen.mockImplementation(async (id) => probe([{
+    ...session("shared", "this-laptop"), session_name: id, presentation: { account: { label: id } },
+  }]));
+  const first = deferred<SessionAccountOutcome>();
+  native.hubSessionAccounts.mockImplementation(async (id) => id === "alpha" ? first.promise : {
+    outcome: "listed", code: null, detail: null, accounts: [{ account_id: "beta", label: "Beta login", current: true, pending: false }],
+  });
+  await launch();
+  const open = async (id: string) => {
+    const row = [...root.querySelectorAll(".work-row__open")].find((node) => node.textContent?.includes(id));
+    row!.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1 }));
+    await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS);
+    [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+      .find((item) => item.textContent === t("account.action"))!.click();
+    await settle();
+    expect(native.hubSessionAccounts).toHaveBeenLastCalledWith(id, "shared");
+  };
+  await open("alpha");
+  button(".account-sheet .pair-button--ghost").click();
+  await open("beta");
+  const sheet = root.querySelector(".account-sheet");
+  expect(sheet?.textContent).toContain("Beta login");
+  if (late === "answer") first.resolve({ outcome: "listed", code: null, detail: null, accounts: [] });
+  else first.reject(new Error("late error"));
+  await settle();
+  expect(root.querySelector(".account-sheet")).toBe(sheet);
+});
+
+it("finishes a manual Search refresh when a press turns into a scroll", async () => {
+  await launch();
+  button(".work-search").click();
+  const release = holdHub();
+  button(".home__refresh").click();
+  await settle();
+  const row = button(".work-results .work-row__open");
+  row.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1 }));
+  release();
+  await settle();
+  expect(row.isConnected).toBe(true);
+  row.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button(".home__refresh").disabled).toBe(false);
+  expect(root.querySelector(".work-results")?.textContent).toContain("desktop-created");
+  expect(root.querySelector(".row-menu")).toBeNull();
+});
+
+it.each(["list", "Search field"])("keeps the %s as it is for a listing that lands during a swipe, taken back", async (part) => {
+  localStorage.setItem("dure.work.lastConversation", JSON.stringify({ hubId: hub.id, sessionId: "existing" }));
+  await launch();
+  const release = holdHub();
+  await vi.advanceTimersByTimeAsync(2_000);
+  // Search asks for no listing; one asked before it opened still lands.
+  if (part !== "list") button(".work-search").click();
+  const kept = root.querySelector<HTMLElement>(part === "list" ? ".work-row__open" : ".workspace__list input")!;
+  kept.focus();
+  const touch = (type: string, clientX: number, timeStamp: number) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperties(event, { touches: { value: [{ clientX, clientY: 100 }] }, timeStamp: { value: timeStamp } });
+    root.querySelector(".work-row__open")!.dispatchEvent(event);
+  };
+  touch("touchstart", 300, 0);
+  touch("touchmove", 240, 200);
+  expect(root.querySelector(".workspace--sliding")).not.toBeNull();
+  release();
+  await settle();
+  expect(kept.isConnected).toBe(true);
+  expect(root.textContent).not.toContain("desktop-created");
+  touch("touchcancel", 240, 300);
+  await settle();
+  expect(root.querySelector(".workspace--sliding")).toBeNull();
+  if (part === "list") expect(root.textContent).toContain("desktop-created");
+  else expect(document.activeElement).toBe(kept);
 });
 
 it("keeps unchanged Home nodes and focus, and preserves row identity when another row is inserted", async () => {

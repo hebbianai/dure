@@ -1,3 +1,4 @@
+import { openWorkRow } from "@/lib/work/openWorkRow";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 // @vitest-environment jsdom
 import { focusByKeyboard } from "@/test/keyboardFocus";
@@ -19,7 +20,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { ChatComposer } from "./ChatComposer";
 import { AgentLoadFacts } from "@/components/work/WorkSideFacts";
-import { NativeAgentLoad, AgentLoadInMainConversation } from "./AgentLoadLine";
+import { AgentLoadLine, NativeAgentLoad, AgentLoadInMainConversation } from "./AgentLoadLine";
 import { reduceAgentContext } from "@/lib/ipc/dureAgentContext";
 import { readAgentLoad } from "@/lib/ipc/dureAgentLoad";
 
@@ -955,4 +956,23 @@ it("shows a message on another backend, which takes no request to send it again"
 		expect.any(String),
 		"message-1",
 	]);
+});
+
+
+vi.mock("@/lib/work/openWorkRow", () => ({ openWorkRow: vi.fn() }));
+
+it("shows the entire first line and links to the recipient on this backend", async () => {
+	const work = `Check {name} & ${"one long instruction ".repeat(30).trimEnd()}`;
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...facts,
+		line: undefined,
+		handOff: { agentId: "child", name: "Test team", work },
+	});
+	render(<AgentLoadLine agentId="parent" profile="build" busy={false} />);
+	const target = await screen.findByRole("button", { name: "Test team" });
+	expect(target.closest('[data-slot="agent-hand-off"]')?.textContent).toBe(
+		`Handed to Test team: ${work}`,
+	);
+	fireEvent.click(target);
+	expect(openWorkRow).toHaveBeenCalledWith({ key: "build\nchild" });
 });

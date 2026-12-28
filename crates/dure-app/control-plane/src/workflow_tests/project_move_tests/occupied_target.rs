@@ -485,6 +485,7 @@ async fn provider_recovery_lists_blocked_profiles_and_refusal_names_alternative(
                 ],
                 continue_after_reset: false,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             10,
         )
