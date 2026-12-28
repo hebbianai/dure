@@ -780,97 +780,141 @@ fn continue_after_a_turn_can_wrap_the_status_below_the_box() {
     );
 }
 
+fn assert_settles_after_redraw(replay: &mut TerminalReplay, id: Instant, redraw: &[u8]) {
+    let now = Instant::now();
+    replay.ingest_output_at(redraw, now).unwrap();
+    assert_eq!(
+        replay.deferred_enter(id, now + Duration::from_millis(149)),
+        Some(false)
+    );
+    assert_eq!(replay.deferred_enter(id, now + SETTLE), Some(true));
+}
+
 #[test]
 fn a_picker_must_close_before_enter_even_if_the_words_match() {
     let bar = "─".repeat(40);
     let edge = "─".repeat(38);
-    for (provider, text) in [
-        ("cline", "Tell me what happens after /clear"),
-        ("cline", "Tell me what happens after /quit"),
-        ("cline", "review @src/app"),
-        ("continue", "ask @bob"),
-        ("cline", "/cle"),
+    let clear = "/clear         Start a new session";
+    for (text, choice) in [
+        ("Tell me what happens after /clear", clear),
+        (
+            "Tell me what happens after /quit",
+            "/quit                   Exit Cline",
+        ),
+        ("review @src/app", "src/app.py"),
+        ("/cle", clear),
     ] {
-        let mut replay = ready(provider, 40, false);
-        draws(&mut replay, &interrupted(provider));
-        let id = reserve(&mut replay, text);
-        let draw = |picker: bool| {
-            let extra = usize::from(!picker);
-            let gap = " ".repeat(extra);
-            if provider == "cline" {
-                let menu = if picker {
-                    "│ ❯ /clear    Start a new session │"
-                } else {
-                    ""
-                };
-                frame(
-                    provider,
-                    &format!("{menu}\n{bar}\n❯ {text}{gap}\n{bar}\n ○ Plan ● Act"),
-                    (3, text.len() + 3 + extra),
+        let menu = format!("╭{edge}╮\n│ ❯ {choice:<34} │\n╰{edge}╯");
+        let editor = format!("{bar}\n❯ {text}\n{bar}");
+        // Cline opens below the welcome prompt and above the next turn.
+        for above in [false, true] {
+            let mut replay = ready("cline", 40, false);
+            draws(&mut replay, &interrupted("cline"));
+            let id = reserve(&mut replay, text);
+            let (rows, row, first) = if above {
+                (
+                    format!("{menu}\n{editor}\n gpt-4o              ○ Plan ● Act (Tab)"),
+                    5,
+                    1,
                 )
             } else {
-                let menu = if picker {
-                    "    @bob.md\n  ↑/↓ to navigate, Enter to select\n"
-                } else {
-                    ""
-                };
-                let pad = " ".repeat(34 - text.len() - extra);
-                frame(
-                    provider,
-                    &format!(
-                        "╭{edge}╮\n│ ● {text}{gap}{CARET}{pad}│\n╰{edge}╯\n{menu} ◉ Continue CLI"
-                    ),
-                    (5 + menu.lines().count(), 1),
-                )
-            }
-        };
-        draws(&mut replay, &draw(true));
-        assert_ne!(
-            replay.deferred_enter(id, Instant::now() + SETTLE),
-            Some(true),
-            "{text}"
-        );
-        if provider == "cline" {
-            // The menu can outlive the redraw of the separator itself.
-            let popup = format!(
-                "{bar}\n❯ {text} \n{bar}\n╭{}╮\n│ ❯ /clear   Start a new session │",
-                "─".repeat(38)
-            );
-            draws(&mut replay, &frame(provider, &popup, (2, text.len() + 4)));
+                (format!("{editor}\n{menu}"), 2, 4)
+            };
+            let column = text.len() + 3;
+            draws(&mut replay, &frame("cline", &rows, (row, column)));
             assert_eq!(
                 replay.deferred_enter(id, Instant::now() + SETTLE),
-                Some(false)
+                Some(false),
+                "{text}"
             );
+
+            // OpenTUI advances the cursor and removes the box in two
+            // synchronized updates. Keep the box on screen for the first.
+            let end = column + 1;
+            let space = format!("\x1b[?2026h\x1b[?25l \x1b[{row};{end}H\x1b[?25h\x1b[?2026l");
+            draws(&mut replay, space.as_bytes());
+            assert_eq!(
+                replay.deferred_enter(id, Instant::now() + SETTLE),
+                Some(false),
+                "{text}"
+            );
+
+            let mut closed = String::from("\x1b[?2026h\x1b[?25l");
+            for line in first..first + 3 {
+                closed.push_str(&format!("\x1b[{line};1H{:40}", ""));
+            }
+            if !above {
+                closed.push_str("\x1b[5;1H gpt-4o              ○ Plan ● Act (Tab)");
+            }
+            closed.push_str(&format!("\x1b[{row};{end}H\x1b[?25h\x1b[?2026l"));
+            assert_settles_after_redraw(&mut replay, id, closed.as_bytes());
         }
-        draws(&mut replay, &draw(false));
-        assert_eq!(
-            replay.deferred_enter(id, Instant::now() + SETTLE),
-            Some(true),
-            "{text}"
-        );
     }
 }
 
 #[test]
+fn continue_erases_the_wrapped_file_picker_before_enter() {
+    let mut replay = ready("continue", 40, false);
+    draws(&mut replay, &interrupted("continue"));
+    let id = reserve(&mut replay, "ask @bob");
+    let edge = "─".repeat(38);
+    let footer = "                        ◉ Continue CLI";
+    let open = format!(
+        "╭{edge}╮\n│ ● ask @bob{CARET}{:26}│\n╰{edge}╯\n    @bob.md\n\n  ↑/↓ to navigate, Enter to select,\n  Tab to complete, Ctrl+r to refresh\n  list\n\n{footer}",
+        ""
+    );
+    draws(&mut replay, &frame("continue", &open, (11, 1)));
+    assert_eq!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(false)
+    );
+
+    // Ink erases upward from its parked cursor and repaints the whole box.
+    let erase = "\x1b[2K\x1b[1A".repeat(10);
+    let closed = format!(
+        "{erase}\x1b[2K\x1b[G╭{edge}╮\r\n│ ● ask @bob {CARET}{:25}│\r\n╰{edge}╯\r\n{footer}\r\n",
+        ""
+    );
+    assert_settles_after_redraw(&mut replay, id, closed.as_bytes());
+}
+
+#[test]
 fn whitespace_inside_a_paste_label_is_significant() {
-    for (gap, matches) in [("  ", false), (" ", true)] {
-        // An incorrect label spends this paste's Enter permanently.
+    // Command Code repaints the input row seven rows above its parked
+    // cursor. The inverse blank is outside the muted label.
+    let redraw = |gap: &str| {
+        format!(
+            "\x1b[?2026h\x1b[7A\r\x1b[2K❯ \x1b[38;2;138;148;168m[xxxxxxxxxx…{gap}+1L]\x1b[39m{CARET}\r\n\x1b[1B\x1b[1B\x1b[2K\r\n\x1b[3B\x1b[?2026l"
+        )
+    };
+    for gap in ["  ", " "] {
         let mut replay = ready("command-code", 40, false);
-        draws(&mut replay, &interrupted("command-code"));
+        let empty = command_code_frame(
+            "\x1b[7mA\x1b[27;38;2;138;148;168msk your question...\x1b[0m",
+            "  fixture/model-a · v1.100.3\n  ? for shortcuts",
+        );
+        draws(&mut replay, &empty);
         let id = reserve(&mut replay, &"x".repeat(301));
-        draws(
-            &mut replay,
-            &command_code_frame(&format!("[xxxxxxxxxx…{gap}+1L]{CARET}"), ""),
-        );
-        assert_eq!(
-            replay.deferred_enter(id, Instant::now() + SETTLE) == Some(true),
-            matches
-        );
-        if !matches {
-            draws(
-                &mut replay,
-                &command_code_frame(&format!("[xxxxxxxxxx… +1L]{CARET}"), ""),
+        if gap == " " {
+            // A PTY read can split the synchronized update inside the label.
+            let update = redraw(gap);
+            let (partial, rest) = update.split_at(update.find("+1L]").unwrap());
+            draws(&mut replay, partial.as_bytes());
+            assert_eq!(
+                replay.deferred_enter(id, Instant::now() + SETTLE),
+                Some(false)
             );
+            assert_settles_after_redraw(&mut replay, id, rest.as_bytes());
+        } else {
+            draws(&mut replay, redraw(gap).as_bytes());
+            assert_ne!(
+                replay.deferred_enter(id, Instant::now() + SETTLE),
+                Some(true)
+            );
+            // A person's key cancels the writer even if a later redraw
+            // restores the exact label. A partial redraw alone need not.
+            replay.record_controller_key_input();
+            draws(&mut replay, redraw(" ").as_bytes());
             assert_eq!(replay.deferred_enter(id, Instant::now() + SETTLE), None);
         }
     }
