@@ -82,6 +82,7 @@ import {
 	serversToAsk,
 } from "@/lib/settings/serverPhones";
 import { cn } from "@/lib/utils";
+import { WholeWords } from "@/components/ui/whole-words";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 /** The code on screen. Keep its identity until the hub confirms withdrawal. */
@@ -400,7 +401,9 @@ export function MobileConnectivityPage({
 		return (
 			<>
 				<PageTitle title={t("settings.nav.phone")} />
-				<MobileNotice sentence={t("settings.hubRelay.notOnWindows")} />
+				<p className="text-sm text-muted-foreground">
+					<WholeWords text={t("settings.hubRelay.notOnWindows")} />
+				</p>
 			</>
 		);
 
