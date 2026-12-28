@@ -447,6 +447,42 @@ describe("WorkSideTeam", () => {
 			expect(mocks.agentPullRequest).toHaveBeenCalledOnce();
 		});
 
+		it.each([
+			["waiting", true, "Waits for Finch on 7ac412e"],
+			["yes", true, "Yes from Finch on 7ac412e"],
+			["yes", false, "Yes from Finch on 7ac412e"],
+			["not-yet", true, "Not yet from Finch: the migration drops old payments."],
+		] as const)("shows a %s review (current %s) even after checks pass", async (state, current, words) => {
+			const head = "7ac412e".padEnd(40, "a");
+			const reason = state === "not-yet" ? "the migration drops old payments." : "";
+			const result = listed(workerA, "passed");
+			Object.assign(result.result.runs[0].pullRequests[0], { review: { state, reader: "Finch", current, head, reason } });
+			mocks.readRun.mockResolvedValue(result);
+			mocks.agentPullRequest.mockResolvedValue({ kind: "open", review: {
+				...review, checks: { total: 1, passed: 1, failed: 0, pending: 0 },
+			} });
+			await show();
+			const line = screen.getByText(words);
+			expect(line.classList.contains("text-status-warn")).toBe(state === "not-yet");
+			expect(mocks.readRun).toHaveBeenCalledOnce();
+			expect(mocks.agentPullRequest).toHaveBeenCalledOnce();
+		});
+
+		it("wraps the entire reader name and verbatim reason in Korean", async () => {
+			setLang("ko");
+			const reader = "Finch".repeat(35);
+			const reason = `  ${"migration".repeat(250)}\n{reader} $&  `;
+			const result = listed(workerA);
+			Object.assign(result.result.runs[0].pullRequests[0], {
+				review: { state: "not-yet", reader, reason, current: true, head: "b".repeat(64) },
+			});
+			mocks.readRun.mockResolvedValue(result);
+			await show();
+			const line = screen.getByText((_, node) => node?.textContent === `${reader}가 아직 승인하지 않았습니다: ${reason}` && node.classList.contains("text-status-warn"));
+			expect(line.className).toContain("overflow-wrap:anywhere");
+			expect(line.className).not.toMatch(/truncate|clamp/);
+		});
+
 		it("drops a stored failure when this repository stops being observed", async () => {
 			vi.useFakeTimers();
 			onTestFinished(() => { vi.useRealTimers(); });

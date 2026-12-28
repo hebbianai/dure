@@ -24,7 +24,8 @@ use std::time::Duration;
 
 use dure_app::{
     AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1,
-    PullRequestEventKindV1, PullRequestEventV1, PullRequestSourceV1, listed_pull_request_facts,
+    PullRequestEventKindV1, PullRequestEventV1, PullRequestSourceV1, PullRequestStateV1,
+    listed_pull_request_facts,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_source_control::forge::{Forge, HeadPullRequestQuery, MAX_HEAD_BRANCHES};
@@ -634,7 +635,7 @@ impl PullRequestObserver {
     }
 }
 
-/// Attach each Run's pull requests with their states, times and latest checks.
+/// Attach each Run's pull requests with their states, times, checks and reviews.
 /// Omit the field if the events cannot be read.
 pub(crate) async fn attach_to_runs(
     store: &SqliteDomainStore,
@@ -654,11 +655,35 @@ pub(crate) async fn attach_to_runs(
             return;
         }
     };
+    let openings: Vec<_> = events
+        .iter()
+        .filter(|record| record.event.kind == PullRequestEventKindV1::Opened)
+        .map(|record| record.event.event_id.as_str())
+        .collect();
+    let reviews = store.listed_reviews(&openings).await.unwrap_or_default();
     for (receipt, run) in receipts.iter().zip(runs.iter_mut()) {
         let facts =
             listed_pull_request_facts(&events, |subject| subject.run == receipt.operation_id);
         if !facts.is_empty() {
             run["pullRequests"] = json!(facts);
+            for (index, fact) in facts.iter().enumerate() {
+                if matches!(
+                    fact.state,
+                    PullRequestStateV1::Opened | PullRequestStateV1::Reopened
+                ) && let Some((question, reader)) = reviews.get(&fact.url)
+                {
+                    let mut review = json!({
+                        "state": question.state, "reader": reader, "head": question.head,
+                        "reason": question.details.reason.as_deref().unwrap_or_default(),
+                    });
+                    // A carried yes is already recorded against the merge commit.
+                    // Only checks record a separate observation of the PR head.
+                    if let Some(checks) = &fact.checks {
+                        review["current"] = json!(question.head == checks.head_commit);
+                    }
+                    run["pullRequests"][index]["review"] = review;
+                }
+            }
         }
     }
 }

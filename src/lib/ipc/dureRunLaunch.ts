@@ -14,24 +14,54 @@ import type { ParsedWorktree } from "./dureAgentRunWorktree";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 import { isDureDomainIdV1 } from "./dureProtocolIdentity";
 
-/** As in dure runs, only a complete result for an open PR counts. A URL
- * identifies it across repositories and successive PRs on the same branch. */
-function failedCheckUrls(pullRequests: unknown): string[] {
-	if (!Array.isArray(pullRequests)) return [];
-	const urls: string[] = [];
-	for (const value of pullRequests) {
+export interface PullRequestReview {
+	readonly state: "waiting" | "yes" | "not-yet";
+	readonly reader: string;
+	readonly head: string;
+	readonly current: boolean;
+	readonly reason: string;
+}
+
+const FULL_COMMIT = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
+
+function parseReview(value: unknown): PullRequestReview | undefined {
+	const review = asRecord(value);
+	if (!review) return;
+	const { state, reader, head, current, reason } = review;
+	if (
+		(state !== "waiting" && state !== "yes" && state !== "not-yet") ||
+		typeof reader !== "string" || !reader.trim() ||
+		typeof head !== "string" || !FULL_COMMIT.test(head) || /^0+$/.test(head) ||
+		typeof current !== "boolean" ||
+		typeof reason !== "string" || (state === "not-yet" && !reason.trim())
+	) return;
+	return { state, reader, head, current, reason };
+}
+
+/** A URL identifies a PR across repositories and successive PRs on the same branch. */
+function teamPullRequests(pullRequests: unknown) {
+	const failedChecks: string[] = [];
+	const reviews = new Map<string, PullRequestReview>();
+	for (const value of Array.isArray(pullRequests) ? pullRequests : []) {
 		const pr = asRecord(value);
-		if (!pr || (pr.state !== "opened" && pr.state !== "reopened")) continue;
+		if (
+			!pr || (pr.state !== "opened" && pr.state !== "reopened") ||
+			typeof pr.number !== "number" || !Number.isSafeInteger(pr.number) || pr.number < 1 ||
+			typeof pr.url !== "string" || !pr.url.endsWith(`/pull/${pr.number}`)
+		) continue;
 		const checks = asRecord(pr.checks);
 		if (
 			checks?.state === "failed" &&
-			typeof checks.headCommit === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(checks.headCommit) &&
-			Number.isSafeInteger(checks.atMs) &&
-			typeof pr.number === "number" && Number.isSafeInteger(pr.number) && pr.number > 0 &&
-			typeof pr.url === "string" && pr.url.endsWith(`/pull/${pr.number}`)
-		) urls.push(pr.url);
+			typeof checks.headCommit === "string" && FULL_COMMIT.test(checks.headCommit) &&
+			Number.isSafeInteger(checks.atMs)
+		) failedChecks.push(pr.url);
+		const review = parseReview(pr.review);
+		if (review) reviews.set(pr.url, review);
 	}
-	return urls;
+	return {
+		...(failedChecks.length ? { failedChecks } : {}),
+		...(reviews.size ? { reviews } : {}),
+	};
 }
 
 /** Only the generation that reported the agent can supply its launch. */
@@ -46,7 +76,7 @@ export function readTeamAgentRun(agentId: string, profileId: string, repository:
 async function listedRun(
 	agentId: string,
 	target: { authority: DureBackendRouteAuthorityV1 } | { profileId: string; repository: string },
-): Promise<{ operationId: string; failedChecks?: readonly string[] } | undefined> {
+): Promise<({ operationId: string } & ReturnType<typeof teamPullRequests>) | undefined> {
 	const profile = "profileId" in target ? target.profileId : undefined;
 	const { result } = await createRunRequester(undefined, profile)(
 		"agent_spawn.list",
@@ -64,8 +94,7 @@ async function listedRun(
 	if (Array.isArray(notices) && notices.some((notice) => asRecord(notice)?.repository === target.repository)) {
 		return { operationId };
 	}
-	const failedChecks = failedCheckUrls(run.pullRequests);
-	return failedChecks.length ? { operationId, failedChecks } : { operationId };
+	return { operationId, ...teamPullRequests(run.pullRequests) };
 }
 
 function structuredLaunchSessionId(

@@ -180,6 +180,19 @@ impl Project {
             .unwrap()
     }
 
+    async fn listed(&self) -> Vec<Value> {
+        let receipt = self
+            .state
+            .store
+            .agent_spawn_receipt_by_agent_id(&self.author)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut runs = [json!({})];
+        crate::pull_requests::attach_to_runs(&self.state.store, &[receipt], &mut runs).await;
+        runs[0]["pullRequests"].as_array().unwrap().clone()
+    }
+
     fn told(&self, text: &str) -> usize {
         let requests = self.prompts.requests();
         requests.iter().filter(|r| r.handoff.contains(text)).count()
@@ -380,6 +393,7 @@ async fn an_old_manual_request_wins_and_only_a_clean_merge_carries_its_yes() {
             .as_str(),
     )
     .await;
+    assert!(p.listed().await[0].get("review").is_none());
     let first = p.manual().await;
     assert_eq!(first["state"], "waiting");
     p.enable().await;
@@ -406,6 +420,9 @@ async fn an_old_manual_request_wins_and_only_a_clean_merge_carries_its_yes() {
     let carried = p.question().await.unwrap();
     assert_eq!(carried.state, "yes");
     assert!(carried.details.proof.is_some());
+    let listed = p.listed().await;
+    assert_eq!(listed[0]["review"]["head"], carried.head);
+    assert_eq!(listed[0]["review"]["current"], true);
     p.push("pushed");
     p.see().await;
     assert_eq!(p.question().await.unwrap().state, "waiting");
@@ -916,4 +933,83 @@ async fn the_author_hears_why_the_next_reader_cannot_take_over_a_lost_question()
     }
     assert!(p.question().await.is_none());
     assert_eq!(p.told("The author can't answer for PR #12."), 1);
+}
+
+#[tokio::test]
+async fn pull_request_listing_keeps_the_approved_commit_until_the_next_question() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    p.see().await;
+    let q = p.question().await.unwrap();
+    let event = p
+        .state
+        .store
+        .review_opening(&q.opening)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut expected =
+        json!({"state":"waiting","reader":"Finch","head":q.head,"current":true,"reason":""});
+    assert_eq!(p.listed().await[0]["review"], expected);
+    decide(
+        &p.state,
+        &event,
+        &p.reader,
+        p.pull.revision.as_ref().unwrap(),
+        None,
+        Some((&q, "yes", None)),
+    )
+    .await
+    .unwrap();
+    expected["state"] = json!("yes");
+    assert_eq!(p.listed().await[0]["review"], expected);
+
+    p.push("db/pushed.sql");
+    let mut running = p.passed();
+    running.checks.as_mut().unwrap().state = "PENDING".into();
+    observe_heads(&mut p.state, vec![running]).await;
+    expected["current"] = json!(false);
+    assert_eq!(p.listed().await[0]["review"], expected);
+    p.see().await;
+    let next = p.question().await.unwrap();
+    let reason = "  the migration drops old payments.\nCheck again.  ";
+    decide(
+        &p.state,
+        &event,
+        &p.reader,
+        p.pull.revision.as_ref().unwrap(),
+        None,
+        Some((&next, "not-yet", Some(reason.into()))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        p.listed().await[0]["review"],
+        json!({"state":"not-yet","reader":"Finch","head":next.head,"current":true,"reason":reason})
+    );
+}
+
+#[tokio::test]
+async fn pull_request_listing_excludes_cancellations_and_explanations() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    let mut other = p.passed();
+    other.number = 13;
+    other.url = "https://github.com/example/app/pull/13".into();
+    let pulls = vec![p.passed(), other];
+    observe_heads(&mut p.state, pulls).await;
+    let q = p.question().await.unwrap();
+    p.state
+        .store
+        .retire_review(&q.opening, &"b".repeat(40))
+        .await
+        .unwrap();
+    let listed = p.listed().await;
+    assert_eq!(listed.len(), 2);
+    assert!(listed[0].get("review").is_none());
+    assert_eq!(listed[1]["review"]["state"], "waiting");
+    let mut related = Project::new(None, "self").await;
+    related.enable().await;
+    related.see().await;
+    assert!(related.listed().await[0].get("review").is_none());
 }
