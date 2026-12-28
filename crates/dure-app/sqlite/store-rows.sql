@@ -464,4 +464,4 @@ VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-
 
 -- step 112 -> 113
 INSERT INTO agent_hand_offs (agent_id, request_key, fingerprint, conversation_key, episode_start_ms, reserved_at_ms, reuse_id, recipient, summary, completed_at_ms, reporters_pending)
-VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, NULL, 'agent-2', 'Review the tests', 100, 'agent-3');
+VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, 'agent-2', 'agent-2', 'Review the tests', 100, 'agent-3');
