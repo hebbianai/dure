@@ -1,6 +1,8 @@
 //! A menu the program opens below its prompt and reports nothing of. The
 //! screens are agy 1.6.4's (#1925): at a usage limit it opens one by itself,
 //! with "Add AI credits" selected, and reports `error` or still `working`.
+use super::emptied_line::presses_uncounted_key;
+use super::line_steps::{draws, ticks_for};
 use super::*;
 
 const PROVIDER: &str = "antigravity";
@@ -136,6 +138,50 @@ fn a_list_of_completions_and_a_quoted_row_are_no_menu() {
         assert!(!holds_guarded_writes(&replay));
         assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
     }
+}
+
+/// The person closes the menu before the Host knows the prompt from a line
+/// they typed there: no key they pressed in it counts as unsent text.
+#[test]
+fn keys_that_close_a_menu_hold_no_message() {
+    for enter in [false, true] {
+        let mut replay = stopped();
+        draws(&mut replay, screen("", LIMIT_MENU).as_bytes());
+        presses_uncounted_key(&mut replay);
+        replay.record_controller_key_input();
+        if enter {
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+                .unwrap();
+        } else {
+            replay.record_controller_interrupt_request().unwrap();
+        }
+        assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+        draws(&mut replay, screen("", AT_REST).as_bytes());
+        ticks_for(&mut replay, Duration::from_secs(20));
+        assert_eq!(
+            admission(&replay),
+            AgentPromptAdmission::Eligible,
+            "closed with Enter: {enter}"
+        );
+    }
+}
+
+/// The Host presses Enter itself for a message left on the line.
+#[test]
+fn the_hosts_own_enter_never_reaches_a_menu() {
+    let mut replay = stopped();
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        ))
+        .unwrap();
+    draws(&mut replay, screen("", AT_REST).as_bytes());
+    assert!(replay.enter_reaches_agents_line());
+    draws(&mut replay, screen("", MODEL_MENU).as_bytes());
+    assert!(!replay.enter_reaches_agents_line());
 }
 
 #[test]

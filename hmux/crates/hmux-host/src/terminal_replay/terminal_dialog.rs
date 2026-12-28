@@ -78,7 +78,8 @@ impl TerminalReplay {
     /// the prompt: a dialog (`terminal_dialog_open`) or a menu the program
     /// drew (`menu_open`). Writes the Host admits for a sender do not go out:
     /// a prompt to a running conversation refuses, and a fresh agent's brief
-    /// and a draft-guarded write wait. Ordinary input still reaches it.
+    /// and a draft-guarded write wait. Ordinary input still reaches it, and
+    /// what the person's keys do to their line is read as without the menu.
     pub(super) fn dialog_holds_keys(&self) -> bool {
         self.terminal_dialog_open() || self.menu_open()
     }
@@ -86,7 +87,7 @@ impl TerminalReplay {
     /// Whether the running program shows a menu below its prompt: the row it
     /// draws under one (`menu_row`) is on the screen, and no rule of a prompt
     /// is below that row.
-    fn menu_open(&self) -> bool {
+    pub(super) fn menu_open(&self) -> bool {
         let running = self
             .agent_runtime_state
             .as_ref()
