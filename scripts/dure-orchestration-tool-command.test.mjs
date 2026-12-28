@@ -179,6 +179,21 @@ describe("dure orchestration tool", () => {
     });
     expect(resolve(undefined, launch)).toEqual({ provider, integrationReceipt });
     expect(resolve(provider, launch)).toEqual({ provider, integrationReceipt });
+    if (provider === "antigravity") {
+      const v2Launch = { DURE_ANTIGRAVITY_ORCHESTRATION_V2: launch[variable] };
+      expect(resolve(undefined, v2Launch)).toEqual({ provider, integrationReceipt });
+      expect(resolve(provider, v2Launch)).toEqual({ provider, integrationReceipt });
+      // A nested older v1 launch takes precedence over an inherited v2 variable.
+      const v1Receipt = { ...integrationReceipt, version: "fixture-v0" };
+      const nested = {
+        ...v2Launch,
+        DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify({
+          schemaVersion: 1, receipt: v1Receipt,
+          mcp: { command: "/fixture/node", args: [] }, lifecycle: { command: "/fixture/node", args: [] },
+        }),
+      };
+      expect(resolve(provider, nested)).toEqual({ provider, integrationReceipt: v1Receipt });
+    }
     // An explicit installed provider, or Claude Code's own shell, still reads its install.
     expect(resolve("codex", launch).provider).toBe("codex");
     expect(resolve(undefined, { ...launch, CLAUDECODE: "1" }).provider).toBe("claude");

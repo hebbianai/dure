@@ -13,7 +13,7 @@
 
 use crate::{
     ProviderConversationTranscript, TranscriptRoots, find_antigravity_conversation,
-    find_claude_conversation, find_codex_conversation, find_pi_conversation, mtime, safe_id,
+    find_claude_conversation, find_pi_conversation, modified_at, newest_codex_rollout, safe_id,
     transcript_from_file, turn_parser,
 };
 use std::collections::HashSet;
@@ -126,7 +126,7 @@ pub fn newest_conversation_file(
         return Err("provider conversation id is invalid".to_string());
     }
     let mut searched = HashSet::new();
-    let mut newest: Option<(u64, PathBuf)> = None;
+    let mut newest: Option<(std::time::Duration, PathBuf)> = None;
     for directory in directories {
         let Ok(canonical) = fs::canonicalize(&directory) else {
             continue;
@@ -136,13 +136,12 @@ pub fn newest_conversation_file(
         }
         let found = match provider {
             "claude" => find_claude_conversation(&canonical, conversation_id)
-                .map(|(_, path)| (mtime(&path), path)),
-            "pi" => {
-                find_pi_conversation(&canonical, conversation_id).map(|path| (mtime(&path), path))
-            }
+                .map(|(_, path)| (modified_at(&path), path)),
+            "pi" => find_pi_conversation(&canonical, conversation_id)
+                .map(|path| (modified_at(&path), path)),
             "antigravity" => find_antigravity_conversation(&canonical, conversation_id)
-                .map(|path| (mtime(&path), path)),
-            _ => find_codex_conversation(&canonical, conversation_id, 0, &mut 0),
+                .map(|path| (modified_at(&path), path)),
+            _ => newest_codex_rollout(&canonical, conversation_id, 0, &mut 0),
         };
         if let Some((modified, path)) = found
             && newest

@@ -20,10 +20,12 @@ import { createSessionCensus } from "./sessionCensus";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
+  type UnifiedRow,
   type UnifiedSource,
   allSessionRows,
   flattenRows,
   hubKnowing,
+  hubsForRow,
   mergeLayouts,
   notificationsMutedFor,
   type SessionSource,
@@ -139,7 +141,7 @@ import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, conversationBehind, createDrawerSlide, mountComposer, mountWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
+import { behindKey, conversationBehind, createDrawerSlide, createListingRedraw, mountComposer, mountWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -207,13 +209,13 @@ type ScmSheet =
 
 /** One open row menu. See `State.rowMenu`. */
 interface RowMenu {
-  readonly sessionId: string;
+  readonly rowKey: string;
   readonly anchor: MenuAnchor;
 }
 
 /** The info sheet a row menu opened. See `State.rowInfo`. */
 interface RowInfo {
-  readonly sessionId: string;
+  readonly rowKey: string;
   /** The copy button has put the lines on the clipboard. */
   readonly copied?: true;
 }
@@ -504,22 +506,22 @@ interface State {
    *
    * Identity and geometry, never a node: `render()` replaces the whole tree and
    * a census does that several times a minute, so the element the finger landed
-   * on is gone long before the menu is next drawn. The same reason `opening`
-   * carries a session id rather than a row.
+   * on is gone long before the menu is next drawn. The key distinguishes
+   * rows on different Hosts that share a session id.
    */
   rowMenu?: RowMenu;
   /**
    * The info sheet over one session row, opened from its menu (#227).
    *
-   * A session id for the same reason as `rowMenu`: the sheet is drawn from the
+   * A row key for the same reason as `rowMenu`: the sheet is drawn from the
    * current listing on every render, so its lines follow the census, and a row
    * that left the listing takes its sheet with it.
    */
   rowInfo?: RowInfo;
   failedStartKey?: string;
   /**
-   * The account sheet over one session row (#287). Held by session id like
-   * `rowInfo`, but it keeps its own title: the switch it sends may replace the
+   * The account sheet over one session row (#287). It keeps its own
+   * title and session id: the switch it sends may replace the
    * session, and its answer must still be readable afterwards.
    */
   accountSheet?: AccountSheet;
@@ -856,7 +858,8 @@ export function startApp(root: HTMLElement): () => void {
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
   let drawnBehind: string | undefined;
-  let deferredListing = false;
+  const listingRedraw = createListingRedraw(() => toList(state.screen) && !!view.querySelector(".workspace--sliding"),
+    (scope) => { if (disposed) return; if (scope === "screen") setState({}); else publishHome({}, true, true); });
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -869,10 +872,11 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!listingRedraw.defer("screen")) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
   const homeListing = home.current;
+  const currentItems = () => workItems(projectWork(homeListing()).list);
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
-  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
+  const incoming = createIncomingBanner({ root: view, items: currentItems,
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
@@ -1062,12 +1066,12 @@ export function startApp(root: HTMLElement): () => void {
    * background update redraws the list only, keeping its scroll.
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
-    if ((!background || state.failedStartKey) && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
-      setState(patch);
-      return;
-    }
+    const home = toList(state.screen);
+    const full = home && (!background || !!state.failedStartKey);
+    if ((full || visible) && listingRedraw.defer(full ? "screen" : "list")) { writeState(patch); return; }
+    if (full) { setState(patch); return; }
     writeState(patch);
-    const backWaiting = toList(state.screen) && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
+    const backWaiting = home && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
     if (!visible) return;
@@ -1076,10 +1080,6 @@ export function startApp(root: HTMLElement): () => void {
     // Home whose conversation behind came or went with this listing (they arrive
     // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
-    const home = state.screen.kind === "home" || state.screen.kind === "sessions";
-    // A replaced row cannot deliver the rest of its touch sequence.
-    if (home && sidebar?.closest(".workspace--sliding")) { deferredListing = true; return; }
-    deferredListing = false;
     if (sidebar && !(home && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
       preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
       bindHomeRefresh();
@@ -1139,6 +1139,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function render(): void {
+    listingRedraw.drawn();
     nativeBack.begin();
     // Disposed only when the screen being drawn no longer holds the attach the
     // surface belongs to. A re-render of the same session keeps it.
@@ -1234,9 +1235,8 @@ export function startApp(root: HTMLElement): () => void {
       const columns = mountWorkspace({
         list: renderCensus(), home, under, page, connecting, holdOpen: slide.from(state.screen) && !home,
         canClose: () => !state.opening, close: under ? afterSlide(under.open) : () => {}, cancel,
-        restore: () => { if (deferredListing) publishHome({}, true, true); },
+        restore: listingRedraw.restore,
       });
-      deferredListing = false;
       columns.sidebar.inert = state.screen.kind === "source-control" && (state.screen.sheet !== undefined || state.screen.busy === true);
       detail = columns.detail;
       view.append(columns.workspace);
@@ -1511,7 +1511,7 @@ export function startApp(root: HTMLElement): () => void {
     }
     if (state.removeConfirm || state.failedStartKey) {
       showRemoval(view, state, setState, nativeBack.bind, remover,
-        () => workItems(projectWork(homeListing()).list).find((row) => row.key === state.failedStartKey)?.failedStart);
+        () => currentItems().find((row) => row.key === state.failedStartKey)?.failedStart);
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2031,17 +2031,9 @@ export function startApp(root: HTMLElement): () => void {
     return flattenRows(homeListing());
   }
 
-  /**
-   * The long-press menu. Figma 3356:85387 (reachable) and 3356:85535 (not).
-   *
-   * The row is looked up again from the current listing rather than captured at
-   * press time: a census can land between the press and the tap, and a menu
-   * acting on a row that no longer exists is how a phone attaches to a session
-   * that ended. If it is gone, the menu closes rather than offering an action
-   * with nothing behind it.
-   */
+  /** Resolve the pressed row and its actions together from the latest listing. */
   function rowMenu(open: RowMenu): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.sessionId === open.sessionId);
+    const row = listedRows().find((candidate) => candidate.key === open.rowKey);
     if (!row) {
       queueMicrotask(() => setState({ rowMenu: undefined }));
       return undefined;
@@ -2080,10 +2072,11 @@ export function startApp(root: HTMLElement): () => void {
     }
     // Only where a paired computer said it can switch this session's account
     // (#287) — an older computer never says so, and is never asked.
-    const switchAccount = accountSwitch(row);
+    const hubs = hubsForRow(homeListing(), row);
+    const switchAccount = accountSwitch(row, hubs);
     if (switchAccount) items.push({ id: "account", label: t("account.action"), icon: iconKey, run: switchAccount });
     items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
-    for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
+    for (const action of agentSettingActions(hubs, row.sessionId)) {
       items.push(agentSettingMenuItem(action, () => { close(); void changeAgentSetting(action); }));
     }
     // Offered whatever the row's state: a session that will not open is the
@@ -2094,9 +2087,9 @@ export function startApp(root: HTMLElement): () => void {
       icon: iconInfo,
       // One render that swaps the menu for the sheet, so nothing paints the
       // list bare in between.
-      run: () => setState({ rowMenu: undefined, rowInfo: { sessionId: row.sessionId } }),
+      run: () => setState({ rowMenu: undefined, rowInfo: { rowKey: row.key } }),
     });
-    const removeItem = removeAgentMenuItem(Object.values(state.hubSessions), row.sessionId, row.title,
+    const removeItem = removeAgentMenuItem(hubs, row.sessionId, row.title,
       (target) => setState({ rowMenu: undefined, removeConfirm: target }));
     if (removeItem) items.push(removeItem);
     return renderSessionRowMenu(
@@ -2116,14 +2109,14 @@ export function startApp(root: HTMLElement): () => void {
    * closes once the row is gone.
    */
   function rowInfoSheet(open: RowInfo): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.sessionId === open.sessionId);
+    const row = listedRows().find((candidate) => candidate.key === open.rowKey);
     if (!row) {
       queueMicrotask(() => setState({ rowInfo: undefined }));
       return undefined;
     }
     const facts = sessionInfoFacts({
       row,
-      hubs: Object.values(state.hubSessions),
+      hubs: hubsForRow(homeListing(), row),
       seat: mergeLayouts(state.hubLayouts).placements[row.sessionId],
       failure: state.attachFailures[row.sessionId],
       now: Date.now(),
@@ -2133,7 +2126,7 @@ export function startApp(root: HTMLElement): () => void {
       { title: row.title, facts, copied: open.copied === true },
       {
         dismiss: close,
-        copy: () => void copySessionInfo(row.sessionId, sessionInfoText(row.title, facts)),
+        copy: () => void copySessionInfo(row.key, sessionInfoText(row.title, facts)),
       },
     );
   }
@@ -2153,9 +2146,9 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  async function copySessionInfo(sessionId: string, text: string): Promise<void> {
-    if (!(await copyText(text)) || state.rowInfo?.sessionId !== sessionId) return;
-    setState({ rowInfo: { sessionId, copied: true }, banner: undefined });
+  async function copySessionInfo(rowKey: string, text: string): Promise<void> {
+    if (!(await copyText(text)) || state.rowInfo?.rowKey !== rowKey) return;
+    setState({ rowInfo: { rowKey, copied: true }, banner: undefined });
   }
 
   /**
@@ -2173,7 +2166,7 @@ export function startApp(root: HTMLElement): () => void {
     const close = nativeBack.bind(() => setState({ accountSheet: undefined }));
     const confirming = open.stage.kind === "ready" && open.stage.confirm !== undefined;
     const cancelConfirm = () =>
-      updateAccountSheet(open.sessionId, (sheet) =>
+      updateAccountSheet(open, (sheet) =>
         sheet.stage.kind === "ready" ? { ...sheet, stage: { ...sheet.stage, confirm: undefined } } : sheet);
     // The confirmation is on top, so the back gesture dismisses it first.
     if (confirming) nativeBack.bind(cancelConfirm);
@@ -2181,54 +2174,53 @@ export function startApp(root: HTMLElement): () => void {
       { session: open.title, computer: hubTitle(hub), provider: open.provider, stage: open.stage },
       {
         dismiss: close,
-        reload: () => void loadSessionAccounts(open.sessionId, open.hubId),
+        reload: () => void loadSessionAccounts(open),
         choose: (choice) =>
-          updateAccountSheet(open.sessionId, (sheet) =>
+          updateAccountSheet(open, (sheet) =>
             sheet.stage.kind === "ready" && sheet.stage.switching === undefined
               ? { ...sheet, stage: { ...sheet.stage, confirm: choice } }
               : sheet),
         cancelConfirm,
-        cancelSwitch: (choice) => void switchSessionAccount(open.sessionId, choice),
-        confirm: () => void switchSessionAccount(open.sessionId),
+        cancelSwitch: (choice) => void switchSessionAccount(open, choice),
+        confirm: () => void switchSessionAccount(open),
       },
     );
   }
 
-  function updateAccountSheet(sessionId: string, next: (sheet: AccountSheet) => AccountSheet): void {
+  function currentAccountSheet(open: AccountSheet): AccountSheet | undefined {
     const sheet = state.accountSheet;
-    if (!sheet || sheet.sessionId !== sessionId) return;
-    setState({ accountSheet: next(sheet) });
+    return sheet?.hubId === open.hubId && sheet.sessionId === open.sessionId ? sheet : undefined;
+  }
+
+  function updateAccountSheet(open: AccountSheet, next: (sheet: AccountSheet) => AccountSheet): void {
+    const sheet = currentAccountSheet(open);
+    if (sheet) setState({ accountSheet: next(sheet) });
   }
 
   /** Opens a session's account switch, or nothing where no computer offers it. */
-  function accountSwitch({ sessionId, title }: { sessionId: string; title: string }): (() => void) | undefined {
-    const hub = accountHub(sessionId, Object.values(state.hubSessions));
-    return hub && (() => void openAccountSheet(sessionId, hub.hubId, title, hub.session.provider_id));
+  function accountSwitch(row: UnifiedRow, hubs = hubsForRow(homeListing(), row)): (() => void) | undefined {
+    const hub = accountHub(row.sessionId, hubs);
+    return hub && (() => {
+      const open: AccountSheet = { sessionId: row.sessionId, hubId: hub.hubId, title: row.title,
+        provider: hub.session.provider_id, stage: { kind: "loading" } };
+      setState({ rowMenu: undefined, accountSheet: open });
+      void loadSessionAccounts(open);
+    });
   }
 
-  /** The sheet first, then the question, so a slow computer still shows the press landed. */
-  async function openAccountSheet(
-    sessionId: string,
-    hubId: string,
-    title: string,
-    provider?: string | null,
-  ): Promise<void> {
-    setState({ rowMenu: undefined, accountSheet: { sessionId, hubId, title, provider, stage: { kind: "loading" } } });
-    await loadSessionAccounts(sessionId, hubId);
-  }
-
-  async function loadSessionAccounts(sessionId: string, hubId: string): Promise<void> {
-    updateAccountSheet(sessionId, (sheet) => ({ ...sheet, stage: { kind: "loading" } }));
+  async function loadSessionAccounts(open: AccountSheet): Promise<void> {
+    if (!currentAccountSheet(open)) return;
+    if (open.stage.kind !== "loading") updateAccountSheet(open, (sheet) => ({ ...sheet, stage: { kind: "loading" } }));
     try {
-      const answer = await ipc.hubSessionAccounts(hubId, sessionId);
-      updateAccountSheet(sessionId, (sheet) => ({
+      const answer = await ipc.hubSessionAccounts(open.hubId, open.sessionId);
+      updateAccountSheet(open, (sheet) => ({
         ...sheet,
         stage: answer.outcome === "refused"
           ? { kind: "failed", message: refusalText(answer.code, answer.detail) }
           : { kind: "ready", accounts: answer.accounts },
       }));
     } catch (error) {
-      updateAccountSheet(sessionId, (sheet) => ({ ...sheet, stage: { kind: "failed", message: describeError(error) } }));
+      updateAccountSheet(open, (sheet) => ({ ...sheet, stage: { kind: "failed", message: describeError(error) } }));
     }
   }
 
@@ -2239,10 +2231,11 @@ export function startApp(root: HTMLElement): () => void {
    * list as it was with the error said, and pressing the same account again
    * reaches the computer under the same name.
    */
-  async function switchSessionAccount(sessionId: string, pressed?: SessionAccountChoice): Promise<void> {
-    const sheet = state.accountSheet;
-    const target = pressed ?? (sheet?.stage.kind === "ready" ? sheet.stage.confirm : undefined);
-    if (!sheet || sheet.sessionId !== sessionId || sheet.stage.kind !== "ready" || !target) return;
+  async function switchSessionAccount(open: AccountSheet, pressed?: SessionAccountChoice): Promise<void> {
+    const sheet = currentAccountSheet(open);
+    if (sheet?.stage.kind !== "ready") return;
+    const target = pressed ?? sheet.stage.confirm;
+    if (!target) return;
     const { accountId, key, notice } = accountPress(sheet.stage.accounts, target);
     const actionId = sheet.press?.keep === true && sheet.press.key === key
       ? sheet.press.actionId
@@ -2256,8 +2249,8 @@ export function startApp(root: HTMLElement): () => void {
       },
     });
     try {
-      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sessionId, actionId, accountId);
-      updateAccountSheet(sessionId, (current) => ({
+      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId);
+      updateAccountSheet(open, (current) => ({
         ...current,
         press: { key, actionId, keep: retryKeepsPress(answer) },
         stage: {
@@ -2269,7 +2262,7 @@ export function startApp(root: HTMLElement): () => void {
       // The row's account line comes from the catalog; ask for it again.
       if (answer.outcome !== "refused") void readHubs({ fresh: true });
     } catch (error) {
-      updateAccountSheet(sessionId, (current) => ({
+      updateAccountSheet(open, (current) => ({
         ...current,
         stage: { kind: "ready", accounts, notice: { tone: "error", text: describeError(error) } },
       }));
@@ -2392,9 +2385,11 @@ export function startApp(root: HTMLElement): () => void {
         },
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
-        hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
+        pressing: listingRedraw.pressing,
+        currentItem: (item) => listingRedraw.pending() ? currentItems().find((row) => row.key === item.key) : item,
+        hold: (row, anchor) => setState({ rowMenu: { rowKey: row.key, anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
-        info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
+        info: (row) => setState({ rowInfo: { rowKey: row.key } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
