@@ -12,6 +12,7 @@ import { element } from "./dom";
 import { t } from "./i18n";
 import { holdsConversation, type LastConversation } from "./lastConversation";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { type SwipeAction, swipeOpensList } from "./swipeToList";
 import { type WorkList, workItems } from "./workList";
 
 /** The chat drawn under the list, as its screen names it, where one opens
@@ -30,8 +31,10 @@ export interface ConversationBehind {
 	readonly machine: string;
 	/** Its chat; none for a terminal, whose header stands over an empty page. */
 	readonly chat?: BehindChat;
+	/** A terminal may already have a chat mounted when the drawer opens. */
+	readonly terminal?: { readonly source: ReturnType<typeof hubSessionOrigin>; readonly session: RemoteSession };
 	/** Closes the list onto it. */
-	readonly open: () => void;
+	readonly open: SwipeAction;
 }
 
 /**
@@ -44,7 +47,10 @@ export function conversationBehind(
 	last: LastConversation | undefined,
 	said: readonly RecentSource[] | undefined,
 	rows: readonly UnifiedRow[],
-	ways: { readonly openTalk: (talk: RecentListRow) => void; readonly openSession: (source: UnifiedSource) => void },
+	ways: {
+		readonly openTalk: (talk: RecentListRow) => void | Promise<void>;
+		readonly openSession: (source: UnifiedSource) => void | Promise<void>;
+	},
 ): ConversationBehind | undefined {
 	if (!last) return undefined;
 	if ("talk" in last) {
@@ -76,7 +82,7 @@ export function conversationBehind(
 	return {
 		title: sessionTitle(source.session),
 		machine: origin.label,
-		...(chat ? { chat } : {}),
+		...(chat ? { chat } : { terminal: { source: origin, session: source.session } }),
 		open: () => ways.openSession(source),
 	};
 }
@@ -99,7 +105,7 @@ export function waitingElsewhere(list: WorkList, open: LastConversation | undefi
 export function drawerParts(
 	page: HTMLElement,
 	name: string,
-	open: () => void,
+	open: SwipeAction,
 ): { readonly behind: HTMLElement; readonly peek: HTMLElement } {
 	const behind = element("div", "workspace__behind");
 	behind.inert = true;
@@ -109,6 +115,162 @@ export function drawerParts(
 	peek.type = "button";
 	peek.setAttribute("aria-label", t("work.peek", { name }));
 	peek.append(element("span", "workspace__peek-grip"));
-	peek.addEventListener("click", open);
+	peek.addEventListener("click", () => {
+		if (!peek.closest(".workspace--sliding")) void open();
+	});
 	return { behind, peek };
+}
+
+// Match the two-column @media (min-width: 840px) in styles.css. The hidden
+// sidebar has a box on phones too, and jsdom doesn't lay out the stylesheet.
+const WIDE_WORKSPACE_PX = 840;
+
+export function wideWorkspace(): boolean {
+	return window.innerWidth >= WIDE_WORKSPACE_PX;
+}
+
+/** A redraw while a terminal detaches must keep the same endpoint. */
+function holdDrawer(workspace: HTMLElement, closing: boolean): void {
+	workspace.classList.add("workspace--sliding");
+	workspace.style.setProperty("--work-offset", closing ? "-100%" : "100%");
+}
+
+/** Both screens translate the same detail layer. CSS adds the drawer's
+ * starting position and limits travel to the width of the list. */
+export function swipeDrawer<E extends HTMLElement>(
+	surface: E,
+	change: SwipeAction | undefined,
+	{ closing = false, available, lock, restore }: {
+		closing?: boolean;
+		available?: () => boolean;
+		lock?: () => void;
+		restore?: () => void;
+	} = {},
+): E {
+	let workspace: HTMLElement;
+	let active = false;
+	return swipeOpensList(surface, change, {
+		closing,
+		enabled() {
+			return !wideWorkspace() && (active || !surface.closest(".workspace--sliding, .workspace--settling")) && (available?.() ?? true);
+		},
+		lock() {
+			const host = surface.closest<HTMLElement>(".workspace");
+			if (!host || host.classList.contains("workspace--sliding")) return false;
+			workspace = host;
+			active = true;
+			workspace.classList.add("workspace--sliding");
+			lock?.();
+			return true;
+		},
+		move(dx) {
+			workspace.style.setProperty("--work-offset", `${dx}px`);
+		},
+		settle(commit) {
+			active = false;
+			const detail = workspace.querySelector<HTMLElement>(".workspace__detail")!;
+			// Flush the last move even if the lift arrived in the same frame.
+			void getComputedStyle(detail).transform;
+			workspace.classList.add("workspace--settling");
+			workspace.style.setProperty("--work-offset", commit ? (closing ? "-100%" : "100%") : "0px");
+			const done = async (complete: boolean) => {
+				// The touch shield lasts only as long as the slide itself.
+				workspace.classList.remove("workspace--settling");
+				try {
+					// A live terminal can keep this very screen mounted until detach resolves.
+					if (complete && commit && workspace.isConnected && !wideWorkspace()) await commit();
+				} finally {
+					workspace.style.removeProperty("--work-offset");
+					workspace.classList.remove("workspace--sliding");
+					if (workspace.isConnected) restore?.();
+				}
+			};
+			// No transition when already at the endpoint or motion is reduced.
+			const slide = detail.getAnimations?.().find((animation) =>
+				"transitionProperty" in animation && animation.transitionProperty === "transform");
+			if (slide) void slide.finished.then(() => done(true), () => done(false));
+			else void done(true);
+		},
+	});
+}
+
+/** Token-fenced drawer slide tracker so stale async navigations cannot clear a newer swipe. */
+export function createDrawerSlide<S>() {
+	let current: { readonly screen: S; readonly id: number } | undefined;
+	let nextId = 0;
+	return {
+		active: () => current !== undefined,
+		from: (screen: S) => current?.screen === screen,
+		clear: () => { current = undefined; },
+		consume: (screen: S) => { if (current?.screen !== screen) current = undefined; },
+		wrap: (screen: () => S, navigate: SwipeAction, redraw: () => void): SwipeAction => async () => {
+			const id = ++nextId, from = screen();
+			current = { screen: from, id };
+			try { await navigate(); } finally {
+				// A superseded navigation can finish without changing screens.
+				if (current?.id === id) { current = undefined; redraw(); }
+			}
+		},
+	};
+}
+
+/** Mount a session chat and keep its composer inert while reconnecting. */
+export function mountComposer(
+	container: HTMLElement,
+	controller: { readonly mount: (container: HTMLElement) => void } | undefined,
+	off = false,
+): void {
+	controller?.mount(container);
+	const composer = container.querySelector<HTMLElement>(".chat__composer");
+	if (composer) composer.inert = off;
+}
+
+/** Build the two columns once, whether side by side or stacked. */
+function renderWorkspace(
+	list: HTMLElement, home: boolean, under: ConversationBehind | undefined, page: HTMLElement | undefined,
+): { workspace: HTMLElement; sidebar: HTMLElement; detail: HTMLDivElement } {
+	const workspace = element("div", `workspace${home ? (under ? " workspace--drawer" : "") : " workspace--detail"}`);
+	const sidebar = element("aside", "workspace__list");
+	sidebar.setAttribute("aria-label", t("workspace.sessions"));
+	sidebar.append(list);
+	const detail = element("div", "workspace__detail");
+	workspace.append(sidebar, detail);
+	if (home) {
+		const empty = element("section", "workspace__empty");
+		empty.append(element("h1", undefined, t("workspace.selectSession")),
+			element("p", undefined, t("workspace.selectSessionHint")));
+		detail.append(empty);
+	}
+	if (under && page) {
+		const parts = drawerParts(page, under.title, under.open);
+		detail.append(parts.behind);
+		workspace.append(parts.peek);
+	}
+	return { workspace, sidebar, detail };
+}
+
+/** Mount the workspace columns with drawer swipe and connecting-terminal cancellation wired. */
+export function mountWorkspace(options: {
+	readonly list: HTMLElement;
+	readonly home: boolean;
+	readonly under: ConversationBehind | undefined;
+	readonly page: HTMLElement | undefined;
+	readonly connecting: boolean;
+	readonly holdOpen: boolean;
+	readonly canClose: () => boolean;
+	readonly close: SwipeAction;
+	readonly cancel: () => void;
+	readonly restore: () => void;
+}): { workspace: HTMLElement; sidebar: HTMLElement; detail: HTMLDivElement } {
+	const { list, home, under, page, connecting, holdOpen, canClose, close, cancel, restore } = options;
+	if (connecting && page) {
+		page.classList.add("session--connecting");
+		const columns = renderWorkspace(list, false, undefined, undefined);
+		columns.detail.append(swipeDrawer(page, cancel, { restore }));
+		return columns;
+	}
+	const columns = renderWorkspace(list, home, under, page);
+	if (holdOpen) holdDrawer(columns.workspace, false);
+	if (under) swipeDrawer(columns.workspace, close, { closing: true, available: canClose, restore });
+	return columns;
 }

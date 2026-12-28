@@ -148,11 +148,36 @@ export function appAccountChoices(
 		? accounts.filter((account) => account.provider === provider)
 		: [];
 	const readings = registry && appAccountReadings(provider, registry, own);
+	const blocked = registry && appAccountBlocked(provider, registry, own);
 	const choices: AccountChoice[] = own.map((account) => {
 		const reading = readings?.get(account.id);
-		return reading ? { ...account, reading } : account;
+		const conflict = blocked?.get(account.id);
+		// The account itself when nothing is added: views compare the current
+		// account by identity.
+		if (!reading && !conflict) return account;
+		return {
+			...account,
+			...(reading ? { reading } : {}),
+			...(conflict ? { blocked: conflict } : {}),
+		};
 	});
 	return { choices, choiceOf: (id) => accountOfLoginId(own, id)?.id ?? id };
+}
+
+function appAccountBlocked(
+	provider: Provider,
+	registry: BackendLoginRegistry,
+	accounts: readonly AccountProfile[],
+): ReadonlyMap<string, AccountChoice["blocked"]> {
+	const blocked = new Map<string, AccountChoice["blocked"]>();
+	if (!registry.blockedProfiles?.length) return blocked;
+	const own = accounts.filter((account) => account.provider === provider);
+	const { choices, choiceOf } = registryLoginChoices(provider, registry, own);
+	for (const { id } of own) {
+		const conflict = choices.find((choice) => choice.id === choiceOf(id))?.blocked;
+		if (conflict) blocked.set(id, conflict);
+	}
+	return blocked;
 }
 
 /** What this computer's backend observed of each of this computer's
@@ -215,5 +240,6 @@ export function registryLoginChoices(
 		accounts,
 		readings: snapshot.logins,
 		names: snapshot.names,
+		blockedProfiles: snapshot.blockedProfiles,
 	});
 }
