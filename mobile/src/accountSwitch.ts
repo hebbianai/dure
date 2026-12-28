@@ -19,6 +19,7 @@
 
 import { rawDurationIn } from "@/lib/ui/compactDuration";
 import {
+  formatLoginExpiry,
   formatSignedOutDetail,
   parseSignedOutDetail,
 } from "@/lib/usage/signedOutDetail";
@@ -126,6 +127,18 @@ export function signedOutSwitchText(
   const base = signedOutText(signedOut, provider, nowMs);
   const status = /[.。!?]$/.test(base) ? base : `${base}.`;
   return t("account.signedOut.switchHint", { status });
+}
+
+/** "Sign-in ends January 3" once within a week, else null. */
+export function loginExpiryText(
+  expiresAtMs: number | null | undefined,
+  nowMs?: number,
+): string | null {
+  return formatLoginExpiry(expiresAtMs, {
+    locale: currentLanguage(),
+    nowMs,
+    translate: t,
+  });
 }
 
 /** "92% of the 5-hour limit used · resets in 1h 20m". */

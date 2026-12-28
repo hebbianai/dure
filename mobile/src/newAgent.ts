@@ -98,6 +98,7 @@ export interface NewOffer {
 		availability?: string;
 		usage?: string;
 		signedOut?: { sinceMs?: number | null; lastSeen?: string | null };
+		loginExpiresAtMs?: number | null;
 	}[];
 	models: { id: string; label: string }[];
 	efforts: string[];

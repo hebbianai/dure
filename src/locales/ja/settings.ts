@@ -786,6 +786,7 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultDiffView.split": "左右並び",
 	"settings.shortcuts.cmd.pinpointBrowser": "自分のアプリを開いて指す (アドレス入力)",
 	"settings.hubRelay.defaultDeviceName": "マイフォン",
+	"settings.hubRelay.notOnWindows": "Windows ではまだスマートフォンを接続できません。",
 	"settings.macosPerms.localNetwork.desc": "ネットワークや開発サーバーを検出・アクセスします",
 	"settings.macosPerms.automation.desc": "他のローカルアプリを制御するスクリプトのための Apple イベント",
 	"settings.appearance.theme.dark": "ダーク",
