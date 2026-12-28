@@ -46,10 +46,12 @@ use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
 };
 
+mod dure_tools;
 mod history;
 mod projection;
 #[cfg(test)]
 mod tests;
+use dure_tools::DureTools;
 use projection::*;
 
 /// What a `session/load` replays before its answer, at most.
@@ -128,7 +130,8 @@ pub(crate) async fn attach<S>(
 where
     S: AgentTimelineStore + 'static,
 {
-    attach_inner(binding, endpoint, cwd, login, settings, service)
+    let tools = DureTools::installed(binding.provider_id.as_str()).await;
+    attach_inner(binding, endpoint, cwd, login, settings, service, tools)
         .await
         .map_err(|error| {
             StructuredProviderRuntimeErrorV1::new(
@@ -146,6 +149,7 @@ async fn attach_inner<S>(
     login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
+    tools: Option<DureTools>,
 ) -> Result<AttachedProviderConnection, Error>
 where
     S: AgentTimelineStore + 'static,
@@ -168,7 +172,10 @@ where
         )
         .await
         .map_err(agent_error)?;
-    let opening = json!({"cwd": cwd, "mcpServers": []});
+    let mut opening = json!({"cwd": cwd, "mcpServers": []});
+    if let Some(tools) = tools {
+        tools.give_to(&mut opening, &binding.agent_id, service.backend_home());
+    }
     let (session, opened, replayed_through) = match &binding.provider_conversation_ref {
         Some(session) => {
             let mut load = opening;
