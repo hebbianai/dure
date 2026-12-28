@@ -448,15 +448,14 @@ describe("WorkSideTeam", () => {
 		});
 
 		it.each([
-			["waiting", true, "Waits for Finch on 7ac412e"],
-			["yes", true, "Yes from Finch on 7ac412e"],
-			["yes", false, "Yes from Finch on 7ac412e"],
-			["not-yet", true, "Not yet from Finch: the migration drops old payments."],
-		] as const)("shows a %s review (current %s) even after checks pass", async (state, current, words) => {
+			["waiting", "Waits for Finch on 7ac412e"],
+			["yes", "Yes from Finch on 7ac412e"],
+			["not-yet", "Not yet from Finch: the migration drops old payments."],
+		] as const)("shows a %s review even after checks pass", async (state, words) => {
 			const head = "7ac412e".padEnd(40, "a");
 			const reason = state === "not-yet" ? "the migration drops old payments." : "";
 			const result = listed(workerA, "passed");
-			Object.assign(result.result.runs[0].pullRequests[0], { review: { state, reader: "Finch", current, head, reason } });
+			Object.assign(result.result.runs[0].pullRequests[0], { review: { state, reader: "Finch", head, reason } });
 			mocks.readRun.mockResolvedValue(result);
 			mocks.agentPullRequest.mockResolvedValue({ kind: "open", review: {
 				...review, checks: { total: 1, passed: 1, failed: 0, pending: 0 },
@@ -474,7 +473,7 @@ describe("WorkSideTeam", () => {
 			const reason = `  ${"migration".repeat(250)}\n{reader} $&  `;
 			const result = listed(workerA);
 			Object.assign(result.result.runs[0].pullRequests[0], {
-				review: { state: "not-yet", reader, reason, current: true, head: "b".repeat(64) },
+				review: { state: "not-yet", reader, reason, head: "b".repeat(64) },
 			});
 			mocks.readRun.mockResolvedValue(result);
 			await show();

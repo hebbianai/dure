@@ -89,10 +89,9 @@ export async function readProjectReader(path: string): Promise<ProjectReader | u
 		const { result, routeAuthority } = await createRunRequester(undefined, LOCAL_BACKEND_PROFILE)(
 			"projects.resolve", { schemaVersion: 1, path }, { kind: "complete_selected_snapshot" },
 		);
-		// Resolution can return an enclosing project. Its reader governs a different root.
-		if (result.project === null || typeof result.root !== "string" || pathKey(result.root) !== pathKey(path)) {
-			throw new Error(t("automations.graph.issues.projectUnavailable"));
-		}
+		// No agent has worked in a folder the backend doesn't know, and the
+		// reader of an enclosing project governs a different root.
+		if (result.project === null || typeof result.root !== "string" || pathKey(result.root) !== pathKey(path)) return;
 		const projectId = asRecord(result.project)?.id;
 		if (!isDureSlugV1(projectId)) invalidReader();
 		return await projectReader({ projectId, authority: routeAuthority });

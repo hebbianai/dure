@@ -672,16 +672,10 @@ pub(crate) async fn attach_to_runs(
                     PullRequestStateV1::Opened | PullRequestStateV1::Reopened
                 ) && let Some((question, reader)) = reviews.get(&fact.url)
                 {
-                    let mut review = json!({
+                    run["pullRequests"][index]["review"] = json!({
                         "state": question.state, "reader": reader, "head": question.head,
                         "reason": question.details.reason.as_deref().unwrap_or_default(),
                     });
-                    // A carried yes is already recorded against the merge commit.
-                    // Only checks record a separate observation of the PR head.
-                    if let Some(checks) = &fact.checks {
-                        review["current"] = json!(question.head == checks.head_commit);
-                    }
-                    run["pullRequests"][index]["review"] = review;
                 }
             }
         }

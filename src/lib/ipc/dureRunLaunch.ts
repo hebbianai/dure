@@ -18,7 +18,6 @@ export interface PullRequestReview {
 	readonly state: "waiting" | "yes" | "not-yet";
 	readonly reader: string;
 	readonly head: string;
-	readonly current: boolean;
 	readonly reason: string;
 }
 
@@ -27,15 +26,14 @@ const FULL_COMMIT = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
 function parseReview(value: unknown): PullRequestReview | undefined {
 	const review = asRecord(value);
 	if (!review) return;
-	const { state, reader, head, current, reason } = review;
+	const { state, reader, head, reason } = review;
 	if (
 		(state !== "waiting" && state !== "yes" && state !== "not-yet") ||
 		typeof reader !== "string" || !reader.trim() ||
 		typeof head !== "string" || !FULL_COMMIT.test(head) || /^0+$/.test(head) ||
-		typeof current !== "boolean" ||
 		typeof reason !== "string" || (state === "not-yet" && !reason.trim())
 	) return;
-	return { state, reader, head, current, reason };
+	return { state, reader, head, reason };
 }
 
 /** A URL identifies a PR across repositories and successive PRs on the same branch. */

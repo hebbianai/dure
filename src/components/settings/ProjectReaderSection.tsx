@@ -6,7 +6,7 @@ import { t } from "@/lib/i18n";
 import { type ProjectReader, saveProjectReader } from "@/lib/ipc/dureProjects";
 import { errorMessage } from "@/lib/payloadGuards";
 import type { readerChoices } from "@/lib/settings/readerChoices";
-import { formatMoment } from "@/lib/ui/moment";
+import { momentLabel } from "@/lib/ui/moment";
 import { useProjectReaders } from "./useProjectReaders";
 
 function ReaderRow({ name, initial, choices }: {
@@ -60,7 +60,7 @@ function ReaderRow({ name, initial, choices }: {
 			{unavailable && <p>{unavailable}</p>}
 			{reader && question && (
 				<p>
-					{t("settings.agents.reader.question", { reader, number: question.number, time: formatMoment("readerClock", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }, question.sinceMs) })}
+					{t("settings.agents.reader.question", { reader, number: question.number, time: momentLabel(question.sinceMs, Date.now()) })}
 					{question.waiting > 0 && " "}
 					{question.waiting === 1 && t("settings.agents.reader.one")}
 					{question.waiting > 1 && t("settings.agents.reader.more", { count: question.waiting })}

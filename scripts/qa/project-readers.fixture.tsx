@@ -40,7 +40,7 @@ const reviews = [
 ].map(([name, note, state, sha], i) => ({
 	worker: agent(name, lead), note, number: 42 + i, url: "https://github.com/example/payments/pull/" + (42 + i),
 	review: {
-		reader: "Finch", state, head: sha.padEnd(40, "0"), current: i !== 2,
+		reader: "Finch", state, head: sha.padEnd(40, "0"),
 		reason: state === "not-yet" ? "the migration drops old payments. Copy them to the archive before dropping the table, then check that the totals match." : "",
 	},
 }));
@@ -56,7 +56,7 @@ const answer = (result: object) => ({
 	routeAuthority: testDureBackendRouteAuthority("dure-local", "backend-1"),
 	result: { schemaVersion: 1, ...result },
 });
-const choices = new Map([["payments", "finch"], ["accounts", "lark"], ["warehouse", "wren"]]);
+const choices = new Map([["payments", "finch"], ["accounts", "lark"], ["warehouse", "finch"]]);
 bridge.invoke = async (cmd, args) => {
 	if (cmd === "agent_pull_request") {
 		const match = reviews.find(({ worker }) => worker.branch === args?.branch);
@@ -79,7 +79,7 @@ bridge.invoke = async (cmd, args) => {
 				paths: projectId === "warehouse"
 					? Array.from({ length: 12 }, (_, i) => `/services/inventory/fulfillment/region-${i + 1}/migrations/stock-adjustments/*.sql`)
 					: ["all files (no CODEOWNERS)"],
-				question: readerId === "finch" ? { number: 42, sinceMs: new Date().setHours(14, 5, 0, 0), waiting: 3 } : null,
+				question: readerId === "finch" ? { number: 42, sinceMs: new Date().setHours(14, 5, 0, 0) - (projectId === "warehouse" ? 86_400_000 : 0), waiting: 3 } : null,
 			});
 		}
 		case "work_claim.list":

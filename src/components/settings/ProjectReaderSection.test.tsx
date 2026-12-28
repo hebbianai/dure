@@ -47,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	vi.useRealTimers();
 	publishConversationPlace("cloud", undefined);
 });
 
@@ -95,20 +96,31 @@ it("shows an ended reader, every whole path and one warning about GitHub for all
 });
 
 it.each([[0, ""], [1, " 1 more waits."], [3, " 3 more wait."]] as const)("quotes availability and the queue with %i behind it", async (waiting, more) => {
+	vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 6, 20, 14, 30) });
 	const sinceMs = new Date(2026, 6, 20, 14, 5).getTime();
 	const unavailable = "Finch can't be woken by a message. Start it or choose another reader.";
 	request.mockResolvedValue({ result: { ...chosen, unavailable, question: { number: 42, sinceMs, waiting } } });
 	render(<ProjectReaderSection />);
 	expect(await screen.findByText(unavailable)).toBeTruthy();
-	expect(screen.getByText(`Finch has had the question about PR #42 since 14:05.${more}`)).toBeTruthy();
+	expect(screen.getByText(`Finch has had the question about PR #42 since 2:05 PM.${more}`)).toBeTruthy();
 });
 
-it("does not change a containing project's reader from a nested repository", async () => {
-	request.mockReset().mockResolvedValueOnce({ routeAuthority: authority, result: { project: { id: "parent" }, root: "/work" } });
-	render(<ProjectReaderSection />);
-	expect((await screen.findByRole("alert")).textContent).toContain("not registered");
+it.each([
+	["inside another project", { project: { id: "parent" }, root: "/work" }],
+	["the backend doesn't know", { project: null, root: null }],
+])("offers no reader for a folder %s", async (_, result) => {
+	request.mockReset().mockResolvedValueOnce({ routeAuthority: authority, result });
+	await act(async () => { render(<ProjectReaderSection />); });
 	expect(request).toHaveBeenCalledTimes(1);
-	expect(screen.queryByRole("combobox")).toBeNull();
+	expect(document.body.textContent).toBe("");
+});
+
+it("names the day of a question that was asked before today", async () => {
+	vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 6, 21, 9, 0) });
+	const sinceMs = new Date(2026, 6, 20, 14, 5).getTime();
+	request.mockResolvedValue({ result: { ...chosen, question: { number: 42, sinceMs, waiting: 0 } } });
+	render(<ProjectReaderSection />);
+	expect(await screen.findByText("Finch has had the question about PR #42 since Mon, 2:05 PM.")).toBeTruthy();
 });
 
 it("hides the entire section when the reader capability is missing", async () => {

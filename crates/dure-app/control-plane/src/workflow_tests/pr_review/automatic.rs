@@ -422,7 +422,6 @@ async fn an_old_manual_request_wins_and_only_a_clean_merge_carries_its_yes() {
     assert!(carried.details.proof.is_some());
     let listed = p.listed().await;
     assert_eq!(listed[0]["review"]["head"], carried.head);
-    assert_eq!(listed[0]["review"]["current"], true);
     p.push("pushed");
     p.see().await;
     assert_eq!(p.question().await.unwrap().state, "waiting");
@@ -948,8 +947,7 @@ async fn pull_request_listing_keeps_the_approved_commit_until_the_next_question(
         .await
         .unwrap()
         .unwrap();
-    let mut expected =
-        json!({"state":"waiting","reader":"Finch","head":q.head,"current":true,"reason":""});
+    let mut expected = json!({"state":"waiting","reader":"Finch","head":q.head,"reason":""});
     assert_eq!(p.listed().await[0]["review"], expected);
     decide(
         &p.state,
@@ -968,7 +966,6 @@ async fn pull_request_listing_keeps_the_approved_commit_until_the_next_question(
     let mut running = p.passed();
     running.checks.as_mut().unwrap().state = "PENDING".into();
     observe_heads(&mut p.state, vec![running]).await;
-    expected["current"] = json!(false);
     assert_eq!(p.listed().await[0]["review"], expected);
     p.see().await;
     let next = p.question().await.unwrap();
@@ -985,7 +982,7 @@ async fn pull_request_listing_keeps_the_approved_commit_until_the_next_question(
     .unwrap();
     assert_eq!(
         p.listed().await[0]["review"],
-        json!({"state":"not-yet","reader":"Finch","head":next.head,"current":true,"reason":reason})
+        json!({"state":"not-yet","reader":"Finch","head":next.head,"reason":reason})
     );
 }
 

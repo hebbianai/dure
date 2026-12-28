@@ -154,7 +154,7 @@ it("takes failed checks only from this agent's open pull requests with a recorde
 it("accepts only complete reviews of an open PR and never drops its checks for a bad review", async () => {
 	const url = "https://github.com/orbit/atlas/pull/12";
 	const head = "a".repeat(40);
-	const review = { state: "yes", reader: "Finch", head, current: false, reason: "" };
+	const review = { state: "yes", reader: "Finch", head, reason: "" };
 	const pr = { state: "reopened", number: 12, url, review };
 	const read = (entry: unknown) => {
 		answer.runs = [{ agentId: "orbit", operationId: "run", pullRequests: [entry] }];
@@ -167,7 +167,7 @@ it("accepts only complete reviews of an open PR and never drops its checks for a
 	for (const invalid of [
 		...Object.keys(review).map((key) => ({ [key]: undefined })),
 		{ state: "maybe" }, { state: "not-yet" }, { head: "a123456" },
-		{ current: 1 }, { reader: " " }, { reason: null },
+		{ reader: " " }, { reason: null },
 	]) {
 		const checks = { state: "failed", headCommit: head, atMs: 100 };
 		await expect(read({ ...pr, checks, review: { ...review, ...invalid } }))
