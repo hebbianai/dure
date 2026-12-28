@@ -364,7 +364,7 @@ describe("adding a shared Windows project", () => {
 		windows.register.mockRejectedValueOnce(refusal);
 		const host = harness();
 		const added = host.state.addLocalProject(`${path}\\packages\\one`);
-		await vi.waitFor(() => expect(host.state.sharedProjectQuestion?.path).toBe("d:/work/app"));
+		await vi.waitFor(() => expect(host.state.sharedProjectQuestion?.path).toBe("d:\\work\\app"));
 		host.state.sharedProjectQuestion!.answer(false);
 		await expect(added).rejects.toMatchObject({ name: "ChooseAnotherFolder" });
 	});

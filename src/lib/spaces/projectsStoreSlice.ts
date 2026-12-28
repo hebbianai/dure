@@ -88,7 +88,8 @@ export function createProjectsStoreSlice(
 			set(() => ({ sharedProjectQuestion: null }));
 			resolve(allow);
 		};
-		set(() => ({ sharedProjectQuestion: { path, answer } }));
+		// Git spells a Windows path with slashes; only Windows asks.
+		set(() => ({ sharedProjectQuestion: { path: path.replace(/\//g, "\\"), answer } }));
 	});
 	// The question names the repository the chosen folder lies in. A `.git` file
 	// that points elsewhere gets no question about that other folder.
