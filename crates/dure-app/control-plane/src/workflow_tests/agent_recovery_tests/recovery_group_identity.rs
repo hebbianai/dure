@@ -583,7 +583,7 @@ async fn claude_same_account_different_organization_stays_outside_group() {
                 expected_revision: initial.revision,
                 idempotency_key: "setup-move-to-work-2".into(),
                 enabled: true,
-                accounts: vec![work_2],
+                accounts: vec![work_2.clone()],
                 continue_after_reset: false,
                 groups: Vec::new(),
                 go_on_with: None,
@@ -607,7 +607,7 @@ async fn claude_same_account_different_organization_stays_outside_group() {
         Some("work-2")
     );
 
-    // Group `[work-1, work-2]`, with only `personal-1` on the recovery list.
+    // Group `[work-1, work-2]`, with `work-2` and `personal-1` on the recovery list.
     state
         .store
         .put_provider_recovery_policy(
@@ -617,7 +617,7 @@ async fn claude_same_account_different_organization_stays_outside_group() {
                 expected_revision: setup_policy.revision,
                 idempotency_key: "group-work-1-work-2-personal-listed".into(),
                 enabled: true,
-                accounts: vec![personal_1],
+                accounts: vec![work_2, personal_1],
                 continue_after_reset: false,
                 groups: vec![dure_app::ProviderRecoveryGroupV1 {
                     name: "Company".into(),
@@ -741,7 +741,7 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
                 expected_revision: initial.revision,
                 idempotency_key: "setup-move-to-seat-2".into(),
                 enabled: true,
-                accounts: vec![seat_2],
+                accounts: vec![seat_2.clone()],
                 continue_after_reset: false,
                 groups: Vec::new(),
                 go_on_with: None,
@@ -774,7 +774,7 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
                 expected_revision: setup_policy.revision,
                 idempotency_key: "group-seat-1-seat-2-outsider-listed".into(),
                 enabled: true,
-                accounts: vec![outsider],
+                accounts: vec![seat_2, outsider],
                 continue_after_reset: false,
                 groups: vec![dure_app::ProviderRecoveryGroupV1 {
                     name: "Team".into(),
