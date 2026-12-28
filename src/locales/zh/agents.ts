@@ -649,7 +649,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.start": "听写",
 	"agents.chat.dictation.stop": "停止听写",
 	"agents.chat.dictation.opening": "正在打开麦克风…",
-	"agents.chat.dictation.listening": "正在听。请使用一种语言以免漏掉句子。按 Esc 取消听写。",
+	"agents.chat.dictation.listening": "正在听。请使用一种语言以免漏掉句子。按 Esc 撤回听写的文字。",
 	"agents.chat.dictation.reading": "正在把语音转成文字… 按 Esc 取消",
 	"agents.chat.dictation.readingSlowly": "仍在把语音转成文字。在这台电脑上，Dure 使用处理器而不是图形芯片，所以较慢。按 Esc 取消",
 	"agents.chat.dictation.downloadQuestion": "听写在这台电脑上将语音转换为文字，不会发送到任何地方。首先需要一个约 {size} 的语音模型。",

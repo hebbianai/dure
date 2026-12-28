@@ -648,7 +648,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.start": "Dictar",
 	"agents.chat.dictation.stop": "Detener el dictado",
 	"agents.chat.dictation.opening": "Abriendo el micrófono…",
-	"agents.chat.dictation.listening": "Escuchando. Usa un solo idioma para que no se omitan frases. Esc cancela el dictado.",
+	"agents.chat.dictation.listening": "Escuchando. Usa un solo idioma para que no se omitan frases. Esc borra las palabras dictadas.",
 	"agents.chat.dictation.reading": "Convirtiendo tu voz en texto… Esc cancela.",
 	"agents.chat.dictation.readingSlowly": "Todavía se está convirtiendo tu voz en texto. Es lento porque en este equipo Dure usa el procesador, no un chip gráfico. Esc cancela.",
 	"agents.chat.dictation.downloadQuestion": "El dictado convierte tu voz en texto en este ordenador y no la envía a ningún sitio. Primero necesita un modelo de voz de unos {size}.",

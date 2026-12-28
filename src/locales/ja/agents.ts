@@ -649,7 +649,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.start": "音声入力",
 	"agents.chat.dictation.stop": "音声入力を停止",
 	"agents.chat.dictation.opening": "マイクを開いています…",
-	"agents.chat.dictation.listening": "聞き取っています。文が抜けないように1つの言語で話してください。Esc で音声入力を取り消せます。",
+	"agents.chat.dictation.listening": "聞き取っています。文が抜けないように1つの言語で話してください。Esc で音声入力した言葉を消せます。",
 	"agents.chat.dictation.reading": "音声を文字にしています… Escでキャンセル",
 	"agents.chat.dictation.readingSlowly": "まだ音声を文字にしています。このコンピューターではDureがグラフィックチップではなくプロセッサーで処理するため、時間がかかります。Escでキャンセル",
 	"agents.chat.dictation.downloadQuestion": "音声入力はこのコンピュータ上で音声を文字に変換し、どこにも送信しません。最初に約 {size} の音声モデルが必要です。",
