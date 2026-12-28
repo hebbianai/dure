@@ -1161,8 +1161,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.action.downloadAndUse": "下载并使用",
 	"settings.general.dictation.busy": "正在进行听写。更改将在下一次听写时生效。",
 	"settings.general.dictation.previousKept": "当前模型仍可继续使用。",
-	"settings.general.dictation.model.small.tradeoff": "体积最小、速度最快；英语表现良好，韩语及中英/韩英混合语音准确率较低。",
+	"settings.general.dictation.model.base.tradeoff": "体积最小、速度最快（CPU 上约快 17 倍）；英语准确度较高，韩语和混合语音较粗糙。",
+	"settings.general.dictation.model.small.tradeoff": "轻快（CPU 上约快 5 倍）；英语准确、韩语良好，混合术语误识别较多。",
 	"settings.general.dictation.model.turbo.tradeoff": "在英语、韩语和混合语音中兼顾速度与准确率。",
-	"settings.general.dictation.model.large.tradeoff": "体积最大、速度最慢；对韩语及混合技术术语的识别最准确。",
+	"settings.general.dictation.model.large.tradeoff": "体积最大、速度最慢（CPU 上约慢 10–15%）；韩语准确率最高，英语和混合语音与 Turbo 相近。",
 	"settings.general.dictation.model.unknown.tradeoff": "本地语音转文字模型。",
 };

@@ -11,11 +11,19 @@ use crate::{DictationError, Engine, Stop};
 /// opening Settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum WhisperModel {
+    BaseQ5,
     SmallQ5,
     #[default]
     LargeV3TurboQ5,
     LargeV3Q5,
 }
+
+const WHISPER_BASE_Q5: ModelDescriptor = ModelDescriptor {
+    file_name: "ggml-base-q5_1.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin",
+    sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+    bytes: 59_707_625,
+};
 
 const WHISPER_SMALL_Q5: ModelDescriptor = ModelDescriptor {
     file_name: "ggml-small-q5_1.bin",
@@ -40,11 +48,17 @@ const WHISPER_LARGE_V3_Q5: ModelDescriptor = ModelDescriptor {
 
 impl WhisperModel {
     /// Every supported local Whisper model, ordered from smallest to largest.
-    pub const ALL: &'static [Self] = &[Self::SmallQ5, Self::LargeV3TurboQ5, Self::LargeV3Q5];
+    pub const ALL: &'static [Self] = &[
+        Self::BaseQ5,
+        Self::SmallQ5,
+        Self::LargeV3TurboQ5,
+        Self::LargeV3Q5,
+    ];
 
     /// Stable across releases: persisted in desktop settings and passed over IPC.
     pub const fn id(self) -> &'static str {
         match self {
+            Self::BaseQ5 => "whisper-base-q5_1",
             Self::SmallQ5 => "whisper-small-q5_1",
             Self::LargeV3TurboQ5 => "whisper-large-v3-turbo-q5_0",
             Self::LargeV3Q5 => "whisper-large-v3-q5_0",
@@ -57,6 +71,7 @@ impl WhisperModel {
 
     pub const fn descriptor(self) -> &'static ModelDescriptor {
         match self {
+            Self::BaseQ5 => &WHISPER_BASE_Q5,
             Self::SmallQ5 => &WHISPER_SMALL_Q5,
             Self::LargeV3TurboQ5 => &WHISPER_LARGE_V3_TURBO_Q5,
             Self::LargeV3Q5 => &WHISPER_LARGE_V3_Q5,

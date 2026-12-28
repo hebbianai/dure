@@ -24,6 +24,15 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
 			{
+				id: "whisper-base-q5_1",
+				isDefault: false,
+				bytes: 59_707_625,
+				installed: false,
+				downloading: false,
+				receivedBytes: 0,
+				downloadFailure: null,
+			},
+			{
 				id: "whisper-small-q5_1",
 				isDefault: false,
 				bytes: 190_085_487,
@@ -58,6 +67,15 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 		busy: true,
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
+			{
+				id: "whisper-base-q5_1",
+				isDefault: false,
+				bytes: 59_707_625,
+				installed: false,
+				downloading: false,
+				receivedBytes: 0,
+				downloadFailure: null,
+			},
 			{
 				id: "whisper-small-q5_1",
 				isDefault: false,
@@ -94,6 +112,15 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
 			{
+				id: "whisper-base-q5_1",
+				isDefault: false,
+				bytes: 59_707_625,
+				installed: false,
+				downloading: false,
+				receivedBytes: 0,
+				downloadFailure: null,
+			},
+			{
 				id: "whisper-small-q5_1",
 				isDefault: false,
 				bytes: 190_085_487,
@@ -128,6 +155,15 @@ const stateByScene: Record<string, DictationModelsStateWire> = {
 		busy: false,
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
+			{
+				id: "whisper-base-q5_1",
+				isDefault: false,
+				bytes: 59_707_625,
+				installed: false,
+				downloading: false,
+				receivedBytes: 0,
+				downloadFailure: null,
+			},
 			{
 				id: "whisper-small-q5_1",
 				isDefault: false,

@@ -86,7 +86,14 @@ export function DictationModelSection({
 											)}
 										</div>
 										<p className="text-xs text-muted-foreground">
-											{size} · {stateText}
+											{size} ·{" "}
+											{row.stateKind === "downloading" ? (
+												<TextShimmer active className="inline text-xs text-muted-foreground">
+													{stateText}
+												</TextShimmer>
+											) : (
+												stateText
+											)}
 										</p>
 										<p className="break-words text-xs text-muted-foreground">
 											{t(meta.tradeoffKey)}
@@ -145,20 +152,15 @@ export function DictationModelSection({
 											</Button>
 										)}
 										{row.actionKind === "cancel" && (
-											<div className="flex items-center gap-2">
-												<TextShimmer active className="text-xs text-muted-foreground">
-													{row.percent}%
-												</TextShimmer>
-												<Button
-													type="button"
-													size="xs"
-													variant="ghost"
-													disabled={pendingAction}
-													onClick={() => void cancelDownload()}
-												>
-													{t("common.cancel")}
-												</Button>
-											</div>
+											<Button
+												type="button"
+												size="xs"
+												variant="ghost"
+												disabled={pendingAction}
+												onClick={() => void cancelDownload()}
+											>
+												{t("common.cancel")}
+											</Button>
 										)}
 									</div>
 								</div>

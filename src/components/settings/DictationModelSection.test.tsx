@@ -66,6 +66,15 @@ function baseState(overrides: Partial<DictationModelsStateWire> = {}): Dictation
 		activeModelId: "whisper-large-v3-turbo-q5_0",
 		models: [
 			{
+				id: "whisper-base-q5_1",
+				isDefault: false,
+				bytes: 59_707_625,
+				installed: false,
+				downloading: false,
+				receivedBytes: 0,
+				downloadFailure: null,
+			},
+			{
 				id: "whisper-small-q5_1",
 				isDefault: false,
 				bytes: 190_085_487,
@@ -133,10 +142,12 @@ describe("DictationModelSection", () => {
 		await flush();
 
 		expect(ipc.calls).toEqual(["models"]);
+		const baseRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-base-q5_1"]')!;
 		const smallRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-small-q5_1"]')!;
 		const turboRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-large-v3-turbo-q5_0"]')!;
 		const largeRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-large-v3-q5_0"]')!;
 
+		expect(baseRow.textContent).toContain("57 MB");
 		expect(smallRow.textContent).toContain("181 MB");
 		expect(turboRow.textContent).toContain("547 MB");
 		expect(largeRow.textContent).toContain("1.0 GB");
@@ -164,7 +175,7 @@ describe("DictationModelSection", () => {
 			...ipc.state!,
 			models: ipc.state!.models.map((model) =>
 				model.id === "whisper-large-v3-q5_0"
-					? { ...model, downloading: true, receivedBytes: Math.floor(model.bytes / 2) }
+					? { ...model, downloading: true, receivedBytes: Math.ceil(model.bytes / 2) }
 					: model,
 			),
 		};

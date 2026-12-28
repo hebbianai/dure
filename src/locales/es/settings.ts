@@ -1162,8 +1162,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.action.downloadAndUse": "Descargar y usar",
 	"settings.general.dictation.busy": "Hay un dictado en curso. Los cambios se aplicarán al próximo dictado.",
 	"settings.general.dictation.previousKept": "Tu modelo actual sigue listo.",
-	"settings.general.dictation.model.small.tradeoff": "El más rápido y pequeño; bueno para inglés, menos preciso en coreano y habla mixta.",
+	"settings.general.dictation.model.base.tradeoff": "El más rápido y pequeño (~17× más rápido en CPU); sólido en inglés, menos preciso en coreano y habla mixta.",
+	"settings.general.dictation.model.small.tradeoff": "Rápido y ligero (~5× más rápido en CPU); preciso en inglés, bueno en coreano, más fallos en términos mixtos.",
 	"settings.general.dictation.model.turbo.tradeoff": "Equilibrio entre velocidad y precisión en inglés, coreano y habla mixta.",
-	"settings.general.dictation.model.large.tradeoff": "El más grande y lento; la mayor precisión en coreano y términos técnicos mixtos.",
+	"settings.general.dictation.model.large.tradeoff": "El más grande y lento (~10–15 % más lento en CPU); máxima precisión en coreano, similar a Turbo en inglés y habla mixta.",
 	"settings.general.dictation.model.unknown.tradeoff": "Modelo local de voz a texto.",
 };

@@ -1164,8 +1164,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.action.downloadAndUse": "다운로드 후 사용",
 	"settings.general.dictation.busy": "받아쓰기가 진행 중입니다. 변경 사항은 다음 받아쓰기부터 적용됩니다.",
 	"settings.general.dictation.previousKept": "기존 모델은 그대로 사용할 수 있습니다.",
-	"settings.general.dictation.model.small.tradeoff": "가장 빠르고 용량이 작습니다. 영어 인식은 준수하지만 한국어와 한영 혼용 정확도는 낮습니다.",
-	"settings.general.dictation.model.turbo.tradeoff": "영어, 한국어, 한영 혼용에서 속도와 정확도의 균형이 좋습니다.",
-	"settings.general.dictation.model.large.tradeoff": "가장 크고 느리지만 한국어와 한영 혼용 기술 용어 인식이 가장 정확합니다.",
+	"settings.general.dictation.model.base.tradeoff": "가장 빠르고 용량이 작습니다(CPU 기준 약 17배 빠름). 영어 인식은 좋지만 한국어와 한영 혼용은 거칩니다.",
+	"settings.general.dictation.model.small.tradeoff": "빠르고 가볍습니다(CPU 기준 약 5배 빠름). 영어와 한국어는 무난하지만 한영 혼용 용어에서 오인식이 늘어납니다.",
+	"settings.general.dictation.model.turbo.tradeoff": "영어, 한국어, 한영 혼용 전반에서 속도와 정확도의 균형이 좋습니다.",
+	"settings.general.dictation.model.large.tradeoff": "가장 크고 느립니다(CPU 기준 약 10~15% 느림). 한국어 정확도가 가장 높고 영어와 한영 혼용은 Turbo와 비슷합니다.",
 	"settings.general.dictation.model.unknown.tradeoff": "로컬 음성 인식 모델입니다.",
 };

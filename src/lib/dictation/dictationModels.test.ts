@@ -22,6 +22,7 @@ function entry(overrides: Partial<DictationModelEntryWire> & { id: string }): Di
 describe("dictationModels", () => {
 	it("maps every supported Whisper model ID to a display name and tradeoff key", () => {
 		for (const id of [
+			"whisper-base-q5_1",
 			"whisper-small-q5_1",
 			"whisper-large-v3-turbo-q5_0",
 			"whisper-large-v3-q5_0",

@@ -1167,8 +1167,9 @@ export const settingsEnglishTranslations = {
 	"settings.general.dictation.action.downloadAndUse": "Download & use",
 	"settings.general.dictation.busy": "A dictation is in progress. Changes apply to your next dictation.",
 	"settings.general.dictation.previousKept": "Your current model stays ready.",
-	"settings.general.dictation.model.small.tradeoff": "Fastest and smallest; good for English, less accurate on Korean and mixed speech.",
-	"settings.general.dictation.model.turbo.tradeoff": "Balanced speed and accuracy for English, Korean, and mixed speech.",
-	"settings.general.dictation.model.large.tradeoff": "Slowest and largest; strongest recognition for Korean and mixed technical terms.",
+	"settings.general.dictation.model.base.tradeoff": "Fastest and smallest (~17× faster on CPU); strong on English, rougher on Korean and mixed speech.",
+	"settings.general.dictation.model.small.tradeoff": "Fast and light (~5× faster on CPU); accurate on English, good on Korean, more misses on mixed terms.",
+	"settings.general.dictation.model.turbo.tradeoff": "Balanced speed and accuracy across English, Korean, and mixed speech.",
+	"settings.general.dictation.model.large.tradeoff": "Slowest and largest (~10–15% slower on CPU); highest accuracy on Korean, similar to Turbo on English and mixed speech.",
 	"settings.general.dictation.model.unknown.tradeoff": "Local speech-to-text model.",
 } satisfies EnglishTranslationDictionary;

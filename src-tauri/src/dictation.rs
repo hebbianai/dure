@@ -810,9 +810,11 @@ pub(crate) async fn dictation_model_download<R: Runtime>(
                 cancel_notify: Arc::clone(&cancel_notify),
             };
             move || {
-                let result = shelf.store.install(engine.as_ref(), &fetcher, &stop, &|received| {
-                    download.received.store(received, Ordering::Relaxed)
-                });
+                let result = shelf
+                    .store
+                    .install(engine.as_ref(), &fetcher, &stop, &|received| {
+                        download.received.store(received, Ordering::Relaxed)
+                    });
                 let mut activated = false;
                 {
                     let mut download_state = lock(&download.state);
@@ -1239,7 +1241,11 @@ mod tests {
         std::fs::write(&path, r#"{"schema_version":1,"model_id":"unknown"}"#).unwrap();
         assert!(store.read().unwrap_err().contains("unknown"));
 
-        std::fs::write(&path, r#"{"schema_version":2,"model_id":"whisper-small-q5_1"}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"schema_version":2,"model_id":"whisper-small-q5_1"}"#,
+        )
+        .unwrap();
         assert!(store.read().unwrap_err().contains("version"));
 
         std::fs::write(&path, "x".repeat(MODEL_CHOICE_MAX_BYTES as usize + 1)).unwrap();

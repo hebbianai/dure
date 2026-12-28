@@ -9,6 +9,10 @@ export interface DictationModelMeta {
 }
 
 const KNOWN_MODELS: Record<string, DictationModelMeta> = {
+	"whisper-base-q5_1": {
+		name: "Whisper Base (q5_1)",
+		tradeoffKey: "settings.general.dictation.model.base.tradeoff",
+	},
 	"whisper-small-q5_1": {
 		name: "Whisper Small (q5_1)",
 		tradeoffKey: "settings.general.dictation.model.small.tradeoff",
@@ -32,8 +36,8 @@ export function dictationModelMeta(id: string): DictationModelMeta {
 	);
 }
 
-export type DictationModelStateKind = "active" | "installed" | "downloading" | "not_downloaded";
-export type DictationModelActionKind = "none" | "use" | "download" | "download_and_use" | "retry" | "cancel";
+type DictationModelStateKind = "active" | "installed" | "downloading" | "not_downloaded";
+type DictationModelActionKind = "none" | "use" | "download" | "download_and_use" | "retry" | "cancel";
 
 export interface DictationModelRowView {
 	active: boolean;

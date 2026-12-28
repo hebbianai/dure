@@ -1161,8 +1161,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.action.downloadAndUse": "ダウンロードして使用",
 	"settings.general.dictation.busy": "音声入力の実行中です。変更は次の音声入力から適用されます。",
 	"settings.general.dictation.previousKept": "現在のモデルはそのまま利用できます。",
-	"settings.general.dictation.model.small.tradeoff": "最速かつ最小。英語には十分ですが、韓国語と混在発話の精度は下がります。",
-	"settings.general.dictation.model.turbo.tradeoff": "英語、韓国語、混在発話の速度と精度のバランスに優れています。",
-	"settings.general.dictation.model.large.tradeoff": "最大で最も遅い一方、韓国語や混在する技術用語の認識精度が最も高いモデルです。",
+	"settings.general.dictation.model.base.tradeoff": "最速かつ最小（CPU で約17倍高速）。英語は良好ですが、韓国語と混在発話では精度が下がります。",
+	"settings.general.dictation.model.small.tradeoff": "高速かつ軽量（CPU で約5倍高速）。英語は正確、韓国語も実用的ですが、混在用語で誤認識が増えます。",
+	"settings.general.dictation.model.turbo.tradeoff": "英語、韓国語、混在発話の全体で速度と精度のバランスに優れています。",
+	"settings.general.dictation.model.large.tradeoff": "最大で最も低速（CPU で約10〜15%低速）。韓国語の精度が最も高く、英語と混在発話は Turbo と同程度です。",
 	"settings.general.dictation.model.unknown.tradeoff": "ローカル音声認識モデル。",
 };

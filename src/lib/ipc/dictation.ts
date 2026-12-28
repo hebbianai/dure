@@ -54,7 +54,7 @@ export interface DictationModelsStateWire {
 	models: DictationModelEntryWire[];
 }
 
-export const DICTATION_MODELS_EVENT = "dictation:models-changed";
+const DICTATION_MODELS_EVENT = "dictation:models-changed";
 
 export const dictationStatus = (turn?: number) => invoke<DictationStatusWire>("dictation_status", { turn });
 
