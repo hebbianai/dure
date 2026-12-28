@@ -363,26 +363,34 @@ impl CursorRow {
 
     /// A marked editor between two rules, with its cursor on the first
     /// blank before the placeholder. The placeholder itself is localized.
+    /// Qwen Code 0.24 drew all of it at the edge, and 0.30 two columns in
+    /// where the terminal is wide enough.
     pub(super) fn at_framed_prompt_start(&self) -> bool {
-        let marked = |cells: &[RowCell]| {
-            matches!(cells,
-                [RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..]
+        let indent = self.cells.iter().take_while(|cell| cell.is_blank()).count();
+        matches!(indent, 0 | 2)
+            && usize::from(self.column) == indent + 2
+            && matches!(self.cells.get(indent..),
+                Some([RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..])
                     if matches!(text.as_str(), ">" | "*"))
+            && self.stands_between_rules(indent)
+    }
+
+    /// Whether a rule starts `indent` columns in, right above the cursor's row
+    /// and right below. Both may have words in them: Qwen Code names the
+    /// conversation in the one above, and how it asks for permission below.
+    fn stands_between_rules(&self, indent: usize) -> bool {
+        let is_line = |cell: &RowCell| matches!(cell, RowCell::Text { text, .. } if text == "─");
+        let is_rule = |row| {
+            drawn(row)
+                .split_at_checked(indent)
+                .is_some_and(|(before, rule)| {
+                    before.iter().all(RowCell::is_blank)
+                        && rule.len() >= 4
+                        && rule.first().is_some_and(is_line)
+                        && rule.last().is_some_and(is_line)
+                })
         };
-        if self.column == 2 {
-            return marked(&self.cells) && self.rule_above_line().is_some();
-        }
-        // Qwen 0.33 insets the editor by two cells and writes the
-        // permission mode into the lower rule.
-        fn inset(row: &[RowCell]) -> Option<&[RowCell]> {
-            row.strip_prefix(&[RowCell::Blank, RowCell::Blank])
-        }
-        self.column == 4
-            && inset(&self.cells).is_some_and(marked)
-            && matches!(inset(drawn(self.above.as_ref())).and_then(drawn_rule),
-                Some(RowCell::Text { text, .. }) if text == "─")
-            && matches!(inset(drawn(self.below.as_ref())),
-                Some([RowCell::Text { text, .. }, ..]) if text == "─")
+        is_rule(self.above.as_ref()) && is_rule(self.below.as_ref())
     }
 
     /// The first empty prompt after a startup panel, as Codex draws it.

@@ -33,7 +33,7 @@ use dure_app::{
     AgentProviderLaunchPlanV1, AgentProviderPreflightPlanV1, AgentProviderPromptTargetV1,
     AgentProviderSessionLaunchPlanV1, AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1,
     ExtensionFailureCodeV1, ProviderIdV1, ProviderPermissionModeV1, ProviderRuntimeIntegrationV1,
-    agent_provider_launch_prompt_is_valid,
+    agent_provider_launch_prompt_is_valid, managed_hook_integration_required_v1,
 };
 
 const CODEX_MANAGED_STARTUP_CONFIG: &str = "check_for_update_on_startup=false";
@@ -124,9 +124,15 @@ enum PromptDelivery {
     InstructionsOrText,
     FreshFramedPositional,
     Named(LaunchFlag),
-    /// Managed launches require a startup hook. The direct Windows
-    /// and SSH launchers do not install it yet (#2178).
+    /// The provider says when it takes a prompt through the hook that a
+    /// managed launch installs. A launch without that hook would hold the
+    /// prompt for good, so it carries it: a managed one on Windows, and a
+    /// direct one (#2178).
     NamedWithoutHook(LaunchFlag),
+    /// The same for Pi. No `--`: Pi before 0.84.3 reads it as an option that
+    /// takes the prompt as its value. The leading newline keeps a prompt from
+    /// being read as an option, a file or a command.
+    FramedWithoutHook,
 }
 
 impl PromptDelivery {
@@ -148,7 +154,8 @@ impl PromptDelivery {
             | Self::FreshFramedPositional
             | Self::InstructionsOrText
             | Self::Named(_)
-            | Self::NamedWithoutHook(_) => AgentProviderPromptTargetV1::LaunchArgument,
+            | Self::NamedWithoutHook(_)
+            | Self::FramedWithoutHook => AgentProviderPromptTargetV1::LaunchArgument,
         }
     }
 
@@ -171,6 +178,7 @@ impl PromptDelivery {
             Self::FramedPositional
             | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional => Ok(vec!["--".to_owned(), format!("\n{prompt}")]),
+            Self::FramedWithoutHook => Ok(vec![format!("\n{prompt}")]),
             Self::Named(flag) | Self::NamedWithoutHook(flag) => flag
                 .resolve(conversation)
                 .map(|flag| {
@@ -353,7 +361,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "pi",
         executable: "pi",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::ProviderEvent,
+        prompt_delivery: PromptDelivery::FramedWithoutHook,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
@@ -659,7 +667,8 @@ pub fn native_provider_accepts_input_while_working(provider_id: &ProviderIdV1) -
     adapter(provider_id).is_some_and(|adapter| adapter.accepts_input_while_working)
 }
 
-/// Whether the launcher installs the required provider hooks.
+/// Whether the launcher installs the provider hooks a launch requires
+/// (`managed_hook_integration_required_v1`).
 #[derive(Clone, Copy)]
 pub enum NativeProviderLaunch {
     Managed,
@@ -669,7 +678,12 @@ pub enum NativeProviderLaunch {
 impl NativeProviderLaunch {
     fn delivery(self, adapter: &NativeProviderAdapter) -> PromptDelivery {
         match (self, adapter.prompt_delivery) {
-            (Self::Managed, PromptDelivery::NamedWithoutHook(_)) => PromptDelivery::ProviderEvent,
+            (
+                Self::Managed,
+                PromptDelivery::NamedWithoutHook(_) | PromptDelivery::FramedWithoutHook,
+            ) if managed_hook_integration_required_v1(adapter.provider_id) => {
+                PromptDelivery::ProviderEvent
+            }
             (_, delivery) => delivery,
         }
     }
