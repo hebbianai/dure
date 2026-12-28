@@ -1582,8 +1582,29 @@ pub(super) async fn handle_subscription(
 /// its result and the state `stream` serves events from.
 pub(super) async fn serve_subscription<T, Open, Opened, Stream, Streamed>(
     state: Arc<ServiceState>,
+    reader: BufReader<LocalStream>,
+    request: BackendRequest,
+    open: Open,
+    stream: Stream,
+) -> io::Result<()>
+where
+    Open: FnOnce(Arc<ServiceState>, Value) -> Opened,
+    Opened: Future<Output = Result<(Value, T), BackendDispatchError>>,
+    Stream: FnOnce(Arc<ServiceState>, LocalStream, String, T, OwnedSemaphorePermit) -> Streamed,
+    Streamed: Future<Output = io::Result<()>>,
+{
+    let slots = Arc::clone(&state.subscription_slots);
+    serve_persistent_with_slots(state, reader, request, slots, open, stream).await
+}
+
+/// [`serve_subscription`] using a caller-selected pool of long-lived slots
+/// (for example, heavy-command turns keep their own pool so they never compete
+/// with conversation or Work subscriptions).
+pub(crate) async fn serve_persistent_with_slots<T, Open, Opened, Stream, Streamed>(
+    state: Arc<ServiceState>,
     mut reader: BufReader<LocalStream>,
     request: BackendRequest,
+    slots: Arc<Semaphore>,
     open: Open,
     stream: Stream,
 ) -> io::Result<()>
@@ -1631,37 +1652,35 @@ where
                         }))
                     }
                     Ok(Err(failure)) => error(backend_error_body(failure)),
-                    Ok(Ok((result, opened))) => {
-                        match Arc::clone(&state.subscription_slots).try_acquire_owned() {
-                            Err(_) => error(json!({
-                                "code": "backend_subscription_capacity",
-                                "message": "backend subscription capacity is exhausted",
-                                "details": { "disposition": "retry_same" }
-                            })),
-                            Ok(subscription_permit) => {
-                                let response = json!({
-                                    "schemaVersion": 1,
-                                    "apiVersion": BACKEND_PROTOCOL_API,
-                                    "kind": BACKEND_RESPONSE_KIND,
-                                    "requestId": request_id,
-                                    "backend": backend_observation(&state.descriptor),
-                                    "result": result,
-                                });
-                                write_persistent_frame(reader.get_mut(), &response).await?;
-                                if !reader.buffer().is_empty() {
-                                    return Ok(());
-                                }
-                                return stream(
-                                    state,
-                                    reader.into_inner(),
-                                    request_id,
-                                    opened,
-                                    subscription_permit,
-                                )
-                                .await;
+                    Ok(Ok((result, opened))) => match slots.try_acquire_owned() {
+                        Err(_) => error(json!({
+                            "code": "backend_subscription_capacity",
+                            "message": "backend subscription capacity is exhausted",
+                            "details": { "disposition": "retry_same" }
+                        })),
+                        Ok(subscription_permit) => {
+                            let response = json!({
+                                "schemaVersion": 1,
+                                "apiVersion": BACKEND_PROTOCOL_API,
+                                "kind": BACKEND_RESPONSE_KIND,
+                                "requestId": request_id,
+                                "backend": backend_observation(&state.descriptor),
+                                "result": result,
+                            });
+                            write_persistent_frame(reader.get_mut(), &response).await?;
+                            if !reader.buffer().is_empty() {
+                                return Ok(());
                             }
+                            return stream(
+                                state,
+                                reader.into_inner(),
+                                request_id,
+                                opened,
+                                subscription_permit,
+                            )
+                            .await;
                         }
-                    }
+                    },
                 }
             }
         },

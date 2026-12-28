@@ -1,0 +1,301 @@
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::time::{Duration, timeout};
+
+use super::*;
+
+async fn turn_request(state: &Arc<ServiceState>, operation: &str, body: Value) -> Value {
+    request_over_test_connection(Arc::clone(state), operation, "heavy_turn.v1", body).await
+}
+
+struct TurnClient {
+    reader: BufReader<UnixStream>,
+    served: tokio::task::JoinHandle<io::Result<()>>,
+}
+
+impl TurnClient {
+    async fn open(state: &Arc<ServiceState>, request_id: &str, body: Value) -> (Self, Value) {
+        let request = json!({
+            "schemaVersion": 1,
+            "apiVersion": BACKEND_PROTOCOL_API,
+            "kind": BACKEND_REQUEST_KIND,
+            "requestId": request_id,
+            "operation": "heavy_turn.acquire",
+            "expected": {
+                "backendId": state.descriptor.backend_id,
+                "generation": state.descriptor.generation,
+                "protocol": {
+                    "minimum": { "major": 1, "minor": 0 },
+                    "maximum": { "major": 1, "minor": 0 }
+                },
+                "requiredCapabilities": ["heavy_turn.v1", "backend.connection.persistent"]
+            },
+            "body": body,
+            "connection": { "mode": "persistent_v1" }
+        });
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = tokio::spawn(handle_connection(Arc::clone(state), server));
+        let mut reader = BufReader::new(client);
+        reader
+            .get_mut()
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        timeout(Duration::from_secs(5), reader.read_line(&mut line))
+            .await
+            .expect("initial turn response")
+            .unwrap();
+        let first: Value = serde_json::from_str(&line).unwrap();
+        (Self { reader, served }, first)
+    }
+
+    async fn next_frame(&mut self) -> Value {
+        let mut line = String::new();
+        timeout(Duration::from_secs(5), self.reader.read_line(&mut line))
+            .await
+            .expect("next turn frame")
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn close(self) {
+        drop(self.reader);
+        self.served.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn heavy_turns_run_in_fifo_order_and_release_when_connection_drops() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    state.heavy_turns = Arc::new(crate::heavy_turn::HeavyTurns::with_hardware(
+        crate::heavy_turn::HardwareProfile {
+            logical_cores: Some(4),
+            physical_memory_bytes: Some(8 * 1024 * 1024 * 1024),
+        },
+        Some(1),
+    ));
+    let state = Arc::new(state);
+
+    let (first, first_reply) = TurnClient::open(
+        &state,
+        "req-1",
+        json!({ "schemaVersion": 1, "command": "cargo test", "holder": "worker-1" }),
+    )
+    .await;
+    assert_eq!(first_reply["kind"], BACKEND_RESPONSE_KIND, "{first_reply}");
+    assert_eq!(first_reply["result"]["state"], "granted");
+    let first_id = first_reply["result"]["turnId"].as_str().unwrap().to_owned();
+
+    // A nested turn using the active outer turn ID runs immediately without queuing.
+    let (nested, nested_reply) = TurnClient::open(
+        &state,
+        "req-nested",
+        json!({
+            "schemaVersion": 1,
+            "command": "pnpm test",
+            "parentTurnId": first_id,
+        }),
+    )
+    .await;
+    assert_eq!(nested_reply["result"]["state"], "inherited");
+    assert_eq!(nested_reply["result"]["turnId"], first_id);
+    nested.close().await;
+
+    let (mut second, second_reply) = TurnClient::open(
+        &state,
+        "req-2",
+        json!({ "schemaVersion": 1, "command": "pnpm test", "holder": "worker-2" }),
+    )
+    .await;
+    assert_eq!(second_reply["result"]["state"], "waiting");
+    assert_eq!(second_reply["result"]["position"], 1);
+    assert_eq!(second_reply["result"]["ahead"], 1);
+    assert_eq!(second_reply["result"]["running"][0]["holder"], "worker-1");
+
+    let (third, third_reply) = TurnClient::open(
+        &state,
+        "req-3",
+        json!({ "schemaVersion": 1, "command": "vitest", "holder": "worker-3" }),
+    )
+    .await;
+    assert_eq!(third_reply["result"]["state"], "waiting");
+    assert_eq!(third_reply["result"]["position"], 2);
+    assert_eq!(third_reply["result"]["ahead"], 2);
+
+    // Inspect running and waiting via heavy_turn.list.
+    let listed = turn_request(&state, "heavy_turn.list", json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["kind"], BACKEND_RESPONSE_KIND, "{listed}");
+    assert_eq!(listed["result"]["limit"], 1);
+    assert_eq!(listed["result"]["running"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["result"]["waiting"].as_array().unwrap().len(), 2);
+
+    // Waiter #3 cancels before its turn: it leaves the queue cleanly.
+    third.close().await;
+    let listed = turn_request(&state, "heavy_turn.list", json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["result"]["waiting"].as_array().unwrap().len(), 1);
+
+    // Holder #1 disconnects (exits/crashes): waiter #2 is promoted immediately.
+    first.close().await;
+    let granted = second.next_frame().await;
+    assert_eq!(granted["kind"], "dure.backend.event", "{granted}");
+    assert_eq!(granted["event"]["topic"], "heavy_turn.granted");
+    assert_eq!(granted["event"]["turnId"], second_reply["result"]["turnId"]);
+
+    second.close().await;
+    let empty = turn_request(&state, "heavy_turn.list", json!({ "schemaVersion": 1 })).await;
+    assert_eq!(empty["result"]["running"], json!([]));
+    assert_eq!(empty["result"]["waiting"], json!([]));
+}
+
+#[tokio::test]
+async fn heavy_turn_configure_persists_wakes_waiters_and_never_stops_running_turns() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    state.heavy_turns = Arc::new(
+        crate::heavy_turn::HeavyTurns::with_hardware_and_load_for_test(
+            crate::heavy_turn::HardwareProfile {
+                logical_cores: Some(12),
+                physical_memory_bytes: Some(24 * 1024 * 1024 * 1024),
+            },
+            None,
+            Arc::new(|| Some(1.0)),
+        ),
+    );
+    let state = Arc::new(state);
+
+    // Lowering the limit to 1 while 2 are running keeps both running.
+    let (first, first_reply) = TurnClient::open(
+        &state,
+        "req-a",
+        json!({ "schemaVersion": 1, "command": "build-1" }),
+    )
+    .await;
+    let (second, second_reply) = TurnClient::open(
+        &state,
+        "req-b",
+        json!({ "schemaVersion": 1, "command": "build-2" }),
+    )
+    .await;
+    assert_eq!(first_reply["result"]["state"], "granted");
+    assert_eq!(second_reply["result"]["state"], "granted");
+
+    let lowered = turn_request(
+        &state,
+        "heavy_turn.configure",
+        json!({ "schemaVersion": 1, "limit": 1 }),
+    )
+    .await;
+    assert_eq!(lowered["kind"], BACKEND_RESPONSE_KIND, "{lowered}");
+    assert_eq!(lowered["result"]["limit"], 1);
+    assert_eq!(lowered["result"]["configuredLimit"], 1);
+    assert_eq!(lowered["result"]["runningCount"], 2);
+
+    // Reloading from disk keeps the configured limit.
+    let reloaded =
+        crate::heavy_turn::HeavyTurns::load(state.canonical_descriptor_path.parent().unwrap());
+    let (mut third, third_reply) = TurnClient::open(
+        &state,
+        "req-c",
+        json!({ "schemaVersion": 1, "command": "build-3" }),
+    )
+    .await;
+    assert_eq!(third_reply["result"]["state"], "waiting");
+
+    // Raising the limit to 3 immediately promotes the waiting command.
+    let raised = turn_request(
+        &state,
+        "heavy_turn.configure",
+        json!({ "schemaVersion": 1, "limit": 3 }),
+    )
+    .await;
+    assert_eq!(raised["result"]["limit"], 3);
+    let granted = third.next_frame().await;
+    assert_eq!(granted["event"]["topic"], "heavy_turn.granted");
+
+    // Resetting to null restores the automatic hardware default.
+    let reset = turn_request(
+        &state,
+        "heavy_turn.configure",
+        json!({ "schemaVersion": 1, "limit": null }),
+    )
+    .await;
+    assert_eq!(reset["result"]["configuredLimit"], Value::Null);
+    assert_eq!(reset["result"]["limit"], 2);
+
+    let reloaded_auto =
+        crate::heavy_turn::HeavyTurns::load(state.canonical_descriptor_path.parent().unwrap());
+    assert_eq!(reloaded.snapshot()["configuredLimit"], 1);
+    assert_eq!(reloaded.snapshot()["limit"], 1);
+    assert_eq!(reloaded_auto.snapshot()["configuredLimit"], Value::Null);
+    assert!(
+        reloaded_auto.snapshot()["limit"].as_u64().unwrap() >= 1
+            && reloaded_auto.snapshot()["limit"].as_u64().unwrap()
+                <= reloaded_auto.snapshot()["defaultLimit"].as_u64().unwrap()
+    );
+
+    first.close().await;
+    second.close().await;
+    third.close().await;
+}
+
+#[tokio::test]
+async fn heavy_turn_resolves_caller_agent_name_and_rejects_invalid_requests() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    known_agent(&state, "agent-builder", "project-one").await;
+    let state = Arc::new(state);
+
+    let rename = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_name.set",
+        "agent_name.v1",
+        json!({ "schemaVersion": 1, "agentId": "agent-builder", "name": "Build Worker" }),
+    )
+    .await;
+    assert_eq!(rename["kind"], BACKEND_RESPONSE_KIND, "{rename}");
+
+    let (client, reply) = TurnClient::open(
+        &state,
+        "req-named",
+        json!({
+            "schemaVersion": 1,
+            "command": "cargo test",
+            "caller": { "agentId": "agent-builder" },
+        }),
+    )
+    .await;
+    assert_eq!(reply["result"]["state"], "granted");
+    let listed = turn_request(&state, "heavy_turn.list", json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["result"]["running"][0]["agentId"], "agent-builder");
+    assert_eq!(listed["result"]["running"][0]["holder"], "Build Worker");
+    client.close().await;
+
+    for (op, body, expected_code) in [
+        (
+            "heavy_turn.list",
+            json!({ "schemaVersion": 2 }),
+            "backend_request_invalid",
+        ),
+        (
+            "heavy_turn.configure",
+            json!({ "schemaVersion": 1, "limit": 0 }),
+            "backend_request_invalid",
+        ),
+        (
+            "heavy_turn.configure",
+            json!({ "schemaVersion": 1, "limit": 65 }),
+            "backend_request_invalid",
+        ),
+        (
+            "heavy_turn.acquire",
+            json!({ "schemaVersion": 1, "command": "pnpm test" }),
+            "agent_conversation_subscription_requires_persistent_connection",
+        ),
+    ] {
+        let refused = turn_request(&state, op, body).await;
+        assert_eq!(refused["kind"], BACKEND_ERROR_KIND, "{refused}");
+        assert_eq!(refused["error"]["code"], expected_code);
+        assert_eq!(refused["error"]["details"]["disposition"], "terminal");
+    }
+}

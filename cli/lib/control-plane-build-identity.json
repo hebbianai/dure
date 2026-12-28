@@ -187,6 +187,7 @@
       "backend.scope.v1",
       "agent_goal.v1",
       "work_claim.v1",
+      "heavy_turn.v1",
       "storage.v1",
       "storage.time_limit.v1",
       "workspace_environment.v1",

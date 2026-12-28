@@ -1,6 +1,6 @@
 ---
 name: dure
-description: Coordinate with other Dure agents through the `dure` CLI — see who is running, start another agent on a project or Space, schedule durable runs, read or send to a teammate's terminal, place and close client panes, claim the issue, branch and paths you work on and check for overlaps, see which worktrees hold the host's disk space and reclaim finished ones, add a server over SSH and set up a backend there, reach the orchestration contract for dispatched work, and ask the person a question or show them a file in Work. Use when working as part of a multi-agent Dure session, when you ask, show or tell the person something, when asked to check for instructions, declare or check who works on what, hand work to another agent, run something on a schedule, open work in a pane, or work on another server.
+description: Coordinate with other Dure agents through the `dure` CLI — see who is running, start another agent on a project or Space, schedule durable runs, read or send to a teammate's terminal, place and close client panes, claim the issue, branch and paths you work on and check for overlaps, take turns on heavy builds and tests, see which worktrees hold the host's disk space and reclaim finished ones, add a server over SSH and set up a backend there, reach the orchestration contract for dispatched work, and ask the person a question or show them a file in Work. Use when working as part of a multi-agent Dure session, when you run heavy builds or test suites, when you ask, show or tell the person something, when asked to check for instructions, declare or check who works on what, hand work to another agent, run something on a schedule, open work in a pane, or work on another server.
 ---
 
 # Dure CLI
@@ -60,6 +60,11 @@ can reach them. Stop only processes you started, by the process or process group
 ID you recorded when you started them: never by name or pattern (`pkill`,
 `killall`), and never from a list parsed out of command output. Check that each
 ID is a number above 1 before you signal it; 0 is your own process group.
+Wrap heavy builds and test runs (`cargo test`, `cargo build`, `pnpm test`,
+`xcodebuild`, full test suites) with `dure turn -- <command>` so agents on the
+same computer take turns instead of slowing each other and the person down;
+`dure turn --list` shows who runs and who waits. Quick checks (single-file
+lints, `git` commands) need no turn.
 To work on another server, add it yourself with `dure client host add`: it puts
 the server in the running Dure app's SSH host list and prints the host ID that
 `--host` takes (`dure backend install`, `dure profiles add`,

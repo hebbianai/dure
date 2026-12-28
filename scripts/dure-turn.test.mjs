@@ -1,0 +1,603 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  formatTurnDuration,
+  formatTurnList,
+  formatWaitLine,
+  HEAVY_TURN_CAPABILITY,
+  parseTurnCommand,
+  runTurnCommand,
+} from "../cli/lib/turn-command.mjs";
+
+const DURE_CLI = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
+const TEMP_DIRS = [];
+
+function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), "dure-turn-test-"));
+  TEMP_DIRS.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (TEMP_DIRS.length > 0) {
+    rmSync(TEMP_DIRS.pop(), { recursive: true, force: true });
+  }
+});
+
+/** Minimal in-process Unix-socket turn server implementing the heavy_turn.v1 wire protocol. */
+async function startFixtureTurnServer({ limit = 1, defaultLimit = 2 } = {}) {
+  const dir = tempDir();
+  const socketPath = join(dir, "cp.sock");
+  const generation = "local-v1-11111111111111111111111111111111";
+  const capabilities = ["backend.connection.persistent", HEAVY_TURN_CAPABILITY];
+
+  let seq = 0;
+  let configuredLimit = limit;
+  const running = [];
+  const waiting = [];
+  const sockets = new Set();
+
+  const backendHeader = () => ({
+    id: "dure-local",
+    generation,
+    protocol: { major: 1, minor: 0 },
+    capabilities,
+    observedAtMs: Date.now(),
+  });
+
+  const promote = () => {
+    const cap = configuredLimit ?? defaultLimit;
+    while (running.length < cap && waiting.length > 0) {
+      const next = waiting.shift();
+      if (next.socket.destroyed) continue;
+      const entry = {
+        turnId: next.turnId,
+        holder: next.holder,
+        command: next.command,
+        enqueuedAtMs: next.enqueuedAtMs,
+        startedAtMs: Date.now(),
+      };
+      running.push(entry);
+      const frame = {
+        schemaVersion: 1,
+        apiVersion: "dure.backend-transport/v1",
+        kind: "dure.backend.event",
+        backend: backendHeader(),
+        event: {
+          schemaVersion: 1,
+          topic: "heavy_turn.granted",
+          subscriptionRequestId: next.requestId,
+          turnId: next.turnId,
+        },
+      };
+      next.socket.write(`${JSON.stringify(frame)}\n`);
+    }
+  };
+
+  const release = (turnId) => {
+    const rIdx = running.findIndex((item) => item.turnId === turnId);
+    if (rIdx >= 0) running.splice(rIdx, 1);
+    const wIdx = waiting.findIndex((item) => item.turnId === turnId);
+    if (wIdx >= 0) waiting.splice(wIdx, 1);
+    promote();
+  };
+
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    let buffer = "";
+    let heldTurnId = null;
+
+    socket.on("close", () => {
+      sockets.delete(socket);
+      if (heldTurnId) {
+        const id = heldTurnId;
+        heldTurnId = null;
+        release(id);
+      }
+    });
+
+    socket.on("data", (chunk) => {
+      if (heldTurnId) return;
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      const req = JSON.parse(buffer.slice(0, newline));
+      const reply = (result, closeAfter = false) => {
+        const frame = {
+          schemaVersion: 1,
+          apiVersion: "dure.backend-transport/v1",
+          kind: "dure.backend.response",
+          requestId: req.requestId,
+          backend: backendHeader(),
+          result,
+        };
+        socket.write(`${JSON.stringify(frame)}\n`);
+        if (closeAfter) socket.end();
+      };
+
+      if (req.operation === "heavy_turn.list") {
+        const cap = configuredLimit ?? defaultLimit;
+        reply({
+          schemaVersion: 1,
+          limit: cap,
+          defaultLimit,
+          configuredLimit,
+          hardware: { logicalCores: 12, physicalMemoryBytes: 24 * 1024 ** 3 },
+          running,
+          waiting: waiting.map((item, idx) => ({
+            turnId: item.turnId,
+            holder: item.holder,
+            command: item.command,
+            enqueuedAtMs: item.enqueuedAtMs,
+            position: idx + 1,
+          })),
+        }, true);
+        return;
+      }
+
+      if (req.operation === "heavy_turn.configure") {
+        configuredLimit = req.body.limit;
+        promote();
+        reply({
+          schemaVersion: 1,
+          limit: configuredLimit ?? defaultLimit,
+          defaultLimit,
+          configuredLimit,
+          hardware: { logicalCores: 12, physicalMemoryBytes: 24 * 1024 ** 3 },
+          runningCount: running.length,
+          waitingCount: waiting.length,
+        }, true);
+        return;
+      }
+
+      if (req.operation === "heavy_turn.acquire") {
+        const parent = req.body.parentTurnId;
+        if (parent && running.some((item) => item.turnId === parent)) {
+          reply({ schemaVersion: 1, state: "inherited", turnId: parent }, true);
+          return;
+        }
+        seq += 1;
+        const turnId = `turn-${seq}`;
+        heldTurnId = turnId;
+        const now = Date.now();
+        const cap = configuredLimit ?? defaultLimit;
+        if (waiting.length === 0 && running.length < cap) {
+          running.push({
+            turnId,
+            holder: req.body.holder,
+            command: req.body.command,
+            enqueuedAtMs: now,
+            startedAtMs: now,
+          });
+          reply({ schemaVersion: 1, state: "granted", turnId, limit: cap });
+          return;
+        }
+        const aheadRunning = running.map((item) => ({ ...item }));
+        const waitingAhead = waiting.length;
+        waiting.push({
+          turnId,
+          requestId: req.requestId,
+          holder: req.body.holder,
+          command: req.body.command,
+          enqueuedAtMs: now,
+          socket,
+        });
+        reply({
+          schemaVersion: 1,
+          state: "waiting",
+          turnId,
+          position: waitingAhead + 1,
+          ahead: aheadRunning.length + waitingAhead,
+          limit: cap,
+          running: aheadRunning,
+          waitingCount: waiting.length,
+        });
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(socketPath, resolve));
+  chmodSync(socketPath, 0o600);
+
+  const profile = {
+    id: "local",
+    default: true,
+    transport: { kind: "local", endpoint: { kind: "unix_socket", path: socketPath } },
+    auth: { kind: "peer" },
+    trust: { kind: "local_peer" },
+    expected: {
+      backendId: "dure-local",
+      generation,
+      protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+      capabilities,
+    },
+    deadlineMs: 10_000,
+  };
+
+  return {
+    backend: { profile, transportOptions: {} },
+    running,
+    waiting,
+    dropAllClients() {
+      for (const socket of sockets) socket.destroy();
+    },
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+describe("parseTurnCommand", () => {
+  it("parses command after -- without touching child flags", () => {
+    expect(parseTurnCommand(["--", "pnpm", "test", "--list", "--limit", "0", "--help"])).toEqual({
+      action: "run",
+      command: ["pnpm", "test", "--list", "--limit", "0", "--help"],
+    });
+  });
+
+  it("parses command without -- starting at the first non-option word", () => {
+    expect(parseTurnCommand(["cargo", "test", "--help"])).toEqual({
+      action: "run",
+      command: ["cargo", "test", "--help"],
+    });
+  });
+
+  it("parses --list, --limit, --backend, --json, and help", () => {
+    expect(parseTurnCommand(["--help"])).toEqual({ action: "help" });
+    expect(parseTurnCommand(["help"])).toEqual({ action: "help" });
+    expect(parseTurnCommand(["--list"])).toEqual({ action: "list", json: false, backend: undefined });
+    expect(parseTurnCommand(["--list", "--json", "--backend", "box"])).toEqual({
+      action: "list",
+      json: true,
+      backend: "box",
+    });
+    expect(parseTurnCommand(["--limit", "3"])).toEqual({
+      action: "configure",
+      limit: 3,
+      json: false,
+      backend: undefined,
+    });
+    expect(parseTurnCommand(["--limit=auto", "--json"])).toEqual({
+      action: "configure",
+      limit: null,
+      json: true,
+      backend: undefined,
+    });
+  });
+
+  it("rejects invalid limits and option combinations", () => {
+    for (const bad of [
+      [],
+      ["--"],
+      ["--limit"],
+      ["--limit", "0"],
+      ["--limit", "65"],
+      ["--limit", "-2"],
+      ["--limit", "abc"],
+      ["--list", "--limit", "2"],
+      ["--list", "--", "pnpm", "test"],
+      ["--limit", "2", "--", "pnpm", "test"],
+      ["--json", "--", "pnpm", "test"],
+      ["--backend", "box", "--", "pnpm", "test"],
+      ["--unknown", "echo"],
+    ]) {
+      expect(() => parseTurnCommand(bad)).toThrow(/dure turn/u);
+    }
+  });
+});
+
+describe("turn formatting", () => {
+  it("formats elapsed durations with compactDuration units and wait lines as one line", () => {
+    expect(formatTurnDuration(400)).toBe("0 sec");
+    expect(formatTurnDuration(15_000)).toBe("15 sec");
+    expect(formatTurnDuration(125_000)).toBe("2 min");
+    expect(formatTurnDuration(3_660_000)).toBe("1 hr 1 min");
+
+    const now = 1_000_000;
+    expect(formatWaitLine({
+      position: 1,
+      ahead: 1,
+      running: [{ holder: "worker-1", command: "pnpm test", startedAtMs: now - 125_000 }],
+    }, now)).toBe("Waits for 1 other heavy command (2 min) — worker-1: pnpm test");
+
+    expect(formatWaitLine({
+      position: 2,
+      ahead: 3,
+      running: [
+        { holder: "worker-1", command: "cargo test", startedAtMs: now - 180_000 },
+        { holder: "worker-2", command: "pnpm test", startedAtMs: now - 30_000 },
+      ],
+    }, now)).toBe("Waits for 3 other heavy commands (3 min) — worker-1: cargo test, worker-2: pnpm test, 1 waiting ahead");
+  });
+
+  it("formats --list output for both idle and busy states", () => {
+    const idle = formatTurnList({
+      limit: 2,
+      defaultLimit: 2,
+      configuredLimit: null,
+      hostBusy: false,
+      hardware: { logicalCores: 12, physicalMemoryBytes: 24 * 1024 ** 3 },
+      running: [],
+      waiting: [],
+    });
+    expect(idle).toContain("Heavy commands at once: Auto (2 — 12 cores, 24 GiB memory)");
+    expect(idle).toContain("No heavy commands running or waiting.");
+
+    const now = 500_000;
+    const busy = formatTurnList({
+      limit: 1,
+      defaultLimit: 2,
+      configuredLimit: 1,
+      hostBusy: false,
+      hardware: { logicalCores: 12, physicalMemoryBytes: 24 * 1024 ** 3 },
+      running: [{ holder: "worker-a", command: "cargo test", startedAtMs: now - 120_000 }],
+      waiting: [{ position: 1, holder: "worker-b", command: "pnpm test", enqueuedAtMs: now - 15_000 }],
+    }, now);
+    expect(busy).toContain("Heavy commands at once: 1 (Auto is 2 — 12 cores, 24 GiB memory)");
+    expect(busy).toContain("Running (1/1):");
+    expect(busy).toContain("worker-a  cargo test  2 min");
+    expect(busy).toContain("Waiting (1):");
+    expect(busy).toContain("1. worker-b  pnpm test  15 sec");
+  });
+});
+
+describe("dure turn end-to-end", () => {
+  it("runs at once with one stderr line when no backend is running, preserving exit code and literal args", async () => {
+    const out = { stdout: "", stderr: "" };
+    const code = await runTurnCommand(
+      ["--", process.execPath, "-e", "process.exit(Number(process.argv[1]))", "42"],
+      {
+        loadBackend: async () => null,
+        stdout: (t) => { out.stdout += t; },
+        stderr: (t) => { out.stderr += t; },
+      },
+    );
+    expect(code).toBe(42);
+    expect(out.stderr.trim().split("\n")).toHaveLength(1);
+    expect(out.stderr.trim()).toBe("Dure isn't running, so this runs now.");
+  });
+
+  it("falls back cleanly when the backend lacks heavy_turn.v1", async () => {
+    const out = { stderr: "" };
+    const code = await runTurnCommand(["--", process.execPath, "-e", "process.exit(0)"], {
+      loadBackend: async () => ({
+        profile: { id: "local", expected: { capabilities: ["backend.connection.persistent"] } },
+        transportOptions: {},
+      }),
+      stderr: (t) => { out.stderr += t; },
+    });
+    expect(code).toBe(0);
+    expect(out.stderr.trim()).toBe("This Dure backend is older than dure turn, so this runs now.");
+  });
+
+  it("serializes heavy commands in FIFO order, prints one wait line, and allows nested turns without deadlock", async () => {
+    const fixture = await startFixtureTurnServer({ limit: 1 });
+    try {
+      const order = [];
+      let releaseFirst;
+      const firstStarted = new Promise((resolve) => {
+        releaseFirst = resolve;
+      });
+      let finishFirst;
+      const firstHold = new Promise((resolve) => {
+        finishFirst = resolve;
+      });
+
+      const firstErr = [];
+      const firstPromise = runTurnCommand(["--", "first-build"], {
+        loadBackend: async () => fixture.backend,
+        stderr: (t) => firstErr.push(t),
+        runChild: async (_cmd, opts) => {
+          order.push("first-start");
+          releaseFirst();
+          // Nested turn using DURE_TURN_ID must not deadlock when limit is 1.
+          const nestedErr = [];
+          const nestedCode = await runTurnCommand(["--", "nested-build"], {
+            environment: opts.environment,
+            loadBackend: async () => fixture.backend,
+            stderr: (t) => nestedErr.push(t),
+            runChild: async () => {
+              order.push("nested-run");
+              return 7;
+            },
+          });
+          expect(nestedCode).toBe(7);
+          expect(nestedErr).toEqual([]);
+          await firstHold;
+          order.push("first-end");
+          return 0;
+        },
+      });
+
+      await firstStarted;
+      expect(firstErr).toEqual([]);
+
+      const secondErr = [];
+      const secondPromise = runTurnCommand(["--", "second-build"], {
+        loadBackend: async () => fixture.backend,
+        stderr: (t) => secondErr.push(t),
+        runChild: async () => {
+          order.push("second-run");
+          return 0;
+        },
+      });
+
+      // Wait until the second command is queued and has printed its one stderr line.
+      const deadline = Date.now() + 3_000;
+      while (secondErr.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(secondErr.join("").trim().split("\n")).toHaveLength(1);
+      expect(secondErr.join("")).toMatch(/^Waits for 1 other heavy command \(.+?\) — first-build/u);
+
+      // List shows 1 running and 1 waiting.
+      let listJson = "";
+      expect(await runTurnCommand(["--list", "--json"], {
+        loadBackend: async () => fixture.backend,
+        stdout: (t) => { listJson += t; },
+      })).toBe(0);
+      const listed = JSON.parse(listJson);
+      expect(listed.running).toHaveLength(1);
+      expect(listed.waiting).toHaveLength(1);
+
+      finishFirst();
+      expect(await firstPromise).toBe(0);
+      expect(await secondPromise).toBe(0);
+      expect(order).toEqual(["first-start", "nested-run", "first-end", "second-run"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("releases a turn immediately when its process is killed with SIGKILL", async () => {
+    const fixture = await startFixtureTurnServer({ limit: 1 });
+    try {
+      // Spawn a real separate Node process holding a turn on the fixture socket.
+      // Its child reads stdin so closing stdin cleanly ends the child after SIGKILL.
+      const holder = spawn(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import { runTurnCommand } from ${JSON.stringify(fileURLToPath(new URL("../cli/lib/turn-command.mjs", import.meta.url)))};
+           const backend = ${JSON.stringify(fixture.backend)};
+           await runTurnCommand(["--", process.execPath, "-e", "process.stdin.resume(); process.stdin.on('end', () => process.exit(0)); setTimeout(() => process.exit(0), 10000);"], {
+             loadBackend: async () => backend,
+           });`,
+        ],
+        { stdio: ["pipe", "ignore", "ignore"] },
+      );
+
+      const waitRunning = Date.now() + 5_000;
+      while (fixture.running.length === 0 && Date.now() < waitRunning) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(fixture.running).toHaveLength(1);
+
+      const secondErr = [];
+      let secondRan = false;
+      const secondPromise = runTurnCommand(["--", "after-kill"], {
+        loadBackend: async () => fixture.backend,
+        stderr: (t) => secondErr.push(t),
+        runChild: async () => {
+          secondRan = true;
+          return 0;
+        },
+      });
+
+      const waitQueued = Date.now() + 3_000;
+      while (fixture.waiting.length === 0 && Date.now() < waitQueued) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(fixture.waiting).toHaveLength(1);
+      expect(secondRan).toBe(false);
+
+      // Kill the holder hard with SIGKILL: the OS closes its socket and the waiter runs.
+      holder.kill("SIGKILL");
+      holder.stdin.end();
+      await new Promise((resolve) => holder.once("close", resolve));
+
+      expect(await secondPromise).toBe(0);
+      expect(secondRan).toBe(true);
+      expect(fixture.running).toHaveLength(0);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("cancels waiting cleanly on SIGINT and does not stop a running command if the backend closes", async () => {
+    const fixture = await startFixtureTurnServer({ limit: 1 });
+    try {
+      let releaseFirst;
+      const firstHeld = new Promise((resolve) => { releaseFirst = resolve; });
+      let firstReadyResolve;
+      const firstReady = new Promise((resolve) => {
+        firstReadyResolve = resolve;
+      });
+
+      const firstPromise = runTurnCommand(["--", "long-build"], {
+        loadBackend: async () => fixture.backend,
+        runChild: async () => {
+          firstReadyResolve();
+          await firstHeld;
+          return 0;
+        },
+      });
+      await firstReady;
+
+      const fakeSignals = new EventEmitter();
+      const waitingPromise = runTurnCommand(["--", "cancelled-build"], {
+        loadBackend: async () => fixture.backend,
+        stderr: () => {},
+        signals: fakeSignals,
+        runChild: async () => {
+          throw new Error("must not run after Ctrl+C while waiting");
+        },
+      });
+
+      const waitQueued = Date.now() + 3_000;
+      while (fixture.waiting.length === 0 && Date.now() < waitQueued) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      fakeSignals.emit("SIGINT", "SIGINT");
+      expect(await waitingPromise).toBe(130);
+
+      // Dropping the backend socket while the first command runs never stops it.
+      fixture.dropAllClients();
+      releaseFirst();
+      expect(await firstPromise).toBe(0);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("updates and resets the concurrency limit with --limit and exposes dure turn via dure.mjs", async () => {
+    const fixture = await startFixtureTurnServer({ limit: 1, defaultLimit: 2 });
+    try {
+      let out = "";
+      expect(await runTurnCommand(["--limit", "4"], {
+        resolveBackend: async () => fixture.backend,
+        stdout: (t) => { out += t; },
+      })).toBe(0);
+      expect(out).toContain("Heavy commands at once set to 4");
+
+      let resetOut = "";
+      expect(await runTurnCommand(["--limit", "auto", "--json"], {
+        resolveBackend: async () => fixture.backend,
+        stdout: (t) => { resetOut += t; },
+      })).toBe(0);
+      const parsed = JSON.parse(resetOut);
+      expect(parsed.configuredLimit).toBeNull();
+      expect(parsed.limit).toBe(2);
+
+      // Verify dure.mjs routes `dure turn --help` cleanly without a shell.
+      const help = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [DURE_CLI, "turn", "--help"], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        child.stdout.on("data", (d) => { stdout += d; });
+        child.once("close", (code) => resolve({ code, stdout }));
+      });
+      expect(help.code).toBe(0);
+      expect(help.stdout).toContain("dure turn [--] <command>");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("documents when to use dure turn in the Dure skill and guide", () => {
+    const skill = readFileSync(new URL("../cli/skills/dure/SKILL.md", import.meta.url), "utf8");
+    const guide = readFileSync(new URL("../cli/skills/dure/GUIDE.md", import.meta.url), "utf8");
+    expect(skill).toContain("dure turn --");
+    expect(guide).toContain("dure turn -- pnpm test");
+    expect(guide).toContain("dure turn --list");
+  });
+});

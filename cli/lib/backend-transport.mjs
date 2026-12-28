@@ -238,22 +238,28 @@ export function createBackendTransportRequest(
     requiredCapabilities = [],
     scopeId,
     inputOrigin,
+    connection,
   },
 ) {
   validateProfile(profile);
+  const persistent = connection !== undefined;
   if (
     !validToken(requestId) || !validToken(operation) || !record(body) ||
     !Array.isArray(requiredCapabilities) ||
     (scopeId !== undefined && !validToken(scopeId)) ||
-    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities)))
+    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities))) ||
+    (persistent && (!record(connection) || Object.keys(connection).length !== 1 || connection.mode !== "persistent_v1"))
   ) {
     fail("backend_transport_invalid_request");
   }
+  const withScope = scopeId === undefined || requiredCapabilities.includes("backend.scope.v1")
+    ? requiredCapabilities
+    : [...requiredCapabilities, "backend.scope.v1"];
   const required = normalizeRequiredCapabilities(
     profile,
-    scopeId === undefined || requiredCapabilities.includes("backend.scope.v1")
-      ? requiredCapabilities
-      : [...requiredCapabilities, "backend.scope.v1"],
+    persistent && !withScope.includes("backend.connection.persistent")
+      ? [...withScope, "backend.connection.persistent"]
+      : withScope,
   );
   const request = {
     schemaVersion: BACKEND_TRANSPORT_SCHEMA_VERSION,
@@ -262,6 +268,7 @@ export function createBackendTransportRequest(
     requestId,
     operation,
     ...(inputOrigin === undefined ? {} : { inputOrigin }),
+    ...(persistent ? { connection: { mode: "persistent_v1" } } : {}),
     expected: {
       backendId: profile.expected.backendId,
       generation: profile.expected.generation,
@@ -573,7 +580,7 @@ export function buildSshStdinShellArgv(
   return buildSshCommandArgv(profile, resolvedReferences, SSH_STDIN_SHELL, options);
 }
 
-function gatewayArguments(path, generation) {
+export function gatewayArguments(path, generation) {
   return ["gateway", "--socket-hex", Buffer.from(path, "utf8").toString("hex"), "--expected-generation", generation];
 }
 
@@ -651,7 +658,7 @@ export async function exchangeLocalBackendRequest(endpoint, input, {
   });
 }
 
-function ownerOnlySocket(pathname, lstat) {
+export function ownerOnlySocket(pathname, lstat = lstatSync) {
   const expectedUid = process.geteuid?.();
   if (!Number.isSafeInteger(expectedUid)) return false;
   try {
