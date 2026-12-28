@@ -29,8 +29,8 @@ export const OWN_LOGIN_WORDS = Object.freeze({
  * reads these words too, so the backend tells a parent Agent the same
  * (#2662). */
 export const PREPARATION_CHECK_WORDS = Object.freeze({
-  credential_overlay_wrong_type: "its folder has its own files, folders or links where Dure shares the provider's; leave active files intact and use another account or sign in separately.",
-  credential_overlay_wrong_target: "its folder has its own files, folders or links where Dure shares the provider's; leave active files intact and use another account or sign in separately.",
+  credential_overlay_wrong_type: "its folder has its own files, folders or links where Dure shares the provider's, so leave active files intact and use another account or sign in separately.",
+  credential_overlay_wrong_target: "its folder has its own files, folders or links where Dure shares the provider's, so leave active files intact and use another account or sign in separately.",
   credential_overlay_io: "Dure couldn't inspect its shared folders, so check that the backend's user can read and enter the provider's folder and the account's.",
   credential_overlay_source_untrusted: "Dure couldn't verify the provider's shared files, so check that the backend's user owns them and that each shared folder in the provider's home is a real folder.",
   credential_overlay_home_unreadable: "the provider's own settings file, which its settings come from, has a mistake in it, so correct that file.",

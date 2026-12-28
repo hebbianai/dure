@@ -133,7 +133,7 @@ pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
 pub(crate) fn preparation_check_words(check: &str) -> Option<&'static str> {
     Some(match check {
         "credential_overlay_wrong_type" | "credential_overlay_wrong_target" => {
-            "its folder has its own files, folders or links where Dure shares the provider's; leave active files intact and use another account or sign in separately."
+            "its folder has its own files, folders or links where Dure shares the provider's, so leave active files intact and use another account or sign in separately."
         }
         "credential_overlay_io" => {
             "Dure couldn't inspect its shared folders, so check that the backend's user can read and enter the provider's folder and the account's."
