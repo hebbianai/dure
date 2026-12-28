@@ -665,7 +665,8 @@ async fn a_notice_that_went_on_under_the_next_message_leaves_out_one_deleted_lat
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("moved-notice.sqlite")).await;
     let (whole, behind) = notice_of_a_cut_waits(&store, None, true, true).await;
-    let given = store.prepare_queued_agent_steer(&session, &runtime(2), 190);
+    let provider = runtime(2);
+    let given = store.prepare_queued_agent_steer(&session, &provider, 190);
     let given = given
         .await
         .unwrap()
@@ -731,7 +732,8 @@ async fn a_turn_that_took_the_notice_gives_nothing_back_without_it_once_its_firs
         provider_receipt: Some(json!({ "accepted": true })),
         updated_at_ms: at,
     };
-    let taken = store.prepare_queued_agent_turn(&session, &runtime(2), 190);
+    let provider = runtime(2);
+    let taken = store.prepare_queued_agent_turn(&session, &provider, 190);
     let taken = taken
         .await
         .unwrap()
