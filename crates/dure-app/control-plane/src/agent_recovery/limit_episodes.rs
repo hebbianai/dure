@@ -288,6 +288,19 @@ impl LimitEpisodes {
             .retain(|agent_id, _| read.contains(agent_id));
     }
 
+    /// Whether the owner has yet to decide this episode of the Agent's.
+    pub(crate) fn is_new(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        attention_id: &str,
+    ) -> bool {
+        !self
+            .decided()
+            .get(agent_id)
+            .is_some_and(|decided| decided.is(terminal_epoch, attention_id))
+    }
+
     /// The owner decided the Agent's episode from a reading read after
     /// `stamp` was taken.
     pub(crate) fn decide(

@@ -774,11 +774,15 @@ function parseRuntimeReceipt(
 	) {
 		throw contractError();
 	}
-	const notice = record(receipt.scheduleNotice);
+	const schedule = record(receipt.scheduleNotice);
+	const notice = schedule ?? record(receipt.turnNotice);
 	return {
 		...common,
 		...((notice?.state === "failed" || notice?.state === "uncertain") && positiveInteger(notice.revision)
-			? { scheduleNotice: { state: notice.state, revision: notice.revision, ...(notice.handover === true && { handover: true as const }) } } : {}),
+			? { scheduleNotice: {
+				state: notice.state, revision: notice.revision,
+				...(!schedule && { turn: true as const }), ...(schedule?.handover === true && { handover: true as const }),
+			} } : {}),
 		interactionProfile: "native_cli",
 		sessionId: binding.sessionId,
 		workspaceId: checkpoint.runtimeWorkspaceId,

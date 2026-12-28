@@ -10,7 +10,7 @@ const CAPABILITY = "agent_runtime.turn_model.list.v1";
 /** The most Agents a backend takes in one request. */
 const MAX_AGENTS = 1024;
 
-const text = (value) => typeof value === "string" && value.length > 0 ? value : null;
+const text = (value) => typeof value === "string" && value.trim() && !/\p{Cc}/u.test(value) ? value : null;
 const run = (value) => ({ model: text(value?.model), effort: text(value?.effort) });
 
 /** One Agent's entry, or null when it does not say whose it is. */
@@ -34,6 +34,7 @@ export async function readTurnModels(backend, agents, {
   requestBackend = performBackendProfileRequest,
   deadlineMs,
   signal,
+  onTimeout,
 } = {}) {
   const profile = backend?.profile;
   if (!profile || backend.error || !profile.expected?.capabilities?.includes(CAPABILITY)) return null;
@@ -49,7 +50,8 @@ export async function readTurnModels(backend, agents, {
     });
     const models = response?.result?.agents?.map(parseTurnModel);
     return !models || models.includes(null) ? null : models;
-  } catch {
+  } catch (error) {
+    if (error?.code === "backend_transport_timeout") onTimeout?.();
     return null;
   }
 }
