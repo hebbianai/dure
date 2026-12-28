@@ -16,10 +16,10 @@
  * - `history`: several failures, only the latest offering what to do;
  * - `notices`: a Chat lead told what became of its two children, one of
  *   which failed, and a message from an agent on another backend (#2012,
- *   #1799), the move to another account that continues a turn a usage
- *   limit stopped, and a kind a later computer sends (#2790). `&long`: the
- *   message is one long paragraph. `&open=children`, `&open=message` or
- *   `&open=move`: that notice opened.
+ *   #1799), moves to another account and another provider, and a kind a
+ *   later computer sends (#2790). `&long`: the message is one long paragraph.
+ *   `&open=children`, `&open=message`, `&open=move` or `&open=provider`: that
+ *   notice opened. `&light`: preview with the desktop light colours.
  * - `tools`: the tool calls between the messages, one run of them between
  *   two, a failed call among them, and a turn still running one (#2015).
  *   `&open=tools`: the first run opened.
@@ -78,6 +78,7 @@ import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
+if (query.get("case") === "notices" && query.has("light")) document.documentElement.classList.add("qa-light");
 watchTextSize();
 
 interface Failure {
@@ -221,6 +222,12 @@ function notices(): AgentChatItem[] {
         summary: "Moved to another account after a usage limit. The agent continues.",
       },
     ),
+    noticed("Your previous turn stopped at a usage limit. Continue the release on Claude Code.", {
+      kind: "provider_move",
+      provider: "claude",
+      stopped_by: "usage_limit",
+      summary: "Moved to Claude Code after a usage limit. The agent continues.",
+    }),
     said("agent", "The release notes are attached; 0.3.0 is ready to publish."),
     noticed("A later computer's notice.", { kind: "release_check", summary: "The release check passed on build-box." }),
   ];
@@ -469,8 +476,8 @@ if (shown === "reconnect" && query.has("open")) {
   setTimeout(() => document.querySelector<HTMLButtonElement>(".agent-chat__older")?.click(), 300);
 } else if (query.has("open")) {
   // Once the chat has drawn its rows, and a cut line made its row openable.
-  const kind = ({ message: "remote_message", move: "account_move" } as Record<string, string>)[query.get("open") ?? ""] ??
-    "child_results";
+  const kinds: Record<string, string> = { message: "remote_message", move: "account_move", provider: "provider_move" };
+  const kind = kinds[query.get("open") ?? ""] ?? "child_results";
   setTimeout(() => {
     const row =
       query.get("open") === "tools"

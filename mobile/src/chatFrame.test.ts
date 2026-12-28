@@ -73,6 +73,28 @@ describe("the log's place", () => {
 	});
 });
 
+describe("a log taken out of the document", () => {
+	afterEach(() => document.body.replaceChildren());
+
+	it("stands where it was read when its page comes back", async () => {
+		const frame = createChatFrame({ top: document.createElement("p"), refresh: () => {} });
+		const page = document.createElement("div");
+		document.body.append(page);
+		frame.mount(page);
+		await Promise.resolve();
+		Object.defineProperties(frame.scroll, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+		frame.scroll.scrollTop = 300;
+		frame.scroll.dispatchEvent(new Event("scroll"));
+		page.remove();
+		// What a browser does to a node that leaves the document.
+		frame.scroll.scrollTop = 0;
+		frame.mount(page);
+		document.body.append(page);
+		await Promise.resolve();
+		expect(frame.scroll.scrollTop).toBe(300);
+	});
+});
+
 describe("the composer", () => {
 	afterEach(() => document.body.replaceChildren());
 

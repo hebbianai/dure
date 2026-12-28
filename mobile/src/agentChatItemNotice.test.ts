@@ -73,6 +73,30 @@ describe("Dure's notice beside a chat message", () => {
     }
   });
 
+  it("reads the destination and optional reason of a provider move", () => {
+    const move = { kind: "provider_move", provider: "codex" };
+    const summary = "Moved to Codex. The agent continues.";
+    for (const stoppedBy of ["usage_limit", "authentication_failed"]) {
+      expect(chatItemNotice({ ...move, stopped_by: stoppedBy, summary })).toEqual({ ...move, stoppedBy });
+    }
+    expect(chatItemNotice({ ...move, summary })).toEqual(move);
+    expect(chatItemNotice({ ...move, stopped_by: "a_later_reason", summary })).toEqual(move);
+  });
+
+  it("keeps the summary of older or unreadable provider moves without guessing a provider", () => {
+    const summary = "Moved to Codex. The agent continues.";
+    const move = { kind: "provider_move", summary };
+    const fallback = { kind: "other", summary };
+    expect(chatItemNotice(fallback)).toEqual(fallback);
+    expect(chatItemNotice(move)).toEqual(fallback);
+    for (const provider of ["", " ", " codex", "unknown", "constructor", null, 1, ["codex"]]) {
+      expect(chatItemNotice({ ...move, provider })).toEqual(fallback);
+    }
+    expect(chatItemNotice({ ...move, provider: "codex", stopped_by: 7 })).toEqual(fallback);
+    expect(chatItemNotice({ ...move, provider: "codex", extra: true })).toEqual(fallback);
+    expect(chatItemNotice({ ...move, provider: "unknown", summary: "" })).toBeUndefined();
+  });
+
   it("bounds a sender as the app does: nonempty, at most 256 bytes", () => {
     const sender = (fields: Record<string, unknown>) =>
       chatItemNotice({ kind: "remote_message", sender: { label: "an agent on build-box", remote: { ...remote, ...fields } } });

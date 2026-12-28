@@ -140,7 +140,7 @@ where
         .clear_env()
         .capture_stderr(true)
         .on_output_limit(OutputLimitAction::TerminateProcessTree);
-    for (key, value) in std::env::vars_os() {
+    for (key, value) in hebbian_bounded_process::person_launch::environment() {
         if !key.to_string_lossy().starts_with("GIT_") {
             command.env(key, value);
         }
