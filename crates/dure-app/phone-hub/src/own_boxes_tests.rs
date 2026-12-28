@@ -79,7 +79,18 @@ impl Person {
     }
 
     fn ssh(&self) -> PersonsSsh {
-        PersonsSsh::of("ssh", self.home.clone(), &self.path(".dure"))
+        self.ssh_run_by("ssh".into())
+    }
+
+    /// Where the computer keeps its own config, this scratch computer does too.
+    fn ssh_run_by(&self, client: PathBuf) -> PersonsSsh {
+        let ssh = PersonsSsh::of(client, self.home.clone(), &self.path(".dure"));
+        #[cfg(windows)]
+        let ssh = PersonsSsh {
+            computers_config: self.path("computer/ssh_config"),
+            ..ssh
+        };
+        ssh
     }
 
     fn opens(&self, address: &BoxAddress, named: bool) -> Result<SshExecConfig, Unreached> {
@@ -133,11 +144,18 @@ fn a_private_key_must_be_a_plain_file() {
 #[cfg(windows)]
 #[test]
 fn a_file_another_account_can_write_opens_no_box() {
-    for shared in [".ssh/config", ".ssh/known_hosts", ".dure/ssh/known_hosts"] {
+    for shared in [
+        ".ssh/config",
+        "computer/ssh_config",
+        ".ssh/known_hosts",
+        ".dure/ssh/known_hosts",
+    ] {
         let person = Person::new();
+        dure_private_files::create_private_folders(&person.path("computer")).unwrap();
+        dure_private_files::create_private_file(&person.path("computer/ssh_config")).unwrap();
         person.key(".ssh/id_ed25519", &ED25519);
         let host = person.key("host", &ED25519);
-        let trusted = if shared == ".ssh/config" {
+        let trusted = if shared.ends_with("config") {
             ".ssh/known_hosts"
         } else {
             shared
@@ -152,6 +170,65 @@ fn a_file_another_account_can_write_opens_no_box() {
         assert!(granted.status.success(), "{granted:?}");
         let refused = person.opens(&address(None), false).unwrap_err();
         assert_eq!(refused, Unreached::UnsafeFiles, "{shared}");
+    }
+}
+
+/// Nobody else may write it now, but the account it belongs to can change that.
+#[cfg(windows)]
+#[test]
+fn a_config_that_belongs_to_another_account_opens_no_box() {
+    const GUESTS: &str = "*S-1-5-32-546";
+    for theirs in [".ssh/config", "computer/ssh_config"] {
+        let person = Person::new();
+        person.key(".ssh/id_ed25519", &ED25519);
+        let host = person.key("host", &ED25519);
+        person.trusts(&[&host]);
+        dure_private_files::create_private_folders(&person.path("computer")).unwrap();
+        let config = person.path(theirs);
+        if !config.exists() {
+            dure_private_files::create_private_file(&config).unwrap();
+        }
+        person.opens(&address(None), false).unwrap();
+        let given = Command::new("icacls")
+            .arg(&config)
+            .args(["/setowner", GUESTS])
+            .output()
+            .unwrap();
+        assert!(given.status.success(), "{given:?}");
+        let refused = person.opens(&address(None), false).unwrap_err();
+        assert_eq!(refused, Unreached::UnsafeFiles, "{theirs}");
+    }
+}
+
+/// A config that isn't there when the lookup begins, and that another account
+/// can write once it is over. The client here makes it, then answers as `ssh`.
+#[cfg(windows)]
+#[test]
+fn a_config_that_comes_during_a_lookup_opens_no_box() {
+    for late in [None, Some(".ssh/config"), Some("computer/ssh_config")] {
+        let person = Person::new();
+        person.key(".ssh/id_ed25519", &ED25519);
+        let host = person.key("host", &ED25519);
+        person.trusts(&[&host]);
+        dure_private_files::create_private_folders(&person.path("computer")).unwrap();
+        let read = person.path("read");
+        fs::rename(person.path(".ssh/config"), &read).unwrap();
+        let mut client = String::from("@echo off\r\n");
+        if let Some(late) = late {
+            let late = person.path(late);
+            let late = late.display();
+            client += &format!("echo # late> \"{late}\"\r\n");
+            client += &format!("icacls \"{late}\" /grant *S-1-1-0:(M) > nul\r\n");
+        }
+        client += &format!(
+            "ssh -F \"{}\" -G -p 2222 -l dev -- build.test\r\n",
+            read.display()
+        );
+        let path = person.path("client.cmd");
+        fs::write(&path, client).unwrap();
+        let opened = person.ssh_run_by(path).config(&address(None), false);
+        let expected = late.map(|_| Unreached::UnsafeFiles);
+        assert_eq!(opened.err(), expected, "{late:?}");
     }
 }
 
@@ -180,6 +257,10 @@ fn a_file_that_comes_during_a_lookup_is_checked_too() {
     let looked = || TrustedFiles::of([&late]).unwrap();
     looked().still().unwrap();
     let before = looked();
+    let known = person.path(".ssh/config");
+    let mut lists = vec![late.clone(), known.clone()];
+    before.leave_out_missing(&mut lists);
+    assert_eq!(lists, [known], "it is not read");
     fs::create_dir(&late).unwrap();
     assert_eq!(before.still(), Err(Unreached::UnsafeFiles));
 }

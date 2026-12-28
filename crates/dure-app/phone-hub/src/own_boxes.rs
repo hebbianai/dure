@@ -231,6 +231,8 @@ pub struct PersonsSsh {
     accepted: AcceptedKeys,
     /// Where `~` leads, for a key path and for the [`USUAL_KEYS`].
     home: PathBuf,
+    #[cfg(windows)]
+    computers_config: PathBuf,
 }
 
 impl PersonsSsh {
@@ -244,6 +246,8 @@ impl PersonsSsh {
             openssh: openssh.with_accepted_keys(accepted.known_hosts()),
             accepted,
             home,
+            #[cfg(windows)]
+            computers_config: hmux_ssh_transport::computers_config(),
         }
     }
 
@@ -264,32 +268,44 @@ impl PersonsSsh {
             sends_password: false,
         };
         let alias = address.ssh_config_alias.as_deref();
+        let openssh = self.openssh.clone();
         #[cfg(windows)]
-        let _config = trust_file(&config_path(&self.home))?;
-        let located = self
-            .openssh
+        let (openssh, configs) = {
+            let theirs = config_path(&self.home);
+            let configs = TrustedFiles::of([&theirs, &self.computers_config])?;
+            // What isn't there to be checked is not read either.
+            let openssh = if configs.missing.contains(&self.computers_config) {
+                openssh.without_the_computers_config()
+            } else {
+                openssh
+            };
+            (openssh, configs)
+        };
+        let located = openssh
             .locate_saved_machine(saved, alias, LOOKUP_LIMIT)
             .map_err(|failure| match failure {
                 NotLocated::Route(_) => Unreached::Route,
                 NotLocated::Untrusted { why, .. } => why.into(),
             })?;
+        #[cfg(windows)]
+        configs.still()?;
+        #[cfg(windows)]
+        let mut located = located;
         if located.destination.refusal().is_some() {
             return Err(Unreached::refused_route(located.destination.proxy()));
         }
         #[cfg(windows)]
-        let (theirs, accepted) = {
-            let host = &located.known_host;
-            let theirs = host.user_files.iter().chain(&host.global_files);
-            let accepted = move || TrustedFiles::of(&host.accepted_in_dure);
+        let theirs = {
+            let host = &mut located.known_host;
             // Not held yet: Dure may replace its own file below.
-            accepted()?;
-            (
-                TrustedFiles::of(theirs.chain(&host.revoked_keys))?,
-                accepted,
-            )
+            TrustedFiles::of(&host.accepted_in_dure)?;
+            let lists = host.user_files.iter().chain(&host.global_files);
+            let theirs = TrustedFiles::of(lists.chain(&host.revoked_keys))?;
+            theirs.leave_out_missing(&mut host.user_files);
+            theirs.leave_out_missing(&mut host.global_files);
+            theirs
         };
-        let jump_host = self
-            .openssh
+        let jump_host = openssh
             .untrusted_jump_host(&located.destination, LOOKUP_LIMIT)
             .map_err(|_| Unreached::Route)?;
         if let Some(jump_host) = jump_host {
@@ -301,7 +317,7 @@ impl PersonsSsh {
             report(HubTrouble::KeptHostKey, error.raw_os_error(), &error);
         }
         #[cfg(windows)]
-        let accepted = accepted()?;
+        let accepted = TrustedFiles::of(&located.known_host.accepted_in_dure)?;
         let keys = located.trusted_keys()?;
         #[cfg(windows)]
         for files in [theirs, accepted] {
@@ -318,8 +334,8 @@ impl PersonsSsh {
         let authentication = self.key_file(address, named)?;
         let mut config =
             SshExecConfig::new(endpoint, address.user.clone(), authentication, host_key);
-        config.route = SshRoute::for_config_alias(alias, reached, &self.openssh)
-            .map_err(|_| Unreached::Route)?;
+        config.route =
+            SshRoute::for_config_alias(alias, reached, &openssh).map_err(|_| Unreached::Route)?;
         Ok(config)
     }
 
@@ -402,6 +418,11 @@ impl TrustedFiles {
             }
         }
         Ok(Self { held, missing })
+    }
+
+    /// No key is taken from a list that wasn't there to be checked.
+    fn leave_out_missing(&self, lists: &mut Vec<PathBuf>) {
+        lists.retain(|list| !self.missing.contains(list));
     }
 
     /// Once the lookup is over: a file that came meanwhile has to be one to

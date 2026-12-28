@@ -22,6 +22,15 @@ pub(super) struct Profile(Option<std::path::PathBuf>);
 
 impl Profile {
     pub(super) fn write(openssh: &OpenSsh) -> Result<Self, String> {
+        #[cfg(windows)]
+        if openssh.leaves_out_computers_config {
+            let there = openssh.user_config.is_file();
+            return Ok(Self(Some(if there {
+                openssh.user_config.clone()
+            } else {
+                "none".into()
+            })));
+        }
         let usual = OpenSsh::of_user();
         let config = super::explicit_config(&openssh.user_config, &usual.user_config);
         Ok(Self(config.map(ToOwned::to_owned)))

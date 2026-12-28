@@ -84,6 +84,8 @@ pub(crate) use proxy::{ProxyStream, RouteProcess};
 pub use proxy::{RouteFolders, end_routes};
 pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
+#[cfg(windows)]
+pub use resolve::computers_config;
 pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(unix)]
 pub use stdio::{Joined, Joint, Stopper};
@@ -291,6 +293,8 @@ pub struct OpenSsh {
     program: PathBuf,
     user_config: PathBuf,
     accepted_keys: Option<PathBuf>,
+    #[cfg(windows)]
+    leaves_out_computers_config: bool,
 }
 
 impl OpenSsh {
@@ -307,7 +311,18 @@ impl OpenSsh {
             program: program.into(),
             user_config: user_config.into(),
             accepted_keys: None,
+            #[cfg(windows)]
+            leaves_out_computers_config: false,
         }
+    }
+
+    /// The same client, reading the person's config alone and not the
+    /// computer's ([`computers_config`]).
+    #[cfg(windows)]
+    #[must_use]
+    pub fn without_the_computers_config(mut self) -> Self {
+        self.leaves_out_computers_config = true;
+        self
     }
 
     /// The same client, also trusting the keys a person accepted in Dure,
@@ -820,6 +835,26 @@ mod tests {
         let supplied = Path::new("C:/Other home/.ssh/config");
         assert_eq!(explicit_config(usual, usual), None);
         assert_eq!(explicit_config(supplied, usual), Some(supplied));
+    }
+
+    /// Named, the person's config is the only one that `ssh` reads.
+    #[cfg(windows)]
+    #[test]
+    fn the_computers_config_is_left_out_by_naming_the_persons() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let named = || {
+            let alone = OpenSsh::new("ssh", &config).without_the_computers_config();
+            let profile = unsupported::Profile::write(&alone).unwrap();
+            profile
+                .arguments()
+                .into_iter()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(), [Path::new("-F"), Path::new("none")]);
+        std::fs::write(&config, "").unwrap();
+        assert_eq!(named(), [Path::new("-F"), &config]);
     }
 
     #[test]
