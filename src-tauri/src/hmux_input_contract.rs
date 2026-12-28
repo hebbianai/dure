@@ -3,9 +3,9 @@ use std::time::Duration;
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1};
 use dure_provider_adapter::NativeProviderLaunch;
 use hmux_client::{
-    ClientError, FreshAgentPromptDelivery, SessionFence, SessionSelector,
-    TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
-    TerminalCommandInputReceipt, TerminalSurfaceAttachment,
+    ClientError, FreshAgentPromptDelivery, SessionFence, SessionSelector, TerminalAgentPromptError,
+    TerminalAgentPromptReceipt, TerminalCommandInputError, TerminalCommandInputReceipt,
+    TerminalSurfaceAttachment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,10 @@ pub(crate) struct HmuxCommandInputRequest {
     /// unsubmitted draft; absent for the user's own UI actions.
     #[serde(default)]
     pub(crate) draft_guard_wait_ms: Option<u32>,
+    /// True for input sent by a CLI, pane action, or automation rather than a
+    /// person typing or clicking a send button (#3242).
+    #[serde(default)]
+    pub(crate) automated: bool,
 }
 
 /// The first prompt for a fresh managed agent, fenced to its generation.

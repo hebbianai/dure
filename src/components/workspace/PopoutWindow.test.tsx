@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
 	popoutWindowStays: vi.fn(() => false),
 	stopSavingWindowFrame: vi.fn(),
 	startSavingWindowFrame: vi.fn(),
+	nativeCaption: false,
+	workspaceProps: undefined as
+		| { desktopId: string; active: boolean; onReturnPopout?: () => void }
+		| undefined,
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -30,10 +34,17 @@ vi.mock("@/store", () => {
 	return { useStore };
 });
 vi.mock("@/components/workspace/Workspace", () => ({
-	Workspace: () => <div />,
+	Workspace: (props: {
+		desktopId: string;
+		active: boolean;
+		onReturnPopout?: () => void;
+	}) => {
+		mocks.workspaceProps = props;
+		return <div data-testid="workspace" />;
+	},
 }));
 vi.mock("@/components/workspace/PopoutResizeHandles", () => ({
-	PopoutResizeHandles: () => null,
+	PopoutResizeHandles: () => <div data-testid="popout-resize-handles" />,
 }));
 vi.mock("@/components/workspace/SecondaryWindowShell", () => ({
 	SecondaryWindowShell: ({ children }: { children: ReactNode }) => (
@@ -62,6 +73,7 @@ vi.mock("@/lib/workspace/window/windowShellShape", () => ({
 	secondaryTitleInset: () => 82,
 	shellChromeClass: () => "",
 	useWindowShellShape: () => false,
+	windowHasNativeCaption: () => mocks.nativeCaption,
 }));
 vi.mock("@/lib/workspace/window/popout", () => ({
 	returnPopoutPanels: mocks.returnPopoutPanels,
@@ -78,6 +90,8 @@ vi.mock("@/lib/i18n", () => ({ t: (key: string) => key }));
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	mocks.nativeCaption = false;
+	mocks.workspaceProps = undefined;
 });
 
 /** What the window gave the close of its kind to do. */
@@ -98,14 +112,41 @@ describe("PopoutWindowRoot", () => {
 		expect(mocks.stopSavingWindowFrame).toHaveBeenCalledOnce();
 	});
 
-	it("asks the window to close when Return is pressed, as its own close button does", () => {
+	it("keeps the top drag strip and resize handles on macOS and closes on Return", () => {
+		mocks.nativeCaption = false;
 		closing();
+
+		expect(screen.getByRole("banner")).toBeTruthy();
+		expect(screen.getByText("notes.md")).toBeTruthy();
+		expect(screen.getByTestId("popout-resize-handles")).toBeTruthy();
+		expect(
+			screen.getByTestId("workspace").parentElement?.hasAttribute("data-native-caption"),
+		).toBe(false);
+		expect(mocks.workspaceProps?.onReturnPopout).toBeUndefined();
+
 		fireEvent.click(
 			screen.getByRole("button", { name: "workspace.popout.returnAction" }),
 		);
 
 		expect(mocks.closeWindow).toHaveBeenCalledOnce();
 		// The panes go back in the close, which both ways share.
+		expect(mocks.returnPopoutPanels).not.toHaveBeenCalled();
+	});
+
+	it("omits the duplicate top strip and delegates Return to Workspace when the OS draws a caption", () => {
+		mocks.nativeCaption = true;
+		closing();
+
+		expect(screen.queryByRole("banner")).toBeNull();
+		expect(screen.queryByText("notes.md")).toBeNull();
+		expect(screen.queryByTestId("popout-resize-handles")).toBeNull();
+		const host = screen.getByTestId("workspace").parentElement;
+		expect(host?.hasAttribute("data-native-caption")).toBe(true);
+		expect(host?.style.getPropertyValue("--glass-radius-pane")).toBe("");
+
+		expect(mocks.workspaceProps?.onReturnPopout).toBeTypeOf("function");
+		mocks.workspaceProps?.onReturnPopout?.();
+		expect(mocks.closeWindow).toHaveBeenCalledOnce();
 		expect(mocks.returnPopoutPanels).not.toHaveBeenCalled();
 	});
 

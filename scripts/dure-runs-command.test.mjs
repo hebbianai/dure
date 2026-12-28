@@ -2270,17 +2270,101 @@ describe("Run account switching", () => {
     // Only a refusal before admission names them, so this switch changed
     // nothing, whatever else changed the Agent meanwhile.
     ["another change since", (f) => selected(f.runtime.receipt.executionProfile)(f)],
-  ])("names the entries of the new account's folder and what to do when a switch is refused for them and %s (#2733)", async (_, after) => {
+  ])("names the entries of the new account's folder and offers safe recovery when a switch is refused for them and %s (#2733, #3530)", async (_, after) => {
     const code = "provider_credential_profile_unavailable";
+    // Older backend path: no reasonCheck or alternative in details, only the folder sentence.
     const { f, report, text } = await switchRefused(code, after, "credential_overlay_wrong_type: the account " +
       "folder has its own skills where Dure links the shared ones from the provider's home; move them out of the " +
       "folder and try again");
     expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", error: { remoteCode: code } });
+    expect(report.accountSwitch.alternative).toBeUndefined();
     expect(text).toContain(`${code}: The login of work can't be used on this backend. The account folder has its ` +
-      "own skills where Dure links the shared ones from the provider's home; move them out of the folder and try " +
-      "again. Nothing was stopped or switched.");
-    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+      "own skills where Dure links the shared ones from the provider's home; leave them intact; use another account " +
+      "or add a new one. Nothing was stopped or switched.");
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --name <new-name>`);
+    expect(text).not.toContain("Switch to ");
+    expect(text).not.toContain("move them out of");
     expect(text).not.toContain("may have happened");
+  });
+
+  it("offers the backend's suggested alternative account beside separate sign-in on an occupied-folder refusal (#3530)", async () => {
+    const code = "provider_credential_profile_unavailable";
+    const { f, report, text } = await switchRefused(code, undefined, "credential_overlay_wrong_type: the account " +
+      "folder has its own sessions where Dure links the shared ones from the provider's home; leave them intact; " +
+      "use another account or add a new one", { reasonCheck: "credential_overlay_wrong_type", alternative: "Spare-1" });
+    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", alternative: "Spare-1",
+      error: { remoteCode: code, reasonCheck: "credential_overlay_wrong_type", alternative: "Spare-1" } });
+    expect(text).toContain(`Switch to Spare-1: dure runs switch-account ${f.entry.name} --account Spare-1 --confirm-restart`);
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --name <new-name>`);
+  });
+
+  it("discloses an occupied target folder in preview before suggesting Apply and offers backend suggestion + separate sign-in (#3530)", async () => {
+    const f = accountFixture("claude");
+    f.backend.profile.expected.capabilities = [
+      ...(f.backend.profile.expected.capabilities ?? []),
+      "account_recovery.suggestion.v1",
+    ];
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "provider_recovery.get") {
+        const res = await request(backend, r);
+        return {
+          ...res,
+          result: {
+            ...res.result,
+            profiles: [
+              ...res.result.profiles,
+              { schemaVersion: 1, providerId: f.entry.providerId, referenceId: "spare", credentialGeneration: "generation-3" },
+            ],
+            blockedProfiles: [
+              {
+                schemaVersion: 1,
+                providerId: f.entry.providerId,
+                referenceId: "work",
+                credentialGeneration: "generation-2",
+                check: "credential_overlay_wrong_type",
+                entries: ["sessions"],
+              },
+            ],
+          },
+        };
+      }
+      if (r.operation === "agent_recovery.read" && r.body?.suggest === true) {
+        return {
+          result: {
+            schemaVersion: 1,
+            recovery: null,
+            moves: [],
+            suggestion: {
+              schemaVersion: 1,
+              providerId: f.entry.providerId,
+              referenceId: "spare",
+              credentialGeneration: "generation-3",
+            },
+          },
+        };
+      }
+      return request(backend, r);
+    });
+    const report = await collectRunsCommand({
+      ...f,
+      opts: { ...f.opts, confirmRestart: false, backendSpecified: true, backend: f.backend.profile.id },
+    });
+    const text = formatRunsCommand(report);
+    expect(report.accountSwitch).toMatchObject({
+      ok: false,
+      state: "refused",
+      execution: "not_requested",
+      alternative: "spare",
+      blockedFolder: { check: "credential_overlay_wrong_type", names: ["sessions"], more: 0 },
+      error: { remoteCode: "provider_credential_profile_unavailable", reasonCheck: "credential_overlay_wrong_type" },
+    });
+    expect(text).toContain("The account folder has its own sessions where Dure links the shared ones from the " +
+      "provider's home; leave them intact; use another account or add a new one. Nothing was stopped or switched.");
+    expect(text).toContain(`Switch to spare: dure runs switch-account ${f.entry.name} --account spare --backend ${f.backend.profile.id}`);
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --backend ${f.backend.profile.id} --name <new-name>`);
+    expect(text).not.toContain("Apply:");
+    expect(text).not.toContain("move them out of");
   });
 
   it("names any other check of the new account's folder a switch was refused for, and what fixes it (#2662)", async () => {
