@@ -61,11 +61,13 @@ function postJson(baseUrl, pathname, body) {
 /** A stand-in for the pinned Agent SDK `startup()` used to verify every pass
  * and failure path of `claudeTurnSettingsProblems` without launching Claude. */
 function fakeSdkStartup({
-  obeysLaunch = true,
+  obeysLaunchModel = true,
+  obeysLaunchEffort = true,
   obeysBetweenTurns = true,
   obeysMidTurn = true,
   recordsTranscript = true,
   writesSettings = false,
+  writesSettingsOnClose = false,
   hasApplyFlagSettings = true,
   sendAuxiliaryTraffic = false,
   transcriptNoise = false,
@@ -73,15 +75,20 @@ function fakeSdkStartup({
 } = {}) {
   return async ({ options }) => {
     if (observedCalls) observedCalls.options = options;
-    const current = obeysLaunch
-      ? { model: options.model, effort: options.effort }
-      : { model: "claude-haiku-4-5-20251001", effort: "low" };
+    const current = {
+      model: obeysLaunchModel ? options.model : "claude-haiku-4-5-20251001",
+      effort: obeysLaunchEffort ? options.effort : "medium",
+    };
     const configDir = options.env.CLAUDE_CONFIG_DIR;
     const baseUrl = options.env.ANTHROPIC_BASE_URL;
     const transcript = join(configDir, "projects", "demo", "session-1.jsonl");
     let flagCalls = 0;
     let releaseToolStep = null;
     const toolStepReleased = new Promise((resolve) => { releaseToolStep = resolve; });
+
+    const mutateSettings = () => {
+      writeFileSync(join(configDir, "settings.json"), JSON.stringify({ model: current.model }));
+    };
 
     return {
       close() {
@@ -91,9 +98,11 @@ function fakeSdkStartup({
         const queryObj = {
           close() {
             releaseToolStep?.();
+            if (writesSettingsOnClose) mutateSettings();
           },
           async [Symbol.asyncDispose]() {
             releaseToolStep?.();
+            if (writesSettingsOnClose) mutateSettings();
           },
           async *[Symbol.asyncIterator]() {
             for await (const _prompt of input) {
@@ -190,9 +199,7 @@ function fakeSdkStartup({
               if (settings.model) current.model = settings.model;
               if (settings.effortLevel) current.effort = settings.effortLevel;
             }
-            if (writesSettings) {
-              writeFileSync(join(configDir, "settings.json"), JSON.stringify({ model: current.model }));
-            }
+            if (writesSettings) mutateSettings();
             if (flagCalls === 2) releaseToolStep?.();
           };
         }
@@ -238,14 +245,25 @@ describe("the check of a real Claude Code's in-place turn settings (#2718)", () 
     ]);
   });
 
-  it("fails when the first turn falls back to the account settings instead of launch settings", async () => {
+  it("fails when the first turn falls back to the account model instead of launch settings", async () => {
     const problems = await claudeTurnSettingsProblems("claude", makeRoot(), {
       transcriptPollMs: 50,
-      startup: fakeSdkStartup({ obeysLaunch: false }),
+      startup: fakeSdkStartup({ obeysLaunchModel: false }),
     });
     expect(problems).toEqual([
       "The Chat's first turn asked the model for claude-haiku-4-5-20251001 at low, not claude-sonnet-4-6 at low",
       "The Chat's first turn is recorded in Claude's transcript as claude-haiku-4-5-20251001 at low, not claude-sonnet-4-6 at low",
+    ]);
+  });
+
+  it("fails when the first turn falls back to the account effort while keeping the launch model", async () => {
+    const problems = await claudeTurnSettingsProblems("claude", makeRoot(), {
+      transcriptPollMs: 50,
+      startup: fakeSdkStartup({ obeysLaunchEffort: false }),
+    });
+    expect(problems).toEqual([
+      "The Chat's first turn asked the model for claude-sonnet-4-6 at medium, not claude-sonnet-4-6 at low",
+      "The Chat's first turn is recorded in Claude's transcript as claude-sonnet-4-6 at medium, not claude-sonnet-4-6 at low",
     ]);
   });
 
@@ -297,6 +315,16 @@ describe("the check of a real Claude Code's in-place turn settings (#2718)", () 
     const problems = await claudeTurnSettingsProblems("claude", makeRoot(), {
       transcriptPollMs: 50,
       startup: fakeSdkStartup({ writesSettings: true }),
+    });
+    expect(problems).toEqual([
+      "applyFlagSettings changed the account's settings.json, which a pick for one Chat must leave alone",
+    ]);
+  });
+
+  it("fails when closing the SDK writes to the account's settings.json on exit", async () => {
+    const problems = await claudeTurnSettingsProblems("claude", makeRoot(), {
+      transcriptPollMs: 50,
+      startup: fakeSdkStartup({ writesSettingsOnClose: true }),
     });
     expect(problems).toEqual([
       "applyFlagSettings changed the account's settings.json, which a pick for one Chat must leave alone",

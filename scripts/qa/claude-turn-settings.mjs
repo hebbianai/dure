@@ -27,8 +27,9 @@ const TEARDOWN_MS = 5_000;
 const TRANSCRIPT_POLL_MS = 2_000;
 const TRANSCRIPT_POLL_STEP_MS = 50;
 
-/** The account's own settings, which a pick must leave alone. */
-const ACCOUNT = { model: "claude-haiku-4-5-20251001", effortLevel: "low" };
+/** The account's own settings, which a pick must leave alone. Distinct from
+ * STARTED on both model and effort so a fallback to either is caught. */
+const ACCOUNT = { model: "claude-haiku-4-5-20251001", effortLevel: "medium" };
 /** What the Chat starts with, what a between-turn pick asks for (alias +
  * ultracode), and what a mid-turn pick asks for before the second step. */
 const STARTED = { model: "claude-sonnet-4-6", effort: "low" };
@@ -510,11 +511,6 @@ export async function claudeTurnSettingsProblems(
     const turn2Ids = assistantIdsByTurn.get(2) ?? [];
     await checkStep("A turn after a between-turns pick", requestForAssistantId(turn2Ids[0]), BETWEEN_TURNS);
     await checkStep("The next step after a mid-turn pick", requestForAssistantId(turn2Ids[1]), MID_TURN);
-
-    // 4. Account settings.json must stay untouched.
-    if (fs.readFileSync(settingsPath, "utf8") !== accountSettings) {
-      problems.push("applyFlagSettings changed the account's settings.json, which a pick for one Chat must leave alone");
-    }
   } catch (error) {
     problems.push(`The check could not finish: ${error.message}`);
   } finally {
@@ -530,6 +526,12 @@ export async function claudeTurnSettingsProblems(
     }
     if (pump) await withTimeout(pump, TEARDOWN_MS, "Claude SDK pump close").catch(() => {});
     await standIn.close();
+  }
+  // 4. Account settings.json must stay untouched through teardown and exit.
+  let afterSettings = null;
+  try { afterSettings = fs.readFileSync(settingsPath, "utf8"); } catch {}
+  if (afterSettings !== accountSettings) {
+    problems.push("applyFlagSettings changed the account's settings.json, which a pick for one Chat must leave alone");
   }
   return problems;
 }
