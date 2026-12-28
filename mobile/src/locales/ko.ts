@@ -786,6 +786,8 @@ export const ko: Record<string, string> = {
   "agentChat.notice.remoteMessage": "{sender}에게서 온 메시지",
   "agentChat.notice.accountMove.limit": "사용량 한도에 닿아 다른 계정으로 옮겼습니다. 에이전트가 이어서 작업합니다.",
   "agentChat.notice.accountMove.other": "다른 계정으로 옮겼습니다. 에이전트가 이어서 작업합니다.",
+  "agentChat.notice.providerMove.limit": "사용량 한도에 닿아 {provider}로 옮겼습니다. 에이전트가 이어서 작업합니다.",
+  "agentChat.notice.providerMove.other": "{provider}로 옮겼습니다. 에이전트가 이어서 작업합니다.",
   "agentChat.notice.remoteSender": "{backend}의 {agent}",
   "agentChat.notice.labelSender": "“{label}”",
   "agentChat.stop": "중지",
