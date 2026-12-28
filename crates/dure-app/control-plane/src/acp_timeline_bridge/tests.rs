@@ -1789,9 +1789,15 @@ async fn a_message_joins_the_running_turn() {
             requested_at_ms: now_ms().unwrap(),
         };
         let sent = service.steer_turn(attached.commands.as_ref(), &intent, None);
-        sent.await.unwrap().state
+        match sent.await {
+            Ok(receipt) => Ok(receipt.state),
+            Err(crate::agent_conversation::AgentConversationErrorV1::Provider(refused)) => {
+                Err(refused.detail)
+            }
+            Err(error) => panic!("{error}"),
+        }
     };
-    assert_eq!(steer(2, 1).await, AgentTurnEffectStateV1::Accepted);
+    assert_eq!(steer(2, 1).await, Ok(AgentTurnEffectStateV1::Accepted));
     {
         let agent = acp.agent();
         let sent = agent.sent.iter().find(|m| m["method"] == "_dure/steer");
@@ -1805,7 +1811,7 @@ async fn a_message_joins_the_running_turn() {
         );
     }
     acp.agent().open.push(permission(7));
-    assert_eq!(steer(3, 1).await, AgentTurnEffectStateV1::Failed);
+    assert_eq!(steer(3, 1).await, Err("Answer it first".into()));
     drop(acp);
     drop(attached);
 
