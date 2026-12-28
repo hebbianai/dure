@@ -14,13 +14,20 @@ use crate::claude_config::{self, Document, Environment};
 /// Whether the provider `provider_id`, started by this command, reports its
 /// own start, so that its silence means something stands in the way.
 ///
-/// True for a Claude Code that Dure gives its hooks: every launcher passes them
-/// as `--settings`, straight or in the command line of a shell. A Claude
-/// started without them, the relay of a Chat, which reports for itself, and
-/// every provider that may say nothing until its first turn (Codex,
-/// Antigravity) are not known to.
+/// Gemini's managed extension reports SessionStart when the launch gives
+/// it a hook path. Claude Code receives its hooks through `--settings`,
+/// directly or in a shell command. A Chat relay reports for itself. Other
+/// providers such as Codex and Antigravity may stay silent until a turn.
 #[must_use]
-pub fn reports_start(provider_id: &str, program: &Path, arguments: &[String]) -> bool {
+pub fn reports_start(
+    provider_id: &str,
+    program: &Path,
+    arguments: &[String],
+    environment: Environment<'_>,
+) -> bool {
+    if provider_id == "gemini" {
+        return environment("DURE_GEMINI_HOOK_PATH").is_some_and(|path| !path.is_empty());
+    }
     if !provider_reports_start(provider_id) {
         return false;
     }
@@ -35,7 +42,7 @@ pub fn reports_start(provider_id: &str, program: &Path, arguments: &[String]) ->
 /// Whether `provider_id` is one that reports its own start at all.
 #[must_use]
 pub fn provider_reports_start(provider_id: &str) -> bool {
-    provider_id == "claude"
+    matches!(provider_id, "claude" | "gemini")
 }
 
 /// Whether the account `provider_id` starts on is known before it runs: the
@@ -258,7 +265,21 @@ mod tests {
 
     fn reports(provider: &str, command: &[&str]) -> bool {
         let arguments: Vec<String> = command[1..].iter().map(|one| (*one).to_owned()).collect();
-        reports_start(provider, Path::new(command[0]), &arguments)
+        reports_start(provider, Path::new(command[0]), &arguments, &|_| None)
+    }
+
+    #[test]
+    fn only_a_managed_gemini_reports_session_start() {
+        assert!(provider_reports_start("gemini"));
+        let managed =
+            |name: &str| (name == "DURE_GEMINI_HOOK_PATH").then(|| OsString::from("/hook"));
+        assert!(reports_start("gemini", Path::new("gemini"), &[], &managed));
+        assert!(!reports_start("codex", Path::new("gemini"), &[], &managed));
+        assert!(!reports_start("gemini", Path::new("gemini"), &[], &|_| {
+            Some(OsString::new())
+        }));
+        assert!(!reports("gemini", &["gemini"]));
+        assert!(!reports("codex", &["gemini"]));
     }
 
     #[test]

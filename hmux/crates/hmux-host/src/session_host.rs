@@ -410,12 +410,12 @@ impl SessionHost {
         Ok(())
     }
 
-    /// The provider this session launched reports its own start; see
-    /// `TerminalReplay::expect_start`.
-    pub fn expect_start(
+    /// The provider launched in this epoch and the report, if any, to expect.
+    pub fn observe_provider_start(
         &mut self,
         expected_fence: &SessionFence,
-        expected: crate::terminal_replay::ExpectedStart,
+        provider: Option<crate::local_protocol::AgentProvider>,
+        expected: Option<crate::terminal_replay::ExpectedStart>,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -423,7 +423,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.expect_start(std::time::Instant::now(), expected);
+        replay.observe_provider_start(provider, expected);
         Ok(())
     }
 
