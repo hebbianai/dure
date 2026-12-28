@@ -29,6 +29,7 @@ pub(crate) fn apply_input(
     record_id: u64,
     record: &TerminalStateRecord,
     admission: InputAdmission,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     sender_left: &mut dyn FnMut() -> bool,
 ) -> Result<TerminalStateRecord> {
     // The connection-local record sequence fences resize order. Terminal output
@@ -107,6 +108,7 @@ pub(crate) fn apply_input(
         PtyInput::Structured(intent),
         input_effect,
         admission,
+        input_actor,
         None,
         Some(InputTimingCorrelation {
             client_id,
@@ -167,6 +169,7 @@ pub(crate) fn apply_viewport(
                 PtyInput::Bytes(&application.pty_bytes),
                 ControllerInputEffect::ControlOnly,
                 InputAdmission::Ordinary,
+                None,
                 None,
                 None,
                 None,
@@ -334,6 +337,7 @@ mod tests {
         IngressPermissions {
             viewport: true,
             input: true,
+            input_actor: None,
             agent_prompt: Some(AgentPromptCapabilitySelection::Targeted),
             process_observed_agent_prompt: true,
             agent_prompt_while_working: true,
