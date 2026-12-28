@@ -554,7 +554,7 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   }
   if (flag !== undefined) {
     if (flagAsRecipient || opts.rest.length > leadingPositionals + 1) {
-      throw misusedOption(unknownSendFlag(flag, Object.keys(SEND_OPTIONS)));
+      throw misusedOption(unknownSendFlag(flag, Object.keys(SEND_OPTIONS), leadingPositionals > 0));
     }
     throw misusedOption(`${flag} reads as an option, not a message. To send it as the message, put it after --. Nothing was sent.`);
   }
@@ -563,7 +563,7 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   const options = { ...MESSAGE_OPTIONS, "--deadline-ms": 1 };
   const { outcome, token } = classifyMessageArgs(args, { options, leadingPositionals, rejectUnknown: true });
   if (token === "--parent") throw misusedOption(PARENT_PLACEMENT);
-  if (outcome === "unknown") throw misusedOption(unknownSendFlag(token, Object.keys(options)));
+  if (outcome === "unknown") throw misusedOption(unknownSendFlag(token, Object.keys(options), leadingPositionals > 0));
   return false;
 }
 

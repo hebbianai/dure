@@ -243,10 +243,11 @@ test.each([
   expect(refusal).toMatchObject({ code: "wait_arguments_invalid", message });
 });
 
-test("says that a tracking file isn't there, and where its path comes from", async () => {
+// One that isn't there, and one "inside" a file, which the system reports another way.
+test.each([path.join(os.tmpdir(), "dure-wait-test-no-such-receipt.json"), path.join(cli, "receipt.json")])(
+  "says that a tracking file isn't there, and where its path comes from: %s", async (missing) => {
   const resolveContext = vi.fn();
   const output = vi.fn();
-  const missing = path.join(os.tmpdir(), "dure-wait-test-no-such-receipt.json");
   expect(await runWaitCommand(["--message", missing, "--json"], { resolveContext, output })).toBe(2);
   expect(resolveContext).not.toHaveBeenCalled();
   expect(JSON.parse(output.mock.calls[0][0]).error).toEqual({ code: "wait_arguments_invalid",

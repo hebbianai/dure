@@ -709,7 +709,7 @@ function trackingFile(path) {
   try {
     return readMessageTracking(path);
   } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
+    if (!["ENOENT", "ENOTDIR"].includes(error?.code)) throw error;
     return invalid(`No tracking file at ${path}: --message takes the receiptPath that dure send --track printed.`);
   }
 }
