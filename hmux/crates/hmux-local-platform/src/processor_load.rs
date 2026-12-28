@@ -21,7 +21,8 @@ impl ProcessorLoad {
     #[must_use]
     pub fn per_core(&self) -> Option<f64> {
         self.one_minute
-            .zip(self.logical_cores)
+            .filter(|load| load.is_finite() && *load >= 0.0)
+            .zip(self.logical_cores.filter(|cores| *cores > 0))
             .map(|(load, cores)| load / cores as f64)
     }
 
@@ -106,5 +107,21 @@ mod tests {
         assert_eq!(level(Some(8.0)), "elevated");
         assert_eq!(level(Some(8.1)), "critical");
         assert_eq!(level(None), "unknown");
+        assert_eq!(
+            ProcessorLoad {
+                one_minute: Some(f64::NAN),
+                logical_cores: Some(4),
+            }
+            .level(),
+            "unknown"
+        );
+        assert_eq!(
+            ProcessorLoad {
+                one_minute: Some(1.0),
+                logical_cores: Some(0),
+            }
+            .level(),
+            "unknown"
+        );
     }
 }

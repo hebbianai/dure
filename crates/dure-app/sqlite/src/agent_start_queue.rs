@@ -76,7 +76,7 @@ impl SqliteDomainStore {
                         reason: "queue idempotency key was reused with different input".into(),
                     });
                 }
-                let ordinal = ordinal_of_on(&mut connection, &existing.queue_id).await?;
+                let ordinal = ordinal_of_on(&mut connection, &existing).await?;
                 return Ok((existing, ordinal));
             }
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_start_queue")
@@ -112,7 +112,7 @@ impl SqliteDomainStore {
             let record = by_id_on(&mut connection, queue_id)
                 .await?
                 .ok_or_else(|| storage("agent_start_queue_missing", queue_id.to_string()))?;
-            let ordinal = ordinal_of_on(&mut connection, queue_id).await?;
+            let ordinal = ordinal_of_on(&mut connection, &record).await?;
             Ok((record, ordinal))
         }
         .await;
@@ -362,14 +362,21 @@ async fn by_key_on(
 
 async fn ordinal_of_on(
     connection: &mut SqliteConnection,
-    queue_id: &QueueItemIdV1,
+    record: &QueuedStartRecordV1,
 ) -> Result<usize, DomainStoreErrorV1> {
-    let items = list_on(connection).await?;
-    items
-        .iter()
-        .position(|item| item.queue_id == *queue_id)
-        .map(|index| index + 1)
-        .ok_or_else(|| storage("agent_start_queue_missing", queue_id.to_string()))
+    let ahead: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM agent_start_queue
+        WHERE position < ?1
+           OR (position = ?1 AND created_at_ms < ?2)
+           OR (position = ?1 AND created_at_ms = ?2 AND queue_id < ?3)"#,
+    )
+    .bind(record.position)
+    .bind(record.created_at_ms)
+    .bind(record.queue_id.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("ordinal_queued_agent_start", error))?;
+    Ok(usize::try_from(ahead).unwrap_or(0).saturating_add(1))
 }
 
 fn from_row(row: SqliteRow) -> Result<QueuedStartRecordV1, DomainStoreErrorV1> {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
+import { BackendTransportError, remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import {
   AGENT_SPAWN_QUEUE_CAPABILITY,
   enqueueAgentRun,
@@ -81,6 +82,34 @@ describe("dure run --when-room", () => {
     expect(formatQueuedRun(report)).toBe("queued #3 (queue-8f2a1c000001): waits for room on this computer");
   });
 
+  it("sends remote parent as parentClient via spawnParentRequestFields", async () => {
+    const requestBackend = vi.fn(async (_profile, envelope) => {
+      expect(envelope.body.start.parentClient).toEqual({
+        clientId: "client-0123456789abcdef",
+        agentId: "agent-parent-1",
+      });
+      expect(envelope.body.start).not.toHaveProperty("parentClaim");
+      return {
+        result: {
+          schemaVersion: 1,
+          item: { queueId: "queue-remote01", position: 1, waitReason: null },
+        },
+      };
+    });
+
+    const report = await enqueueAgentRun({
+      projectPath: "/repo",
+      providerId: "claude",
+      parent: { clientId: "client-0123456789abcdef", agentId: "agent-parent-1" },
+      prompt: "Remote child work",
+      idempotencyKey: "run-remote-parent",
+      backend: queueBackend(),
+      requestBackend,
+    });
+    expect(report.ok).toBe(true);
+    expect(formatQueuedRun(report)).toBe("queued #1 (queue-remote01): starting now");
+  });
+
   it("omits executionProfile and accountChoice for providerId auto", async () => {
     const requestBackend = vi.fn(async (_profile, envelope) => {
       expect(envelope.body.start.providerId).toBe("auto");
@@ -129,11 +158,11 @@ describe("dure run --when-room", () => {
     expect(requestBackend).not.toHaveBeenCalled();
   });
 
-  it("formats every queue wait reason in lowercase plain English", () => {
+  it("formats every queue wait reason in lowercase plain English using catalog labels", () => {
     expect(formatQueueWaitReason(null)).toBe("starting now");
     expect(formatQueueWaitReason({ kind: "computer_busy" })).toBe("waits for room on this computer");
     expect(formatQueueWaitReason({ kind: "usage_limit", providerId: "claude", accountName: "Work" }))
-      .toBe("waits for Claude (Work)");
+      .toBe("waits for Claude Code (Work)");
     expect(formatQueueWaitReason({ kind: "usage_limit", providerId: "codex", resetsAtMs: Date.UTC(2026, 0, 2, 15, 30) }))
       .toMatch(/^waits for Codex, free again at /);
     expect(formatQueueWaitReason({ kind: "account_removed", accountName: "Old" }))
@@ -240,7 +269,7 @@ describe("dure runs queue", () => {
     expect(formatRunsCommand(listed)).toBe([
       "Room: 4/4 working (auto (4))",
       "POS\tID\tPROVIDER\tTITLE\tSTATUS",
-      "#1\tqueue-001\tClaude\tFix queue tests\twaits for room on this computer",
+      "#1\tqueue-001\tClaude Code\tFix queue tests\twaits for room on this computer",
     ].join("\n"));
 
     const started = await test.run(["queue", "start", "queue-001"]);
@@ -292,20 +321,26 @@ describe("dure runs queue", () => {
     expect(test.requestBackend).not.toHaveBeenCalled();
   });
 
-  it("surfaces blocked start_now wait reason cleanly", async () => {
+  it("surfaces blocked start_now wait reason cleanly through BackendTransportError", async () => {
+    const profile = queueBackend().profile;
     const test = fixture({
       handler: async () => {
-        throw Object.assign(new Error("This queued start cannot launch now."), {
-          code: "backend_transport_remote_error",
-          remoteCode: "agent_start_queue_start_blocked",
-          details: { waitReason: { kind: "account_removed", accountName: "Work" } },
+        const details = remoteRefusalDetails(profile, {
+          code: "agent_start_queue_start_blocked",
+          details: {
+            disposition: "terminal",
+            queueId: "queue-001",
+            waitReason: { kind: "account_removed", providerId: "claude", accountName: "Work" },
+          },
         });
+        throw new BackendTransportError("backend_transport_remote_error", { details });
       },
     });
     const res = await test.run(["queue", "start", "queue-001"]);
     expect(res.ok).toBe(false);
     expect(runsCommandExitCode(res)).toBe(2);
     expect(res.error.code).toBe("agent_start_queue_start_blocked");
+    expect(res.error.waitReason).toEqual({ kind: "account_removed", providerId: "claude", accountName: "Work" });
     expect(formatRunsCommand(res)).toContain('account "Work" was removed');
   });
 });

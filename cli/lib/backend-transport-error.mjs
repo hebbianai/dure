@@ -170,10 +170,28 @@ export function environmentRecipeRefusalDetails(details) {
   };
 }
 
+function parseQueueWaitReason(reason) {
+  if (!reason || typeof reason !== "object" || Array.isArray(reason) || !validTransportToken(reason.kind)) {
+    return undefined;
+  }
+  return {
+    kind: reason.kind,
+    ...(validTransportToken(reason.providerId) ? { providerId: reason.providerId } : {}),
+    ...(typeof reason.accountName === "string" && reason.accountName.length <= 160 ? { accountName: reason.accountName } : {}),
+    ...(Number.isSafeInteger(reason.resetsAtMs) ? { resetsAtMs: reason.resetsAtMs } : {}),
+    ...(typeof reason.model === "string" && reason.model.length <= 160 ? { model: reason.model } : {}),
+    ...(typeof reason.trustRequired === "boolean" ? { trustRequired: reason.trustRequired } : {}),
+    ...(validTransportToken(reason.code) ? { code: reason.code } : {}),
+    ...(Number.isSafeInteger(reason.workingAgents) ? { workingAgents: reason.workingAgents } : {}),
+    ...(Number.isSafeInteger(reason.maxWorking) ? { maxWorking: reason.maxWorking } : {}),
+    ...(typeof reason.loadCritical === "boolean" ? { loadCritical: reason.loadCritical } : {}),
+  };
+}
+
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, queueId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
@@ -181,6 +199,7 @@ export function remoteRefusalDetails(profile, error) {
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
   const outboxFull = parseOutboxFull(error.details?.outboxFull);
+  const waitReason = parseQueueWaitReason(error.details?.waitReason);
   return {
     code: error.code,
     ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
@@ -207,6 +226,9 @@ export function remoteRefusalDetails(profile, error) {
     // When the usage limit a resting agent waits for resets (#3928).
     ...(Number.isSafeInteger(error.details?.limitResetsAtMs) ? { limitResetsAtMs: error.details.limitResetsAtMs } : {}),
     ...(outboxFull ? { outboxFull } : {}),
+    // Why a queued start could not launch immediately (#4858).
+    ...(validTransportToken(queueId) ? { queueId } : {}),
+    ...(waitReason ? { waitReason } : {}),
     // The profile a consent refused for another of its backend's is on through.
     ...(validTransportToken(throughProfileId) ? { throughProfileId } : {}),
   };

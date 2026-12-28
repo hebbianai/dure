@@ -1,9 +1,12 @@
 mod account;
 mod provider;
-#[cfg(test)]
-pub(crate) use account::alternative;
-pub(crate) use account::{Need, candidate, for_cloud};
-pub(crate) use provider::{check_room as check_auto_provider_room, suggest};
+pub(crate) use account::{
+    Choice as AccountChoice, Launch, Need, alternative, candidate, for_cloud,
+};
+pub(crate) use provider::{
+    AutoSettings, check_room as check_auto_provider_room, is_supported as provider_plan_supported,
+    suggest,
+};
 
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};

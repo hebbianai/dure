@@ -197,6 +197,26 @@ pub(crate) async fn suggest_name(
     Ok(json!({"schemaVersion":1,"name":name}))
 }
 
+/// Validates the note and attachment paths using `agent_start`'s exact prompt contract.
+pub(crate) fn validate_prompt(
+    note: &str,
+    attachments: &[String],
+) -> Result<String, BackendDispatchError> {
+    prompt(note, attachments)
+}
+
+/// Whether `note` and `attachments` match the prompt digest recorded on an
+/// already-planned spawn receipt.
+pub(crate) fn prompt_matches_receipt(
+    note: &str,
+    attachments: &[String],
+    planned: Option<&AgentSpawnPromptDigestV1>,
+) -> bool {
+    prompt(note, attachments)
+        .ok()
+        .is_some_and(|written| planned_prompt(written, planned, note, attachments).is_some())
+}
+
 /// The note as written, or with files the shared prompt attachment contract's
 /// text for it. Work keeps the original text separately, with files retained
 /// by its existing uploader.

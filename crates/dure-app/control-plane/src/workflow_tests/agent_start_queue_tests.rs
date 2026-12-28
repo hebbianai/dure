@@ -99,7 +99,7 @@ async fn queue_backend(
 }
 
 #[tokio::test]
-async fn queued_starts_wait_for_computer_room_and_start_in_fifo_order() {
+async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     let (_root, state, launcher, _) =
         queue_backend(vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed]).await;
     // Cap working agents at 1 and simulate 1 busy terminal agent.
@@ -163,7 +163,7 @@ async fn queued_starts_wait_for_computer_room_and_start_in_fifo_order() {
     assert_eq!(reordered["position"], 1);
     assert_eq!(reordered["items"][0]["queueId"], second_id);
 
-    // Critical Hmux processor load (>2 waiting per core) also holds starts even with 0 working agents.
+    // Critical Hmux processor load (>2 waiting per core) holds starts even with 0 working agents.
     state
         .start_queue
         .set_working_terminals_for_test(BTreeSet::new());
@@ -183,12 +183,14 @@ async fn queued_starts_wait_for_computer_room_and_start_in_fifo_order() {
     assert_eq!(listed["room"]["loadLevel"], "critical");
     assert_eq!(listed["items"][0]["waitReason"]["loadCritical"], true);
 
-    // Normal load + room for 1 starts only the front item (which we moved up!).
+    // Normal load + room for 1 starts only the front item (moved up), AND a
+    // second immediate tick before the next HostPass does NOT stampede past maxWorking=1.
     state.start_queue.set_load_override(Some(ProcessorLoad {
         one_minute: Some(1.0),
         logical_cores: Some(8),
     }));
     agent_start_queue::tick(&state, now + 2000).await.unwrap();
+    agent_start_queue::tick(&state, now + 2100).await.unwrap();
     assert_eq!(launcher.requests().len(), 1);
     let remaining = call(
         &state,
@@ -199,6 +201,7 @@ async fn queued_starts_wait_for_computer_room_and_start_in_fifo_order() {
     .unwrap();
     assert_eq!(remaining["items"].as_array().unwrap().len(), 1);
     assert_eq!(remaining["items"][0]["title"], "First task");
+    assert_eq!(remaining["room"]["workingAgents"], 1);
 
     // Reset limit to Auto.
     let reset = call(
@@ -436,6 +439,61 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
     .unwrap();
     assert_eq!(removed["queueId"], perm_id);
     assert!(root.path().exists());
+}
+
+#[tokio::test]
+async fn failed_launch_stays_in_queue_with_reason_and_get_returns_full_note() {
+    let (_root, state, _, _) =
+        queue_backend(vec![LaunchOutcome::Fail("provider_launch_failed")]).await;
+    let long_note = format!("Audit module: {}", "x".repeat(400));
+    let enqueued = call(
+        &state,
+        agent_start_queue::ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-fail-launch",
+            "start": start_body("q-fail-launch", "codex", &long_note),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+    // List projects compact notePreview; get returns the full note.
+    assert!(enqueued["item"].get("note").is_none());
+    assert!(
+        enqueued["item"]["notePreview"]
+            .as_str()
+            .unwrap()
+            .ends_with('…')
+    );
+    let detail = call(
+        &state,
+        agent_start_queue::GET_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail["item"]["note"], long_note);
+
+    // Start now fails cleanly instead of deleting the item or returning success.
+    let err = call(
+        &state,
+        agent_start_queue::START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "agent_start_queue_start_blocked");
+    let listed = call(
+        &state,
+        agent_start_queue::LIST_OPERATION,
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["waitReason"]["kind"], "start_blocked");
+    assert_eq!(listed["items"][0]["canStartNow"], false);
 }
 
 #[tokio::test]

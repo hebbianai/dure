@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::ServiceState;
 use crate::agent_start::proven_environment;
 
-#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Choice {
+pub(crate) enum Choice {
     /// Nobody picked the account for this agent: the one Dure takes first
     /// among the listed ones, which can be the selected one.
     Automatic,

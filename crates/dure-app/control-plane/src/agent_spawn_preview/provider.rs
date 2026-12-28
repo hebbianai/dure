@@ -14,6 +14,7 @@ use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_
 
 pub(crate) mod suggest;
 
+pub(crate) use suggest::Settings as AutoSettings;
 use suggest::Settings;
 
 struct Candidate {
@@ -67,40 +68,42 @@ pub(super) async fn choose(
 /// using the exact same `select` rules as planning a start.
 pub(crate) async fn check_room(
     state: &ServiceState,
-    body: &Value,
+    settings: Settings,
 ) -> Result<Value, BackendDispatchError> {
-    let settings = Settings {
-        schema_version: 1,
-        model: body
-            .get("model")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value(v).ok()),
-        effort: body
-            .get("effort")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value(v).ok()),
-        interaction_preference: body
-            .get("interactionPreference")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value(v).ok()),
-        send_delivery: body
-            .get("sendDelivery")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value(v).ok()),
-        permission_override: body
-            .get("permissionOverride")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value(v).ok()),
-        has_setup_command: body.get("setupCommand").is_some_and(|v| !v.is_null()),
-    };
     select(state, settings, None, Instant::now() + CHECK_TIME)
         .await
         .map(|(_, notice)| notice)
+}
+
+/// Checks whether a concrete provider/profile supports the requested launch
+/// settings, reusing the same `supported` check as `agent_spawn_preview` plus
+/// terminal fallback for providers without a chat runtime.
+pub(crate) fn is_supported(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    execution_profile: &AgentExecutionProfileV1,
+    settings: Settings,
+) -> bool {
+    let candidate = Candidate {
+        provider_id: provider_id.clone(),
+        execution_profile: execution_profile.clone(),
+        settings,
+    };
+    if supported(state, &candidate) {
+        return true;
+    }
+    if candidate.settings.interaction_preference.is_none()
+        && state
+            .structured_runtimes
+            .new_session_availability(provider_id)
+            .is_err()
+    {
+        let mut terminal = candidate;
+        terminal.settings.interaction_preference =
+            Some(dure_app::AgentSpawnInteractionPreferenceV1::NativeCli);
+        return supported(state, &terminal);
+    }
+    false
 }
 
 /// A suggestion uses the same constraints and existing allocations, but has

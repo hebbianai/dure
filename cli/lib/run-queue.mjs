@@ -3,29 +3,22 @@
 // moves up, takes out and changes the concurrency limit.
 
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { sendDeliveryUnsupported } from "./agent-spawn-query.mjs";
 import { AGENT_SPAWN_UNATTENDED_CAPABILITY, startRequest } from "./agent-start-query.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { spawnParentRequestFields } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
 
 export const AGENT_SPAWN_QUEUE_CAPABILITY = "agent_spawn.queue.v1";
 
-const PROVIDER_LABELS = Object.freeze({
-  claude: "Claude",
-  codex: "Codex",
-  gemini: "Gemini",
-  antigravity: "Antigravity",
-  grok: "Grok",
-  kimi: "Kimi",
-  opencode: "OpenCode",
-  auto: "Auto",
-});
-
 function providerLabel(id) {
-  return PROVIDER_LABELS[id] ?? id;
+  if (id === "auto") return "Auto";
+  return PROVIDERS[id]?.label ?? id;
 }
 
 /** Plain-English reason for CLI output (lower case after the colon). */
@@ -79,6 +72,19 @@ function unsupportedError(backend, verb) {
   return backendCapabilityUnsupported(backend, AGENT_SPAWN_QUEUE_CAPABILITY, verb);
 }
 
+function queueCatchError(error, profile) {
+  if (isBackendRequestError(error) || !error?.code) {
+    return backendRequestFailure(error, profile);
+  }
+  return {
+    code: error.code,
+    message: error.message,
+    ...(typeof error.remoteCode === "string" ? { remoteCode: error.remoteCode } : {}),
+    ...(error.waitReason ? { waitReason: error.waitReason } : {}),
+    ...(error.details ? { details: error.details } : {}),
+  };
+}
+
 /** Enqueues a `dure run --when-room` start on the target backend. */
 export async function enqueueAgentRun({
   explicitName,
@@ -94,6 +100,7 @@ export async function enqueueAgentRun({
   effort,
   executionProfile,
   setupCommand,
+  runtime,
   interactionPreference,
   parent,
   sendDelivery,
@@ -112,6 +119,19 @@ export async function enqueueAgentRun({
   const base = { schemaVersion: 1, apiVersion: "dure.run-queue/v1", action: "enqueue" };
   const refusal = unsupportedError(backend, "queue a start for when there is room");
   if (refusal) return { ...base, ok: false, error: refusal };
+
+  if (runtime === "chat" && providerId !== "auto" && PROVIDERS[providerId] && !PROVIDERS[providerId].structuredChat) {
+    return {
+      ...base,
+      ok: false,
+      error: {
+        code: "agent_spawn_chat_unsupported",
+        message: `${providerLabel(providerId)} does not have a chat runtime. Omit --runtime chat or pass --runtime terminal.`,
+      },
+    };
+  }
+  const deliveryRefusal = await sendDeliveryUnsupported({ providerId, sendDelivery, backend, deadlineMs });
+  if (deliveryRefusal) return { ...base, ok: false, error: deliveryRefusal };
 
   const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
   const project = await wholeProjectId(projectId, { backend, requestBackend, previewWait });
@@ -137,7 +157,7 @@ export async function enqueueAgentRun({
     ...(interactionPreference === undefined ? {} : { interactionPreference }),
     ...(setupCommand === undefined ? {} : { setupCommand }),
     ...(sendDelivery === undefined ? {} : { sendDelivery }),
-    ...(parent ? { parentClaim: parent } : {}),
+    ...spawnParentRequestFields(parent, true),
   };
   const start = startRequest(baseReq, {
     prompt,
@@ -173,13 +193,7 @@ export async function enqueueAgentRun({
         : { item: result.item, room: result.room }),
     };
   } catch (error) {
-    return {
-      ...base,
-      ok: false,
-      error: isBackendRequestError(error) || !error?.code
-        ? backendRequestFailure(error, backend.profile)
-        : { code: error.code, message: error.message },
-    };
+    return { ...base, ok: false, error: queueCatchError(error, backend.profile) };
   }
 }
 
@@ -259,14 +273,7 @@ export async function collectRunsQueueCommand({
     const { result } = await queueRequest(backend, op, body, { requestBackend });
     return { ...base, ...chosenBackend, ok: true, room: result.room };
   } catch (error) {
-    return {
-      ...base,
-      ...chosenBackend,
-      ok: false,
-      error: isBackendRequestError(error) || !error?.code
-        ? backendRequestFailure(error, backend?.profile)
-        : { code: error.code, message: error.message },
-    };
+    return { ...base, ...chosenBackend, ok: false, error: queueCatchError(error, backend?.profile) };
   }
 }
 
@@ -280,7 +287,7 @@ function formatRoomSummary(room) {
 export function formatRunsQueueCommand(report) {
   if (!report.ok) {
     const code = report.error?.remoteCode ?? report.error?.code ?? "queue_failed";
-    const reason = report.error?.details?.waitReason;
+    const reason = report.error?.waitReason ?? report.error?.details?.waitReason;
     const suffix = reason ? `: ${formatQueueWaitReason(reason)}` : "";
     return `${code}: ${report.error?.message ?? "Queue request failed"}${suffix}`;
   }
