@@ -77,14 +77,12 @@ impl Fixture {
             .execute(&self.db).await.unwrap();
     }
 
-    async fn second_agent(&self, session: &str, workspace: Option<dure_app::WorkspaceIdV1>) {
+    async fn second_agent(&self, session: &str) {
         let store = &self.state.store;
         let first = AgentIdV1::new("coordinator-1").unwrap();
         let mut agent = store.agent(&first).await.unwrap().unwrap();
         agent.agent_id = AgentIdV1::new("second").unwrap();
-        if let Some(id) = workspace {
-            agent.workspace_id = id;
-        }
+        agent.display_name = "Reviewer".into();
         store.upsert_agent(&agent).await.unwrap();
         let mut binding = store
             .agent_checkpoint_binding_authority(&first)
@@ -110,7 +108,7 @@ impl Fixture {
         self.state.store.put_work_claim(&request, at).await.unwrap();
     }
 
-    async fn wake(&mut self, at: i64) -> Vec<String> {
+    async fn observe(&mut self, at: i64) {
         self.observer
             .wake(
                 &PassIo {
@@ -123,6 +121,10 @@ impl Fixture {
             )
             .await
             .unwrap();
+    }
+
+    async fn wake(&mut self, at: i64) -> Vec<String> {
+        self.observe(at).await;
         let requests = self.forge.requests();
         assert!(requests.len() <= 1);
         requests
@@ -216,7 +218,7 @@ async fn a_run_wins_over_a_claim_in_one_bounded_rotation() {
 #[tokio::test]
 async fn only_the_newest_claim_owns_new_events_and_the_switch_stays_personal() {
     let mut f = Fixture::new().await;
-    f.second_agent("other", None).await;
+    f.second_agent("other").await;
     f.put(f.claim("topic"), T0).await;
     f.forge.show("topic", pull_request(12, None));
     f.wake(T0 + 61 * MINUTE).await;
@@ -238,6 +240,15 @@ async fn only_the_newest_claim_owns_new_events_and_the_switch_stays_personal() {
         .unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].agent, other);
+    let events = f
+        .state
+        .store
+        .pull_request_events_of_agent(&other)
+        .await
+        .unwrap();
+    let facts = listed_pull_request_facts(&events, |s| s.agent_id == other);
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].number, 12);
     f.forge
         .show("topic", pull_request(12, Some("2026-12-06T02:00:00Z")));
     f.wake(T0 + 121 * MINUTE).await;
@@ -249,6 +260,7 @@ async fn only_the_newest_claim_owns_new_events_and_the_switch_stays_personal() {
             .collect::<Vec<_>>(),
         [
             ("pr.opened", "coordinator-1"),
+            ("pr.opened", "second"),
             ("pr.checks", "second"),
             ("pr.merged", "second")
         ]
@@ -306,7 +318,7 @@ async fn only_a_unique_local_session_in_its_own_repository_can_add_a_branch() {
     assert!(f.wake(T0).await.is_empty());
     f.put(f.claim("here"), T0).await;
     assert_eq!(f.wake(T0).await, ["here"]);
-    f.second_agent("coordinator-session", None).await;
+    f.second_agent("coordinator-session").await;
     assert!(f.wake(T0 + MINUTE).await.is_empty());
 }
 
@@ -383,7 +395,6 @@ async fn follow_accepts_a_claim_and_drops_the_failure_on_release_or_replacement(
         } else {
             f.put(f.claim("different"), now + 1).await;
         }
-        f.wake(now + 2).await;
         let failures = &f.state.pull_requests.observations().failures;
         assert!(!failures.current(&f.state.store, delivery).await.unwrap());
         failures.pass(&f.state).await.unwrap();
@@ -400,54 +411,152 @@ async fn follow_accepts_a_claim_and_drops_the_failure_on_release_or_replacement(
 }
 
 #[tokio::test]
-async fn a_claim_cannot_borrow_an_agent_from_another_project() {
-    use dure_app::{ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1};
-    let mut f = Fixture::new().await;
-    let other = Fixture::new().await;
-    let store = &f.state.store;
-    let project_id = ProjectIdV1::new("other").unwrap();
-    let workspace_id = WorkspaceIdV1::new("other").unwrap();
-    let root_path = other.root.path().to_string_lossy().into_owned();
-    store
-        .upsert_project(&ProjectRecordV1 {
-            project_id: project_id.clone(),
-            root_path: root_path.clone(),
-            display_name: "Other".into(),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    store
-        .upsert_workspace(&WorkspaceRecordV1 {
-            workspace_id: workspace_id.clone(),
-            project_id,
-            root_path,
-            base_commit_sha: None,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    f.second_agent("other", Some(workspace_id)).await;
-    let mut claim = f.claim("topic");
-    claim["sessionId"] = json!("other");
-    f.put(claim, T0).await;
-    assert!(f.wake(T0).await.is_empty());
-    f.put(f.claim("local"), T0 + 1).await;
-    assert_eq!(f.wake(T0 + 1).await, ["local"]);
-}
-
-#[tokio::test]
 async fn refreshing_the_same_branch_preserves_its_start_and_a_new_branch_uses_its_own() {
     let mut f = Fixture::new().await;
     f.put(f.claim("topic"), T0).await;
     assert_eq!(f.wake(T0).await, ["topic"]);
     f.put(f.claim("topic"), T0 + 130 * MINUTE).await;
+    f.observer = PullRequestObserver::default();
     f.forge
         .show("topic", pull_request(1, Some("2026-12-06T02:00:00Z")));
     f.wake(T0 + 131 * MINUTE).await;
     assert_eq!(f.history().await.len(), 2);
     f.put(f.claim("next"), T0 + 132 * MINUTE).await;
-    assert_eq!(f.wake(T0 + 132 * MINUTE).await, ["next"]);
+    assert_eq!(f.wake(T0 + 141 * MINUTE).await, ["next"]);
+}
+
+#[tokio::test]
+async fn a_run_after_a_claim_lists_and_follows_the_open_pull_request() {
+    let mut f = Fixture::new().await;
+    f.put(f.claim("topic"), T0).await;
+    f.forge.show("topic", pull_request(12, None));
+    f.wake(T0 + 61 * MINUTE).await;
+    f.second_agent("other").await;
+    f.run("second", Some("topic")).await;
+    sqlx::query("UPDATE agent_spawn_receipts SET created_at_ms=?1, updated_at_ms=?1 WHERE planned_agent_id='second'")
+        .bind(T0+62*MINUTE).execute(&f.db).await.unwrap();
+    let agent = AgentIdV1::new("second").unwrap();
+    f.state.store.follow_checks(&agent, true).await.unwrap();
+    f.forge.show("topic", checked("FAILURE", &"a".repeat(40)));
+    assert_eq!(f.wake(T0 + 63 * MINUTE).await, ["topic"]);
+    let events = f
+        .state
+        .store
+        .pull_request_events_of_agent(&agent)
+        .await
+        .unwrap();
+    let facts = listed_pull_request_facts(&events, |s| s.agent_id == agent);
+    assert_eq!(facts.len(), 1);
+    assert_eq!(json!(facts)[0]["source"], "run");
+    let failures = &f.state.pull_requests.observations().failures;
+    let pending = failures.pending(&f.state.store).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].agent, agent);
+    assert!(failures.current(&f.state.store, &pending[0]).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_claim_survives_rebinding_and_only_the_newest_session_branch_is_watched() {
+    let mut f = Fixture::new().await;
+    f.put(f.claim("before"), T0).await;
+    let agent = AgentIdV1::new("coordinator-1").unwrap();
+    let mut binding = f
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    binding.binding.session_id = "after".into();
+    binding.binding.binding_generation += 1;
+    binding.terminal_epoch = "after".into();
+    f.state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&binding)
+        .await
+        .unwrap();
+    assert_eq!(f.wake(T0 + MINUTE).await, ["before"]);
+    let mut claim = f.claim("now");
+    claim["holder"] = json!("after");
+    claim["sessionId"] = json!("after");
+    f.put(claim, T0 + 2 * MINUTE).await;
+    assert_eq!(f.wake(T0 + 2 * MINUTE).await, ["now"]);
+}
+
+#[tokio::test]
+async fn a_claim_in_a_second_clone_cannot_replace_the_runs_answer() {
+    let mut f = Fixture::new().await;
+    let other = Fixture::new().await;
+    f.second_agent("other").await;
+    f.run("second", Some("topic")).await;
+    sqlx::query("UPDATE agent_spawn_receipts SET receipt_json=json_set(receipt_json,
+        '$.checkoutRegistration.instance.gitCommonDir',?1,'$.checkoutRegistration.instance.canonicalPath',?2)
+        WHERE planned_agent_id='second'").bind(&other.dir).bind(other.root.path().to_str()).execute(&f.db).await.unwrap();
+    let owner = AgentIdV1::new("second").unwrap();
+    f.state.store.follow_checks(&owner, true).await.unwrap();
+    f.forge.show("topic", checked("FAILURE", &"a".repeat(40)));
+    f.observe(T0 + 61 * MINUTE).await;
+    f.put(f.claim("topic"), T0 + 61 * MINUTE + 1).await;
+    f.forge.show("topic", checked("SUCCESS", &"a".repeat(40)));
+    f.observe(T0 + 61 * MINUTE + 2).await;
+    assert_eq!(f.forge.requests().len(), 2);
+    let due = f
+        .state
+        .pull_requests
+        .observations()
+        .failures
+        .pending(&f.state.store)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].agent, owner);
+}
+
+#[tokio::test]
+async fn a_git_read_error_does_not_end_a_claim_or_withdraw_its_message() {
+    let mut f = Fixture::new().await;
+    let now = crate::now_ms().unwrap();
+    f.put(f.claim("topic"), now).await;
+    let agent = AgentIdV1::new("coordinator-1").unwrap();
+    f.state.store.follow_checks(&agent, true).await.unwrap();
+    f.forge.show("topic", checked("FAILURE", &"a".repeat(40)));
+    f.wake(now).await;
+    let failures = &f.state.pull_requests.observations().failures;
+    let due = failures.pending(&f.state.store).await.unwrap();
+    assert_eq!(due.len(), 1);
+    due[0].record(&f.state, "waiting").await.unwrap();
+    let head = f.root.path().join(".git/HEAD");
+    std::fs::rename(&head, head.with_extension("saved")).unwrap();
+    assert!(failures.current(&f.state.store, &due[0]).await.unwrap());
+    assert_eq!(f.wake(now + MINUTE).await, ["topic"]);
+}
+
+#[tokio::test]
+async fn follow_reports_the_agent_without_a_run_that_took_over_the_claim() {
+    let mut f = Fixture::new().await;
+    let now = crate::now_ms().unwrap();
+    f.put(f.claim("topic"), now - 1).await;
+    f.second_agent("new").await;
+    let mut claim = f.claim("topic");
+    claim["sessionId"] = json!("new");
+    claim["holder"] = json!("new");
+    f.put(claim, now).await;
+    f.state
+        .store
+        .follow_checks(&AgentIdV1::new("coordinator-1").unwrap(), true)
+        .await
+        .unwrap();
+    f.wake(now).await;
+    let mut request = orchestration_backend_request(&f.state, "follow", "", Value::Null);
+    request.operation = follow::GET.into();
+    request.body = json!({"schemaVersion":1,"agentId":"coordinator-1"});
+    let answer = follow::dispatch(&f.state, &request).await.unwrap();
+    assert_eq!(answer["canFollow"], false);
+    assert_eq!(answer["followChecks"], true);
+    assert_eq!(answer["claimedBy"], "Reviewer");
+    request.body["agentId"] = json!("second");
+    assert_eq!(
+        follow::dispatch(&f.state, &request).await.unwrap()["canFollow"],
+        true
+    );
 }

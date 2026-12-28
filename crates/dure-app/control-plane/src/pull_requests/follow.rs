@@ -8,7 +8,10 @@ use crate::agent_inbox::{
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, BackendRequest};
-use dure_app::{AgentIdV1, AgentSpawnWorktreePolicyV1, PullRequestCheckStateV1, PullRequestRefV1};
+use dure_app::{
+    AgentIdV1, AgentSpawnWorktreePolicyV1, DomainStore, PullRequestCheckStateV1,
+    PullRequestEventSubjectV1, PullRequestRefV1,
+};
 use dure_source_control::forge::{HeadPullRequest, HeadReview, HeadReviews};
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, PoisonError};
@@ -46,15 +49,26 @@ pub(crate) async fn dispatch(
         .is_some_and(|(dir, branch)| {
             observations.learned().default_branches.get(&dir) != Some(&branch)
         });
-    let can_follow = own
-        || claims::active(
-            state.store.as_ref(),
-            crate::now_ms().map_err(|_| unavailable())?,
-        )
-        .await
-        .map_err(|_| unavailable())?
-        .iter()
-        .any(|run| &run.agent_id == agent && observations.learned().eligible(run));
+    let mut can_follow = own;
+    let mut taken = None;
+    if !own {
+        let claims = &observations.failures.claims;
+        for (claim, _) in claims
+            .active(
+                state.store.as_ref(),
+                crate::now_ms().map_err(|_| unavailable())?,
+                Some(agent),
+            )
+            .await
+            .map_err(|_| unavailable())?
+        {
+            taken = claims.taken_by(&claim);
+            if taken.is_none() {
+                can_follow = true;
+                break;
+            }
+        }
+    }
     let on = if let Some(on) = body.follow_checks {
         if on && !can_follow {
             return Err(
@@ -81,11 +95,19 @@ pub(crate) async fn dispatch(
             .await
             .map_err(|_| unavailable())?
     };
-    Ok(json!({ "schemaVersion": 1, "agentId": agent, "followChecks": on, "canFollow":can_follow }))
+    let mut answer =
+        json!({ "schemaVersion": 1, "agentId": agent, "followChecks": on, "canFollow":can_follow });
+    if let Some(owner) = taken
+        && let Some(record) = state.store.agent(&owner).await.map_err(|_| unavailable())?
+    {
+        answer["claimedBy"] = json!(record.display_name);
+    }
+    Ok(answer)
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Failures {
+    pub(super) claims: claims::Cache,
     // A missing answer is unknown while the watch is open.
     answers: Mutex<BTreeMap<String, Answer>>,
     pauses: Mutex<BTreeMap<AgentIdV1, Pause>>,
@@ -95,7 +117,7 @@ pub(crate) struct Failures {
 #[derive(Clone, Debug)]
 struct Answer {
     dir: String,
-    claim_owner: Option<AgentIdV1>,
+    claim_owner: Option<PullRequestEventSubjectV1>,
     pr: PullRequestRefV1,
     failed: Option<String>,
     closed: bool,
@@ -399,7 +421,13 @@ impl Failures {
     pub(super) fn retain(&self, keep: impl Fn(&str, &str, Option<&AgentIdV1>) -> bool) {
         let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
         let before = answers.len();
-        answers.retain(|_, a| keep(&a.dir, &a.pr.head_branch, a.claim_owner.as_ref()));
+        answers.retain(|_, a| {
+            keep(
+                &a.dir,
+                &a.pr.head_branch,
+                a.claim_owner.as_ref().map(|owner| &owner.agent_id),
+            )
+        });
         if answers.len() != before {
             self.changed.notify_one();
         }
@@ -414,6 +442,18 @@ impl Failures {
             }
         }
         self.changed.notify_one();
+    }
+
+    // Watches are keyed by Git directory but answers by URL. A different
+    // clone can return the same URL. Keep the Run's answer while it is watched.
+    pub(super) fn prefer_runs(&self, events: &mut Vec<PullRequestEventV1>) {
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        events.retain(|event| {
+            event.source == PullRequestSourceV1::Run
+                || answers
+                    .get(&event.pull_request.url)
+                    .is_none_or(|answer| answer.claim_owner.is_some())
+        });
     }
 
     pub(crate) fn observe(
@@ -433,8 +473,7 @@ impl Failures {
                 a.refused = false;
             }
         }
-        // Each PR's lifecycle facts precede its current rollup. A later
-        // answer about the same URL wins even from a different clone.
+        // Each PR's lifecycle facts precede its current rollup.
         for event in events {
             let pr = &event.pull_request;
             let failed = event
@@ -456,13 +495,8 @@ impl Failures {
                 .filter(|p| !closed && p.state == "OPEN")
                 .and_then(|p| p.reviews.as_ref());
             let previous = answers.remove(&pr.url);
-            // The rollup belongs to the lifecycle facts just seen in this
-            // answer. It does not assign a new owner of the URL.
-            let claim_owner = if event.checks.is_some() {
-                previous.as_ref().and_then(|a| a.claim_owner.clone())
-            } else {
-                (event.source == PullRequestSourceV1::Claim).then(|| event.subject.agent_id.clone())
-            };
+            let claim_owner =
+                (event.source == PullRequestSourceV1::Claim).then(|| event.subject.clone());
             let mut reviews = previous.map(|a| a.reviews).unwrap_or_default();
             if closed {
                 reviews.clear();
@@ -570,11 +604,19 @@ impl Failures {
             let Ok(now) = crate::now_ms() else {
                 return Ok(false);
             };
-            if !claims::active(store, now).await?.iter().any(|claim| {
-                &claim.agent_id == owner
-                    && claim.branch == answer.pr.head_branch
-                    && claim.git_common_dir == answer.dir
-            }) {
+            if owner.agent_id != f.agent
+                || !self
+                    .claims
+                    .active(store, now, Some(&f.agent))
+                    .await?
+                    .iter()
+                    .any(|(claim, _)| {
+                        claim.run == owner.run
+                            && claim.branch == answer.pr.head_branch
+                            && claim.git_common_dir == answer.dir
+                            && self.claims.taken_by(claim).is_none()
+                    })
+            {
                 return Ok(false);
             }
         }
@@ -592,16 +634,22 @@ impl Failures {
             let Ok(now) = crate::now_ms() else {
                 return Ok(true);
             };
-            let claims = claims::active(store.as_ref(), now).await?;
+            let claims = self.claims.active(store.as_ref(), now, None).await?;
+            self.retain(|dir, branch, owner| {
+                owner.is_none_or(|id| {
+                    claims.iter().any(|(c, _)| {
+                        c.agent_id == *id && c.branch == branch && c.git_common_dir == dir
+                    })
+                })
+            });
             for (agent, url, head, branch, queued) in waiting {
                 if !state.is_mutation_authority() {
                     return Ok(true);
                 }
-                if !claims.iter().any(|claim| {
-                    claim.agent_id == agent
-                        && claim.branch == branch
-                        && state.pull_requests.observations().learned().eligible(claim)
-                }) {
+                if !claims
+                    .iter()
+                    .any(|(claim, _)| claim.agent_id == agent && claim.branch == branch)
+                {
                     store
                         .record_check_delivery(
                             &agent,

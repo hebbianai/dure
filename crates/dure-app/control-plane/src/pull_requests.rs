@@ -41,6 +41,7 @@ mod forge;
 mod status;
 mod store;
 #[cfg(test)]
+#[path = "workflow_tests/pull_request_observer_tests.rs"]
 pub(crate) mod tests;
 mod watch;
 
@@ -271,22 +272,34 @@ impl PullRequestObserver {
             .store
             .branch_runs_changed_since(since, window_start)
             .await?;
-        let mut claims = claims::active(io.store, now_ms).await?;
+        // Suppress branches given to Runs before doing any local Git work.
+        io.observations.learned().run_branches = self
+            .runs
+            .values()
+            .chain(&changes.runs)
+            .filter(|run| run.started_at_ms >= window_start)
+            .map(|run| (run.git_common_dir.clone(), run.branch.clone()))
+            .collect();
+        let candidates = io
+            .observations
+            .failures
+            .claims
+            .active(io.store, now_ms, None)
+            .await?;
+        io.observations.learned().claims =
+            candidates.iter().map(|(claim, _)| claim.clone()).collect();
         let mut new: BTreeSet<OperationIdV1> = changes
             .runs
             .iter()
             .filter(|run| !self.runs.contains_key(&run.run))
             .map(|run| run.run.clone())
             .collect();
-        for claim in &mut claims {
-            if let Some(previous) = self.claims.iter().find(|old| {
+        for (claim, _) in &candidates {
+            if !self.claims.iter().any(|old| {
                 old.run == claim.run
                     && old.git_common_dir == claim.git_common_dir
                     && old.branch == claim.branch
             }) {
-                // A refresh extends the window without moving the start of this branch.
-                claim.started_at_ms = previous.started_at_ms;
-            } else {
                 new.insert(claim.run.clone());
             }
         }
@@ -294,6 +307,39 @@ impl PullRequestObserver {
         for ids in new.chunks(2048) {
             let records = io.store.pull_request_events_of_runs(ids).await?;
             self.remember(records.into_iter().map(|record| record.event));
+        }
+        let mut claims = Vec::with_capacity(candidates.len());
+        for (mut claim, first) in candidates {
+            // A refresh extends the window without moving the start. When
+            // restarting, an observation on this branch is evidence it was
+            // already watched before a later refresh of the same row.
+            if let Some(previous) = self
+                .claims
+                .iter()
+                .find(|old| old.run == claim.run && old.git_common_dir == claim.git_common_dir)
+            {
+                if previous.branch == claim.branch && first <= previous.started_at_ms {
+                    claim.started_at_ms = previous.started_at_ms;
+                }
+            } else {
+                let prior = self.events.iter().filter(|event| {
+                    event.source == PullRequestSourceV1::Claim
+                        && event.subject.run == claim.run
+                        && event.subject.agent_id == claim.agent_id
+                        && event.observed_at_ms >= first
+                });
+                if let Some(start) = prior
+                    .clone()
+                    .filter(|e| e.pull_request.head_branch == claim.branch)
+                    .map(|e| e.observed_at_ms)
+                    .min()
+                {
+                    claim.started_at_ms = claim.started_at_ms.min(start);
+                } else if prior.count() == 0 {
+                    claim.started_at_ms = first;
+                }
+            }
+            claims.push(claim);
         }
         let mut changed = !new.is_empty();
         for run in changes.runs {
@@ -325,20 +371,6 @@ impl PullRequestObserver {
                 .collect();
             self.events
                 .retain(|event| urls.contains(&event.pull_request.url));
-        }
-        if changed {
-            let mut learned = io.observations.learned();
-            learned.run_branches = self
-                .runs
-                .values()
-                .map(|run| (run.git_common_dir.clone(), run.branch.clone()))
-                .collect();
-            learned.claims = self
-                .claims
-                .iter()
-                .filter(|run| learned.eligible(run))
-                .cloned()
-                .collect();
         }
         // Everything committed up to the newest change has been read; a
         // receipt stamped earlier may still be committing.
@@ -453,6 +485,7 @@ impl PullRequestObserver {
                         ));
                     }
                 }
+                io.observations.failures.prefer_runs(&mut events);
                 let recorded = io.store.record_pull_request_events(&events).await;
                 // Use this answer, including repeated rollups and branches
                 // without checks. Neither is in the appended events.
@@ -486,14 +519,11 @@ impl PullRequestObserver {
                 // Schedule from the facts just recorded, including a close or
                 // reopening in this answer, even on the first poll.
                 let mut active = false;
-                let mut finished = true;
                 for branch in &watch.branches {
                     if answer.default_branch.as_ref() == Some(&branch.branch) {
                         continue;
                     }
-                    let pace = branch.pace(&self.events, now_ms);
-                    finished &= pace == Pace::Finished;
-                    match pace {
+                    match branch.pace(&self.events, now_ms) {
                         Pace::Active => active = true,
                         Pace::Closed if query.branches().contains(&branch.branch) => {
                             schedule
@@ -503,11 +533,7 @@ impl PullRequestObserver {
                         _ => {}
                     }
                 }
-                // An entirely finished watch makes no more requests. A new
-                // branch arriving before the next wake should not inherit
-                // an idle delay from the one that just merged.
-                schedule.next_at_ms =
-                    cadence::after_answer(active || finished, &self.budget, now_ms);
+                schedule.next_at_ms = cadence::after_answer(active, &self.budget, now_ms);
                 None
             }
             Err(refusal) => {

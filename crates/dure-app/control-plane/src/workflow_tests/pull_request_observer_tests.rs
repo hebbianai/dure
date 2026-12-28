@@ -140,8 +140,12 @@ impl CountedStore {
 }
 
 impl PullRequestStore for CountedStore {
-    fn branch_claims(&self, since_ms: i64) -> StoreFuture<'_, Vec<BranchRunV1>> {
-        self.store.branch_claims(since_ms)
+    fn branch_claims<'a>(
+        &'a self,
+        since_ms: i64,
+        agent: Option<&'a dure_app::AgentIdV1>,
+    ) -> StoreFuture<'a, Vec<(BranchRunV1, i64)>> {
+        self.store.branch_claims(since_ms, agent)
     }
 
     fn following_agents(&self) -> StoreFuture<'_, std::collections::BTreeSet<String>> {

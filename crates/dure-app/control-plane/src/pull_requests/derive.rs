@@ -97,7 +97,13 @@ pub(super) fn events(
             .filter_map(|(at, kind)| (kind == PullRequestEventKindV1::Reopened).then_some(at))
             .collect();
         let known_closes = known
-            .filter(|event| event.kind == PullRequestEventKindV1::Closed)
+            .filter(|event| {
+                event.kind == PullRequestEventKindV1::Closed
+                    && event.source == watch.newest().source
+                    && watch.claim_owner().is_none_or(|agent| {
+                        *agent == event.subject.agent_id && event.subject.run == watch.newest().run
+                    })
+            })
             .map(|event| event.occurred_at_ms);
         for (occurred_at, kind) in facts {
             if kind == PullRequestEventKindV1::Closed
@@ -110,14 +116,14 @@ pub(super) fn events(
             {
                 continue;
             }
-            let mut event = PullRequestEventV1::observed(
+            let event = PullRequestEventV1::observed(
                 kind,
                 reference.clone(),
                 owner(&watch.runs, occurred_at),
                 occurred_at,
                 observed_at_ms,
-            );
-            event.source = watch.newest().source;
+            )
+            .with_source(watch.newest().source);
             // A fact the store would refuse (a URL that is not the pull
             // request's own) is left out rather than failing the others.
             if event.validate().is_ok() {
@@ -146,7 +152,8 @@ pub(super) fn events(
                     head_commit: rollup.head_commit.clone(),
                 },
                 observed_at_ms,
-            );
+            )
+            .with_source(watch.newest().source);
             if event.validate().is_ok() {
                 events.push(event);
             }

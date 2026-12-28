@@ -2050,10 +2050,13 @@ async fn pull_request_queued_for_a_released_claim_is_withdrawn_after_restart() {
         1,
         1,
     );
-    let mut event = json!(pr);
-    event["source"] = json!("claim");
+    // The first Run's opening remains after its watch expires.
+    let mut first = pr.clone();
+    first.subject.agent_id = AgentIdV1::new("first").unwrap();
+    first.subject.run = OperationIdV1::new("earlier").unwrap();
+    store.record_pull_request_events(&[first]).await.unwrap();
     store
-        .record_pull_request_events(&[serde_json::from_value(event).unwrap()])
+        .record_pull_request_events(&[pr.with_source(dure_app::PullRequestSourceV1::Claim)])
         .await
         .unwrap();
     let head = "a".repeat(40);

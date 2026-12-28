@@ -112,6 +112,18 @@ pub struct PullRequestEventSubjectV1 {
     pub run: OperationIdV1,
 }
 
+impl PullRequestEventSubjectV1 {
+    /// Each claimant can see the same URL without consuming a Run's event.
+    #[must_use]
+    pub fn claim_event_id(&self, id: &str) -> String {
+        format!(
+            "claim:{}/{}:{id}",
+            self.agent_id.as_str(),
+            self.run.as_str()
+        )
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestEventV1 {
@@ -176,6 +188,24 @@ impl PullRequestEventV1 {
         }
     }
 
+    #[must_use]
+    pub fn with_source(mut self, source: PullRequestSourceV1) -> Self {
+        self.source = source;
+        self.event_id = self.expected_id();
+        self
+    }
+
+    fn expected_id(&self) -> String {
+        let id = match &self.checks {
+            Some(checks) => checks.event_id(&self.pull_request.url, self.observed_at_ms),
+            None => pull_request_event_id(self.kind, &self.pull_request.url, self.occurred_at_ms),
+        };
+        match self.source {
+            PullRequestSourceV1::Run => id,
+            PullRequestSourceV1::Claim => self.subject.claim_event_id(&id),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         if self.schema_version != PULL_REQUEST_EVENT_SCHEMA_VERSION_V1 {
             return Err(invalid(
@@ -217,16 +247,13 @@ impl PullRequestEventV1 {
         if self.checks.is_some() != (self.kind == PullRequestEventKindV1::Checks) {
             return Err(invalid("checks", "required only for pr.checks"));
         }
-        let expected_id = if let Some(checks) = &self.checks {
+        if let Some(checks) = &self.checks {
             crate::domain_store::validate_git_object_id("checks.headCommit", &checks.head_commit)?;
             if self.occurred_at_ms != self.observed_at_ms {
                 return Err(invalid("occurredAtMs", "checks use the observation time"));
             }
-            checks.event_id(&pull_request.url, self.observed_at_ms)
-        } else {
-            pull_request_event_id(self.kind, &pull_request.url, self.occurred_at_ms)
-        };
-        if self.event_id != expected_id {
+        }
+        if self.event_id != self.expected_id() {
             return Err(invalid(
                 "eventId",
                 "must identify this pull request and occurrence",
@@ -460,20 +487,20 @@ mod tests {
 
     #[test]
     fn a_claim_link_keeps_its_source_when_a_different_run_merges_it() {
-        let mut opening = serde_json::json!(PullRequestEventV1::observed(
+        let opening = PullRequestEventV1::observed(
             PullRequestEventKindV1::Opened,
             pull_request(12),
             subject(),
             1,
-            2
-        ));
-        opening["source"] = serde_json::json!("claim");
+            2,
+        )
+        .with_source(PullRequestSourceV1::Claim);
         let mut next = subject();
         next.run = OperationIdV1::new("next").unwrap();
         let history = [
             PullRequestEventRecordV1 {
                 sequence: 1,
-                event: serde_json::from_value(opening).unwrap(),
+                event: opening,
             },
             PullRequestEventRecordV1 {
                 sequence: 2,

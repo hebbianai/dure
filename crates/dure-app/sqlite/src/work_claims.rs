@@ -41,68 +41,80 @@ async fn repository_claims_on(
     .collect()
 }
 
-impl SqliteDomainStore {
-    /// Match the current Hmux session and workspace exactly as session_agent
-    /// does, before filtering by folder or removal. A second match disqualifies
-    /// both. The caller must resolve the registered folder and compare its
-    /// common directory before using any of these candidates.
-    pub async fn branch_claim_candidates(
-        &self,
-        since_ms: i64,
-        runtime_kind: &str,
-    ) -> Result<Vec<dure_app::BranchRunV1>, DomainStoreErrorV1> {
-        use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
-        use crate::checkpoint_bindings::AUTHORITY_TABLES;
-        use dure_app::{AgentIdV1, BranchRunV1, OperationIdV1, PullRequestSourceV1};
-        use sha2::{Digest, Sha256};
-        use sqlx::Row;
-
-        let query = format!(
-            r#"
+fn branch_claim_query() -> String {
+    use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
+    format!(
+        r#"
             SELECT c.repository, json_extract(c.record_json,'$.claim.branch') AS branch,
                    json_extract(c.record_json,'$.updatedAtMs') AS updated,
+                   json_extract(c.record_json,'$.claimedAtMs') AS first,
                    a.agent_id, w.root_path, r.operation_id
             FROM work_claims c
-            JOIN agents a ON a.agent_id = (
-                SELECT min(sb.agent_id) FROM {AUTHORITY_TABLES}
-                WHERE sb.runtime_kind_id = ?2
-                  AND sb.session_id = json_extract(c.record_json,'$.claim.sessionId')
-                  AND authority.runtime_workspace_id = json_extract(c.record_json,'$.claim.workspaceId')
+            CROSS JOIN agents a ON a.agent_id = (
+                SELECT min(history.agent_id) FROM agent_runtime_session_history history
+                WHERE history.session_id = json_extract(c.record_json,'$.claim.sessionId')
+                  AND history.runtime_workspace_id = json_extract(c.record_json,'$.claim.workspaceId')
                 HAVING count(*) = 1
             )
             JOIN workspaces w ON w.workspace_id = a.workspace_id
             LEFT JOIN agent_spawn_receipts r ON r.planned_agent_id = a.agent_id AND r.state = 'succeeded'
             LEFT JOIN agent_runtime_selections selections ON selections.agent_id = a.agent_id
             WHERE json_extract(c.record_json,'$.updatedAtMs') >= ?1
-              AND json_extract(c.record_json,'$.claim.branch') IS NOT NULL
+              AND (?2 IS NULL OR a.agent_id = ?2)
               AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes closes
                   WHERE {EFFECTIVE_CLOSE} AND {REMOVAL_OWNS_CLOSE})
             ORDER BY updated DESC, a.agent_id, c.repository, c.holder"#
-        );
+    )
+}
+
+impl SqliteDomainStore {
+    /// A session remains attributable after a restart only if exactly one
+    /// registered agent has used it. Return the newest row per agent and
+    /// repository, with its original claim time. The caller checks the folder.
+    pub async fn branch_claim_candidates(
+        &self,
+        since_ms: i64,
+        agent: Option<&dure_app::AgentIdV1>,
+    ) -> Result<Vec<(dure_app::BranchRunV1, i64)>, DomainStoreErrorV1> {
+        use dure_app::{AgentIdV1, BranchRunV1, OperationIdV1, PullRequestSourceV1};
+        use sha2::{Digest, Sha256};
+        use sqlx::Row;
+
+        let query = branch_claim_query();
         let rows = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(since_ms)
-            .bind(runtime_kind)
+            .bind(agent.map(AgentIdV1::as_str))
             .fetch_all(&self.pool)
             .await
             .map_err(|e| map_sqlx("read_branch_claims", e))?;
+        let mut seen = std::collections::BTreeSet::new();
         Ok(rows
             .into_iter()
             .filter_map(|row| {
                 let agent_id = AgentIdV1::new(row.get::<String, _>("agent_id")).ok()?;
+                let repository: String = row.get("repository");
+                if !seen.insert((agent_id.clone(), repository.clone())) {
+                    return None;
+                }
+                let updated = row.get("updated");
+                let first = row.get::<Option<i64>, _>("first").unwrap_or(updated);
                 // App-launched Agents have no Run. Give their events a stable
                 // subject key without creating a Run or a spawn receipt.
                 let key = row
                     .get::<Option<String>, _>("operation_id")
                     .unwrap_or_else(|| format!("claim:{:x}", Sha256::digest(agent_id.as_str())));
-                Some(BranchRunV1 {
-                    source: PullRequestSourceV1::Claim,
-                    run: OperationIdV1::new(key).ok()?,
-                    agent_id,
-                    checkout_path: row.get("root_path"),
-                    git_common_dir: row.get("repository"),
-                    branch: row.get("branch"),
-                    started_at_ms: row.get("updated"),
-                })
+                Some((
+                    BranchRunV1 {
+                        source: PullRequestSourceV1::Claim,
+                        run: OperationIdV1::new(key).ok()?,
+                        agent_id,
+                        checkout_path: row.get("root_path"),
+                        git_common_dir: repository,
+                        branch: row.get::<Option<String>, _>("branch")?,
+                        started_at_ms: updated,
+                    },
+                    first,
+                ))
             })
             .collect())
     }
@@ -236,6 +248,62 @@ mod tests {
     use crate::SqliteDomainStore;
 
     use super::*;
+
+    #[tokio::test]
+    async fn branch_claims_find_one_historical_session_by_index_with_or_without_statistics() {
+        use sqlx::Row;
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        for statement in [
+            "INSERT INTO projects (project_id,root_path,display_name,created_at_ms,updated_at_ms) VALUES ('p','/repo','Project',1,1)",
+            "INSERT INTO workspaces (workspace_id,project_id,root_path,created_at_ms,updated_at_ms) VALUES ('w','p','/repo',1,1)",
+            "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<2000)
+             INSERT INTO agents (agent_id,workspace_id,provider_id,display_name,created_at_ms,updated_at_ms)
+             SELECT 'agent-'||n,'w','provider.codex','Agent '||n,1,1 FROM numbers",
+            "INSERT INTO agent_runtime_session_history (session_id,runtime_workspace_id,agent_id,first_bound_at_ms)
+             SELECT 'session-'||agent_id,'workspace',agent_id,1 FROM agents",
+            "INSERT INTO work_claims (repository,holder,record_json)
+             SELECT '/repo/.git',session_id,json_object('claim',json_object('sessionId',session_id,'workspaceId',runtime_workspace_id,
+                'branch',agent_id),'claimedAtMs',1,'updatedAtMs',1) FROM agent_runtime_session_history LIMIT 300"
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        for analyzed in [false, true] {
+            if analyzed {
+                sqlx::query("ANALYZE").execute(&store.pool).await.unwrap();
+            }
+            let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {}",
+                branch_claim_query()
+            )))
+            .bind(0_i64)
+            .bind(None::<&str>)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get("detail"))
+            .collect();
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("agent_runtime_session_history")
+                        && step.contains("(session_id=? AND runtime_workspace_id=?")),
+                "{plan:#?}"
+            );
+            assert!(
+                !plan.iter().any(|s| s.starts_with("SCAN history")
+                    || s.starts_with("SCAN sb")
+                    || s.starts_with("SCAN a ")),
+                "{plan:#?}"
+            );
+            assert_eq!(
+                store.branch_claim_candidates(0, None).await.unwrap().len(),
+                300
+            );
+        }
+    }
 
     fn request(holder: &str, issue: &str, paths: &[&str]) -> WorkClaimPutRequestV1 {
         WorkClaimPutRequestV1 {
