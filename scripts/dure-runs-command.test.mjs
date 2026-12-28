@@ -7305,7 +7305,7 @@ describe("the project reader", () => {
           paths: ["/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"], ...reply } };
     };
     const report = await collectProjectCommand({ ...f, action: "reader", projectId: "app", reader, requestBackend });
-    return { text: formatProjectCommand(report), code: projectCommandExitCode(report), sent, id: f.entry.agentId };
+    return { text: formatProjectCommand(report), code: projectCommandExitCode(report), sent, id: f.entry.agentId, report };
   }
   it("resolves the whole agent ID, shows every path and distinguishes off from show", async () => {
     const set = await command("Finch");
@@ -7327,6 +7327,22 @@ describe("the project reader", () => {
     expect(old.text).toBe("This Dure backend can't set a project reader yet. Update it.");
     const missing = Object.assign(new Error("missing"), { code: "backend_transport_capability_missing" });
     expect((await command(undefined, missing)).text).toBe(old.text);
+  });
+  it("shows the reader's current question in local time and exposes the numbers in JSON", async () => {
+    const question = { number: 42, sinceMs: new Date(2026, 11, 28, 14, 5).getTime(), waiting: 12 };
+    const busy = await command(undefined, { question });
+    expect(busy.text.split("\n")[0]).toBe("Finch has PR #42 since 14:05. 12 more wait.");
+    expect(busy.report.question).toEqual(question);
+    expect((await command(undefined, { question: { ...question, waiting: 1 } })).text).toContain("1 more waits.");
+    expect((await command(undefined, { question: { ...question, waiting: 0 } })).text.split("\n")[0])
+      .toBe("Finch has PR #42 since 14:05.");
+    expect((await command(undefined, { question: { ...question, waiting: -1 } })).code).toBe(2);
+  });
+  it("shows why a selected reader cannot answer now without dropping the paths", async () => {
+    const unavailable = "Finch can't be woken by a message. Start it or choose another reader.";
+    const result = await command(undefined, { unavailable });
+    expect(result.text.split("\n")).toEqual([unavailable, "/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"]);
+    expect(result.report.unavailable).toBe(unavailable);
   });
   it("prints the refusal and rejects partial settings", async () => {
     const message = "Finch has ended. Choose another reader.";

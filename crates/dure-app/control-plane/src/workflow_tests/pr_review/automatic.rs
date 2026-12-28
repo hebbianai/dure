@@ -1,6 +1,9 @@
 use super::super::child_result_delivery_tests::{register_child_project, spawn_registered_child};
 use super::*;
-use crate::pull_requests::tests::observe_heads;
+use crate::pull_requests::{
+    PullRequestObserver,
+    tests::{MINUTE, observe_at, observe_heads},
+};
 use dure_app::AgentSpawnJournalStore;
 use dure_source_control::forge::HeadPullRequestChecks;
 
@@ -124,8 +127,35 @@ impl Project {
         assert_eq!(value["readerId"], json!(self.reader), "{value}");
     }
 
+    fn passed(&self) -> HeadPullRequest {
+        let mut pull = self.pull.clone();
+        pull.checks = Some(HeadPullRequestChecks {
+            state: "SUCCESS".into(),
+            head_commit: pull.revision.as_ref().unwrap().head_ref_oid.clone(),
+        });
+        pull
+    }
+
     async fn see(&mut self) {
-        observe_heads(&mut self.state, vec![self.pull.clone()]).await;
+        let pull = self.passed();
+        observe_heads(&mut self.state, vec![pull]).await;
+    }
+
+    async fn at(&mut self, observer: &mut PullRequestObserver, at: i64) {
+        observe_at(&mut self.state, vec![self.pull.clone()], observer, at).await;
+    }
+
+    async fn manual(&mut self) -> Value {
+        let show = crate::pull_requests::tests::review_forge(&mut self.state);
+        show("OPEN", self.pull.revision.clone().unwrap());
+        let mut wire = orchestration_backend_request(&self.state, "manual", "", Value::Null);
+        wire.operation = REVIEW.into();
+        wire.expected.required_capabilities = vec!["agent_runtime.pr_review.v1".into()];
+        wire.body =
+            json!({"schemaVersion":1,"agentId":self.author,"readerId":self.reader,"number":12});
+        crate::pull_requests::review::dispatch(&self.state, &wire, None)
+            .await
+            .unwrap()
     }
 
     async fn question(&self) -> Option<dure_app_sqlite::pr_review::Review> {
@@ -217,8 +247,10 @@ async fn only_open_ready_heads_with_no_checks_or_success_are_asked() {
                 .unwrap()
                 .starts_with("all files")
         );
+        let mut observer = PullRequestObserver::default();
+        let now = crate::now_ms().unwrap();
         p.pull.revision.as_mut().unwrap().is_draft = true;
-        p.see().await;
+        p.at(&mut observer, now).await;
         assert!(p.question().await.is_none());
         p.pull.revision.as_mut().unwrap().is_draft = false;
         for state in ["PENDING", "EXPECTED", "FAILURE", "ERROR", "UNKNOWN"] {
@@ -226,7 +258,7 @@ async fn only_open_ready_heads_with_no_checks_or_success_are_asked() {
                 state: state.into(),
                 head_commit: p.pull.revision.as_ref().unwrap().head_ref_oid.clone(),
             });
-            p.see().await;
+            p.at(&mut observer, now).await;
             assert!(p.question().await.is_none(), "{state}");
         }
         if owners.is_some() {
@@ -234,8 +266,11 @@ async fn only_open_ready_heads_with_no_checks_or_success_are_asked() {
         } else {
             p.pull.checks = None;
         }
-        p.see().await;
-        p.see().await;
+        if owners.is_none() {
+            p.at(&mut observer, now).await;
+        }
+        p.at(&mut observer, now + 5 * MINUTE).await;
+        p.at(&mut observer, now + 6 * MINUTE).await;
         let q = p.question().await.unwrap();
         assert_eq!(q.reader, p.reader);
         assert_eq!(
@@ -329,15 +364,7 @@ async fn an_old_manual_request_wins_and_only_a_clean_merge_carries_its_yes() {
             .as_str(),
     )
     .await;
-    let show = crate::pull_requests::tests::review_forge(&mut p.state);
-    show("OPEN", rev.clone());
-    let mut wire = orchestration_backend_request(&p.state, "manual", "", Value::Null);
-    wire.operation = REVIEW.into();
-    wire.expected.required_capabilities = vec!["agent_runtime.pr_review.v1".into()];
-    wire.body = json!({"schemaVersion":1,"agentId":p.author,"readerId":p.reader,"number":12});
-    let first = crate::pull_requests::review::dispatch(&p.state, &wire, None)
-        .await
-        .unwrap();
+    let first = p.manual().await;
     assert_eq!(first["state"], "waiting");
     p.enable().await;
     p.see().await;
@@ -375,7 +402,7 @@ async fn forty_openings_send_one_question_at_a_time_in_opening_order_even_after_
     let pulls = (1..=40)
         .rev()
         .map(|n| {
-            let mut pull = p.pull.clone();
+            let mut pull = p.passed();
             pull.number = n;
             pull.url = format!("https://github.com/example/app/pull/{n}");
             pull.created_at = format!("2026-12-06T01:00:{n:02}Z");
@@ -557,4 +584,225 @@ async fn a_draft_push_retires_the_last_question_even_before_checks_finish() {
     p.see().await;
     p.deliver().await;
     assert_eq!(p.prompts.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn no_checks_requires_five_minutes_on_this_head_in_this_observer() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    let mut observer = PullRequestObserver::default();
+    let now = crate::now_ms().unwrap();
+    p.at(&mut observer, now).await;
+    assert!(p.question().await.is_none());
+    p.at(&mut observer, now + 5 * MINUTE - 1).await;
+    assert!(p.question().await.is_none());
+    p.pull.checks = p.passed().checks;
+    p.pull.checks.as_mut().unwrap().state = "PENDING".into();
+    p.at(&mut observer, now + 5 * MINUTE).await;
+    assert!(p.question().await.is_none());
+    p.pull.checks = None;
+    p.at(&mut observer, now + 6 * MINUTE).await;
+    assert!(p.question().await.is_none());
+    p.push("late");
+    p.at(&mut observer, now + 12 * MINUTE).await;
+    assert!(p.question().await.is_none());
+    observer = PullRequestObserver::default();
+    p.at(&mut observer, now + 18 * MINUTE).await;
+    assert!(p.question().await.is_none());
+    p.at(&mut observer, now + 23 * MINUTE).await;
+    assert!(p.question().await.is_some());
+}
+
+#[tokio::test]
+async fn repeat_observations_compare_unowned_files_only_once_per_base_and_head() {
+    let mut p = Project::new(Some("/ci/ @team"), "").await;
+    p.enable().await;
+    let mut observer = PullRequestObserver::default();
+    let now = crate::now_ms().unwrap();
+    p.pull = p.passed();
+    for i in 0..3 {
+        p.at(&mut observer, now + i * MINUTE).await;
+        assert!(p.question().await.is_none());
+    }
+    assert_eq!(p.state.pull_requests.comparisons.load(Ordering::Relaxed), 1);
+    p.push("other");
+    p.pull = p.passed();
+    p.at(&mut observer, now + 4 * MINUTE).await;
+    assert_eq!(p.state.pull_requests.comparisons.load(Ordering::Relaxed), 2);
+    p.pull.revision.as_mut().unwrap().base_ref_oid =
+        commit(p.repo.path(), ".github/CODEOWNERS", "/db/ @team");
+    p.at(&mut observer, now + 5 * MINUTE).await;
+    assert_eq!(p.state.pull_requests.comparisons.load(Ordering::Relaxed), 3);
+    assert!(p.question().await.is_some());
+}
+
+#[tokio::test]
+async fn a_missing_base_uses_only_the_remote_tracking_branch_of_the_target() {
+    let mut p = Project::new(Some("/ci/ @team"), "").await;
+    p.enable().await;
+    git(
+        &p.checkout,
+        &["update-ref", "refs/remotes/origin/release/v1", "main"],
+    );
+    p.push(".github/CODEOWNERS");
+    let rev = p.pull.revision.as_mut().unwrap();
+    rev.base_ref_oid = "e".repeat(40);
+    rev.base_ref_name = "release/v1".into();
+    p.see().await;
+    assert!(p.question().await.is_none());
+    p.pull.revision.as_mut().unwrap().base_ref_name = "main".into();
+    p.see().await;
+    assert!(p.question().await.is_some());
+}
+
+#[tokio::test]
+async fn the_setting_reports_a_temporarily_unavailable_reader_until_it_can_answer() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    let root = p
+        .state
+        .phone_hub
+        .secrets
+        .test()
+        .roots
+        .remove(p.reader.as_str())
+        .unwrap();
+    let shown = p.setting(json!({})).await;
+    assert_eq!(
+        shown["unavailable"],
+        "Finch can't answer until it is restarted. Restart it or choose another reader."
+    );
+    p.see().await;
+    assert!(p.question().await.is_none());
+    p.state
+        .phone_hub
+        .secrets
+        .test()
+        .roots
+        .insert(p.reader.as_str().into(), root);
+    assert!(p.setting(json!({})).await["unavailable"].is_null());
+    p.see().await;
+    assert!(p.question().await.is_some());
+}
+
+async fn two(p: &mut Project) {
+    let mut other = p.passed();
+    other.number = 13;
+    other.url = "https://github.com/example/app/pull/13".into();
+    let pulls = vec![other, p.passed()];
+    observe_heads(&mut p.state, pulls).await;
+}
+
+#[tokio::test]
+async fn reader_status_counts_the_queue_and_identifies_the_delivered_question() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    assert!(p.setting(json!({})).await["question"].is_null());
+    two(&mut p).await;
+    assert!(p.setting(json!({})).await["question"].is_null());
+    let q = p.question().await.unwrap();
+    let delivered = q.details.asked + 2 * MINUTE;
+    assert!(
+        p.state
+            .store
+            .review_delivery(q.revision, "told", delivered)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        p.setting(json!({})).await["question"],
+        json!({"number":12,"sinceMs":delivered,"waiting":1})
+    );
+    let event = p
+        .state
+        .store
+        .review_opening(&q.opening)
+        .await
+        .unwrap()
+        .unwrap();
+    decide(
+        &p.state,
+        &event,
+        &p.reader,
+        p.pull.revision.as_ref().unwrap(),
+        None,
+        Some((&q, "yes", None)),
+    )
+    .await
+    .unwrap();
+    p.deliver().await;
+    let shown = p.setting(json!({})).await;
+    assert_eq!(shown["question"]["number"], 13);
+    assert_eq!(shown["question"]["waiting"], 0);
+}
+
+#[tokio::test]
+async fn an_uncertain_question_warns_once_releases_the_queue_and_allows_explicit_retry() {
+    let mut p = Project::new(None, "").await;
+    p.enable().await;
+    two(&mut p).await;
+    p.prompts
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_front(DeliveryOutcome::Fail("hmux_timeout", true));
+    resume(&p.state).await.unwrap();
+    let q = p.question().await.unwrap();
+    assert_eq!(q.delivery, "uncertain");
+    p.deliver().await;
+    p.deliver().await;
+    let messages = p.prompts.requests();
+    let warning = format!(
+        "Dure can't tell whether Finch got the question about PR #12 on {}. Don't merge yet. Ask again: dure runs review {} 12 --reader {}",
+        &q.head[..7],
+        p.author,
+        p.reader
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|r| r.handoff.contains(&warning))
+            .count(),
+        1
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|r| r.handoff.contains("review PR #13"))
+            .count(),
+        1
+    );
+    assert!(!messages.iter().any(|r| r.handoff.contains("PR #12 waits")));
+    assert_eq!(p.setting(json!({})).await["question"]["number"], 13);
+    let retry = p.manual().await;
+    assert_eq!(retry["retried"], true, "{retry}");
+    assert_eq!(retry["id"], q.id.to_string());
+    p.deliver().await;
+    assert_eq!(
+        p.prompts
+            .requests()
+            .iter()
+            .filter(|r| r.handoff.contains("review PR #12"))
+            .count(),
+        2
+    );
+    let event = p
+        .state
+        .store
+        .review_opening(&q.opening)
+        .await
+        .unwrap()
+        .unwrap();
+    let fresh = p.question().await.unwrap();
+    decide(
+        &p.state,
+        &event,
+        &p.reader,
+        p.pull.revision.as_ref().unwrap(),
+        None,
+        Some((&fresh, "yes", None)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.manual().await["state"], "yes");
 }

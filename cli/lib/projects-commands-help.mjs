@@ -34,7 +34,9 @@ export const PROJECTS_COMMANDS = Object.freeze({
     {
       about: ["reader"],
       text: `Automatic reviews are off by default. For open pull requests out of draft, Dure
-asks one at a time after checks pass or if there are none. The base branch's CODEOWNERS names the files to read.
+asks one at a time after checks pass. If no checks appear, Dure looks again at
+least five minutes later before asking. Show the reader to see its current question,
+how many wait and whether it can answer. The base branch's CODEOWNERS names the files to read.
 A blanket * counts only without narrower rules. Without CODEOWNERS all files count.
 Changing the reader leaves waiting questions with their readers.
 An agent using your GitHub login can merge outside Dure.`,

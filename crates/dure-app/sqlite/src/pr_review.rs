@@ -206,10 +206,26 @@ impl SqliteDomainStore {
             .transpose()
     }
 
+    /// The same automatic questions that hold a place in pending_reviews.
+    /// Only a delivered question is in the reader's hands. Older deliveries
+    /// lack a final timestamp, so use the time the question was saved.
+    pub async fn reader_queue(&self, reader: &AgentIdV1) -> Result<Option<(i64, i64, i64)>, Error> {
+        sqlx::query_as(
+            "SELECT number, since_ms, waiting FROM (
+                SELECT json_extract(q.review_json,'$.number') AS number,
+                    coalesce(nullif(m.due_ms,0), json_extract(q.review_json,'$.asked')) AS since_ms,
+                    count(*) OVER () - 1 AS waiting, m.delivery
+                FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
+                WHERE q.reader=? AND q.state='waiting' AND json_extract(q.review_json,'$.project') IS NOT NULL
+                AND m.delivery NOT IN ('cancelled','uncertain') ORDER BY m.id LIMIT 1
+            ) WHERE delivery='told'"
+        ).bind(reader.as_str()).fetch_optional(&self.pool).await.map_err(failed)
+    }
+
     /// Use the saved opening even when a later Run has taken over its branch.
     pub async fn review_opening(&self, opening: &str) -> Result<Option<PullRequestEventV1>, Error> {
         sqlx::query_scalar::<_, String>(
-            "SELECT event_json FROM pull_request_events WHERE event_id=? AND kind='pr.opened'",
+            "SELECT event_json FROM pull_request_events WHERE event_id=? AND kind IN ('pr.opened','claim.pr') AND json_extract(event_json,'$.kind')='pr.opened'",
         )
         .bind(opening)
         .fetch_optional(&self.pool)
@@ -319,16 +335,16 @@ impl SqliteDomainStore {
     // were cancelled by the write that replaced them.
     pub async fn pending_reviews(&self, now: i64) -> Result<Vec<Message>, Error> {
         let rows = sqlx::query(
-            "SELECT q.*,m.delivery,m.id AS message_id,m.state AS decision,m.reason,m.speaker
+            "SELECT q.*,CASE WHEN m.state='notice' THEN asked.delivery ELSE m.delivery END AS delivery,
+                m.id AS message_id,m.state AS decision,m.reason,m.speaker
             FROM pull_request_review_messages m JOIN pull_request_questions q ON q.slot=m.slot
+            LEFT JOIN pull_request_review_messages asked ON asked.id=q.request_id
             WHERE m.delivery IN ('waiting','retry') AND m.due_ms<=?
             AND (m.state<>'waiting' OR json_extract(q.review_json,'$.project') IS NULL OR NOT EXISTS (
                 SELECT 1 FROM pull_request_questions older JOIN pull_request_review_messages prior ON prior.id=older.revision
                 WHERE older.reader=q.reader AND older.state='waiting' AND older.revision<m.id
-                AND json_extract(older.review_json,'$.project') IS NOT NULL AND prior.delivery<>'cancelled'))
-            AND (m.state<>'notice' OR EXISTS (
-                SELECT 1 FROM pull_request_review_messages asked
-                WHERE asked.id=q.request_id AND asked.delivery='told'))
+                AND json_extract(older.review_json,'$.project') IS NOT NULL AND prior.delivery NOT IN ('cancelled','uncertain')))
+            AND (m.state<>'notice' OR asked.delivery IN ('told','uncertain'))
             AND (m.state='waiting' OR NOT EXISTS (
                 SELECT 1 FROM pull_request_review_messages earlier
                 WHERE earlier.slot=m.slot AND earlier.id<m.id AND earlier.state<>'waiting'
@@ -364,7 +380,8 @@ impl SqliteDomainStore {
 
     pub async fn review_delivery(&self, id: i64, status: &str, now: i64) -> Result<bool, Error> {
         let result=sqlx::query("UPDATE pull_request_review_messages SET delivery=?1,
-            due_ms=CASE ?1 WHEN 'waiting' THEN ?2+15000
+            due_ms=CASE ?1 WHEN 'told' THEN ?2
+                           WHEN 'waiting' THEN ?2+15000
                            WHEN 'retry' THEN ?2+min(1800000,15000 << min(attempts,7)) ELSE 0 END,
             attempts=attempts+(?1='retry')
             WHERE id=?3 AND (delivery IN ('waiting','retry') OR (delivery='uncertain' AND ?1 IN ('told','waiting')))")

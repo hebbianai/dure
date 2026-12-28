@@ -1,7 +1,6 @@
 //! Projects opt into the same review decision and inbox as a manual request.
 //! The observer already has the revision. Only a manual call needs live().
 use super::*;
-use dure_app::DomainStore;
 use dure_app_sqlite::pr_review::ProjectReader;
 
 #[derive(serde::Deserialize)]
@@ -54,6 +53,7 @@ pub(super) async fn setting(state: &ServiceState, body: Value) -> Result<Value, 
         if ended(state, &id).await? {
             return Err(format!("{name} has ended. Choose another reader."));
         }
+        supported(state, &id, &name).await?;
         store
             .set_project_reader(
                 project,
@@ -72,12 +72,20 @@ pub(super) async fn setting(state: &ServiceState, body: Value) -> Result<Value, 
             .map_err(failed)?;
     }
     let current = store.project_reader(project).await.map_err(failed)?;
+    let mut unavailable = None;
+    let mut question = None;
     let (id, name, ended) = if let Some(reader) = current {
         let ended = ended(state, &reader.id).await?;
         let name = agent_name::called_now(store, &reader.id)
             .await
             .map_err(failed)?
             .unwrap_or(reader.name);
+        if !ended {
+            unavailable = can_answer(state, &reader.id, &name).await.err();
+            question = store.reader_queue(&reader.id).await.map_err(failed)?.map(|(number, since, waiting)| {
+                json!({"number": number, "sinceMs": since, "waiting": waiting})
+            });
+        }
         (Some(reader.id), Some(name), ended)
     } else {
         (None, None, false)
@@ -86,15 +94,50 @@ pub(super) async fn setting(state: &ServiceState, body: Value) -> Result<Value, 
         tokio::task::spawn_blocking(move || dure_git_checkout::review_paths(registered.root()))
             .await
             .map_err(failed)?;
-    Ok(
-        json!({"schemaVersion":1,"projectId":project,"readerId":id,"reader":name,"ended":ended,"paths":paths}),
-    )
+    Ok(json!({
+        "schemaVersion": 1, "projectId": project, "readerId": id, "reader": name,
+        "ended": ended, "paths": paths, "unavailable": unavailable, "question": question,
+    }))
+}
+
+/// Only the latest head of each watched opening is useful across polls.
+/// A restart must see five minutes of empty rollups again.
+#[derive(Debug, Default)]
+pub(crate) struct Seen {
+    head: String,
+    empty_since: Option<i64>,
+    comparison: Option<(String, String, bool)>,
+}
+
+impl Seen {
+    fn ready(&mut self, pull: &HeadPullRequest, rev: &HeadRevision, now: i64) -> bool {
+        if self.head != rev.head_ref_oid {
+            *self = Self {
+                head: rev.head_ref_oid.clone(),
+                ..Self::default()
+            };
+        }
+        if let Some(checks) = &pull.checks {
+            self.empty_since = None;
+            return checks.state == "SUCCESS" && checks.head_commit == self.head;
+        }
+        now.saturating_sub(*self.empty_since.get_or_insert(now)) >= 5 * 60 * 1000
+    }
+
+    fn owned(&self, rev: &HeadRevision) -> Option<bool> {
+        self.comparison
+            .as_ref()
+            .filter(|(base, branch, _)| base == &rev.base_ref_oid && branch == &rev.base_ref_name)
+            .map(|(_, _, owned)| *owned)
+    }
 }
 
 pub(crate) async fn observed(
     state: &ServiceState,
     events: &[PullRequestEventV1],
     branches: &[(String, Vec<HeadPullRequest>)],
+    heads: &mut BTreeMap<String, Seen>,
+    now: i64,
 ) {
     let mut openings: Vec<_> = events
         .iter()
@@ -112,9 +155,17 @@ pub(crate) async fn observed(
             .flat_map(|(_, items)| items)
             .find(|p| p.url == pr.url && p.number == pr.number)
         {
+            if pull.state != "OPEN" {
+                heads.remove(&opening.event_id);
+                continue;
+            }
+            if pull.revision.is_none() {
+                continue;
+            }
             // A bad checkout or a temporarily unavailable Agent can't stop
             // the other openings. The next observation tries again.
-            let _ = consider(state, &opening.event_id, pull).await;
+            let seen = heads.entry(opening.event_id.clone()).or_default();
+            let _ = consider(state, &opening.event_id, pull, seen, now).await;
         }
     }
 }
@@ -123,17 +174,14 @@ async fn consider(
     state: &ServiceState,
     opening: &str,
     pull: &HeadPullRequest,
+    seen: &mut Seen,
+    now: i64,
 ) -> Result<(), String> {
     let rev = open_head(pull)?;
     let store = &state.store;
     let head = &rev.head_ref_oid;
     store.retire_review(opening, head).await.map_err(failed)?;
-    if rev.is_draft
-        || pull
-            .checks
-            .as_ref()
-            .is_some_and(|c| c.state != "SUCCESS" || &c.head_commit != head)
-    {
+    if !seen.ready(pull, rev, now) || rev.is_draft || seen.owned(rev) == Some(false) {
         return Ok(());
     }
     let version = store.review_version(opening).await.map_err(failed)?;
@@ -150,25 +198,32 @@ async fn consider(
         .await
         .map_err(failed)?
         .ok_or(UNREAD)?;
-    let receipt = opening_run(state, &event).await?;
-    let project = receipt.plan.authority.project_id.as_str();
+    let source = opening_source(state, &event).await?;
+    let project = source.project.as_str();
     let Some(reader) = store.project_reader(project).await.map_err(failed)? else {
         return Ok(());
     };
     if ended(state, &reader.id).await? {
         return Ok(());
     }
-    let checkout = receipt
-        .checkout_registration
-        .map(|r| r.instance.canonical_path);
-    if let Some(dir) = checkout.clone() {
+    let checkout = source.checkout;
+    if seen.owned(rev).is_none()
+        && let Some(dir) = checkout.clone()
+    {
+        #[cfg(test)]
+        state
+            .pull_requests
+            .comparisons
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (base, head) = (rev.base_ref_oid.clone(), head.clone());
-        if !tokio::task::spawn_blocking(move || {
-            dure_git_checkout::changes_owned_file(Path::new(&dir), &base, &head)
+        let branch = rev.base_ref_name.clone();
+        let owned = tokio::task::spawn_blocking(move || {
+            dure_git_checkout::changes_owned_file(Path::new(&dir), &base, &branch, &head)
         })
         .await
-        .unwrap_or(true)
-        {
+        .unwrap_or(true);
+        seen.comparison = Some((rev.base_ref_oid.clone(), rev.base_ref_name.clone(), owned));
+        if !owned {
             return Ok(());
         }
     }

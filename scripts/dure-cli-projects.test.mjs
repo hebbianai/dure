@@ -958,7 +958,7 @@ it("explains automatic reading and refuses an agent with --off", () => {
   const run = (...args) => runCli(root, ["projects", "reader", ...args]);
   const help = run("--help");
   expect(help.status).toBe(0);
-  for (const word of ["PROJECT", "AGENT", "--off", "CODEOWNERS", "An agent using your GitHub login can merge outside Dure."])
+  for (const word of ["PROJECT", "AGENT", "--off", "CODEOWNERS", "five minutes", "wait", "An agent using your GitHub login can merge outside Dure."])
     expect(help.stdout).toContain(word);
   expect(run("app", "Finch", "--off").status).not.toBe(0);
 });

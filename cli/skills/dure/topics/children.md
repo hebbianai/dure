@@ -74,9 +74,9 @@ once for each failing commit, and about reviews that ask for changes or leave
 comments. That message gives it no leave to push, publish, answer or merge.
 
 `dure projects reader PROJECT AGENT` asks that agent automatically once checks pass
-or there are none, for files owned in the base branch's CODEOWNERS (all files if
-absent, and `*` only if no narrower pattern exists). Omit AGENT to see the reader
-and paths, or use `--off` to stop new requests.
+or two observations at least five minutes apart show no checks, for files owned
+in the base branch's CODEOWNERS (all files if absent, and `*` only without narrower
+patterns). Omit AGENT to see the reader, queue and paths, or use `--off` to stop new requests.
 
 Run `dure runs review AGENT NUMBER --reader READER` before merging, and change
 `--reader` if the first reader hasn't answered. The reader answers in its own

@@ -81,13 +81,37 @@ pub fn review_paths(checkout: &Path) -> Vec<String> {
 
 /// Only a complete comparison can exempt a pull request. With rename
 /// detection off a move is a deletion and an addition, so both names count.
-pub fn changes_owned_file(checkout: &Path, base: &str, head: &str) -> bool {
+pub fn changes_owned_file(checkout: &Path, base: &str, branch: &str, head: &str) -> bool {
     let end = Instant::now() + Duration::from_secs(5);
     let compare = || {
         if !valid(base) || !valid(head) {
             return None;
         }
-        let rules = owners(checkout, base, end)?;
+        // A partial checkout may not have the forge's latest base. Pin
+        // its tracking ref once so both reads compare the same local commit.
+        let tracked;
+        let (base, rules) = if let Some(rules) = owners(checkout, base, end) {
+            (base, rules)
+        } else {
+            if output(review_command(checkout), &["cat-file", "-e", base], end).is_some() {
+                return None;
+            }
+            tracked = output(
+                review_command(checkout),
+                &[
+                    "show-ref",
+                    "--verify",
+                    "--hash",
+                    &format!("refs/remotes/origin/{branch}"),
+                ],
+                end,
+            )?;
+            let id = tracked.trim();
+            if !valid(id) {
+                return None;
+            }
+            (id, owners(checkout, id, end)?)
+        };
         let names = output(
             review_command(checkout),
             &[

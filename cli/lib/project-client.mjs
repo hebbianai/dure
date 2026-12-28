@@ -39,13 +39,18 @@ function backendPayload(value, action, projectId) {
     return { error: "backend_projects_payload_invalid" };
   }
   if (action === "reader") {
-    const { readerId, reader, ended, paths } = value;
+    const { readerId, reader, ended, paths, question, unavailable } = value;
     if (value.projectId !== projectId || typeof ended !== "boolean" ||
       !(readerId === null && reader === null && !ended || isDureDomainIdV1(readerId) && boundedText(reader, 256)) ||
+      (unavailable != null && (!readerId || !boundedText(unavailable, 1024))) ||
+      (question != null && (!readerId || !record(question) ||
+        !Number.isSafeInteger(question.number) || question.number < 1 ||
+        !Number.isSafeInteger(question.sinceMs) || question.sinceMs < 0 || question.sinceMs > 8.64e15 ||
+        !Number.isSafeInteger(question.waiting) || question.waiting < 0)) ||
       !Array.isArray(paths) || !paths.length || !paths.every(path => boundedText(path, MAX_PROJECT_COMMAND_OUTPUT_BYTES))) {
       return { error: "backend_projects_payload_invalid" };
     }
-    return { projectId, readerId, reader, ended, paths };
+    return { projectId, readerId, reader, ended, paths, question, unavailable };
   }
   if (action === "list") {
     if (
@@ -262,7 +267,16 @@ export function formatProjectCommand(report) {
   }
   if (report.kind === "dure.projects.reader") {
     const name = report.ended ? `${report.reader} has ended. Choose another reader.` : report.reader ?? "Off";
-    return [name, ...report.paths].join("\n");
+    const lines = [];
+    if (report.unavailable) lines.push(report.unavailable);
+    if (report.question && !report.ended) {
+      const { number, sinceMs, waiting } = report.question;
+      const time = new Date(sinceMs).toTimeString().slice(0, 5);
+      const more = waiting === 0 ? "" : waiting === 1 ? " 1 more waits." : ` ${waiting} more wait.`;
+      lines.push(`${name} has PR #${number} since ${time}.${more}`);
+    }
+    if (!lines.length) lines.push(name);
+    return [...lines, ...report.paths].join("\n");
   }
   const projects =
     report.kind === "dure.projects.list" ? report.projects : [report.project];

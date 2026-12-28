@@ -1700,6 +1700,21 @@ pub(crate) fn review_forge(
 }
 
 pub(crate) async fn observe_heads(state: &mut ServiceState, pulls: Vec<HeadPullRequest>) {
+    observe_at(
+        state,
+        pulls,
+        &mut PullRequestObserver::default(),
+        crate::now_ms().unwrap(),
+    )
+    .await;
+}
+
+pub(crate) async fn observe_at(
+    state: &mut ServiceState,
+    pulls: Vec<HeadPullRequest>,
+    observer: &mut PullRequestObserver,
+    at: i64,
+) {
     let forge = Arc::new(ScriptedForge::default());
     forge
         .pull_requests
@@ -1707,7 +1722,21 @@ pub(crate) async fn observe_heads(state: &mut ServiceState, pulls: Vec<HeadPullR
         .unwrap()
         .insert("agent/untrusted".into(), pulls);
     state.pull_requests.forge = forge.clone();
-    wake(state, &mut PullRequestObserver::default()).await;
+    observer.next_ask_ms = Some(0);
+    observer.schedules.clear();
+    observer
+        .wake(
+            &PassIo {
+                reviews: Some(state),
+                store: state.store.as_ref(),
+                forge: forge.as_ref(),
+                observations: state.pull_requests.observations(),
+                exists: &every_worktree_exists,
+            },
+            at,
+        )
+        .await
+        .unwrap();
     assert_eq!(forge.requests().len(), 1);
     assert!(forge.queries.lock().unwrap()[0].contains("isDraft baseRefName baseRefOid"));
 }
