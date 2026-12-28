@@ -695,3 +695,54 @@ async fn a_claim_takes_over_a_removed_runs_branch_without_losing_the_run_history
         f.observer = PullRequestObserver::default();
     }
 }
+
+#[tokio::test]
+async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
+    let f = Fixture::new().await;
+    f.second_agent("second-session").await;
+    let first = AgentIdV1::new("coordinator-1").unwrap();
+    let now = crate::now_ms().unwrap();
+
+    assert!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    f.put(f.claim("topic"), now).await;
+    assert_eq!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap(),
+        std::collections::HashMap::from([("coordinator-1".into(), false)])
+    );
+    follow::set_follow(&f.state, &first, true).await.unwrap();
+    assert_eq!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap(),
+        std::collections::HashMap::from([("coordinator-1".into(), true)])
+    );
+
+    let mut second_claim = f.claim("topic");
+    second_claim["holder"] = json!("second-session");
+    second_claim["sessionId"] = json!("second-session");
+    f.put(second_claim, now + 1).await;
+    assert_eq!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap(),
+        std::collections::HashMap::from(
+            [("coordinator-1".into(), true), ("second".into(), false),]
+        )
+    );
+
+    follow::set_follow(&f.state, &first, false).await.unwrap();
+    assert_eq!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap(),
+        std::collections::HashMap::from([("second".into(), false)])
+    );
+}
