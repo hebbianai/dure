@@ -76,6 +76,7 @@ type Handler = (args: Args) => unknown;
 const DEMO_SETTINGS = {
   notifications_muted: { field: "notificationsMuted", value: "muted" },
   recovery_pinned: { field: "recoveryPinned", value: "pinned" },
+  follow_pull_request: { field: "followPullRequest", value: "following" },
 } as const satisfies {
   readonly [Kind in HubAgentSettingKind]: { readonly field: keyof DemoSession; readonly value: string };
 };

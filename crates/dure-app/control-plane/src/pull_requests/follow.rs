@@ -26,6 +26,90 @@ struct Body {
     follow_checks: Option<bool>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SetFollowError {
+    NoBranch,
+    AgentNotFound,
+    Unavailable,
+}
+
+impl From<SetFollowError> for BackendDispatchError {
+    fn from(error: SetFollowError) -> Self {
+        match error {
+            SetFollowError::NoBranch => {
+                BackendDispatchError::terminal("agent_follow_checks_no_branch")
+                    .with_message("This agent has no branch to follow.")
+            }
+            SetFollowError::AgentNotFound => {
+                BackendDispatchError::terminal("agent_follow_checks_agent_not_found")
+            }
+            SetFollowError::Unavailable => BackendDispatchError::from("agent_runtime_store_failed"),
+        }
+    }
+}
+
+/// Turns pull request following on or off for one Agent on this backend.
+/// Shared by `agent_runtime.follow_checks.set` and the backend's phone hub so
+/// both apply the same branch check, store write and delivery wake.
+pub(crate) async fn set_follow(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    on: bool,
+) -> Result<(), SetFollowError> {
+    let observations = state.pull_requests.observations();
+    if on {
+        if !state
+            .store
+            .agent_present(agent)
+            .await
+            .map_err(|_| SetFollowError::Unavailable)?
+        {
+            return Err(SetFollowError::AgentNotFound);
+        }
+        if state
+            .store
+            .check_branch(agent)
+            .await
+            .map_err(|_| SetFollowError::Unavailable)?
+            .is_none_or(|(dir, branch)| {
+                observations.learned().default_branches.get(&dir) == Some(&branch)
+            })
+        {
+            return Err(SetFollowError::NoBranch);
+        }
+    }
+    state
+        .store
+        .follow_checks(agent, on)
+        .await
+        .map_err(|e| match e {
+            DomainStoreErrorV1::NotFound { .. } => SetFollowError::AgentNotFound,
+            _ => SetFollowError::Unavailable,
+        })?;
+    observations.failures.resume(agent);
+    Ok(())
+}
+
+/// For each present Agent in `agents` that either follows its pull request or
+/// has a non-default branch it can follow: whether following is currently on.
+pub(crate) async fn statuses(
+    state: &ServiceState,
+    agents: &[&str],
+) -> Result<std::collections::HashMap<String, bool>, DomainStoreErrorV1> {
+    let (following, branches) = state.store.follow_check_branches(agents).await?;
+    let learned = state.pull_requests.observations().learned();
+    let mut out = std::collections::HashMap::with_capacity(following.len() + branches.len());
+    for (agent_id, (dir, branch)) in branches {
+        if learned.default_branches.get(&dir) != Some(&branch) {
+            out.insert(agent_id, false);
+        }
+    }
+    for agent_id in following {
+        out.insert(agent_id, true);
+    }
+    Ok(out)
+}
+
 pub(crate) async fn dispatch(
     state: &ServiceState,
     request: &BackendRequest,
@@ -36,42 +120,15 @@ pub(crate) async fn dispatch(
     if body.schema_version != 1 || (request.operation == SET) != body.follow_checks.is_some() {
         return Err(invalid());
     }
-    let unavailable = || BackendDispatchError::from("agent_runtime_store_failed");
-    let observations = state.pull_requests.observations();
     let on = if let Some(on) = body.follow_checks {
-        if on
-            && state
-                .store
-                .check_branch(agent)
-                .await
-                .map_err(|_| unavailable())?
-                .is_none_or(|(dir, branch)| {
-                    observations.learned().default_branches.get(&dir) == Some(&branch)
-                })
-        {
-            return Err(
-                BackendDispatchError::terminal("agent_follow_checks_no_branch")
-                    .with_message("This agent has no branch to follow."),
-            );
-        }
-        state
-            .store
-            .follow_checks(agent, on)
-            .await
-            .map_err(|e| match e {
-                DomainStoreErrorV1::NotFound { .. } => {
-                    BackendDispatchError::terminal("agent_follow_checks_agent_not_found")
-                }
-                _ => unavailable(),
-            })?;
-        observations.failures.resume(agent);
+        set_follow(state, agent, on).await?;
         on
     } else {
         state
             .store
             .follows_checks(agent)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(|_| BackendDispatchError::from("agent_runtime_store_failed"))?
     };
     Ok(json!({ "schemaVersion": 1, "agentId": agent, "followChecks": on }))
 }

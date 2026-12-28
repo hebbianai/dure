@@ -126,6 +126,8 @@ pub(super) struct ServedHub<'a> {
     /// The side that holds this box's agents' mutes. Without it only the
     /// screen changes one.
     pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
+    /// The side that holds this box's agents' pull request following (#3272).
+    pub agent_follow_prs: Option<&'a dyn super::agent_follow_pr::PullRequestFollows>,
     /// The side that holds this box's waits after passing faults. None: no row
     /// offers the phone a choice.
     pub fault_choices: Option<&'a dyn super::fault_choice::FaultChoices>,
@@ -245,6 +247,7 @@ pub struct HubServices {
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
+    pub(crate) agent_follow_prs: Option<Arc<dyn super::agent_follow_pr::PullRequestFollows>>,
     pub(crate) fault_choices: Option<Arc<dyn super::fault_choice::FaultChoices>>,
     pub(crate) agent_removals: Option<Arc<dyn super::agent_remove::AgentRemovals>>,
     pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
@@ -310,6 +313,7 @@ impl HubServices {
             resumes: None,
             agent_reads: None,
             agent_mutes: None,
+            agent_follow_prs: None,
             fault_choices: None,
             agent_removals: None,
             agent_remove_sink: None,
@@ -364,6 +368,7 @@ impl HubServices {
             resumes: self.resumes.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
             agent_mutes: self.agent_mutes.as_deref(),
+            agent_follow_prs: self.agent_follow_prs.as_deref(),
             fault_choices: self.fault_choices.as_deref(),
             agent_removals: self.agent_removals.as_deref(),
             agent_remove_sink: self.agent_remove_sink.as_deref(),
@@ -514,6 +519,17 @@ impl HubServices {
     #[must_use]
     pub fn holding_mutes(mut self, mutes: Arc<dyn super::agent_mute::AgentMutes>) -> Self {
         self.agent_mutes = Some(mutes);
+        self
+    }
+
+    /// Hold this box's agents' pull request following with `follows`, its
+    /// backend, and offer it on their rows (#3272).
+    #[must_use]
+    pub fn following_pull_requests(
+        mut self,
+        follows: Arc<dyn super::agent_follow_pr::PullRequestFollows>,
+    ) -> Self {
+        self.agent_follow_prs = Some(follows);
         self
     }
 

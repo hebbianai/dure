@@ -568,6 +568,14 @@ pub struct SessionPresentation {
     /// recovery may move it, and from older desktops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_pinned: Option<bool>,
+    /// Dure follows this agent's pull request for failed checks and review
+    /// feedback (#3272), set here, from the phone or with `dure runs follow-pr`.
+    /// Shown on the switch that `agent_settings` offers as `follow_pull_request`,
+    /// which a computer lists only when the agent has a branch to follow or is
+    /// already following. Absent means not following, and from older computers;
+    /// an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_pull_request: Option<bool>,
     /// The agent's account is signed out: it waits for someone to sign it
     /// in, or for recovery to move it to another account. It rides beside
     /// `display_state: "input"`, the wait an older phone already lists as
@@ -1880,6 +1888,29 @@ mod tests {
         let newer: SessionPresentation =
             serde_json::from_str(r#"{"heldReason":"a_later_reason"}"#).unwrap();
         assert_eq!(newer.held_reason.as_deref(), Some("a_later_reason"));
+    }
+
+    #[test]
+    fn follow_pull_request_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            follow_pull_request: Some(true),
+            agent_settings: vec!["follow_pull_request".into()],
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "followPullRequest": true,
+                "agentSettings": ["follow_pull_request"],
+            })
+        );
+
+        let older: SessionPresentation = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(older.follow_pull_request, None);
     }
 
     /// A sign-out travels beside the input wait older phones show, under the

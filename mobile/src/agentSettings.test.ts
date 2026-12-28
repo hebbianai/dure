@@ -123,6 +123,61 @@ describe("agentSettingActions", () => {
     });
   });
 
+  it("offers the switch that follows an agent's pull request, showing its state", () => {
+    const followable = {
+      agentId: "agent-1",
+      agentSettings: ["notifications_muted", "follow_pull_request", "recovery_pinned"],
+    };
+    const [pin, followOff, mute] = actionsFor([hub("hub-a", [row("s-1", followable)])], "s-1");
+    expect(pin.id).toBe("setting-recovery_pinned");
+    expect(mute.id).toBe("setting-notifications_muted");
+    expect(followOff).toMatchObject({
+      id: "setting-follow_pull_request",
+      label: "Follow its pull request",
+      checked: false,
+      setting: { kind: "follow_pull_request", following: true },
+      done: "Following its pull request",
+    });
+    const run = () => {};
+    expect(agentSettingMenuItem(followOff, run)).toEqual({
+      id: "setting-follow_pull_request",
+      label: "Follow its pull request",
+      icon: followOff.icon,
+      checked: false,
+      run,
+    });
+
+    const [, followOn] = actionsFor(
+      [hub("hub-a", [row("s-1", { ...followable, followPullRequest: true })])],
+      "s-1",
+    );
+    expect(followOn).toMatchObject({
+      label: "Follow its pull request",
+      checked: true,
+      setting: { kind: "follow_pull_request", following: false },
+      done: "No longer following its pull request",
+    });
+  });
+
+  it("combines settings offered by different reachable routes for the same row", () => {
+    const laptop = hub("hub-laptop", [
+      row("s-1", { agentId: "agent-1", agentSettings: ["recovery_pinned", "notifications_muted"] }),
+    ]);
+    const host = hub("hub-host", [
+      row("s-1", {
+        agentId: "agent-1",
+        agentSettings: ["follow_pull_request", "notifications_muted"],
+        followPullRequest: true,
+      }),
+    ]);
+
+    expect(actionsFor([laptop, host], "s-1")).toMatchObject([
+      { id: "setting-recovery_pinned", hubId: "hub-laptop", checked: false },
+      { id: "setting-follow_pull_request", hubId: "hub-host", checked: true },
+      { id: "setting-notifications_muted", hubId: "hub-laptop" },
+    ]);
+  });
+
   it("asks the reachable computer that names the agent", () => {
     const hubs = [hub("away", [row("s-1", offered)], false), hub("here", [row("s-1", offered)])];
 
@@ -148,6 +203,15 @@ describe("agentSettingShown", () => {
     ).toBe(true);
   });
 
+  it("waits for pull request following as for other settings", () => {
+    const followable = { agentId: "agent-1", agentSettings: ["follow_pull_request"] };
+    const [follow] = actionsFor([hub("hub-a", [row("s-1", followable)])], "s-1");
+    expect(agentSettingShown([hub("hub-a", [row("s-1", followable)])], follow)).toBe(false);
+    expect(
+      agentSettingShown([hub("hub-a", [row("s-1", { ...followable, followPullRequest: true })])], follow),
+    ).toBe(true);
+  });
+
   it("reads only the computer that applied it, and stops waiting for a row that is gone", () => {
     const elsewhere = hub("hub-b", [row("s-1", { ...offered, notificationsMuted: true })]);
 
@@ -164,6 +228,9 @@ describe("agentSettingRefusalText", () => {
     expect(agentSettingRefusalText("agent_unknown")).toBe("The computer no longer has this agent.");
     expect(agentSettingRefusalText("apply_failed")).toBe(
       "The computer could not change the setting. Try again.",
+    );
+    expect(agentSettingRefusalText("no_branch")).toBe(
+      "This agent has no branch of its own to follow.",
     );
     for (const code of ["unknown", "invalid_request", null] as const) {
       expect(agentSettingRefusalText(code), String(code)).toBe("The computer did not change the setting.");

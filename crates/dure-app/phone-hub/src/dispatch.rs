@@ -20,9 +20,9 @@ use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
 use super::{
-    agent_chat, agent_mute, agent_read, agent_remove, agent_setting, attach, catalog, conversation,
-    conversation_watch, fault_choice, file_diff, folder_browser, git_status, personal,
-    prompt_images, push, session_account, session_file, start_agent,
+    agent_chat, agent_follow_pr, agent_mute, agent_read, agent_remove, agent_setting, attach,
+    catalog, conversation, conversation_watch, fault_choice, file_diff, folder_browser, git_status,
+    personal, prompt_images, push, session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
@@ -114,6 +114,9 @@ pub(super) fn serve(
                     hub.box_route(box_id) == conversation::BoxRoute::Local
                 });
             }
+            agent_follow_pr::present(&mut catalog, hub.agent_follow_prs, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
@@ -403,6 +406,7 @@ pub(super) fn serve(
             &mut tls,
             dure_hub_protocol::agent_setting::encode(&agent_setting::answer(
                 hub.agent_mutes,
+                hub.agent_follow_prs,
                 hub.agent_settings,
                 agent_id,
                 setting,
