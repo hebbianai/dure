@@ -244,9 +244,11 @@ async fn try_remove_candidate(
 
     // 2. Must have at least one listed PR, ALL listed PRs merged, and the
     //    grace period elapsed since the latest merge.
-    let Ok(events) = state.store.pull_request_events_of_agent(agent_id).await else {
+    let Ok(mut events) = state.store.pull_request_events_of_agent(agent_id).await else {
         return Err(CandidateBlock::Skipped("pr_events_unreadable"));
     };
+    // Exclude claims before folding: even a Run's own URL can have a claim-only merge.
+    events.retain(|record| record.event.source == dure_app::PullRequestSourceV1::Run);
     let facts = listed_pull_request_facts(&events, |subject| &subject.agent_id == agent_id);
     if facts.is_empty() || facts.iter().any(|fact| fact.merged_at_ms.is_none()) {
         return Err(CandidateBlock::Skipped("pr_missing_or_unmerged"));

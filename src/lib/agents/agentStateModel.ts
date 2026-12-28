@@ -283,6 +283,28 @@ export function faultHeld(input: AgentTierInputs): boolean {
   return outcome === undefined && episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS;
 }
 
+/** Whether a Claude `terminal_dialog` episode is held back from alerting as a
+ *  generic question while recovery decides whether it is a usage-limit dialog
+ *  (#2662, #4724), for the same grace (`SIGN_OUT_RECOVERY_GRACE_MS`) as
+ *  `faultHeld` and backend `passing_fault::dialog_calls_person`. Only the alert
+ *  waits; the display stays amber (`input`). */
+export function dialogHeld(input: AgentTierInputs): boolean {
+  const { hmux, faultOver, episodeAgeMs = 0 } = input;
+  if (
+    hmux?.lifecycle !== "running" ||
+    hmux.attention !== "input_required" ||
+    hmux.inputReason !== "terminal_dialog" ||
+    faultOver === undefined ||
+    matchedLimitReached(hmux, input.limitReached)
+  ) {
+    return false;
+  }
+  return (
+    faultOutcome(input) === undefined &&
+    episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS
+  );
+}
+
 /** 스토어 원료 → 표시 상태 해석의 단일 어댑터. The attention watcher resolves
  *  every Agent through it, and every surface presents what the watcher
  *  resolved — 사본이 갈라지면 dot과 알림이 같은 세션을 다르게 읽는
@@ -307,8 +329,8 @@ export function resolveAgentState(input: AgentTierInputs): AgentDisplayState {
     if (signOutRecovery(input)) return "connecting";
     const base = hostActivityDisplayState(hmux);
     const state =
-      base === "error" &&
-      hmux.turnFailure === undefined &&
+      ((base === "error" && hmux.turnFailure === undefined) ||
+        (base === "input" && hmux.inputReason === "terminal_dialog")) &&
       matchedLimitReached(hmux, input.limitReached)
         ? "limit"
         : base;

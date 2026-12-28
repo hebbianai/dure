@@ -318,3 +318,15 @@ fn the_backend_finds_a_pi_conversation_under_its_state_directory() {
     fs::copy(session.path(), &direct).unwrap();
     assert_eq!(find_pi_conversation(&given, SESSION), Some(direct));
 }
+
+#[test]
+fn project_directory_name_replaces_path_separators_and_drive_colons() {
+    assert_eq!(
+        crate::pi_project_directory_name(std::path::Path::new("/work/my-app")),
+        "--work-my-app--"
+    );
+    assert_eq!(
+        crate::pi_project_directory_name(std::path::Path::new(r"C:\Users\dev\app")),
+        "--C--Users-dev-app--"
+    );
+}

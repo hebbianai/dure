@@ -64,12 +64,15 @@ pub(super) fn policy_for(
             response_deadline: request_deadline,
             action: ResponseDeadlineAction::CancelWithClient,
         },
-        // Measuring every checkout's build output outlasts an ordinary request
-        // on a busy host, and only one client at a time may ask for it.
-        storage_api::INSPECT_OPERATION => RequestExecutionPolicy {
-            response_deadline: workflow_deadline,
-            action: ResponseDeadlineAction::CancelWithClient,
-        },
+        // Measuring every checkout's build output or provider conversation
+        // folders outlasts an ordinary request on a busy host, and only one
+        // client at a time may ask for it.
+        storage_api::INSPECT_OPERATION | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
+            RequestExecutionPolicy {
+                response_deadline: workflow_deadline,
+                action: ResponseDeadlineAction::CancelWithClient,
+            }
+        }
         // So may removing a batch of worktrees.
         "dispatch.stop.preview"
         | agent_conversation_api::INTERRUPT_TURN_OPERATION
@@ -114,6 +117,8 @@ pub(super) fn policy_for(
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
+        | crate::pull_requests::review::REVIEW
+        | crate::pull_requests::review::ANSWER
         | crate::agent_compaction::hand_off::OPERATION
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
@@ -333,6 +338,8 @@ mod tests {
             "agent_runtime.native_resume.publish",
             "agent_runtime.project_move.apply.v1",
             "agent_runtime.transition",
+            crate::pull_requests::review::REVIEW,
+            crate::pull_requests::review::ANSWER,
             "agent_runtime.hibernate",
             "agent_runtime.wake",
             "agent_runtime.stop",

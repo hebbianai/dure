@@ -365,6 +365,8 @@ pub struct ShownPage {
     /// - `agent`: an agent's, which nobody signs; all of it is the host's
     ///   word, except that it is in this conversation and thread.
     pub messages: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_deliveries: Vec<dure_team::host::AgentDelivery>,
     /// The conversation as this app checked the page in it: a window draws
     /// its kind, visibility and parties from here.
     pub place: ShownPlace,
@@ -451,6 +453,7 @@ impl From<MessagesRead> for ShownPage {
     fn from(read: MessagesRead) -> Self {
         Self {
             place: shown_place(read.place),
+            agent_deliveries: read.agent_deliveries,
             root: read.root.map(shown_root),
             messages: read.checked.shown.into_iter().map(shown_message).collect(),
             more: read.more,

@@ -1,4 +1,4 @@
-//! Personal desktop mail sign-in. Run off the UI thread. The picker, browser
+//! Desktop sign-in. Run off the UI thread. The picker, browser
 //! callback and token exchange stay native. Only the system store gets the
 //! serialized credential, and no endpoint comes from the file or an agent.
 
@@ -13,7 +13,9 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use zeroize::{Zeroize, Zeroizing};
 
+mod issues;
 mod reads;
+pub(super) use issues::{connect_issues, read_issues, refresh_issues, revoke_issues, ISSUES_HOST};
 pub(super) use reads::{get_thread, search_threads};
 
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -130,17 +132,74 @@ fn sign_in(
     client: Desktop,
     previous: Option<&Identity>,
 ) -> Result<Authorized, Error> {
-    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|_| Error::Unavailable)?;
-    let redirect = format!("http://{}/", server.server_addr());
-    let state = random_string()?;
-    let verifier = Zeroizing::new(random_string()?);
-    let url = authorization_url(&client, &redirect, &state, &verifier)?;
-    app.opener()
-        .open_url(url.as_str(), None::<&str>)
-        .map_err(|_| Error::Unavailable)?;
-    let code = receive_code(&server, &state)?;
-    drop(server);
-    Service::open()?.authorize(client, previous, &redirect, &verifier, &code)
+    let flow = Browser::open()?;
+    let url = authorization_url(&flow, &client)?;
+    let code = flow.authorize(app, url, None)?;
+    drop(flow.server);
+    Service::open()?.authorize(client, previous, &flow.redirect, &flow.verifier, &code)
+}
+
+fn authorization_url(flow: &Browser, client: &Desktop) -> Result<Url, Error> {
+    flow.url(
+        AUTHORIZE,
+        &client.client_id,
+        &[
+            ("access_type", "offline"),
+            ("prompt", "select_account consent"),
+            ("scope", &format!("openid email {MAIL_SCOPE}")),
+        ],
+    )
+}
+
+struct Browser {
+    server: tiny_http::Server,
+    redirect: String,
+    state: String,
+    verifier: Zeroizing<String>,
+}
+
+impl Browser {
+    fn open() -> Result<Self, Error> {
+        let server = tiny_http::Server::http("127.0.0.1:0").map_err(|_| Error::Unavailable)?;
+        Ok(Self {
+            redirect: format!("http://{}/", server.server_addr()),
+            server,
+            state: random_string()?,
+            verifier: Zeroizing::new(random_string()?),
+        })
+    }
+
+    fn url(&self, endpoint: &str, client: &str, extra: &[(&str, &str)]) -> Result<Url, Error> {
+        let mut url = Url::parse_with_params(
+            endpoint,
+            [
+                ("client_id", client),
+                ("redirect_uri", &self.redirect),
+                ("state", &self.state),
+                ("response_type", "code"),
+                ("code_challenge_method", "S256"),
+                (
+                    "code_challenge",
+                    &URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes())),
+                ),
+            ],
+        )
+        .map_err(|_| Error::SignIn)?;
+        url.query_pairs_mut().extend_pairs(extra);
+        Ok(url)
+    }
+
+    fn authorize(
+        &self,
+        app: &tauri::AppHandle,
+        url: Url,
+        issuer: Option<&str>,
+    ) -> Result<Zeroizing<String>, Error> {
+        app.opener()
+            .open_url(url.as_str(), None::<&str>)
+            .map_err(|_| Error::Unavailable)?;
+        receive_code(&self.server, &self.state, issuer)
+    }
 }
 
 fn random_string() -> Result<String, Error> {
@@ -149,33 +208,11 @@ fn random_string() -> Result<String, Error> {
     Ok(URL_SAFE_NO_PAD.encode(bytes.as_slice()))
 }
 
-fn authorization_url(
-    client: &Desktop,
-    redirect: &str,
+fn receive_code(
+    server: &tiny_http::Server,
     state: &str,
-    verifier: &str,
-) -> Result<Url, Error> {
-    Url::parse_with_params(
-        AUTHORIZE,
-        [
-            ("client_id", client.client_id.as_str()),
-            ("redirect_uri", redirect),
-            ("state", state),
-            ("response_type", "code"),
-            ("access_type", "offline"),
-            ("prompt", "select_account consent"),
-            ("scope", &format!("openid email {MAIL_SCOPE}")),
-            ("code_challenge_method", "S256"),
-            (
-                "code_challenge",
-                &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
-            ),
-        ],
-    )
-    .map_err(|_| Error::SignIn)
-}
-
-fn receive_code(server: &tiny_http::Server, state: &str) -> Result<Zeroizing<String>, Error> {
+    issuer: Option<&str>,
+) -> Result<Zeroizing<String>, Error> {
     let end = Instant::now() + Duration::from_secs(300);
     let host = server.server_addr().to_string();
     while Instant::now() < end {
@@ -188,7 +225,9 @@ fn receive_code(server: &tiny_http::Server, state: &str) -> Result<Zeroizing<Str
                 .headers()
                 .iter()
                 .any(|h| h.field.equiv("Host") && h.value.as_str() == host);
-        let reply = valid.then(|| callback(request.url(), state)).flatten();
+        let reply = valid
+            .then(|| callback(request.url(), state, issuer))
+            .flatten();
         if let Some(code) = reply {
             let _ = request.respond(
                 tiny_http::Response::from_string("Return to Dure to finish signing in.")
@@ -207,16 +246,23 @@ fn receive_code(server: &tiny_http::Server, state: &str) -> Result<Zeroizing<Str
 }
 
 // Ignore unrelated browser requests. A matching denial ends only this attempt.
-fn callback(path: &str, state: &str) -> Option<Result<Zeroizing<String>, Error>> {
+fn callback(
+    path: &str,
+    state: &str,
+    issuer: Option<&str>,
+) -> Option<Result<Zeroizing<String>, Error>> {
     if !path.starts_with("/?") || path.len() > 8192 {
         return None;
     }
     let url = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
     let mut matched = false;
+    let mut issuer_matched = issuer.is_none();
     let mut code = None;
     let mut denied = false;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
+            "iss" if !issuer_matched && Some(value.as_ref()) == issuer => issuer_matched = true,
+            "iss" if issuer.is_some() => return None,
             "state" if !matched && value == state => matched = true,
             "code" if code.is_none() && !value.is_empty() => {
                 code = Some(Zeroizing::new(value.into_owned()))
@@ -226,7 +272,7 @@ fn callback(path: &str, state: &str) -> Option<Result<Zeroizing<String>, Error>>
             _ => {}
         }
     }
-    matched.then(|| {
+    (matched && issuer_matched).then(|| {
         if denied {
             Err(Error::Cancelled)
         } else {
@@ -266,6 +312,30 @@ fn json_response<T: DeserializeOwned>(reply: Response, limit: u64) -> Result<T, 
     serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)
 }
 
+fn private_client() -> Result<Client, Error> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| Error::Unavailable)
+}
+
+// Use URL's form encoder, then POST the encoded fields in the body only.
+fn post_form(
+    http: &Client,
+    endpoint: &str,
+    fields: &[(&str, &str)],
+) -> Result<RequestBuilder, Error> {
+    let form = Url::parse_with_params(endpoint, fields).map_err(|_| Error::Unavailable)?;
+    Ok(http
+        .post(endpoint)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(form.query().ok_or(Error::SignIn)?.to_owned()))
+}
+
 struct Service<'a> {
     http: Client,
     token: &'a str,
@@ -276,15 +346,8 @@ struct Service<'a> {
 
 impl Service<'_> {
     fn open() -> Result<Self, Error> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         Ok(Self {
-            http: Client::builder()
-                .https_only(true)
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(20))
-                .build()
-                .map_err(|_| Error::Unavailable)?,
+            http: private_client()?,
             token: "https://oauth2.googleapis.com/token",
             revocation: "https://oauth2.googleapis.com/revoke",
             user: "https://openidconnect.googleapis.com/v1/userinfo",
@@ -294,10 +357,13 @@ impl Service<'_> {
 
     fn revoke(&self, bytes: &[u8]) -> Result<(), Error> {
         let saved: Saved = serde_json::from_slice(bytes).map_err(|_| Error::Reconnect)?;
-        let reply = self
-            .post_form(self.revocation, &[("token", &saved.refresh_token.0)])?
-            .send()
-            .map_err(|_| Error::Unavailable)?;
+        let reply = post_form(
+            &self.http,
+            self.revocation,
+            &[("token", &saved.refresh_token.0)],
+        )?
+        .send()
+        .map_err(|_| Error::Unavailable)?;
         // A retry can arrive after a successful revoke and a failed local write.
         if reply.status() == 200
             || (reply.status() == 400
@@ -310,16 +376,6 @@ impl Service<'_> {
         } else {
             Err(Error::Unavailable)
         }
-    }
-
-    // Use URL's form encoder, then POST the encoded fields in the body only.
-    fn post_form(&self, endpoint: &str, fields: &[(&str, &str)]) -> Result<RequestBuilder, Error> {
-        let form = Url::parse_with_params(endpoint, fields).map_err(|_| Error::Unavailable)?;
-        Ok(self
-            .http
-            .post(endpoint)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(form.query().ok_or(Error::SignIn)?.to_owned()))
     }
 
     fn authorize(
@@ -367,7 +423,7 @@ impl Service<'_> {
             ("client_secret", client.client_secret.0.as_str()),
         ];
         fields.extend_from_slice(grant);
-        let tokens: Tokens = response(self.post_form(self.token, &fields)?, 32768)?;
+        let tokens: Tokens = response(post_form(&self.http, self.token, &fields)?, 32768)?;
         let mut mail = false;
         for scope in tokens.scope.split_ascii_whitespace() {
             match scope {

@@ -288,6 +288,7 @@ async fn a_removed_agent_keeps_its_name_and_takes_no_new_one() {
         held(&store, "agent-a").await,
         named("Phone messages", PERSON)
     );
+    assert!(!store.review_agent_present(&agent("agent-a")).await.unwrap());
     for id in ["agent-a", "agent-unknown"] {
         assert!(matches!(
             store

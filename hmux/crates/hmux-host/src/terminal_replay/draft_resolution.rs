@@ -253,7 +253,8 @@ impl TerminalReplay {
 
     /// Whether a decision about the draft `expected_revision` names may be
     /// written now: it is still that exact, resolvable draft, and no dialog,
-    /// question or approval would take its keys instead of the line editor.
+    /// question, approval or menu would take its keys instead of the line
+    /// editor.
     /// The caller checks under the serialized PTY writer, so nothing can
     /// interleave before the first byte.
     #[must_use]
@@ -261,6 +262,7 @@ impl TerminalReplay {
         self.resolvable_draft().is_some()
             && self.draft_revision == expected_revision
             && self.keys_reach_line_editor()
+            && !self.menu_open()
     }
 
     /// Admits a decision as `draft_resolution_admitted` does. Its keys then
