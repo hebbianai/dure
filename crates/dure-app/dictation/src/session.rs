@@ -1,5 +1,4 @@
-use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::{
@@ -15,10 +14,17 @@ pub struct Dictation {
     store: ModelStore,
     recording: Option<Box<dyn Recording>>,
     model: Option<Model>,
+    /// A quick retry can rejoin a load that is still in progress. A cancelled
+    /// turn alone never keeps the result alive.
+    pending: Weak<Load>,
 }
 
+// The worker holds the receiver alive for a retry, but never locks it.
+// Only the session consumes the result, once.
+type Load = Mutex<mpsc::Receiver<Result<Box<dyn Transcriber>, DictationError>>>;
+
 enum Model {
-    Loading(JoinHandle<Result<Box<dyn Transcriber>, DictationError>>),
+    Loading(Arc<Load>),
     Ready {
         transcriber: Box<dyn Transcriber>,
         // None when the last turn's idle timer expired during this turn.
@@ -34,6 +40,7 @@ impl Dictation {
             store,
             recording: None,
             model: None,
+            pending: Weak::new(),
         }
     }
 
@@ -49,13 +56,7 @@ impl Dictation {
             return Err(DictationError::ModelMissing);
         }
         if self.model.is_none() {
-            let engine = Arc::clone(&self.engine);
-            let store = self.store.clone();
-            let load = std::thread::Builder::new()
-                .name("dictation-model-load".into())
-                .spawn(move || engine.load(&store.read(engine.as_ref())?))
-                .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
-            self.model = Some(Model::Loading(load));
+            self.model = Some(Model::Loading(self.load()?));
         }
         let recording = self
             .source
@@ -66,21 +67,47 @@ impl Dictation {
         Ok(meter)
     }
 
-    /// Closes the microphone before waiting for any unfinished load.
+    fn load(&mut self) -> Result<Arc<Load>, DictationError> {
+        if let Some(pending) = self.pending.upgrade() {
+            return Ok(pending);
+        }
+        let engine = Arc::clone(&self.engine);
+        let store = self.store.clone();
+        let (send, receive) = mpsc::channel();
+        let load = Arc::new(Mutex::new(receive));
+        let pending = Arc::clone(&load);
+        std::thread::Builder::new()
+            .name("dictation-model-load".into())
+            .spawn(move || {
+                let result = store
+                    .read(engine.as_ref())
+                    .and_then(|bytes| engine.load(&bytes));
+                let _ = send.send(result);
+                drop(pending);
+            })
+            .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
+        self.pending = Arc::downgrade(&load);
+        Ok(load)
+    }
+
+    /// Stops listening without waiting for model I/O.
     pub fn cancel(&mut self) {
         self.recording = None;
         self.discard_unused_model();
     }
 
-    /// A load must not outlive the session, race a retry, or leave an idle
-    /// model behind when no finish will schedule its release.
     fn discard_unused_model(&mut self) {
-        match self.model.take() {
-            Some(Model::Loading(load)) => {
-                let _ = load.join();
-            }
-            Some(Model::Ready { used: None, .. }) => {}
-            warm => self.model = warm,
+        self.model
+            .take_if(|model| !matches!(model, Model::Ready { used: Some(_), .. }));
+    }
+
+    /// Release graphics resources before process exit, within the caller's
+    /// remaining shutdown budget. Only shutdown and transcription ever wait.
+    pub fn shutdown(mut self, deadline: Instant) {
+        self.recording = None;
+        if let Some(pending) = self.pending.upgrade() {
+            let load = pending.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = load.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         }
     }
 
@@ -100,9 +127,13 @@ impl Dictation {
             });
         }
         let mut transcriber = match self.model.take().expect("start supplied the model") {
-            Model::Loading(load) => load
-                .join()
-                .map_err(|_| DictationError::EngineFailed("model loader panicked".into()))??,
+            Model::Loading(load) => {
+                self.pending = Weak::new();
+                load.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .recv()
+                    .map_err(|_| DictationError::EngineFailed("model loader stopped".into()))??
+            }
             Model::Ready { transcriber, .. } => transcriber,
         };
         let result = if stop.stopped() {
@@ -132,16 +163,9 @@ impl Dictation {
     }
 }
 
-impl Drop for Dictation {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Mutex, mpsc};
 
     use super::*;
     use crate::{Captured, ModelDescriptor};
@@ -207,7 +231,7 @@ mod tests {
 
     impl AudioSource for FakeSource {
         fn start(&mut self, _: &Stop) -> Result<Box<dyn Recording>, DictationError> {
-            if let Some(loading) = &self.wait_for_load {
+            if let Some(loading) = self.wait_for_load.take() {
                 loading.recv_timeout(Duration::from_secs(5)).unwrap();
             }
             if self.refuse {
@@ -266,8 +290,8 @@ mod tests {
         _root: tempfile::TempDir,
     }
 
-    fn bench(captured: Captured, refuse: bool) -> Bench {
-        setup(captured, refuse, None, None)
+    fn bench(captured: Captured) -> Bench {
+        setup(captured, false, None, None)
     }
 
     fn setup(
@@ -307,8 +331,7 @@ mod tests {
         std::fs::write(path, b"model").unwrap();
     }
 
-    #[test]
-    fn the_model_loads_while_the_source_opens_and_does_not_hold_up_capture() {
+    fn loading_bench(captured: Captured, refuse: bool) -> (Bench, mpsc::Sender<()>) {
         let (loading, started) = mpsc::channel();
         let (resume, waiting) = mpsc::channel();
         let waiting = Mutex::new(waiting);
@@ -320,8 +343,14 @@ mod tests {
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
         };
-        let mut bench = setup(voice(), false, Some(Box::new(hold_load)), Some(started));
+        let bench = setup(captured, refuse, Some(Box::new(hold_load)), Some(started));
         put(&bench);
+        (bench, resume)
+    }
+
+    #[test]
+    fn the_model_loads_while_the_source_opens_and_does_not_hold_up_capture() {
+        let (mut bench, resume) = loading_bench(voice(), false);
         let meter = bench.dictation.start(&Stop::default()).unwrap();
         assert_eq!(meter.level(), 0.25);
         assert_eq!(*bench.open.lock().unwrap(), 1);
@@ -334,8 +363,34 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_after_cancel_can_use_the_same_unfinished_load() {
+        let (mut bench, resume) = loading_bench(voice(), false);
+        let dictation = &mut bench.dictation;
+        dictation.start(&Stop::default()).unwrap();
+        dictation.cancel();
+        assert_eq!(*bench.open.lock().unwrap(), 0);
+        dictation.start(&Stop::default()).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(
+            dictation.finish(&Stop::default()).unwrap().text,
+            "model heard 16000 samples"
+        );
+        assert_eq!(bench.loads.load(Ordering::SeqCst), 1);
+        assert_eq!(bench.readings.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn shutdown_closes_capture_even_when_loading_outlasts_the_deadline() {
+        let (mut bench, resume) = loading_bench(voice(), false);
+        bench.dictation.start(&Stop::default()).unwrap();
+        bench.dictation.shutdown(Instant::now());
+        assert_eq!(*bench.open.lock().unwrap(), 0);
+        resume.send(()).unwrap();
+    }
+
+    #[test]
     fn what_was_said_comes_back_trimmed() {
-        let mut bench = bench(voice(), false);
+        let mut bench = bench(voice());
         put(&bench);
         let meter = bench.dictation.start(&Stop::default()).unwrap();
         assert!(bench.dictation.recording.is_some());
@@ -349,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_model_changed_on_disk_is_never_handed_to_the_engine() {
-        let mut bench = bench(voice(), false);
+        let mut bench = bench(voice());
         put(&bench);
         let path = bench.dictation.store.path(bench.dictation.engine.as_ref());
         std::fs::write(&path, b"MODEL").unwrap();
@@ -368,7 +423,7 @@ mod tests {
 
     #[test]
     fn the_microphone_stays_closed_while_the_model_is_missing() {
-        let mut bench = bench(voice(), false);
+        let mut bench = bench(voice());
         assert_eq!(
             bench.dictation.start(&Stop::default()).err(),
             Some(DictationError::ModelMissing)
@@ -379,7 +434,7 @@ mod tests {
 
     #[test]
     fn a_second_start_is_refused_and_a_stop_without_a_start_too() {
-        let mut bench = bench(voice(), false);
+        let mut bench = bench(voice());
         put(&bench);
         assert_eq!(
             bench.dictation.finish(&Stop::default()),
@@ -395,10 +450,10 @@ mod tests {
 
     #[test]
     fn a_cancelled_recording_closes_the_microphone_and_reads_nothing() {
-        let mut bench = bench(voice(), false);
-        put(&bench);
+        let (mut bench, resume) = loading_bench(voice(), false);
         bench.dictation.start(&Stop::default()).unwrap();
         bench.dictation.cancel();
+        resume.send(()).unwrap();
         assert_eq!(*bench.open.lock().unwrap(), 0);
         assert_eq!(bench.loads.load(Ordering::SeqCst), 1);
         assert_eq!(bench.readings.load(Ordering::SeqCst), 0);
@@ -416,10 +471,10 @@ mod tests {
             channels: 1,
             sample_rate: 48_000,
         };
-        let mut bench = bench(silent, false);
-        put(&bench);
+        let (mut bench, resume) = loading_bench(silent, false);
         bench.dictation.start(&Stop::default()).unwrap();
         let transcript = bench.dictation.finish(&Stop::default()).unwrap();
+        resume.send(()).unwrap();
         assert_eq!(
             transcript,
             Transcript {
@@ -434,12 +489,12 @@ mod tests {
 
     #[test]
     fn a_refused_microphone_says_so() {
-        let mut bench = bench(voice(), true);
-        put(&bench);
+        let (mut bench, resume) = loading_bench(voice(), true);
         assert_eq!(
             bench.dictation.start(&Stop::default()).err(),
             Some(DictationError::MicrophoneUnavailable("denied".into()))
         );
+        resume.send(()).unwrap();
         assert!(!bench.dictation.recording.is_some());
         assert!(bench.dictation.model.is_none());
         assert_eq!(bench.readings.load(Ordering::SeqCst), 0);
@@ -447,7 +502,7 @@ mod tests {
 
     #[test]
     fn an_idle_timer_during_capture_defers_release_until_cancel_or_next_idle() {
-        let mut bench = bench(voice(), false);
+        let mut bench = bench(voice());
         put(&bench);
         let dictation = &mut bench.dictation;
         for _ in 0..2 {
@@ -467,7 +522,7 @@ mod tests {
 
     #[test]
     fn a_model_is_loaded_once_kept_while_used_and_let_go_when_idle() {
-        let mut bench = bench(voice(), false);
+        let mut bench = bench(voice());
         put(&bench);
         for _ in 0..2 {
             bench.dictation.start(&Stop::default()).unwrap();
