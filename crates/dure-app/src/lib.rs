@@ -27,6 +27,7 @@ mod agent_runtime_rehost;
 mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_timeline;
+pub mod app_sign_in;
 mod backend_observation;
 mod browser_profile;
 mod child_result_notice;

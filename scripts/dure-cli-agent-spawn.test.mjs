@@ -1791,12 +1791,13 @@ process.stdout.write(JSON.stringify(response));
   return remote;
 }
 
-function installRunRemoteFixture(root) {
+function installRunRemoteFixture(root, extraCapabilities = []) {
   const remote = installRemoteFixture(root);
   const profilesPath = join(root, "backend-profiles.json");
   const profiles = JSON.parse(readFileSync(profilesPath, "utf8"));
   profiles.profiles[0].expected.capabilities.push(
     "agent_spawn.start.v1",
+    ...extraCapabilities,
     "agent_spawn.apply",
     "agent_spawn.presentation_project.v1",
     "agent_spawn.send_delivery.v1",
@@ -1835,7 +1836,7 @@ if (observations[0].request.operation === "agent_spawn.start") {
   spawnRequest.agentNameSupplied = true;
   spawnRequest.projectId = selectorRequest.place.projectId ?? "dure";
   spawnRequest.promptDigest = "sha256:" + createHash("sha256").update(selectorRequest.note).digest("hex");
-  for (const field of ["place", "note", "name", "attachments", "prepareOnly"]) delete spawnRequest[field];
+  for (const field of ["place", "note", "name", "attachments", "prepareOnly", "startedByAgent"]) delete spawnRequest[field];
 }
 const permissionOverride = selectorRequest.permissionOverride ?? null;
 delete spawnRequest.permissionOverride;
@@ -2001,6 +2002,7 @@ process.stdout.write(JSON.stringify({
     protocol: { major: 1, minor: 0 },
     capabilities: [
       "agent_spawn.start.v1",
+      ...${JSON.stringify(extraCapabilities)},
     "agent_spawn.apply",
       "agent_spawn.presentation_project.v1",
       "agent_spawn.preview.v2",
@@ -2014,7 +2016,7 @@ process.stdout.write(JSON.stringify({
     receipt,
     ...(request.operation === "agent_spawn.start" ? {
       place: { kind: "project", projectId: "dure", path: "/remote/dure" },
-      conversation: request.body.prepareOnly ? null : { conversation: "personal-start", seq: 1 },
+      conversation: request.body.prepareOnly || request.body.startedByAgent ? null : { conversation: "personal-start", seq: 1 },
     } : {}),
     ...((request.operation === "agent_spawn.preview" && request.body.includePresentationProject) || request.operation === "agent_spawn.start"
       ? {
@@ -3408,6 +3410,53 @@ describe("dure run and spawn CLI", () => {
     });
   });
 
+  it.each([
+    ["without an outbox", [], true, true],
+    ["with --no-parent", ["--no-parent"], true, true],
+    ["on an older backend", ["--no-parent"], false, true],
+    ["with a rejected ID", [], true, false],
+    ["with a rejected ID and --no-parent", ["--no-parent"], true, false],
+  ])("sends only the known agent origin across SSH %s", async (_why, flags, accepts, known) => {
+    const root = temporaryRoot();
+    const origin = "agent_spawn.started_by_agent.v1";
+    const { profile, socketPath } = managedLocalCatalog(root, ["client_link.v1"]);
+    const remote = installRunRemoteFixture(root, accepts ? [origin] : []);
+    const catalog = join(root, "backend-profiles.json");
+    const profiles = JSON.parse(readFileSync(catalog, "utf8"));
+    profiles.profiles.push({ ...profile, default: false });
+    writeFileSync(catalog, JSON.stringify(profiles));
+    const local = localBackendServer(profile, () => {
+      if (!known) throw new BackendTransportError("backend_transport_remote_error",
+        { details: { code: "client_link_agent_unknown", disposition: "terminal" } });
+      return { schemaVersion: 1, clientId: "computer-0123456789", agentId: "agent-on-this-computer" };
+    });
+    let result;
+    await listen(local.server, socketPath);
+    try {
+      result = await runCliAsync(root, ["run", "--project", "dure", "--provider", "codex", ...flags,
+        "--backend", "remote-a", "--json", prompt], {
+        HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery"), DURE_AGENT_ID: "agent-on-this-computer",
+        DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`,
+      });
+    } finally {
+      await new Promise((resolve) => local.server.close(resolve));
+    }
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(local.requests.map(({ operation }) => operation)).toEqual(["client_link.client"]);
+    const calls = JSON.parse(readFileSync(remote.log, "utf8")).map(({ request }) => request);
+    expect(calls.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
+    for (const { body, expected } of calls) {
+      expect(expected.requiredCapabilities.includes(origin)).toBe(accepts && known);
+      if (accepts && known) expect(body.startedByAgent).toBe(true);
+      else expect(body).not.toHaveProperty("startedByAgent");
+      expect(body.parentClient ?? body.parent ?? body.parentClaim ?? body.parentAgent).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain("agent-on-this-computer");
+    }
+    if (!known) expect(JSON.parse(result.stdout).conversation).toEqual({ conversation: "personal-start", seq: 1 });
+    if (!known || flags.includes("--no-parent")) expect(result.stderr).not.toContain("dure wait");
+    else expect(result.stderr).toContain("dure wait");
+  });
+
   it("starts an inbox-only Run in a terminal session and reports the choice", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
@@ -3431,7 +3480,8 @@ describe("dure run and spawn CLI", () => {
       ["--send-delivery", ""]]) {
       const refused = run(extra);
       expect(refused.status).not.toBe(0);
-      expect(refused.stderr).toContain("dure run — backend-owned Run");
+      expect(refused.stderr).toContain("--send-delivery");
+      expect(refused.stderr).not.toContain("Usage:");
     }
     expect(existsSync(remote.log)).toBe(false);
   });
@@ -3564,7 +3614,9 @@ describe("dure run and spawn CLI", () => {
       const result = runCli(root, args, env);
       const planned = args[1] === "status" || args[1] === "apply";
       expect(result.status, args.join(" ")).toBe(planned ? 2 : 1);
-      expect(result.stderr).toContain(planned ? `Unknown flag ${args.at(-2)}.` : "dure run — backend-owned Run");
+      const flag = args.find((arg) => arg === "--model" || arg === "--effort");
+      expect(result.stderr).toContain(planned ? `Unknown flag ${flag}.` : args[1] === "--reuse" ? `it takes no ${flag}.` : `${flag} takes `);
+      expect(result.stderr).not.toContain("Usage:");
     }
     expect(existsSync(remote.log)).toBe(false);
   });
@@ -3580,7 +3632,7 @@ describe("dure run and spawn CLI", () => {
       const result = runCli(root, args);
       const reuse = args[1] === "--reuse";
       expect(result.status, args.join(" ")).toBe(reuse ? 1 : 2);
-      expect(result.stderr).toContain(reuse ? "dure run — backend-owned Run" : "Unknown flag --send-delivery.");
+      expect(result.stderr).toContain(reuse ? "it takes no --send-delivery." : "Unknown flag --send-delivery.");
     }
   });
 
@@ -3699,7 +3751,7 @@ describe("dure run and spawn CLI", () => {
     );
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("--project PROJECT | --path PATH");
+    expect(result.stderr).toBe("--project and --path both select the project: give one.\nThe options: dure run --help\n");
     expect(existsSync(remote.log)).toBe(false);
   });
 
@@ -4195,7 +4247,8 @@ describe("dure run and spawn CLI", () => {
     const text = await run(false);
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
     expect(text.stdout).toContain(
-      "pane\tbackground (worker_column_full); the Run continues without a pane.",
+      "pane\tbackground (worker_column_full); the Run continues without a pane. " +
+        "dure runs open agent-0123456789abcdef0123456789abcdef --space ID gives it one.",
     );
   });
 
@@ -4751,6 +4804,17 @@ describe("Run preview deadlines", () => {
     expect(await told(true, ["agent_spawn.unattended.v1"])).toEqual([true, true]);
     expect(await told(true, [])).toEqual([undefined, undefined]);
     expect(await told(false, ["agent_spawn.unattended.v1"])).toEqual([undefined, undefined]);
+  });
+
+  it("does not assign the ambient agent to a person's start through the shared runner", async () => {
+    vi.stubEnv("DURE_AGENT_ID", "agent-in-the-environment");
+    try {
+      const { calls } = await run([], { offers: ["agent_spawn.started_by_agent.v1"], appSelected: true });
+      expect(calls).toHaveLength(2);
+      for (const { body } of calls) expect(body).not.toHaveProperty("startedByAgent");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   const waiting = [{ line: "Waiting for the backend to preview the Run...\n", at: 3_000 }];

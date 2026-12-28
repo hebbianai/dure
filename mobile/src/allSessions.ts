@@ -91,6 +91,15 @@ export function hubSessionKey(
   return holder ? heldRowKey(holder, session.session_id) : session.session_id;
 }
 
+/** The routes that can supply the latest actions and details for this row. */
+export function hubsForRow(input: ListingInput, row: UnifiedRow): HubSessions[] {
+  const hosts = hostListing(input);
+  return input.hubs.filter((hub) => {
+    const session = hub.sessions.find((item) => item.session_id === row.sessionId);
+    return session && hubSessionKey(hosts, hub, session) === row.key;
+  });
+}
+
 /**
  * What this phone keeps of a hub's agent is kept under: its conversation, or
  * for an agent on a full Host's account, that account and the agent, so that

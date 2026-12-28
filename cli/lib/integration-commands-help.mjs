@@ -1,5 +1,15 @@
 // The `dure integration` commands, in the command-help.mjs shape (#2100).
 
+import { dureCommandLine } from "./dure-command-line.mjs";
+
+// The app's settings page runs these commands only when they match its own
+// copies verbatim (src/lib/agents/agentEnvironment.ts), so never reword them.
+export function integrationCommand(action, provider, backend) {
+  return dureCommandLine(["integration", action, "--global", ...(provider ? ["--provider", provider] : []),
+    ...(["refresh", "status"].includes(action) ? [] : ["--approve-global-config"]),
+    ...(backend ? ["--remote", "--backend", backend] : [])]);
+}
+
 /** The `dure integration` subcommands. */
 export const INTEGRATION_COMMANDS = Object.freeze({
   command: "dure integration",

@@ -10,6 +10,7 @@ import type {
 } from "@/lib/agents/chat/cloudResult";
 import { t, tAround } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
+import { splitAfter } from "@/lib/ui/splitAfter";
 
 /** A sentence about a cloud agent's branch. The name moves to the next line
  *  whole; one wider than the line breaks only after a "/". */
@@ -21,7 +22,7 @@ function BranchSentence({ says: { branch, copy } }: { says: CloudPushRequest | C
 		<span data-selectable className="min-w-0 break-words">
 			{before}
 			<span className="inline-block max-w-full">
-				{`${branch}${mark}`.split(/(?<=\/)/).map((part, at) => (
+				{splitAfter(`${branch}${mark}`, "/").map((part, at) => (
 					// The parts never move: their place is their identity.
 					<Fragment key={at}>
 						{at > 0 && <wbr />}

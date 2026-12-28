@@ -8,6 +8,7 @@ mod app_channel;
 mod app_instance;
 mod app_update;
 mod app_run_record;
+pub mod app_sign_in;
 mod worktree_release;
 mod app_home;
 #[cfg(test)]
@@ -2454,6 +2455,7 @@ pub fn run() {
             durable_writes::durable_write_newest,
             durable_writes::durable_write_unseen,
             full_window::open_desktop_window,
+            full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,

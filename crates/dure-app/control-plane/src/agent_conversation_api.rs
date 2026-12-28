@@ -1723,7 +1723,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_initial_snapshot_can_exceed_the_request_frame_limit() {
-        let (writer, reader) = LocalStream::pair().unwrap();
+        let (writer, reader) = crate::fixture_stream::pair().await;
         let response = json!({
             "schemaVersion": 1,
             "kind": BACKEND_RESPONSE_KIND,

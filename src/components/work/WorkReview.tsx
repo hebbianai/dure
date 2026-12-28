@@ -1,8 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { FileDiff } from "lucide-react";
+import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
 import { LoadingStatus } from "@/components/common/PanelStatus";
 import { Button } from "@/components/ui/button";
-import { useWorkAgentProject, type WorkRow } from "@/components/work/useWorkConversations";
+import { useUnreachableComputer } from "@/components/work/WorkConversationWait";
+import { useWorkAgentProject, useWorkCompletedTurns, type WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { type AgentDiffStat, agentDiffStat } from "@/lib/ipc/diffReview";
 import { statTotals } from "@/lib/scm/diff/diffReview";
@@ -21,21 +23,25 @@ function summary(stat: AgentDiffStat) {
 	return { count: stat.files.length, ...statTotals(stat.files), base: stat.baseRef };
 }
 
-/** Only the visible conversation reads a local summary. A remote comparison
- * starts on demand. While open the panel supplies its own snapshot's counts. */
+/** Only a visible column reads a local summary. Before there are messages,
+ * a finished turn takes the place of a new message. Remote reviews stay on demand. */
 export function useWorkReview(row: WorkRow, listed: TeamListedConversation | undefined, open: boolean) {
 	const agent = row.agent?.app;
 	const project = useWorkAgentProject(agent);
-	const source = workReviewSource(agent, project, row.direct);
-	const path = listed && !source?.hostId ? source?.cwd : undefined;
+	const source = row.direct && !listed ? undefined : workReviewSource(agent, project, row.direct);
+	const path = source?.hostId ? undefined : source?.cwd;
+	const profile = source?.hostId ? row.agent?.profile : undefined;
+	const { unreachable } = useUnreachableComputer(profile);
 	const key = JSON.stringify([row.key, listed?.key, source?.hostId, source?.cwd, source?.sessionId]);
-	const seq = row.direct?.newest.seq;
+	const turns = useWorkCompletedTurns(!row.direct && path ? source?.sessionId : undefined);
+	const seq = row.direct?.newest.seq ?? turns;
+	const place = useComposerPlace();
 	const [last, setLast] = useState<{ key: string; totals?: ReturnType<typeof summary> }>();
 	const onStat = useCallback((stat?: AgentDiffStat) => {
 		setLast({ key, totals: stat && summary(stat) });
 	}, [key]);
 	useEffect(() => {
-		if (open || !path || seq === undefined) return;
+		if (open || !path) return;
 		let current = true;
 		const timer = window.setTimeout(() => {
 			void agentDiffStat(path).then(
@@ -49,12 +55,13 @@ export function useWorkReview(row: WorkRow, listed: TeamListedConversation | und
 		};
 	}, [open, path, onStat, seq]);
 
-	if (!source || !listed) return {};
-	const totals = last?.key === key ? last.totals : undefined;
+	if (!source || unreachable) return {};
+	const totals = !source.hostId && last?.key === key ? last.totals : undefined;
 	return {
 		panel: <WorkDiff key={key} source={source} listed={listed} onStat={onStat} />,
 		action: !open && (source.hostId || last?.key === key) && totals?.count !== 0 && (
 			<button
+				ref={place}
 				type="button"
 				className="mx-3 mb-1 flex w-fit max-w-full items-center gap-2 self-start rounded px-2 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 				onClick={() => useWorkSideStore.getState().openTab(row.key, "review")}
@@ -71,13 +78,12 @@ export function useWorkReview(row: WorkRow, listed: TeamListedConversation | und
 
 function WorkDiff({ source, listed, onStat }: {
 	source: Source;
-	listed: TeamListedConversation;
+	listed: TeamListedConversation | undefined;
 	onStat: (stat?: AgentDiffStat) => void;
 }) {
 	const [id] = useState(newDiffReviewId);
-	const place = draftPlace(listed.key);
-	const sending = useComposerDrafts((s) => draftAt(s, place).sending);
-	const writable = composerControls(listed.granted, false).write;
+	const place = listed && composerControls(listed.granted, false).write ? draftPlace(listed.key) : undefined;
+	const sending = useComposerDrafts((s) => place && draftAt(s, place).sending);
 	return (
 		<Suspense fallback={<LoadingStatus className="flex-1" />}>
 			<Review
@@ -86,8 +92,8 @@ function WorkDiff({ source, listed, onStat }: {
 				paneId={id}
 				onStat={onStat}
 				lineAction={(file, patch, cursor) => {
+					if (!place) return null;
 					const quote = reviewLine(file, patch, cursor);
-					if (!writable) return null;
 					return (
 						<Button
 							className="m-2 self-start"

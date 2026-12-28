@@ -72,18 +72,15 @@ terminal is the person's just now, nothing was written: come back later or use
 
 A session does one job, as far as possible. A small question or a step your job
 needs belongs to it; a new job that has nothing to do with it goes to another
-agent. **When you have too much to do** (you compact often, or messages come
-faster than you finish them), part of your own work goes too, unless the person
-or the project said not to hand work over.
+agent. If you have too much to do, look for a part that can go on independently.
+Keep it if the person or project said not to hand work over.
 
-Look first who owns the work and who is idle (`dure ls`). Write a brief to a
-file (the state, what is open, the branch, whom to report to, the limits that
-apply; no secrets), and give it with `dure run --prompt-file brief.md` or
-`dure send IDLE_AGENT --file brief.md`. When no agent is free and there is no
-room to start one, start nobody, and tell whoever manages you. The work stays
-yours until the new agent has answered that it read the brief. Then stop doing
-it, and tell those who report to you whom to write to. End an agent whose work
-a new one took over with `dure stop OLD --keep`.
+Check who owns the work and who is idle (`dure ls`). To hand over one part,
+use `dure run --hand-off "Review the tests in crates/x and tell me what fails"`.
+Give the limits in the brief and leave out secrets. Add `--issue N` for an issue
+and `--reporter NAME` for each agent that reports to you about this part.
+If nobody can take the work, keep it and tell whoever manages you. Check an
+uncertain delivery before trying again.
 
 For a local Claude agent, `dure runs handover NAME` starts a fresh conversation
 from its own handover, and `dure runs compact NAME` compacts it. → handover

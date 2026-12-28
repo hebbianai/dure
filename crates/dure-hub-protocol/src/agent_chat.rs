@@ -418,7 +418,50 @@ pub enum AgentChatItem {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hooks: Vec<AgentChatSkippedHook>,
     },
+    /// Where a cloud agent's turn left its changes
+    /// (`dure_app::AgentCloudResultV1`, `AgentCloudChangesWaitingV1`). While
+    /// they wait in the cloud, the person may ask the agent to push them. Sent
+    /// only to a phone that says it draws them
+    /// ([`crate::hello::HubHello::shows_cloud_changes`]).
+    CloudChanges {
+        sequence: u64,
+        place: AgentChatChangesPlace,
+        branch: String,
+        /// Who would see that branch, while the changes wait.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen_by: Option<AgentChatBranchSeenBy>,
+    },
     /// A kind of row a later build sends.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where the changes of a cloud agent's turn are.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChatChangesPlace {
+    /// Only in the cloud: the agent did not push them.
+    Waiting,
+    /// In the project's branch.
+    Here,
+    /// The four below as `dure_app::AgentCloudResultStateV1` has them.
+    NotFetched,
+    Different,
+    CheckedOut,
+    OwnCommits,
+    /// A place a later build knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Who sees a branch pushed to the project's repository.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChatBranchSeenBy {
+    Private,
+    Internal,
+    Public,
+    /// Dure could not tell, or a word a later build knows.
     #[serde(other)]
     Unknown,
 }
@@ -446,7 +489,8 @@ impl AgentChatItem {
             | Self::Error { sequence, .. }
             | Self::TurnFailureCause { sequence, .. }
             | Self::ConversationSummary { sequence, .. }
-            | Self::SkippedHooks { sequence, .. } => Some(*sequence),
+            | Self::SkippedHooks { sequence, .. }
+            | Self::CloudChanges { sequence, .. } => Some(*sequence),
             Self::Unknown => None,
         }
     }
@@ -685,6 +729,10 @@ pub struct AgentChatQueued {
 /// What the timeline shows now.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTimeline {
+    /// The scope of pending request ids. Older hubs omit this, so their
+    /// timelines cannot authorize answers from a Chat alert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_session_id: Option<String>,
     pub provider_id: String,
     /// Oldest first.
     #[serde(default)]
@@ -1033,6 +1081,9 @@ fn bound_item(item: &mut AgentChatItem) {
                 }
             }
         }
+        AgentChatItem::CloudChanges { branch, .. } => {
+            truncate_on_char_boundary(branch, MAX_AGENT_CHAT_LABEL_BYTES);
+        }
         AgentChatItem::Status { .. }
         | AgentChatItem::TurnFailureCause { .. }
         | AgentChatItem::Unknown => {}
@@ -1117,6 +1168,7 @@ mod tests {
 
     fn timeline(items: Vec<AgentChatItem>) -> AgentChatTimeline {
         AgentChatTimeline {
+            interaction_session_id: None,
             provider_id: "claude".to_string(),
             items,
             older: None,
@@ -1366,6 +1418,36 @@ mod tests {
         };
         assert_eq!((count, hooks.len()), (70, MAX_AGENT_CHAT_SKIPPED_HOOKS));
         assert_eq!(hooks[0].event.len(), MAX_AGENT_CHAT_LABEL_BYTES);
+    }
+
+    /// A word that a later build sends reads as `Unknown`, never as an error.
+    #[test]
+    fn a_cloud_agents_changes_cross_with_their_branch() {
+        let waiting = AgentChatItem::CloudChanges {
+            sequence: 7,
+            place: AgentChatChangesPlace::Waiting,
+            branch: "codex/dure-1".into(),
+            seen_by: Some(AgentChatBranchSeenBy::Public),
+        };
+        let wire = serde_json::json!({"kind": "cloud_changes", "sequence": 7,
+            "place": "waiting", "branch": "codex/dure-1", "seen_by": "public"});
+        assert_eq!(serde_json::to_value(&waiting).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(wire).expect("reads"),
+            waiting
+        );
+        assert_eq!(waiting.sequence(), Some(7));
+        let later = serde_json::json!({"kind": "cloud_changes", "sequence": 8,
+            "place": "archived", "branch": "main", "seen_by": "partners"});
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(later).expect("reads"),
+            AgentChatItem::CloudChanges {
+                sequence: 8,
+                place: AgentChatChangesPlace::Unknown,
+                branch: "main".into(),
+                seen_by: Some(AgentChatBranchSeenBy::Unknown),
+            }
+        );
     }
 
     /// A phone that predates it reads the kind as `Unknown`, as below.
