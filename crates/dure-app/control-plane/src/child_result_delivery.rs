@@ -1444,7 +1444,7 @@ async fn maybe_deliver_unfinished(
     {
         return Ok(());
     }
-    let (recipient, _) = recipient(state, child, parent).await?;
+    let (recipient, _) = recipient(state, &child.agent_id, parent).await?;
     let inbox = match AgentInbox::waking(state, &recipient).await {
         Ok(Some(AgentInbox::Resting(Resting {
             has_inbox: false, ..
