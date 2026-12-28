@@ -14,6 +14,11 @@ type AgentLoadSenderV1 =
 
 /** Load v1 fixes the rolling window at three hours. Today's counts use the person's midnight. */
 export interface AgentLoadV1 {
+	/** Absent on older backends and unsupported agents. */
+	readonly canHandover?: boolean;
+	readonly handover?: Handover;
+	/** The messages kept behind a handover. Absent when none are, and on older backends. */
+	readonly messages?: KeptMessages;
 	readonly line?: "often" | "messages" | "long";
 	/** The time threshold also holds, even when "often" takes precedence. */
 	readonly long?: boolean;
@@ -95,7 +100,14 @@ export async function readAgentLoad(
 			)
 		)
 			return;
-		const { line, ...load } = fact;
+		const { line, canHandover, handover: progress, messages, ...load } = fact;
+		if (profileId === "local") {
+			if (canHandover === true) load.canHandover = true;
+			const status = handover(progress);
+			if (status) load.handover = status;
+		}
+		const kept = keptMessages(messages);
+		if (kept) load.messages = kept;
 		if (line === "often" || line === "messages" || line === "long")
 			load.line = line;
 		// The difference from messageCount is shown under Others.
@@ -107,4 +119,61 @@ export async function readAgentLoad(
 	} catch (error) {
 		if (!dureBackendCapabilityMissing(error, operation)) throw error;
 	}
+}
+
+export interface KeptMessages {
+	readonly waiting?: number;
+	/** The first of those that only the person may send again, and how many there are. */
+	readonly unconfirmed?: {
+		readonly count: number;
+		readonly episode: string;
+		readonly state: "uncertain" | "other_conversation";
+		readonly text: string;
+	};
+}
+
+function keptMessages(value: unknown): KeptMessages | undefined {
+	const messages = asRecord(value);
+	const first = asRecord(messages?.unconfirmed);
+	const waiting = messages?.waiting;
+	const kept: KeptMessages = {
+		...(count(waiting) && waiting > 0 && { waiting }),
+		...(first &&
+			count(first.count) &&
+			first.count > 0 &&
+			typeof first.episode === "string" &&
+			typeof first.text === "string" && {
+				unconfirmed: {
+					count: first.count,
+					episode: first.episode,
+					state:
+						first.state === "other_conversation" ? first.state : "uncertain",
+					text: first.text,
+				},
+			}),
+	};
+	return kept.waiting || kept.unconfirmed ? kept : undefined;
+}
+
+export type Handover = {
+	state: "waiting" | "writing" | "starting" | "failed" | "uncertain";
+	episode?: string;
+	reason?: string;
+};
+
+export function handover(value: unknown): Handover | undefined {
+	const status = asRecord(value);
+	if (!status) return;
+	const { state, reason } = status;
+	const episode =
+		typeof status.episode === "string" ? { episode: status.episode } : {};
+	if (
+		state === "waiting" ||
+		state === "writing" ||
+		state === "starting" ||
+		state === "uncertain"
+	)
+		return { state, ...episode };
+	if (state === "failed" && typeof reason === "string")
+		return { state, reason, ...episode };
 }

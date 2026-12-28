@@ -767,41 +767,20 @@ fn the_accounts_commands_answer_the_windows_that_hold_panes() {
     assert!(led_away.contains("pane_window_required"), "{led_away}");
 }
 
-/// The commands an app registers with its handler behind the check, given the
-/// source that registers them.
-fn commands_behind_the_check(source: &str) -> Vec<&str> {
-    let (_, after) = source
-        .split_once("full_window::for_listed_windows(tauri::generate_handler![")
-        .expect("the app's commands are behind the check");
-    let (commands, _) = after.split_once("]))").unwrap();
-    commands
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(','))
-        .filter_map(|path| path.rsplit("::").next())
-        .collect()
-}
-
-/// The Windows app has a handler of its own, with fewer commands.
-#[test]
-fn the_windows_app_opens_windows_behind_the_same_check() {
-    let registered = commands_behind_the_check(include_str!("windows.rs"));
-    // What the frontend's window openers ask first.
-    for command in [
-        "open_desktop_window",
-        "open_secondary_window",
-        "webview_storage_options",
-    ] {
-        let count = registered.iter().filter(|name| **name == command).count();
-        assert_eq!(count, 1, "{command}");
-    }
-}
-
 /// A name nobody registers guards nothing: a renamed command must take its
 /// place in the list with it. The handler lists functions, so no command may
 /// answer to a name other than its function's.
 #[test]
 fn the_app_registers_each_listed_command_behind_the_check() {
-    let registered = commands_behind_the_check(include_str!("lib.rs"));
+    let (_, after) = include_str!("lib.rs")
+        .split_once("full_window::for_listed_windows(tauri::generate_handler![")
+        .expect("the app's commands are behind the check");
+    let (commands, _) = after.split_once("]))").unwrap();
+    let registered: Vec<&str> = commands
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(','))
+        .filter_map(|path| path.rsplit("::").next())
+        .collect();
     let listed = [FULL_WINDOW_COMMANDS, PANE_WINDOW_COMMANDS].concat();
     for command in &listed {
         for names in [&registered, &listed] {

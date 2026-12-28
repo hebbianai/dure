@@ -225,6 +225,7 @@ pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     // Accounts, here and on an SSH Host.
     "create_account_dir",
     "codex_sign_in_warning",
+    "antigravity_setup_command",
     "account_usage_profiles_sync",
     "ssh_copy_account",
     "ssh_prepare_account_overlay",

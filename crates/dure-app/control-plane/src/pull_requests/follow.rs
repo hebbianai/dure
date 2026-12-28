@@ -29,7 +29,7 @@ pub(crate) async fn dispatch(
     state: &ServiceState,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    let invalid = || BackendDispatchError::terminal("backend_request_invalid");
+    let invalid = || BackendDispatchError::terminal("agent_runtime_transition_request_invalid");
     let body: Body = serde_json::from_value(request.body.clone()).map_err(|_| invalid())?;
     let agent = &body.agent_id;
     if body.schema_version != 1 || (request.operation == SET) != body.follow_checks.is_some() {
@@ -395,7 +395,13 @@ impl Failures {
                 }
                 let handed = if typed {
                     inbox
-                        .deliver_with(state, message, false, Some(agent_inbox::Typing::Checks(f)))
+                        .deliver_with(
+                            state,
+                            message,
+                            false,
+                            Some(agent_inbox::Typing::Checks(f)),
+                            None,
+                        )
                         .await
                         .map(|_| Handed::Taken)
                 } else {

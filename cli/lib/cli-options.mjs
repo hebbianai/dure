@@ -59,6 +59,12 @@ export function parseLaunchArgs(command, args) {
   return { opts, plannedSpawn };
 }
 
+/** Only an omitted option may generate a fresh key. Each command keeps its own error format. */
+export function checkedIdempotencyKey(value, fail = (message) => { throw new Error(message); }) {
+  if (value === "") return fail("--idempotency-key needs a nonempty key. A key can't begin with --.", 2);
+  return value;
+}
+
 /** Shared CLI options preserve all positional arguments after --. */
 export function parseOpts(args, { run = false } = {}) {
   const opts = {
@@ -223,7 +229,10 @@ export function parseOpts(args, { run = false } = {}) {
     else if (a === "--share-conversations") opts.shareConversations = true;
     else if (a === "--yes" || a === "-y") opts.yes = true;
     else if (a === "--window-label") opts.windowLabel = take();
-    else if (a === "--idempotency-key") opts.idempotencyKey = take();
+    else if (a === "--idempotency-key") {
+      const key = args[i + 1]?.startsWith("--") ? "" : take("");
+      if (opts.idempotencyKey !== "") opts.idempotencyKey = key;
+    }
     else if (a === "--operation-id") opts.operationId = take();
     else if (a === "--expected-sequence") opts.expectedSequence = take();
     else if (a === "--existing-session") opts.existingSessionId = take();

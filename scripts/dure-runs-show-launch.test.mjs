@@ -276,3 +276,51 @@ describe("dure runs show says how far a launch got", () => {
     expect(commands(text)).toEqual([]);
   });
 });
+
+it("lists a lost first prompt beside the original launch state", async () => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({ result: { schemaVersion: 1, receipt, firstPrompt } }) });
+  const report = await f.collect("list", { rest: ["list"] }, { capabilities: ["agent_spawn.first_prompt.v1"] });
+  expect(report.runs[0]).toMatchObject({ launchState: "prompt_delivery_uncertain", firstPrompt });
+  report.runs.push(...["written", "held", "unknown"].map(state => ({ ...report.runs[0], name: state, firstPrompt: { state } })));
+  const lines = formatRunsCommand(report).split("\n");
+  expect(lines.slice(0, 5).every(line => line.includes("\t"))).toBe(true);
+  expect(lines.join("\n")).not.toContain("First prompt:");
+  expect(lines.join("\n")).toContain("may not have received");
+  expect(formatRunsCommand(report)).toContain("Dure couldn't type it");
+  expect(formatRunsCommand(report)).toContain("dure send");
+});
+
+it("does not suggest resending a lost first prompt while the agent works", async () => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({
+    result: { schemaVersion: 1, receipt, firstPrompt, settlement: { state: "working" } },
+  }) });
+  const report = await f.collect("list", { rest: ["list"] }, { capabilities: ["agent_spawn.first_prompt.v1"] });
+  expect(report.runs[0].firstPrompt).toEqual(firstPrompt);
+  expect(formatRunsCommand(report)).not.toContain("dure send");
+});
+
+it("offers to send a lost first prompt again only while the start still needs it", async () => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const status = () => ({ result: { schemaVersion: 1, receipt, firstPrompt, settlement: { state: "launch_failed" } } });
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status });
+  for (const action of ["show", "list"]) {
+    const report = await f.collect(action, action === "list" ? { rest: ["list"] } : {}, { capabilities: ["agent_spawn.first_prompt.v1"] });
+    expect(formatRunsCommand(report)).toContain("dure send");
+  }
+});
+
+it.each(["unavailable", "working", "turn_completed"])("does not invite a resend on an unknown start while %s", async state => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "unknown", settlement: { state } };
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({ result: { schemaVersion: 1, receipt, firstPrompt } }) });
+  for (const action of ["list", "show"]) {
+    const report = await f.collect(action, action === "list" ? { rest: ["list"] } : {}, { capabilities: ["agent_spawn.first_prompt.v1"] });
+    expect(formatRunsCommand(report)).not.toMatch(/send it again|dure send/i);
+    expect((report.runs?.[0] ?? report.launch).settlement).toEqual({ state });
+  }
+});

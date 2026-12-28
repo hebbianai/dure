@@ -1,14 +1,17 @@
 import type { HubSessions } from "./allSessions";
 import { type RememberedListing, type ServerReport, rememberListings } from "./census";
 import { describeError, errorCode } from "./commandError";
+import { OWN_BOX } from "./hostListing";
 import { withHubOfflineSince } from "./hubQuiet";
-import { hubListing, lastHubFailure } from "./hubs";
+import { hubListing, hubTitle, lastHubFailure } from "./hubs";
 import { t } from "./i18n";
-import { type HubLayout, type HubProbe, type HubRow, ipc } from "./ipc";
+import { type HubLayout, type HubProbe, type HubRow, type ServerRow, ipc } from "./ipc";
+import { sortServers } from "./servers";
 import type { Notice } from "./toast";
 
 interface CensusState {
   hubs: HubRow[];
+  servers?: ServerRow[];
   hubLayouts: Record<string, HubLayout>;
   hubSessions: Record<string, HubSessions>;
   /** Why each computer's last read failed, by code (`unreadHubs`). */
@@ -133,6 +136,8 @@ export function createSessionCensus(options: {
   /** Since when Home has not been seen, while it is not. */
   let unseenSince: number | undefined;
   let readingPeriod = 0;
+  /** Latest host-label rename revision synced into screen state (#2690). */
+  let seenLabelRevision = 0;
   function pauseTurns() {
     for (const hub of Object.values(options.current().hubSessions)) hub.turnClock?.pause();
   }
@@ -261,8 +266,9 @@ export function createSessionCensus(options: {
     const { shown } = asked();
     const reconciles: Array<() => void> = [];
     const reconciling: Promise<void>[] = [];
+    const labelRevision = { seen: seenLabelRevision };
     try {
-      await readEach(explicit, fresh, { valid, publish, shown, reconciles, reconciling });
+      await readEach(explicit, fresh, { valid, publish, shown, reconciles, reconciling, labelRevision });
       if (valid() && reconciles.length > 0) {
         // Pairing reconciliation runs after every Hub has settled, so no late
         // catalog can restore one the native authority has revoked. The native
@@ -270,6 +276,57 @@ export function createSessionCensus(options: {
         // again. Hand-entered SSH hosts and preferences stay intact.
         await options.reconcile(publish);
         publish({ hubSessions: {}, banner: t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다") });
+      } else if (valid() && labelRevision.seen > seenLabelRevision) {
+        // A computer reported a renamed SSH host or full Host (#2690); reload
+        // only the stored lists (without clearing banners or re-running push
+        // sync) and sync cached labels atomically. Advance the cursor only
+        // once both reads succeed while still valid so cancelled epochs or
+        // transient read errors retry cleanly.
+        const [hubs, listing] = await Promise.all([
+          ipc.hubList().catch(() => null),
+          ipc.listServers().catch(() => null),
+        ]);
+        if (valid()) {
+          if (hubs !== null && listing !== null) {
+            seenLabelRevision = Math.max(seenLabelRevision, labelRevision.seen);
+          }
+          const latest = options.current();
+          const nextHubs = hubs ?? latest.hubs;
+          const nextServers = listing ? sortServers(listing.servers) : latest.servers;
+          const hubSessions = { ...latest.hubSessions };
+          let sessionsChanged = false;
+          for (const hub of nextHubs) {
+            const listed = hubSessions[hub.id];
+            const label = hubTitle(hub);
+            if (!listed || listed.hubLabel === label) continue;
+            sessionsChanged = true;
+            hubSessions[hub.id] = {
+              ...listed,
+              hubLabel: label,
+              sessions: hub.account
+                ? listed.sessions.map((row) =>
+                    row.box_id === OWN_BOX ? { ...row, box_label: label } : row,
+                  )
+                : listed.sessions,
+            };
+          }
+          const serverLabels = new Map(nextServers?.map((server) => [server.id, server.label]));
+          const reports = latest.reports?.map((report) => {
+            const label = serverLabels.get(report.server_id);
+            return label && label !== report.server_label ? { ...report, server_label: label } : report;
+          });
+          const reportsChanged = Boolean(
+            reports && latest.reports && reports.some((report, index) => report !== latest.reports?.[index]),
+          );
+          if (hubs !== null || listing !== null || sessionsChanged || reportsChanged) {
+            publish({
+              ...(hubs !== null ? { hubs: nextHubs } : {}),
+              ...(listing !== null ? { servers: nextServers } : {}),
+              ...(sessionsChanged ? { hubSessions } : {}),
+              ...(reportsChanged ? { reports } : {}),
+            });
+          }
+        }
       }
     } finally {
       // Whatever happened to this read, the reads that wait on its reconcile end.
@@ -285,11 +342,15 @@ export function createSessionCensus(options: {
     shown: Map<string, number>;
     reconciles: Array<() => void>;
     reconciling: Promise<void>[];
+    labelRevision: { seen: number };
   }): Promise<void> {
-    const { valid, publish, shown, reconciles, reconciling } = read;
+    const { valid, publish, shown, reconciles, reconciling, labelRevision } = read;
     await Promise.all(options.current().hubs.map(async (hub) => {
       const asking = ask(hub.id, fresh);
       const { probe, failure } = await asking.answer;
+      if (probe?.host_labels_revision && probe.host_labels_revision > labelRevision.seen) {
+        labelRevision.seen = probe.host_labels_revision;
+      }
       // A refusal is the native authority's whatever its order: one read
       // reconciles it, and every read that saw it waits for that.
       if (failure === "hub_refused") {
@@ -312,7 +373,8 @@ export function createSessionCensus(options: {
         remembered?.turnClock?.pause();
         if (remembered) sessions = { ...sessions, [hub.id]: { ...remembered, reachable: false } };
       } else {
-        const listed = hubListing(hub, probe);
+        const latestHub = current.hubs.find((each) => each.id === hub.id) ?? hub;
+        const listed = hubListing(latestHub, probe);
         // Keep the same clock on unrelated changes, including a different
         // agent's report. A late answer cannot restart a paused clock.
         if (listed.turnClock && remembered?.turnClock) {

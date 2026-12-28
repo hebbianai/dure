@@ -21,6 +21,10 @@ struct Request {
     after: Option<Value>,
     #[serde(default)]
     text: Option<String>,
+    /// The sender reads `kept_in_inbox`. Without it, a text that would wait
+    /// behind a handover is refused, and the sender still has it.
+    #[serde(default)]
+    keep_during_handover: bool,
     retry_schedule_notice_revision: Option<i64>,
     /// An answer: the Host attention identity of the approval or question
     /// being answered.
@@ -96,6 +100,7 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
             && revision > 0
             && matches!(operation, Operation::Input)
             && body.text.is_none()
+            && !body.keep_during_handover
             && body.after.is_none()
             && body.attention_id.is_none()
             && body.choice.is_none()
@@ -113,6 +118,7 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
             && picks
     };
     fenced
+        && (!body.keep_during_handover || matches!(operation, Operation::Input))
         && body.answers.is_some() == matches!(operation, Operation::AnswerQuestions)
         && match operation {
             Operation::Read => {
@@ -216,7 +222,27 @@ pub(super) async fn dispatch(
                 )
                 .await
             }
-            None => send(state, &selection, &authority, &body.text.unwrap()).await,
+            None => {
+                let text = body.text.unwrap();
+                if state
+                    .store
+                    .context_queues_input(&body.agent_id, &authority.binding.session_id)
+                    .await
+                    .map_err(|_| "agent_queue_store_failed")?
+                {
+                    if !body.keep_during_handover {
+                        return Err(not_idle());
+                    }
+                    if let Some(kept) = crate::agent_compaction::handover::hold_input(
+                        state, &selection, &authority, &text,
+                    )
+                    .await?
+                    {
+                        return Ok(kept);
+                    }
+                }
+                send(state, &selection, &authority, &text, None).await
+            }
         },
         Operation::AnswerApproval => {
             answer_approval(
@@ -436,11 +462,12 @@ fn answer_refusal(code: &str) -> &str {
     }
 }
 
-async fn send(
+pub(crate) async fn send(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
     text: &str,
+    at_rest: Option<&str>,
 ) -> Result<Value, BackendDispatchError> {
     let fence = authority_fence(authority)?;
     // The conversation this exact generation runs now: the Host's verified
@@ -460,14 +487,19 @@ async fn send(
     let conversation =
         crate::agent_runtime_transition_apply::native_source_conversation(authority, &observed)
             .ok_or("agent_runtime_native_conversation_missing")?;
+    if at_rest.is_some_and(|id| id != conversation || !observed.is_agent_at_rest()) {
+        return Err("agent_runtime_native_changed".into());
+    }
     let expected =
         ProviderConversationIdentitySeed::new(selection.provider_id.as_str(), &conversation)
             .map_err(|_| "agent_runtime_native_conversation_missing")?;
     // A provider whose prompt takes typed input during a turn is sent to while
     // it works, as typing in its terminal would; the Host still refuses while
     // a question, an approval or the person's unsent input is open.
-    let accepts_input_while_working =
-        dure_provider_adapter::native_provider_accepts_input_while_working(&selection.provider_id);
+    let accepts_input_while_working = at_rest.is_none()
+        && dure_provider_adapter::native_provider_accepts_input_while_working(
+            &selection.provider_id,
+        );
     let root = state.hmux_identity.discovery_root.clone();
     let text = text.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -555,12 +587,15 @@ fn refusal_found(code: &str, found: Option<ConversationRefusal>) -> BackendDispa
                 "The agent is waiting for your answer to its request. Answer it, then send again.",
             )
         }
-        Some(ConversationRefusal::NotIdle) => BackendDispatchError::from(
-            "agent_runtime_native_not_idle",
-        )
-        .with_message("The agent isn't taking messages right now. Send it again in a moment."),
+        Some(ConversationRefusal::NotIdle) => not_idle(),
         _ => code.into(),
     }
+}
+
+/// The agent takes no message now. The sender keeps the text.
+pub(crate) fn not_idle() -> BackendDispatchError {
+    BackendDispatchError::from("agent_runtime_native_not_idle")
+        .with_message("The agent isn't taking messages right now. Send it again in a moment.")
 }
 
 async fn read(

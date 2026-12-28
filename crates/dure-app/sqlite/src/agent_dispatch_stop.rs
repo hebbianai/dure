@@ -121,9 +121,23 @@ pub(crate) async fn plan(
     finish_transaction(&mut connection, "plan_agent_dispatch_stop", result).await
 }
 
+impl crate::SqliteDomainStore {
+    /// Authorizes one Dispatch stop while recording who ordered it on the
+    /// admitted runtime close, outside the wire close record. Replaying an
+    /// already-admitted close keeps the requester first recorded.
+    pub async fn authorize_agent_dispatch_stop_by(
+        &self,
+        request: &AgentDispatchStopAuthorizeRequestV1,
+        stopped_by: Option<&crate::StopRequester>,
+    ) -> Result<(AgentDispatchStopRecordV1, AgentRuntimeCloseRecordV1), DomainStoreErrorV1> {
+        authorize(&self.pool, request, stopped_by).await
+    }
+}
+
 pub(crate) async fn authorize(
     pool: &SqlitePool,
     request: &AgentDispatchStopAuthorizeRequestV1,
+    stopped_by: Option<&crate::StopRequester>,
 ) -> Result<(AgentDispatchStopRecordV1, AgentRuntimeCloseRecordV1), DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -143,8 +157,12 @@ pub(crate) async fn authorize(
             });
         }
         converge_current_runtime_on(&mut connection, current.record.plan()).await?;
-        let child =
-            agent_runtime_close::admit_on(&mut connection, &request.runtime_close_intent).await?;
+        let child = agent_runtime_close::admit_on(
+            &mut connection,
+            &request.runtime_close_intent,
+            stopped_by,
+        )
+        .await?;
         let (next, child) = authorize_agent_dispatch_stop_v1(&current.record, request, &child)?;
         if next != current.record {
             update_on(

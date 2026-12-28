@@ -12,6 +12,21 @@ export interface SignedOutDetail {
 export const CHECK_ERROR_SIGNED_OUT: Readonly<
 	Record<string, SignedOutObservation>
 >;
+export const SIGN_IN_EXPIRES_SOON_MS: number;
+
+export function parseLoginExpiresAtMs(value: unknown): number | null;
+export function isLoginExpiringSoon(
+	expiresAtMs: number | null | undefined,
+	nowMs?: number,
+): boolean;
+export function formatLoginExpiryDate(
+	expiresAtMs: number,
+	locale: string,
+): string;
+export function formatLoginExpiryRow(
+	expiresAtMs: number | null | undefined,
+	nowMs?: number,
+): string | null;
 
 export function parseSignedOutDetail(value: unknown): SignedOutDetail | null;
 export function signedOutFromCheckError(

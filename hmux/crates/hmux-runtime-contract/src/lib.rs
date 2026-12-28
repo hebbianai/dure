@@ -3548,11 +3548,8 @@ pub fn validate_managed_agent_state_report(
     }
     validate_announcing_process(announced_by_process)?;
     // Only a report that names the announced conversation says which process
-    // announced it, and the Host accepts the continuation the broker derives
-    // from it only in causal order.
-    if announced_by_process.is_some()
-        && (report.conversation_identity.is_none() || report.causality.is_none())
-    {
+    // announced it.
+    if announced_by_process.is_some() && report.conversation_identity.is_none() {
         return Err(RuntimeContractError::new(
             "managed agent state report announcement is invalid",
         ));
@@ -6707,7 +6704,7 @@ mod tests {
             plain
         );
 
-        // No process, no conversation, or no causal order.
+        // No process, or no conversation.
         assert!(plain.clone().announced_by(1).is_err());
         assert!(plain.clone().announced_by(0).is_err());
         let mut activity_only = report.clone();
@@ -6718,14 +6715,13 @@ mod tests {
                 .announced_by(4242)
                 .is_err()
         );
+        // agy runs its hooks one after another and gives them no order.
         let mut unordered = report;
         unordered.causality = None;
-        assert!(
-            ManagedAgentStateReportRequest::new(fence, unordered)
-                .unwrap()
-                .announced_by(4242)
-                .is_err()
-        );
+        ManagedAgentStateReportRequest::new(fence, unordered)
+            .unwrap()
+            .announced_by(4242)
+            .unwrap();
     }
 
     /// The script hook of a remote Claude sends the event as Claude gave it

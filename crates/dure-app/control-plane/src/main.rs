@@ -117,6 +117,19 @@ fn parse_args() -> Command {
             conversation_id,
         };
     }
+    #[cfg(windows)]
+    if command == dure_provider_adapter::managed_environment::WINDOWS_LAUNCH_COMMAND {
+        // Nothing else of this program is needed beside an agent, so none of it
+        // is started. An agent that can't start says why in its terminal.
+        let arguments: Vec<_> = arguments.collect();
+        std::process::exit(match dure_control_plane::managed_launch(&arguments) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("dure-control-plane: the agent did not start: {error}");
+                1
+            }
+        });
+    }
     if command == "mcp-stdio-relay" {
         return Command::McpStdioRelay(arguments.collect());
     }
@@ -285,7 +298,7 @@ fn parse_args() -> Command {
         expected_generation,
         activation_source_generation,
         staged,
-        person_home: std::env::var_os("HOME")
+        person_home: std::env::var_os(dure_control_plane::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from),
     };

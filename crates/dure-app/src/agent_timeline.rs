@@ -283,6 +283,16 @@ impl AgentInteractionBindingV1 {
             }
             _ => return Ok(self.timeline_epoch.clone()),
         };
+        self.new_timeline_epoch(target, conversation)
+    }
+
+    /// A fresh Chat has no provider conversation ID yet. Its new runtime
+    /// still identifies its empty timeline across a replay.
+    pub fn new_timeline_epoch(
+        &self,
+        target: &AgentProviderRuntimeFenceV1,
+        conversation: &str,
+    ) -> Result<AgentTimelineEpochV1, DomainStoreErrorV1> {
         let mut digest = Sha256::new();
         for field in [
             "agent-timeline-conversation-epoch/v1",
@@ -1568,10 +1578,27 @@ pub const AGENT_INPUT_UNCONFIRMED_ERROR_CODE: &str = "agent_conversation_turn_un
 pub const AGENT_INPUT_UNCONFIRMED_WORDS: &str =
     "Message delivery could not be confirmed. Check the conversation before sending again.";
 
+/// The code of a steer that left Dure and got no answer, before who sent it
+/// decides whether it is unconfirmed or given again.
+pub const AGENT_STEER_UNANSWERED_ERROR_CODE: &str = "steer_unanswered";
+
+fn receipt_error_code(provider_receipt: Option<&Value>) -> Option<&str> {
+    provider_receipt?.get("errorCode")?.as_str()
+}
+
 pub fn agent_input_is_unconfirmed(provider_receipt: Option<&Value>) -> bool {
-    provider_receipt.is_some_and(|receipt| {
-        receipt.get("errorCode").and_then(Value::as_str) == Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-    })
+    receipt_error_code(provider_receipt) == Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+}
+
+/// Whether the receipt says that no answer came, so the provider may have
+/// taken the input: the one list of the codes that say so. Any other code is
+/// an answer, a refusal or a failure (#4797). Only the driver that sent the
+/// input knows which it was, so it gives a lost answer one of these codes.
+pub fn agent_input_is_unanswered(provider_receipt: Option<&Value>) -> bool {
+    matches!(
+        receipt_error_code(provider_receipt),
+        Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE | AGENT_STEER_UNANSWERED_ERROR_CODE)
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -2163,6 +2190,33 @@ mod tests {
             assert!(!agent_input_is_unconfirmed(Some(&receipt)));
         }
         assert!(!agent_input_is_unconfirmed(None));
+    }
+
+    /// A provider's refusal or failure is an answer, whatever its code
+    /// (#4797).
+    #[test]
+    fn only_a_code_of_a_lost_answer_is_unanswered() {
+        for code in ["agent_conversation_turn_unconfirmed", "steer_unanswered"] {
+            assert!(
+                agent_input_is_unanswered(Some(&serde_json::json!({ "errorCode": code }))),
+                "{code}"
+            );
+        }
+        for code in [
+            "claude_dch1",
+            "turn_busy",
+            "steer_unsupported",
+            "provider_failed",
+        ] {
+            assert!(
+                !agent_input_is_unanswered(Some(&serde_json::json!({ "errorCode": code }))),
+                "{code}"
+            );
+        }
+        assert!(!agent_input_is_unanswered(Some(
+            &serde_json::json!({ "acceptedEventSequence": 1 })
+        )));
+        assert!(!agent_input_is_unanswered(None));
     }
 
     /// A provider that says no more than the HTTP status: 402 is the

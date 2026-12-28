@@ -145,11 +145,11 @@ with `pnpm mobile-rust:android` there, and built and linked for iOS (`aarch64-ap
 with `pnpm mobile-rust:ios` on macOS, the only host with the iOS SDK its build
 scripts and the link need. Each merge queue
 entry runs both on the tree it puts on `main`, so two pull requests that pass on
-their own can't combine into a phone that doesn't build. The desktop app's
-Windows program is compiled on a Windows runner with `pnpm app:windows:check`
-(a `cargo check` of src-tauri's Windows program) for every change the desktop
+their own can't combine into a phone that doesn't build. The desktop app
+is compiled on a Windows runner with `pnpm app:windows:check`
+(a `cargo check` of src-tauri) for every change the desktop
 checks would test, on the pull request too: the desktop checks build that code
-for macOS only, and its Windows program has its own module tree. Empty files
+for macOS only. Empty files
 stand in for the sidecars, which tauri-build copies and the check never runs.
 Its part `private` runs beside that with `pnpm private:windows`: it tests what
 keeps sign-in files (`dure-private-files`) and the backend's pipe
@@ -225,7 +225,7 @@ off](ci-switches.md) without a merge.
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
 the installer and runs the Rust tests and lint of
-the desktop app's Windows program, the same two commands as in
+the desktop app on Windows, the same two commands as in
 `pnpm app:windows:verify`, which no other check runs. On another Windows machine
 [a smoke](../../scripts/qa/windows-desktop-smoke.mjs) then goes a person's way:
 it installs the app without choices, opens a terminal, closes the app, installs

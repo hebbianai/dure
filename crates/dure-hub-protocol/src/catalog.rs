@@ -234,6 +234,13 @@ fn known_model_offer<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
+/// A wait this build can't read is none, and costs the phone nothing else.
+fn known_model_wait<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ModelChangeWait>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
 /// The model an agent that a limit stopped can go on with
 /// (`SessionPresentation::go_on_with_model`). The desktop chooses it; the
 /// phone draws it and sends `stop` and `model` back as they are.
@@ -255,6 +262,24 @@ pub struct ModelOffer {
     /// desktop adds as `unconfirmed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+}
+
+/// A change to another model that waits
+/// (`SessionPresentation::model_change_waits`): there is nothing to press.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelChangeWait {
+    /// The provider's name for the group of models whose limit is used up.
+    pub group: String,
+    /// What the provider calls the model that takes over.
+    pub name: String,
+    /// What it waits for: `work` (the agent's background work), `input` (text
+    /// typed in its terminal) or `rest`. A word, so a phone reads one a newer
+    /// desktop adds as `rest`.
+    pub after: String,
+    /// The computer tells the agent to go on once the model changed. Without
+    /// it, the person does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 
 /// Desktop-owned display observations. Kept out of the persisted placement
@@ -416,6 +441,25 @@ pub struct SessionPresentation {
         deserialize_with = "known_model_offer"
     )]
     pub go_on_with_model: Option<ModelOffer>,
+    /// Instead of `go_on_with_model`: the Agent's change to such a model waits,
+    /// and for what (#4621). A field of its own, as a phone from before it
+    /// draws every offer as a button. Absent otherwise and from older
+    /// desktops; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_model_wait"
+    )]
+    pub model_change_waits: Option<ModelChangeWait>,
+    /// `true` once the Agent changed to such a model and the message to go on
+    /// didn't reach it (#4621), until it works again. Absent otherwise and
+    /// from older desktops; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "told_true"
+    )]
+    pub go_on_untold: Option<bool>,
     /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
     /// stopped it while it was idle and kept its conversation, and a message
     /// wakes it. Its state then says `exited`. Absent for one that ended or
@@ -501,9 +545,10 @@ pub struct SessionPresentation {
     pub waits_for_lead: Option<bool>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
-    /// there), `unlisted` (its account is not on the recovery list) or
-    /// `other_organization` (every other allowed account belongs to another
-    /// organization). A word rather than an enum, so a phone
+    /// there), `unlisted` (its account is not on the recovery list),
+    /// `outside_group` (a recovery group bounds it or every other allowed
+    /// account) or `other_organization` (every other allowed account belongs
+    /// to another organization). A word rather than an enum, so a phone
     /// reads a reason a newer desktop adds as a plain wait instead of
     /// failing the catalog. Absent from older desktops; an older phone
     /// ignores it.
@@ -838,6 +883,35 @@ pub const MOST_BOX_KEYS: usize = 8;
 /// carries its SSH config alias, of at most 512 bytes, in hex.
 const LONGEST_BOX_ID: usize = 2048;
 
+/// Maximum UTF-8 character count carried in [`HubBox::box_label`].
+const LONGEST_BOX_LABEL: usize = 128;
+
+/// Sanitizes an optional display name for [`HubBox::box_label`]: trims spaces,
+/// drops control and unseen characters, bounds length, and turns blank text
+/// into `None` without ever discarding the box's account identity.
+pub fn clean_box_label(label: Option<String>) -> Option<String> {
+    let text = label?;
+    let cleaned: String = text
+        .trim()
+        .chars()
+        .filter(|&ch| !ch.is_control() && !crate::notice::is_unseen_character(ch))
+        .take(LONGEST_BOX_LABEL)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Reads [`HubBox::box_label`] leniently: a wrong JSON type yields `None`
+/// instead of failing deserialization and dropping the box's account identity.
+fn readable_box_label<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    let serde_json::Value::String(text) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    Ok(clean_box_label(Some(text)))
+}
+
 /// A remote box this computer read rows from, and the account it reached the
 /// box as to read them (#2247): the user its connection logged in as and the
 /// pinned host key that connection verified, as a `SHA256:` fingerprint. Never
@@ -862,6 +936,15 @@ const LONGEST_BOX_ID: usize = 2048;
 pub struct HubBox {
     /// The box as its rows name it ([`HubCatalogEntry::box_id`]).
     pub box_id: String,
+    /// The display name the desktop app gives this SSH host (#2690). Optional
+    /// so older desktops omit it and older phones ignore it without changing
+    /// [`HUB_CATALOG_VERSION`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_box_label"
+    )]
+    pub box_label: Option<String>,
     #[serde(flatten)]
     pub account: HostMachine,
 }
@@ -872,8 +955,20 @@ impl HubBox {
     /// [`MOST_BOX_KEYS`] keys.
     #[must_use]
     pub fn checked(box_id: String, account: HostMachine) -> Option<Self> {
-        let named = Self { box_id, account };
+        let named = Self {
+            box_id,
+            box_label: None,
+            account,
+        };
         named.is_well_formed().then_some(named)
+    }
+
+    /// Attaches the desktop app's display name for this box, sanitized and
+    /// bounded; blank text leaves it unset.
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.box_label = clean_box_label(Some(label.into()));
+        self
     }
 
     fn is_well_formed(&self) -> bool {
@@ -894,8 +989,24 @@ impl HubCatalog {
     /// another's ([`HubBox::checked`]). Any other box is left unnamed, and a
     /// phone shows its rows as they come.
     pub fn name_box(&mut self, box_id: String, account: HostMachine) {
+        self.name_box_labeled(box_id, account, None);
+    }
+
+    /// Like [`Self::name_box`], also carrying the desktop app's display name
+    /// for the box when known (#2690).
+    pub fn name_box_labeled(
+        &mut self,
+        box_id: String,
+        account: HostMachine,
+        box_label: Option<&str>,
+    ) {
         if self.boxes.len() < MOST_BOXES {
-            self.boxes.extend(HubBox::checked(box_id, account));
+            if let Some(mut named) = HubBox::checked(box_id, account) {
+                if let Some(label) = box_label {
+                    named = named.with_label(label);
+                }
+                self.boxes.push(named);
+            }
         }
     }
 }
@@ -1451,6 +1562,47 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_was_not_told_to_go_on_says_so_or_nothing() {
+        let read = |untold: serde_json::Value| {
+            let row = serde_json::json!({ "displayState": "waiting", "goOnUntold": untold });
+            let read: SessionPresentation = serde_json::from_value(row).expect("the row reads");
+            serde_json::to_value(read).unwrap()
+        };
+        assert_eq!(read(true.into())["goOnUntold"], true);
+        for odd in [serde_json::Value::Null, false.into(), 7.into()] {
+            let row = read(odd);
+            assert_eq!(row.get("goOnUntold"), None);
+            assert_eq!(row["displayState"], "waiting");
+        }
+    }
+
+    #[test]
+    fn a_model_change_that_waits_is_optional_and_an_unreadable_one_leaves_the_row_readable() {
+        let read = |waits: &serde_json::Value| {
+            serde_json::from_value::<SessionPresentation>(serde_json::json!({
+                "displayState": "error", "modelChangeWaits": waits,
+            }))
+            .expect("the row reads")
+        };
+        let told = serde_json::json!({
+            "group": "Claude and GPT models", "name": "Gemini 4 Neon",
+            "after": "a_later_word", "told": true,
+        });
+        let mut untold = told.clone();
+        untold.as_object_mut().unwrap().remove("told");
+        for waits in [told, untold.clone()] {
+            let row = serde_json::to_value(read(&waits)).unwrap();
+            assert_eq!(row["modelChangeWaits"], waits);
+        }
+        untold.as_object_mut().unwrap().remove("name");
+        for odd in [serde_json::Value::Null, 7.into(), untold] {
+            let row = read(&odd);
+            assert_eq!(row.model_change_waits, None, "{odd}");
+            assert_eq!(row.display_state.as_deref(), Some("error"));
+        }
+    }
+
+    #[test]
     fn a_model_offer_is_optional_and_an_unreadable_one_leaves_the_row_readable() {
         let offer = serde_json::json!({
             "group": "Claude and GPT models", "stop": "turn-4",
@@ -1967,6 +2119,40 @@ mod tests {
         HostMachine {
             user: user.to_string(),
             host_key_fingerprints: vec![crate::fingerprint::of_der(b"an ssh host key")],
+        }
+    }
+
+    #[test]
+    fn hub_box_label_is_optional_and_sanitized() {
+        let mut cat = catalog();
+        cat.name_box_labeled(
+            "box-2".into(),
+            account("dev"),
+            Some("  Build\u{202E} Box\n "),
+        );
+        let encoded = encode(&cat).unwrap();
+        let decoded = read(&mut encoded.as_slice()).unwrap();
+        assert_eq!(decoded.boxes.len(), 1);
+        assert_eq!(decoded.boxes[0].box_label.as_deref(), Some("Build Box"));
+
+        // Older desktops omit box_label; newer phones decode it as None.
+        let mut without_label = serde_json::to_value(&cat).unwrap();
+        without_label["boxes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("box_label");
+        let parsed: HubCatalog = serde_json::from_value(without_label).unwrap();
+        assert_eq!(parsed.boxes[0].box_label, None);
+
+        // A wrong JSON type in box_label yields None without dropping the box or its account.
+        for bad in [serde_json::json!(42), serde_json::json!({ "name": "x" })] {
+            let mut wrong_type = serde_json::to_value(&cat).unwrap();
+            wrong_type["boxes"][0]["box_label"] = bad;
+            let parsed: HubCatalog = serde_json::from_value(wrong_type).unwrap();
+            assert_eq!(parsed.boxes.len(), 1);
+            assert_eq!(parsed.boxes[0].box_id, "box-2");
+            assert_eq!(parsed.boxes[0].account, account("dev"));
+            assert_eq!(parsed.boxes[0].box_label, None);
         }
     }
 

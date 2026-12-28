@@ -128,8 +128,10 @@ function artifactFingerprint(root, externalPaths = []) {
 function verificationCacheDirectory(environment = process.env) {
   if (process.platform === "win32") {
     const local = environment.LOCALAPPDATA;
+    // Not in Dure's own folder there: the app is installed in it, and its
+    // uninstaller would leave the folder behind.
     return local && isAbsolute(local)
-      ? join(local, "Dure", "cli-verification")
+      ? join(local, "hebbian-ide-cli", "cli-verification")
       : null;
   }
   const home = environment.HOME;

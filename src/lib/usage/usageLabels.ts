@@ -11,6 +11,7 @@ import {
 import type { LoginCredits } from "@/lib/usage/registeredLoginUsage";
 import {
 	type SignedOutDetail,
+	formatLoginExpiry,
 	formatSignedOutDetail,
 } from "@/lib/usage/signedOutDetail";
 import {
@@ -286,6 +287,19 @@ export function accountSignedOutText(
 ): string {
 	return formatSignedOutDetail(detail, {
 		provider,
+		locale: currentLang(),
+		nowMs,
+		translate: t,
+	});
+}
+
+/** One expiring account's status line in the current desktop locale once within
+ * a week, e.g. "Sign-in ends January 3", else null. */
+export function accountSignInExpiryText(
+	expiresAtMs: number | null | undefined,
+	nowMs?: number,
+): string | null {
+	return formatLoginExpiry(expiresAtMs, {
 		locale: currentLang(),
 		nowMs,
 		translate: t,

@@ -2,10 +2,7 @@
 //! records and pane-stream records, with their pure projections from
 //! `hmux_client` descriptors.
 //!
-//! Both crate roots compile this module at `crate::hmux::wire`: `lib.rs`
-//! (macOS and Linux) through `hmux/mod.rs`, and the Windows tree in
-//! `main.rs` directly. It holds no process, transport or credential
-//! mechanics. A platform supplies the facts only its runtime manager knows
+//! It holds no process, transport or credential mechanics. A platform supplies the facts only its runtime manager knows
 //! through [`session::SessionPlatform`], and a caller that binds credentials
 //! observes a conversation identity before its record is encoded.
 

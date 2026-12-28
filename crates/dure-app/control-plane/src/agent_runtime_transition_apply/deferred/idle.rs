@@ -993,7 +993,11 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
     // Healthy sessions retain the existing hot path. A retired or missing
     // descriptor needs durable successor publication before idle observation.
     let needs_publication = match &inspected {
-        None | Some(Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable)) => true,
+        None
+        | Some(Err(
+            crate::HmuxSessionInspectionFailure::DescriptorUnavailable
+            | crate::HmuxSessionInspectionFailure::DescriptorUnprobed,
+        )) => true,
         Some(Ok(inspection)) => inspection.is_exited_exact(),
         Some(Err(_)) => false,
     };
@@ -1079,6 +1083,7 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: *authority,
@@ -1272,6 +1277,7 @@ mod tests {
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: source.1.clone(),
