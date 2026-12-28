@@ -27,7 +27,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc};
 use tokio::time::Duration;
 
-use crate::acp_connection_driver::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
+use crate::acp_connection_driver::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD, STEER_METHOD};
+use crate::agent_conversation::steer_unanswered;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandErrorV1 as Error, AgentProviderCommandFuture,
     AgentProviderCommands,
@@ -277,7 +278,7 @@ where
         // Only a turn that reached the agent ran while nobody listened.
         let newest = match receipt {
             Some(Receipt::Pending | Receipt::Answered(_)) => {
-                history::newest_turn(&session, replay.iter().copied(), &existing)
+                history::newest_turn(&session, replay.iter().copied(), &existing, active.as_ref())
             }
             Some(Receipt::Missing) | None => None,
         };
@@ -938,6 +939,49 @@ where
                 .map_err(|_| protocol_error("the agent's connection has ended"))?;
             state.active = Some(turn);
             Ok(receipt)
+        })
+    }
+
+    /// OpenCode's answer to a second prompt during a turn isn't known.
+    fn steers(&self) -> bool {
+        self.binding.provider_id.as_str() == "antigravity"
+    }
+
+    fn steer_turn<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async move {
+            self.exact_binding(binding)?;
+            let turn = {
+                let state = self.state.lock().await;
+                let active = state
+                    .active
+                    .as_ref()
+                    .ok_or_else(|| Error::new("turn_not_active", "The agent runs no Dure turn"))?;
+                if active.turn_id != intent.turn_id {
+                    return Err(Error::new(
+                        "stale_turn",
+                        "The agent's running turn is not the one the message joins",
+                    ));
+                }
+                active.client_message_id.clone()
+            };
+            // The agent refuses it while it waits for an approval.
+            let steer = json!({
+                "sessionId": self.session,
+                "prompt": [{"type": "text", "text": intent.input}],
+                "joinsClientMessageId": turn,
+            });
+            let taken = self.client.request_once(STEER_METHOD, steer).await;
+            taken.map_err(|lost| {
+                if lost.unanswered {
+                    steer_unanswered("The agent")
+                } else {
+                    agent_error(lost.error)
+                }
+            })
         })
     }
 

@@ -54,15 +54,36 @@ impl Turn<'_> {
 /// Where the newest turn of `replay` starts. Two turns with the same prompt
 /// count as one: the rows of the first keep their IDs, but for a plan, which
 /// then shows again. One that an older Dure stored has none of those IDs, and
-/// a turn over ACP is never a part of it.
+/// a turn over ACP is never a part of it. Messages that joined the `running`
+/// turn are prompts of their own in the replay, and its parts here.
 pub(super) fn newest_turn<'a>(
     session: &str,
     replay: impl Iterator<Item = &'a Value>,
     timeline: &HydratedTimeline,
+    running: Option<&TurnContext>,
 ) -> Option<usize> {
     let turns = turns(session, replay);
     let older = older_places(timeline);
     let mut newest = turns.len().checked_sub(1)?;
+    let mut joined: Vec<_> = timeline
+        .rows
+        .iter()
+        .map(|row| &row.item)
+        .filter(|item| {
+            running.is_some_and(|turn| {
+                item.turn_id.as_ref() == Some(&turn.turn_id)
+                    && item.client_message_id.as_ref() != Some(&turn.client_message_id)
+            })
+        })
+        .collect();
+    while newest > 0
+        && let Some(message) = joined
+            .iter()
+            .position(|item| is_input(item, &turns[newest].prompt))
+    {
+        joined.swap_remove(message);
+        newest -= 1;
+    }
     while newest > 0
         && turns[newest].repeats(&turns[newest - 1])
         && turns[newest - 1].older_place(&older).is_none()
