@@ -385,7 +385,9 @@ try {
         command, session, fence, waitFor, advanceModel, modelRequests: evidence.modelRequests,
         prompt: ({ body }) => {
           const content = body.messages.findLast((message) => message.role === "user").content;
-          return Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+          const text = Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+          // 0.33.1 encloses the expanded paste and appends its clipboard instructions.
+          return /^<clipboard-paste>\n([\s\S]*)\n<\/clipboard-paste>\nEach block delimited by (?:(?!DURE_)[\s\S])*$/u.exec(text)?.[1] ?? text;
         },
       });
     }

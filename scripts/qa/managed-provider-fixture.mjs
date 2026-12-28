@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { builtPrograms } from "../lib/cargo-tests.mjs";
 
 export async function run(executable, arguments_, options = {}) {
@@ -58,9 +59,13 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
   const expected = [];
   const send = async (text) => {
     // Without the guard, command-input waits for the paste receipt before sending Enter.
-    const { receipt } = await command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", "5000"]);
-    assert.equal(receipt.atomic, true, "text and Enter must share one Host write");
     expected.push(text);
+    const { receipt } = await command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", "5000"]);
+    assert.equal(receipt.atomic, true, "text and Enter must share one guarded Host transaction");
+    assert.equal(receipt.draftGuarded, true);
+    assert.equal(receipt.text.state, "written_to_pty");
+    assert.equal(receipt.submit.state, "written_to_pty");
+    assert.equal(receipt.submit.recordId, receipt.text.recordId);
   };
   const finish = async () => {
     await advanceModel();
@@ -83,6 +88,14 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
   await send("DURE_UNFOCUSED");
   await finish();
   await command(["send-keys", ...target, "--literal", "\x1b[I"]);
+
+  await send("DURE_LARGE_".padEnd(3000, "x"));
+  await finish();
+  await send("DURE_ELEVEN\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11");
+  await finish();
+  await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => send("DURE_PAIR_SECOND"))]);
+  await advanceModel();
+  await finish();
 
   // Count only the newest user input in each request. The rest is replayed history.
   assert.deepEqual(modelRequests.slice(start).map(prompt), expected,

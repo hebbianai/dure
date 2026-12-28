@@ -5,6 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
+import { checkSubmittedMessages } from "./managed-provider-fixture.mjs";
 
 // Native OpenClaude activity smoke: a real OpenClaude CLI in a real Hmux
 // session, driven against a local model fixture, reports working, approval
@@ -110,7 +111,8 @@ async function checkActivity(sessionId, privateInput) {
         usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
       return;
     }
-    evidence.modelRequests.push({ toolResults, stream: body.stream });
+    const content = body.messages.findLast((message) => message.role === "user")?.content;
+    evidence.modelRequests.push({ toolResults, stream: body.stream, content });
     await new Promise((resolve) => { releaseModel = resolve; });
     if (response.destroyed) return;
     const delta = toolResults === 0
@@ -250,6 +252,22 @@ async function checkActivity(sessionId, privateInput) {
     }
     const submissions = readEvents().filter((event) => event.hook_event_name === "UserPromptSubmit");
     assert.deepEqual(submissions.map((event) => event.prompt), [privateInput ?? "Write the fixture file."]);
+    if (!privateInput) {
+      await checkSubmittedMessages({
+        command, session, fence, waitFor, modelRequests: evidence.modelRequests,
+        prompt: ({ content }) => {
+          const text = Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+          // OpenClaude adds a periodic task reminder and a trailing snip reference.
+          return text.replace(/^<system-reminder>\nThe task tools haven't been used recently\.[^<]*<\/system-reminder>\n{3}/u, "")
+            .replace(/\n<system-reminder>snip_id=\w+; [^<]+<\/system-reminder>$/u, "");
+        },
+        advanceModel: async () => {
+          await waitFor(() => releaseModel, "message held at the model");
+          await waitFor(async () => (await current())?.activity === "working", "Host working on the message");
+          releaseModel(); releaseModel = undefined;
+        },
+      });
+    }
     evidence.passed = true;
     console.log("OpenClaude activity smoke passed: working, approval required and idle reached the Host");
   } catch (error) {

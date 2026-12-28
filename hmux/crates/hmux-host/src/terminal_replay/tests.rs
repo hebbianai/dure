@@ -20,6 +20,7 @@ mod interrupt_request;
 mod left_message;
 mod line_reading;
 mod line_steps;
+mod paste_submit;
 mod person_enter;
 mod shown_prompt;
 mod start_hold;
