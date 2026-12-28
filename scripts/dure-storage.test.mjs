@@ -831,11 +831,9 @@ describe("dure storage refusals", () => {
     const baseRequest = fake.requestBackend;
     fake.requestBackend = vi.fn(async (profile, request, options) => {
       if (request.operation === "storage.conversations.inspect") {
-        throw new BackendTransportError(
-          "backend_request_failed",
-          "storage_busy: another storage scan is running",
-          { remoteCode: "storage_busy" },
-        );
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "storage_busy", disposition: "retry_same" },
+        });
       }
       return baseRequest(profile, request, options);
     });
