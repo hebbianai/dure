@@ -76,7 +76,7 @@ import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
-import { type CloudNotNow, cloudChangesRow, type CloudQuestion, knownPlace, pushMessage, waitingChanges } from "./cloudChanges";
+import { type CloudAnswers, cloudChangesRow, type CloudQuestion, knownPlace, pushMessage, waitingChanges } from "./cloudChanges";
 import { summaryRow } from "./chatSummaryRow";
 import { gatherToolRuns, isToolRun } from "./chatTools";
 import { toolRunRow } from "./chatToolRun";
@@ -104,8 +104,8 @@ export interface AgentChatViewOptions {
   readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer | undefined>;
   /** The Allows this agent's computer refused, shared with its Needs you card. */
   readonly refusals: AllowRefusals;
-  /** Which question about its changes in the cloud got Not now. */
-  readonly cloudNotNow: CloudNotNow;
+  /** What the person answered about its changes in the cloud. */
+  readonly cloudAnswers: CloudAnswers;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
@@ -264,9 +264,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   /** The failure Try again was pressed on, until the timeline moves past it:
    * a read the computer answered before the message arrived still shows it. */
   let retried: number | undefined;
-  /** The changes that the person had pushed, and that press's own ID: it stays
-   * the same until an answer to it came, so a second press can't push twice. */
-  let brought: { readonly sequence: number; readonly actionId: string; sent: boolean } | undefined;
   let interrupting = false;
   let answering: string | undefined;
   let loadingOlder = false;
@@ -341,9 +338,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const standing = timeline && standingFailure(timeline);
     const repairs = standing === undefined || options.closed ? undefined : options.repairs?.();
     const waiting = timeline && !options.closed && sending === undefined ? waitingChanges(timeline) : undefined;
-    const asks = waiting && !options.cloudNotNow.is(waiting) && !(brought?.sent && brought.sequence === waiting.sequence)
-      ? waiting
-      : undefined;
+    const asks = waiting && !options.cloudAnswers.has(waiting) ? waiting : undefined;
     const drawn = JSON.stringify([
       timeline?.items,
       timeline?.live_text,
@@ -391,7 +386,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             ...(options.onRemove && !quiet ? { onRemove: options.onRemove } : {}),
             ...(asks && item.kind === "cloud_changes" && item.sequence === asks.sequence
               ? { question: { off: fallback !== undefined, bring: () => void bring(asks), notNow: () => {
-                  options.cloudNotNow.keep(asks);
+                  options.cloudAnswers.notNow(asks);
                   paint();
                 } } }
               : {}),
@@ -815,14 +810,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   async function bring(changes: NonNullable<ReturnType<typeof waitingChanges>>): Promise<void> {
     const text = pushMessage(changes);
     if (!canSend(text)) return;
-    const press = brought?.sequence === changes.sequence
-      ? brought
-      : { sequence: changes.sequence, actionId: actionId(), sent: false };
-    brought = press;
-    const result = await sendMessage(text, press.actionId);
+    options.cloudAnswers.settle(changes, await sendMessage(text, options.cloudAnswers.press(changes, actionId)));
     if (disposed) return;
-    if (result?.state === "done") press.sent = true;
-    else if (result?.state === "refused") brought = undefined;
     paint();
     void refresh();
   }

@@ -399,7 +399,7 @@ thread_local! {
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
     let permission = PAIRED.with_borrow(Clone::clone);
-    answer_request(sink, |_| route, &request, &permission, false)
+    answer_request(sink, |_| route, &request, &permission, false, true)
         .expect("a chat request")
         .expect("encodes")
 }
@@ -507,7 +507,8 @@ fn other_requests_are_not_chat_requests() {
             |_| BoxRoute::Local,
             &HubRequest::Catalog,
             &crate::permission::PhonePermission::always(),
-            false
+            false,
+            true
         )
         .is_none()
     );
@@ -2033,24 +2034,21 @@ fn a_cloud_agents_changes_cross_as_their_row() {
         json!({"branch": "codex/dure-1", "commit": "a".repeat(40), "state": "own_commits"});
     let long =
         json!({"branch": "b".repeat(MAX_AGENT_CHAT_LABEL_BYTES + 1), "repository": "private"});
-    let timeline = shown(read(
-        &chats(&backend_with_prompt_states(vec![
-            row(
-                7,
-                evidence(
-                    "dure",
-                    "cloud_changes_waiting",
-                    json!({"branch": "codex/dure-1", "repository": "public", "name": "owner/name"}),
-                ),
+    let backend = backend_with_prompt_states(vec![
+        row(
+            7,
+            evidence(
+                "dure",
+                "cloud_changes_waiting",
+                json!({"branch": "codex/dure-1", "repository": "public", "name": "owner/name"}),
             ),
-            row(8, evidence("dure", "cloud_result", result.clone())),
-            row(9, evidence("provider.codex", "cloud_result", result)),
-            row(10, evidence("dure", "cloud_changes_waiting", long)),
-        ])),
-        "agent-1",
-        None,
-        None,
-    ));
+        ),
+        row(8, evidence("dure", "cloud_result", result.clone())),
+        row(9, evidence("provider.codex", "cloud_result", result)),
+        row(10, evidence("dure", "cloud_changes_waiting", long)),
+    ]);
+    let chats = chats(&backend);
+    let timeline = shown(read(&chats, "agent-1", None, None));
     let changes = |sequence, place, seen_by| AgentChatItem::CloudChanges {
         sequence,
         place,
@@ -2068,6 +2066,27 @@ fn a_cloud_agents_changes_cross_as_their_row() {
             changes(8, AgentChatChangesPlace::OwnCommits, None),
         ]
     );
+
+    // A phone from before the row does not hear of it.
+    let request = HubRequest::AgentChatTimelineV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: None,
+    };
+    let permission = crate::permission::PhonePermission::always();
+    let sent = answer_request(
+        Some(&chats),
+        |_| BoxRoute::Local,
+        &request,
+        &permission,
+        false,
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    let older = shown(read_timeline(&mut sent.as_slice()).unwrap());
+    assert_eq!(older.items, timeline.items[..3]);
 }
 
 /// What a Codex Chat's runtime runs at (#2718) stays on the desktop: the
@@ -3094,6 +3113,7 @@ fn file_approval(diff: &'static str, visible: bool, proof: bool) {
             |_| BoxRoute::Local,
             &request,
             &crate::permission::PhonePermission::always(),
+            true,
             true,
         )
         .unwrap()

@@ -12,6 +12,7 @@ import iconGitBranch from "./assets/icon-git-branch.svg";
 import { foldedRow } from "./chatSummaryRow";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
+import type { AgentChatActionAnswer } from "./ipc";
 import type { RequestPresses } from "./requestPress";
 
 type CloudChanges = Extract<AgentChatItem, { kind: "cloud_changes" }>;
@@ -21,11 +22,29 @@ const KEY = "dure.chat.cloudNotNow";
 /** The agents it remembers one for, the latest last. */
 const KEPT = 100;
 
-/** The question that got Not now in one agent's conversation. */
-export interface CloudNotNow {
-	is(changes: CloudChanges): boolean;
-	keep(changes: CloudChanges): void;
+/** What the person answered in one agent's conversation. */
+export interface CloudAnswers {
+	/** The question about `changes` got its answer, or one is on its way. */
+	has(changes: CloudChanges): boolean;
+	notNow(changes: CloudChanges): void;
+	/** A yes sets off: the ID its message goes under. It is the last press's
+	 * own while nobody knows whether that one arrived, so none goes twice. */
+	press(changes: CloudChanges, newId: () => string): string;
+	/** The computer's answer to that message, or none. */
+	settle(changes: CloudChanges, answer: AgentChatActionAnswer | undefined): void;
 }
+
+/** `unsure`: one press got no answer, so the message may have arrived. */
+interface Answer {
+	readonly mark: string;
+	readonly actionId?: string;
+	readonly holds: boolean;
+	readonly unsure: boolean;
+}
+
+/** The latest answer of each agent while the app runs: a chat that is left
+ * and opened again finds the press it left. */
+const answers = new Map<string, Answer>();
 
 function keptNotNow(storage: Pick<Storage, "getItem">): [string, string][] {
 	try {
@@ -39,21 +58,48 @@ function keptNotNow(storage: Pick<Storage, "getItem">): [string, string][] {
 	}
 }
 
-export function cloudNotNow(
+export function cloudAnswers(
 	storage: Pick<Storage, "getItem" | "setItem">,
 	agent: { readonly hubId: string; readonly agentId: string },
-): CloudNotNow {
+): CloudAnswers {
 	const key = JSON.stringify([agent.hubId, agent.agentId]);
 	const mark = ({ sequence, branch }: CloudChanges) => JSON.stringify([sequence, branch]);
+	const latest = (changes: CloudChanges) => {
+		const answer = answers.get(key);
+		return answer?.mark === mark(changes) ? answer : undefined;
+	};
 	return {
-		is: (changes) => keptNotNow(storage).some(([kept, on]) => kept === key && on === mark(changes)),
-		keep(changes) {
+		has: (changes) =>
+			latest(changes)?.holds === true ||
+			keptNotNow(storage).some(([kept, on]) => kept === key && on === mark(changes)),
+		notNow(changes) {
+			answers.set(key, { mark: mark(changes), holds: true, unsure: false });
 			const others = keptNotNow(storage).filter(([kept]) => kept !== key);
 			try {
 				storage.setItem(KEY, JSON.stringify([...others, [key, mark(changes)]].slice(-KEPT)));
 			} catch {
-				// Full or blocked: it is asked again the next time.
+				// Full or blocked: it is asked again once the app starts anew.
 			}
+		},
+		press(changes, newId) {
+			const last = latest(changes);
+			const actionId = last?.actionId ?? newId();
+			answers.set(key, { mark: mark(changes), actionId, holds: true, unsure: last?.unsure === true });
+			return actionId;
+		},
+		settle(changes, answer) {
+			const pressed = latest(changes);
+			if (!pressed?.actionId || answer?.state === "done") return;
+			const refused = answer?.state === "refused";
+			// The computer keeps a refusal of the message itself under its ID. Any
+			// other says nothing of a press before this one.
+			const over = refused && (answer.code === "rejected" || !pressed.unsure);
+			answers.set(key, {
+				mark: pressed.mark,
+				...(over ? {} : { actionId: pressed.actionId }),
+				holds: false,
+				unsure: !over,
+			});
 		},
 	};
 }

@@ -14,7 +14,7 @@ import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeat
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
-import { cloudNotNow } from "./cloudChanges";
+import { cloudAnswers } from "./cloudChanges";
 import type { hubSessionOrigin } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
@@ -190,7 +190,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) =>
         sendChatAction(deps.approvalGate, { hubId: source.id, target, terminalEpoch }, action),
-      cloudNotNow: cloudNotNow(localStorage, { hubId: source.id, agentId: target.agentId }),
+      cloudAnswers: cloudAnswers(localStorage, { hubId: source.id, agentId: target.agentId }),
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),

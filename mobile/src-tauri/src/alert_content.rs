@@ -1666,6 +1666,15 @@ mod tests {
     }
 
     #[test]
+    fn chat_answer_stands_before_where_a_cloud_agent_left_its_changes() {
+        let mut page = finished("Fixed the login");
+        page["items"].as_array_mut().unwrap().push(
+            json!({"kind": "cloud_changes", "sequence": 9, "place": "waiting", "branch": "a"}),
+        );
+        chat_alert("done", timeline(page), Some("Fixed the login"));
+    }
+
+    #[test]
     fn chat_long_answer_is_clipped_at_the_alert_limit() {
         let page = finished(&"é".repeat(300));
         chat_alert(

@@ -5,7 +5,7 @@ import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import { type AgentChatController, type AgentChatViewOptions, createAgentChatView } from "./agentChatView";
 import { allowRefusals } from "./allowRefusals";
-import { cloudNotNow } from "./cloudChanges";
+import { cloudAnswers } from "./cloudChanges";
 import { t } from "./i18n";
 import type { AgentChatAction, AgentChatActionAnswer } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
@@ -33,6 +33,9 @@ const timeline = (items: readonly AgentChatItem[], over: Partial<AgentChatTimeli
 });
 
 let controller: AgentChatController | undefined;
+/** What was answered stays while the app runs, so each test has its own agent. */
+let agentId = "";
+let agents = 0;
 
 /** The chat of an agent whose computer sends `items`, and its question's
  * buttons once they take a press. */
@@ -41,7 +44,7 @@ async function shown(items: readonly AgentChatItem[], over: Partial<AgentChatVie
 	let presses = 0;
 	const options: AgentChatViewOptions = {
 		refusals: allowRefusals({ hubId: "hub", agentId: "agent", terminalEpoch: "epoch" }),
-		cloudNotNow: cloudNotNow(localStorage, { hubId: "hub", agentId: "agent" }),
+		cloudAnswers: cloudAnswers(localStorage, { hubId: "hub", agentId }),
 		fetch: async () => ({ outcome: "timeline", timeline: timeline(items) }),
 		act,
 		copyText: async () => true,
@@ -69,6 +72,7 @@ async function shown(items: readonly AgentChatItem[], over: Partial<AgentChatVie
 
 beforeEach(() => {
 	localStorage.clear();
+	agentId = `agent-${++agents}`;
 	vi.useFakeTimers();
 });
 afterEach(() => {
@@ -116,7 +120,38 @@ describe("a cloud agent's changes on the phone (#4429)", () => {
 		expect(container.querySelector("textarea")?.value).toBe("");
 		await press("chat.cloudChanges.bring");
 		await press("chat.cloudChanges.bring");
-		expect(act.mock.calls.map(([action]) => action.actionId)).toEqual(["press-1", "press-1", "press-2"]);
+		// The refusal says nothing of the first press, which may have arrived.
+		expect(act.mock.calls.map(([action]) => action.actionId)).toEqual(["press-1", "press-1", "press-1"]);
+	});
+
+	it("sends anew after a refusal of the message itself", async () => {
+		const answers: AgentChatActionAnswer[] = [{ state: "refused", code: "rejected" }, { state: "refused", code: "unavailable" }, { state: "done", delivery: "started" }];
+		const act = vi.fn(async (_action: AgentChatAction) => answers.shift());
+		const { press } = await shown([...TURN, waiting], { act });
+		for (let at = 0; at < 3; at += 1) await press("chat.cloudChanges.bring");
+		expect(act.mock.calls.map(([action]) => action.actionId)).toEqual(["press-1", "press-2", "press-3"]);
+	});
+
+	it("finds a press again that was on its way when the chat was left", async () => {
+		let arrive = (_answer: AgentChatActionAnswer) => {};
+		const act = vi.fn((_action: AgentChatAction) => new Promise<AgentChatActionAnswer>((resolve) => { arrive = resolve; }));
+		const left = await shown([...TURN, waiting], { act });
+		await left.press("chat.cloudChanges.bring");
+		controller?.dispose();
+		const again = await shown([...TURN, waiting]);
+		expect(again.button("chat.cloudChanges.bring")).toBeUndefined();
+		arrive({ state: "unknown" });
+		controller?.dispose();
+		const later = await shown([...TURN, waiting], { actionId: () => "another" });
+		await later.press("chat.cloudChanges.bring");
+		expect(later.act.mock.calls[0][0].actionId).toBe("press-1");
+	});
+
+	it("takes Not now where nothing can be kept", async () => {
+		const storage = { getItem: () => null, setItem: () => { throw new Error("full"); } };
+		const { button, press } = await shown([...TURN, waiting], { cloudAnswers: cloudAnswers(storage, { hubId: "hub", agentId }) });
+		await press("chat.cloudChanges.notNow");
+		expect(button("chat.cloudChanges.notNow")).toBeUndefined();
 	});
 
 	it("asks nothing once the conversation went on, while a turn runs, or after the agent ended", async () => {
@@ -125,6 +160,7 @@ describe("a cloud agent's changes on the phone (#4429)", () => {
 		for (const [items, over] of [
 			[[...TURN, waiting, wentOn], {}],
 			[[...TURN, waiting], { fetch: async () => ({ outcome: "timeline", timeline: timeline([...TURN, waiting], { turn: { turn_id: "turn-2" } }) }) }],
+			[[...TURN, waiting], { fetch: async () => ({ outcome: "timeline", timeline: timeline([...TURN, waiting], { queued: [{ preview: "Next" }] }) }) }],
 			[[...TURN, waiting], { closed }],
 		] as [AgentChatItem[], Partial<AgentChatViewOptions>][]) {
 			const { button, container } = await shown(items, over);

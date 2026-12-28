@@ -268,6 +268,7 @@ pub fn answer_request(
     request: &HubRequest,
     permission: &PhonePermission,
     shows_chat_diffs: bool,
+    shows_cloud_changes: bool,
 ) -> Option<Result<Vec<u8>, FrameError>> {
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
@@ -288,10 +289,15 @@ pub fn answer_request(
             before,
             limit,
         } => {
-            let result = match admit(box_id) {
+            let mut result = match admit(box_id) {
                 Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
+            if !shows_cloud_changes && let Some(timeline) = &mut result.timeline {
+                timeline
+                    .items
+                    .retain(|item| !matches!(item, AgentChatItem::CloudChanges { .. }));
+            }
             encode_timeline(&result)
         }
         // The same normalization the phone applied, so both sides agree on

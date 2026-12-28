@@ -11,7 +11,7 @@ import {
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { allowRefusals } from "./allowRefusals";
-import { cloudNotNow } from "./cloudChanges";
+import { cloudAnswers } from "./cloudChanges";
 import { t } from "./i18n";
 import { ko } from "./locales/ko";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
@@ -68,7 +68,7 @@ let controller: AgentChatController | undefined;
 function open(overrides: Partial<AgentChatViewOptions> = {}) {
   const options = {
     refusals: allowRefusals({ hubId: "qa-hub", agentId: "chat", terminalEpoch: "epoch-chat" }),
-    cloudNotNow: cloudNotNow(localStorage, { hubId: "qa-hub", agentId: "chat" }),
+    cloudAnswers: cloudAnswers(localStorage, { hubId: "qa-hub", agentId: "chat" }),
     fetch: vi.fn(async () => answer(timeline())),
     act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done", delivery: "started" })),
     copyText: vi.fn(async () => true),

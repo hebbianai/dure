@@ -46,6 +46,7 @@ pub(super) fn serve(
         device,
         request,
         shows_chat_diffs,
+        shows_cloud_changes,
     } = hello;
     let may_answer = device.answers_allowed_at_ms.is_some();
     if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
@@ -671,6 +672,7 @@ pub(super) fn serve(
                 &request,
                 &hub.permission,
                 shows_chat_diffs,
+                shows_cloud_changes,
             ) {
                 write_frame(&mut tls, framed, "chat_answer");
             }

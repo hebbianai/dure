@@ -420,8 +420,9 @@ pub enum AgentChatItem {
     },
     /// Where a cloud agent's turn left its changes
     /// (`dure_app::AgentCloudResultV1`, `AgentCloudChangesWaitingV1`). While
-    /// they wait in the cloud, the person may ask the agent to push them. An
-    /// older phone reads it as [`Self::Unknown`] and leaves it out.
+    /// they wait in the cloud, the person may ask the agent to push them. Sent
+    /// only to a phone that says it draws them
+    /// ([`crate::hello::HubHello::shows_cloud_changes`]).
     CloudChanges {
         sequence: u64,
         place: AgentChatChangesPlace,
