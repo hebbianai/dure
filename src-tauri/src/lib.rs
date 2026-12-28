@@ -2456,6 +2456,7 @@ pub fn run() {
             durable_writes::durable_write_newest,
             durable_writes::durable_write_unseen,
             full_window::open_desktop_window,
+            full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,

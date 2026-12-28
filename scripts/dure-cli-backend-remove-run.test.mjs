@@ -83,6 +83,7 @@ describe("carrying out the plan for removing a backend", () => {
     expect(asked.some((entry) => entry.startsWith("# dure-backend-remove run"))).toBe(false);
     expect(await codeOf(remove(token))).toBe("backend_remove_host_busy");
     expect(await codeOf(remove(token))).toBe("backend_remove_token_spent");
+    await expect(remove(token)).rejects.toThrow(/dure backend remove build$/);
     expect(profilesOf(root)).toEqual(["other", "build", "build-2"]);
     // The files of tokens that don't hold any more go with the next one.
     await codeOf(remove(token, minutes(5)));
@@ -507,7 +508,9 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     } else {
       rmSync(there.installRoot, { recursive: true });
     }
-    expect(await computer.plan()).toMatchObject({ refusal: null, continues: "files" });
+    const plan = await computer.plan();
+    expect(plan).toMatchObject({ refusal: null, continues: "files" });
+    expect(formatBackendRemovalPlan(plan)).not.toContain("too old to tell");
     expect((await computer.again()).kind).toBe("dure.backend.remove.done");
     expect(computer.profiles()).toEqual(["other"]);
     expect(existsSync(record)).toBe(false);
@@ -520,7 +523,7 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     rmSync(join(there.installRoot, "versions", there.current), { recursive: true });
     const plan = await computer.plan();
     expect(plan.refusal.code).toBe("backend_remove_release_broken");
-    expect(plan.refusal.message).toContain("dure backend update <ID> puts one there");
+    expect(plan.refusal.message).toContain("dure backend update build puts one there");
     expect(plan.token).toBeNull();
   });
 

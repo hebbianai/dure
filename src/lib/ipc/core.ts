@@ -39,6 +39,52 @@ export const webviewStorageOptions = () =>
 export const openNativeDesktopWindow = (desktopId: string, title: string) =>
 	invoke<void>("open_desktop_window", { desktopId, title });
 
+export type NativeSecondaryWindowRole =
+	| { kind: "popout"; desktopId: string }
+	| { kind: "diff"; agentId: string }
+	| {
+			kind: "sessionWindow";
+			agentId: string;
+			sourceWindow?: string;
+			sourcePane?: string;
+	  }
+	| { kind: "sourceControl" }
+	| { kind: "presentation" };
+
+export interface NativeSecondaryWindowFrame {
+	width?: number;
+	height?: number;
+	x?: number;
+	y?: number;
+	center?: boolean;
+	maximized?: boolean;
+}
+
+export interface NativeSecondaryWindowOptions {
+	focus?: boolean;
+	alwaysOnTop?: boolean;
+	frame?: NativeSecondaryWindowFrame;
+}
+
+export interface NativeSecondaryWindowOpened {
+	label: string;
+	created: boolean;
+}
+
+/** Opens a secondary window (popout, diff, session, source control or
+ *  presentation) by typed role. The native app chooses its label, URL, chrome
+ *  and storage; only windows that hold panes may ask. */
+export const openNativeSecondaryWindow = (
+	role: NativeSecondaryWindowRole,
+	title: string,
+	options?: NativeSecondaryWindowOptions,
+) =>
+	invoke<NativeSecondaryWindowOpened>("open_secondary_window", {
+		role,
+		title,
+		...(options ? { options } : {}),
+	});
+
 let backendCapabilitiesPromise: Promise<BackendCapabilities | null> | undefined;
 
 export function backendCapabilities(
