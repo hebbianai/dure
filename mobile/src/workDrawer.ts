@@ -196,21 +196,30 @@ export function swipeDrawer<E extends HTMLElement>(
 
 /** A swipe or a press needs its original row. The listing itself stays current,
  * so a menu or navigation that redraws the list also consumes the update. */
-export function createListingRedraw(redraw: () => void) {
+export function createListingRedraw(sliding: () => boolean, redraw: (scope: "list" | "screen") => void) {
 	let pressing = false;
-	let deferred = false;
-	const restore = () => { if (deferred && !pressing) redraw(); };
+	let deferred: "list" | "screen" | undefined;
+	const busy = () => pressing || sliding();
+	const restore = () => {
+		if (!deferred || busy()) return;
+		const scope = deferred;
+		deferred = undefined;
+		redraw(scope);
+	};
 	return {
 		pressing(active: boolean) {
 			pressing = active;
 			// Let a tap's click or the hold's menu run before replacing the row.
 			if (!active && deferred) setTimeout(restore, 0);
 		},
-		defer(sliding: boolean) {
-			deferred = pressing || sliding;
-			return deferred;
+		defer(scope: "list" | "screen") {
+			if (!busy()) return false;
+			// A background poll cannot replace a manual refresh or its notices.
+			if (deferred !== "screen") deferred = scope;
+			return true;
 		},
-		drawn() { deferred = false; },
+		pending: () => deferred !== undefined,
+		drawn() { deferred = undefined; },
 		restore,
 	};
 }

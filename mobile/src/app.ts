@@ -856,8 +856,8 @@ export function startApp(root: HTMLElement): () => void {
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
   let drawnBehind: string | undefined;
-  const listingRedraw = createListingRedraw(() => { if (!disposed) publishHome({}, true, homeVisible()); });
-  const deferListing = () => listingRedraw.defer(toList(state.screen) && !!view.querySelector(".workspace--sliding"));
+  const listingRedraw = createListingRedraw(() => toList(state.screen) && !!view.querySelector(".workspace--sliding"),
+    (scope) => { if (disposed) return; if (scope === "screen") setState({}); else publishHome({}, true, true); });
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -870,10 +870,11 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!deferListing()) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!listingRedraw.defer("screen")) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
   const homeListing = home.current;
+  const currentItems = () => workItems(projectWork(homeListing()).list);
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
-  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
+  const incoming = createIncomingBanner({ root: view, items: currentItems,
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
@@ -1063,12 +1064,10 @@ export function startApp(root: HTMLElement): () => void {
    * background update redraws the list only, keeping its scroll.
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
-    if (deferListing()) { writeState(patch); return; }
     const home = toList(state.screen);
-    if ((!background || state.failedStartKey) && home) {
-      setState(patch);
-      return;
-    }
+    const full = home && (!background || !!state.failedStartKey);
+    if ((full || visible) && listingRedraw.defer(full ? "screen" : "list")) return writeState(patch);
+    if (full) return setState(patch);
     writeState(patch);
     const backWaiting = home && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
@@ -1510,7 +1509,7 @@ export function startApp(root: HTMLElement): () => void {
     }
     if (state.removeConfirm || state.failedStartKey) {
       showRemoval(view, state, setState, nativeBack.bind, remover,
-        () => workItems(projectWork(homeListing()).list).find((row) => row.key === state.failedStartKey)?.failedStart);
+        () => currentItems().find((row) => row.key === state.failedStartKey)?.failedStart);
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2392,6 +2391,7 @@ export function startApp(root: HTMLElement): () => void {
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
         pressing: listingRedraw.pressing,
+        currentItem: (item) => listingRedraw.pending() ? currentItems().find((row) => row.key === item.key) : item,
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),

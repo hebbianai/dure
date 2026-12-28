@@ -8,6 +8,7 @@ const native = vi.hoisted(() => ({
   listServers: vi.fn(),
   takeSessionCensus: vi.fn(),
   hubOpen: vi.fn(),
+  attachHubSession: vi.fn(),
 }));
 vi.mock("./ipc", () => ({ ipc: native }));
 vi.mock("@tauri-apps/plugin-biometric", () => ({
@@ -194,7 +195,7 @@ it.each([".work-row__open", ".work-fold"])("guards %s against native selection w
   ]));
 });
 
-it.each(["hold", "pointerup", "pointercancel"])("keeps a Work row through a refresh until %s", async (end) => {
+it.each(["hold", "pointerup", "pointercancel", "removed"])("keeps a Work row through a refresh until %s", async (end) => {
   await launch();
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
@@ -202,15 +203,37 @@ it.each(["hold", "pointerup", "pointercancel"])("keeps a Work row through a refr
   const pointer = { pointerType: "touch", pointerId: 1, bubbles: true };
   row.dispatchEvent(new PointerEvent("pointerdown", pointer));
   await vi.advanceTimersByTimeAsync(300);
-  release();
+  release(end === "removed" ? [session("desktop-created")] : undefined);
   await settle();
-  expect.soft(row.isConnected).toBe(true);
-  expect.soft(root.textContent).not.toContain("desktop-created");
-  if (end !== "hold") row.dispatchEvent(new PointerEvent(end, pointer));
+  expect(row.isConnected).toBe(true);
+  expect(root.textContent).not.toContain("desktop-created");
+  if (end === "removed") {
+    row.dispatchEvent(new PointerEvent("pointerup", pointer));
+    row.click();
+    expect(native.attachHubSession).not.toHaveBeenCalled();
+  } else if (end !== "hold") row.dispatchEvent(new PointerEvent(end, pointer));
   await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS - 300);
   expect(root.querySelectorAll(".row-menu")).toHaveLength(end === "hold" ? 1 : 0);
   if (end === "hold") expect(root.querySelector("#row-menu-title")?.textContent).toContain("existing");
   expect(root.textContent).toContain("desktop-created");
+});
+
+it("finishes a manual Search refresh when a press turns into a scroll", async () => {
+  await launch();
+  button(".work-search").click();
+  const release = holdHub();
+  button(".home__refresh").click();
+  await settle();
+  const row = button(".work-results .work-row__open");
+  row.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1 }));
+  release();
+  await settle();
+  expect(row.isConnected).toBe(true);
+  row.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button(".home__refresh").disabled).toBe(false);
+  expect(root.querySelector(".work-results")?.textContent).toContain("desktop-created");
+  expect(root.querySelector(".row-menu")).toBeNull();
 });
 
 it("keeps unchanged Home nodes and focus, and preserves row identity when another row is inserted", async () => {

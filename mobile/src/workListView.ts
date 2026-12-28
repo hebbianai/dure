@@ -81,12 +81,14 @@ export interface WorkRowsModel {
 /** The conversation open under the list (`lastConversation.ts`). */
 export type CurrentConversation = LastConversation;
 
-export interface WorkRowMenuActions extends Pick<PressHoldHooks, "pressing"> {
+export interface WorkRowGestures extends Pick<PressHoldHooks, "pressing"> {
+	/** A listing that landed during a press may have removed or changed the target. */
+	readonly currentItem?: (item: WorkItem) => WorkItem | undefined;
 	/** Measure the row before opening its menu replaces the list. */
 	readonly hold: (row: UnifiedRow, anchor: MenuAnchor) => void;
 }
 
-export interface WorkRowsActions extends WaitActions, Partial<WorkRowMenuActions> {
+export interface WorkRowsActions extends WaitActions, Partial<WorkRowGestures> {
 	readonly openFailedStart?: (key: string) => void;
 	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]>) => void;
 	/** The person folded a group, or opened it again. */
@@ -384,7 +386,10 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		!!status || state.namesState || away !== undefined || (what !== undefined && "namesState" in what && what.namesState === true);
 	button.append(lead(item, opening, namesState), body);
 	const go = press(item, actions);
-	if (go) button.addEventListener("click", go);
+	if (go) button.addEventListener("click", () => {
+		const current = actions.currentItem ? actions.currentItem(item) : item;
+		if (current) press(current, actions)?.();
+	});
 	else button.disabled = true;
 	const hold = actions.hold;
 	if (view?.row.source.reachable && hold) bindPressHold(button, { pressing: actions.pressing, hold: (rect) => hold(view.row, rect) });

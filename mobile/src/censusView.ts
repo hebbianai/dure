@@ -39,7 +39,7 @@ import {
   renderWorkFoot,
   renderWorkList,
   type WorkFootModel,
-  type WorkRowMenuActions,
+  type WorkRowGestures,
   type WorkRowsModel,
 } from "./workListView";
 import { placeWaits, renderComputerAsks, waitShown } from "./workWaits";
@@ -104,7 +104,7 @@ export interface CensusModel {
   readonly computers?: WorkFootModel["computers"];
 }
 
-export interface CensusActions extends PhoneUpdateActions, WorkRowMenuActions {
+export interface CensusActions extends PhoneUpdateActions, WorkRowGestures {
   readonly openFailedStart?: (key: string) => void;
   readonly finishAt?: (deadline: number | undefined) => void;
   /** Opens the conversation with an agent that said something. */
