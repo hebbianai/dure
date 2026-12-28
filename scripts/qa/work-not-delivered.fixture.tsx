@@ -3,6 +3,9 @@
 // `pnpm ui:capture`. `?scene=` picks why: `person-prompt` (the default),
 // `agent-exited`, `write-failed`, or `unconfirmed` where nobody can tell.
 // `again` is it once Send again was pressed. `-ko` shows a scene in Korean.
+// For #4872, edit-box shows the hint, edit-saved and edit-read show the
+// revised receipt, and edit-delete shows the warning before deletion.
+// edit-telling and edit-told show the retraction before and after delivery.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -84,8 +87,13 @@ const SEEDED: FakeOrganization = {
 					reactions: [],
 					...(scene.startsWith("edit-")
 						? {
-								editedAtMs: NOW - MINUTE,
-								receipt: scene === "edit-saved" ? "sent" as const : "read" as const,
+								...(scene === "edit-saved" || scene === "edit-read" ? { editedAtMs: NOW - MINUTE } : {}),
+								...(scene === "edit-telling" || scene === "edit-told"
+									? { deletedAtMs: NOW, body: "", agentDelivery: { previouslyTaken: true, retractionTaken: scene === "edit-told" } }
+									: {
+											agentDelivery: { previouslyTaken: scene === "edit-saved" || scene === "edit-read" },
+											receipt: scene === "edit-saved" ? "sent" as const : "read" as const,
+										}),
 							}
 						: { notDelivered: [{ agent: AGENT_PRINCIPAL, reason: REASON[scene] ?? "delivery.person_prompt" }] }),
 				},

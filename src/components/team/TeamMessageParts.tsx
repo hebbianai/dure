@@ -304,9 +304,9 @@ export function EditBody({
 				}}
 			/>
 			<p className="m-0 text-meta text-muted-foreground">
-					{t("team.message.editHint")}
-					{toAgent && ` · ${t("team.message.agentEditHint")}`}
-				</p>
+				{t("team.message.editHint")}
+				{toAgent && ` · ${t("team.message.agentEditHint")}`}
+			</p>
 		</div>
 	);
 }

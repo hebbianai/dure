@@ -27,69 +27,54 @@ struct Key {
     input: String,
 }
 
-fn scope(agent: &str, conversation: &ResourceId) -> String {
+fn scope(
+    agent: &str,
+    conversation: &ResourceId,
+    revision: Option<&dure_team::id::DeliveryId>,
+) -> String {
     let mut hash = Sha256::new();
     hash.update(agent.as_bytes());
     hash.update([0]);
     hash.update(conversation.as_str().as_bytes());
+    if let Some(id) = revision {
+        hash.update([0]);
+        hash.update(id.as_str().as_bytes());
+    }
     format!("{:x}", hash.finalize())
 }
 
-fn prefix(agent: &str, conversation: &ResourceId) -> Key {
-    let scope = scope(agent, conversation);
-    Key {
-        interaction: format!("message.team-remind.{scope}-"),
-        input: format!("team-mention-remind-{scope}-"),
-    }
-}
-
-fn key(agent: &str, conversation: &ResourceId, first: u64) -> Key {
-    let prefix = prefix(agent, conversation);
-    Key {
-        interaction: format!("{}{first}-", prefix.interaction),
-        input: format!("{}{first}-", prefix.input),
-    }
-}
-
-pub(super) async fn withdraw_quoting(
-    state: &ServiceState,
-    agent: &AgentIdV1,
+fn key(
+    agent: &str,
     conversation: &ResourceId,
-    seq: u64,
-) -> Result<(), PersonalError> {
-    let prefix = prefix(agent.as_str(), conversation);
-    let waiting = state
-        .store
-        .waiting_personal_nudges(agent, &prefix.interaction, &prefix.input)
-        .await
-        .map_err(unavailable)?;
-    for suffix in waiting {
-        let suffix = suffix.strip_suffix("-queued").unwrap_or(&suffix);
-        let Some((first, last)) = suffix.split_once('-') else {
-            continue;
-        };
-        let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) else {
-            continue;
-        };
-        if (first..=last).contains(&seq) {
-            let ids = InboxMessageIds {
-                interaction_id: format!("{}{suffix}", prefix.interaction),
-                input_id: format!("{}{suffix}", prefix.input),
-            };
-            super::personal_route::withdraw_waiting(state, agent, &ids).await?;
-        }
+    first: u64,
+    revision: Option<&dure_team::id::DeliveryId>,
+) -> Key {
+    let scope = scope(agent, conversation, revision);
+    Key {
+        interaction: format!("message.team-remind.{scope}-{first}-"),
+        input: format!("team-mention-remind-{scope}-{first}-"),
     }
-    Ok(())
 }
 
 /// The accepted input names the last message actually quoted by this nudge.
 /// Callers also require a matching candidate in the person's conversation.
-pub(super) fn received_seq(agent: &str, conversation: &ResourceId, input: &str) -> Option<u64> {
-    let prefix = format!("team-mention-remind-{}-", scope(agent, conversation));
-    let (first, latest) = input.strip_prefix(&prefix)?.split_once('-')?;
+pub(super) fn received_seq(
+    agent: &str,
+    conversation: &ResourceId,
+    input: &str,
+    deliveries: &[dure_team::conversation::Delivery],
+) -> Option<u64> {
+    let (prefix, range) = input
+        .strip_prefix("team-mention-remind-")?
+        .split_once('-')?;
+    let (first, latest) = range.split_once('-')?;
     let first = first.parse::<u64>().ok()?;
     let latest = latest.parse::<u64>().ok()?;
-    (first <= latest).then_some(latest)
+    let revision = deliveries
+        .iter()
+        .find(|d| d.seq == first && d.agent.as_str() == agent && d.update.is_some())
+        .map(|d| &d.id);
+    (first <= latest && prefix == scope(agent, conversation, revision)).then_some(latest)
 }
 
 /// Only the backend's own reminder ID can expand a wake to its stretch.
@@ -110,7 +95,12 @@ pub(crate) async fn wake_messages(
     else {
         return Ok(Vec::new());
     };
-    let key = key(status.agent.as_str(), &conversation, stretch.first);
+    let key = key(
+        status.agent.as_str(),
+        &conversation,
+        stretch.first,
+        stretch.revision.as_ref(),
+    );
     if interaction != format!("{}{through}", key.interaction) {
         return Ok(Vec::new());
     }
@@ -135,7 +125,12 @@ pub(super) async fn already_recorded(
         return Ok(false);
     };
     let conversation = &stretch.messages[0].conversation;
-    let key = key(agent.as_str(), conversation, stretch.first);
+    let key = key(
+        agent.as_str(),
+        conversation,
+        stretch.first,
+        stretch.revision.as_ref(),
+    );
     state
         .store
         .personal_nudge_recorded(agent, &key.interaction, &key.input)
@@ -168,7 +163,7 @@ pub(crate) async fn give_at(
         return Ok(false);
     };
     let first = &stretch.messages[0];
-    if now.saturating_sub(first.created_at_ms) < AFTER_MS {
+    if now.saturating_sub(first.edited_at_ms.unwrap_or(first.created_at_ms)) < AFTER_MS {
         return Ok(false);
     }
     let conversation = first.conversation.clone();
@@ -180,7 +175,12 @@ pub(crate) async fn give_at(
         // completed-turn owner keeps that proof in the agent's read mark.
         return Ok(false);
     }
-    let key = key(agent.as_str(), &conversation, stretch.first);
+    let key = key(
+        agent.as_str(),
+        &conversation,
+        stretch.first,
+        stretch.revision.as_ref(),
+    );
     if state
         .store
         .personal_nudge_recorded(agent, &key.interaction, &key.input)
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn a_reminder_id_fits_and_scopes_its_received_cutoff() {
         let conversation = ResourceId::new("cnv-1").unwrap();
-        let key = key("agent-1", &conversation, u64::MAX - 1);
+        let key = key("agent-1", &conversation, u64::MAX - 1, None);
         let input = format!("{}{last}", key.input, last = u64::MAX);
         dure_app::AgentClientMessageIdV1::new(&input).unwrap();
         agent_orchestration::domain::InteractionId::new(format!(
@@ -323,15 +323,19 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            received_seq("agent-1", &conversation, &input),
+            received_seq("agent-1", &conversation, &input, &[]),
             Some(u64::MAX)
         );
-        assert_eq!(received_seq("another-agent", &conversation, &input), None);
+        assert_eq!(
+            received_seq("another-agent", &conversation, &input, &[]),
+            None
+        );
         assert_eq!(
             received_seq(
                 "agent-1",
                 &ResourceId::new("another-conversation").unwrap(),
-                &input
+                &input,
+                &[]
             ),
             None
         );

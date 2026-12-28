@@ -54,6 +54,13 @@ statements! {
                            AND newer.principal = delivery.principal AND newer.written > delivery.written)
          ORDER BY written"
     );
+    UNREAD_UPDATES = delivery_where!(
+        "conversation = ?1 AND seq <= ?2 AND principal = ?3 AND state = 'taken'
+         AND message_update IS NOT NULL AND COALESCE(json_extract(message_update, '$.read'), 0) = 0
+         AND NOT EXISTS (SELECT 1 FROM delivery newer
+                         WHERE newer.conversation = ?1 AND newer.seq = delivery.seq
+                           AND newer.principal = ?3 AND newer.written > delivery.written)"
+    );
     PENDING_DELIVERIES = delivery_where!(
         "home = ?1 AND state = 'pending'
            AND written > COALESCE((SELECT written FROM delivery WHERE id = ?2), 0)

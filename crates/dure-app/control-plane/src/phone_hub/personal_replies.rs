@@ -243,12 +243,14 @@ pub(super) async fn finish_with_read_limit(
     } else {
         return Ok(result);
     };
-    let history = read_before(
-        deadline,
-        source.read(state, at, first.created_at_ms.max(cutoff)),
-    )
-    .await?
-    .map_err(|_| Failure::Unreadable)?;
+    let since = candidates
+        .iter()
+        .map(|m| m.edited_at_ms.unwrap_or(m.created_at_ms))
+        .min()
+        .unwrap_or(first.created_at_ms);
+    let history = read_before(deadline, source.read(state, at, since.max(cutoff)))
+        .await?
+        .map_err(|_| Failure::Unreadable)?;
     let turns = history.turns;
     result.limited = history.limited;
     result.missing = turns.is_empty() && history.preceding_ms.is_none() && !history.limited;
@@ -257,7 +259,7 @@ pub(super) async fn finish_with_read_limit(
         .and_then(|turn| turn.finished_at_ms)
         .or(history.preceding_ms);
     if let Some(end) = history.preceding_ms
-        && end >= first.created_at_ms
+        && end >= since
         && end < cutoff
         && !turns.iter().any(|turn| turn.finished_at_ms == Some(end))
     {
@@ -266,8 +268,12 @@ pub(super) async fn finish_with_read_limit(
     // An unchanged, exhausted history cannot improve on a timed retry.
     // New input, a workspace wake or a running turn can reopen the search.
     if history.limited
-        || latest
-            .is_some_and(|end| end < cutoff && candidates.iter().all(|m| m.created_at_ms <= end))
+        || latest.is_some_and(|end| {
+            end < cutoff
+                && candidates
+                    .iter()
+                    .all(|m| m.edited_at_ms.unwrap_or(m.created_at_ms) <= end)
+        })
     {
         result.waiting = false;
     }
@@ -275,14 +281,14 @@ pub(super) async fn finish_with_read_limit(
     // earlier post must therefore stop this pass before any later one.
     for (index, completed) in turns.iter().enumerate() {
         if let Some(end) = completed.finished_at_ms {
-            if end < first.created_at_ms {
+            if end < since {
                 continue;
             }
             if end < cutoff {
                 result.expired.push(completed.key.clone());
                 continue;
             }
-        } else if history.limited || first.created_at_ms < cutoff {
+        } else if history.limited || since < cutoff {
             // No timestamp proves that a partial or old history is recent.
             if !history.limited {
                 result.skipped.push(completed.key.clone());
@@ -597,7 +603,12 @@ pub(crate) async fn conclude(
         let reminded = inputs
             .iter()
             .filter_map(|input| {
-                super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
+                super::personal_nudges::received_seq(
+                    agent.as_str(),
+                    &conversation,
+                    input,
+                    &deliveries,
+                )
             })
             .filter(|seq| candidates.iter().any(|message| message.seq == *seq));
         let mentioned = deliveries.iter().filter(|delivery| {
@@ -644,6 +655,20 @@ pub(crate) async fn conclude(
     let Some(received) = received else {
         return Ok(TurnAnswer::Skipped);
     };
+    // An edit can overtake a transcript read. Check the identity again
+    // under the same lock as handover before marking any version read.
+    let handoff = opened.handoff.lock().await;
+    if let Some(input) = deliveries
+        .iter()
+        .find(|d| d.seq == received && d.agent == agent_ref)
+        && !opened
+            .message_deliveries(conversation.clone(), vec![received])
+            .await?
+            .iter()
+            .any(|d| d.id == input.id)
+    {
+        return Ok(TurnAnswer::Skipped);
+    }
     // Acceptance can still mean waiting inside the provider. A completed
     // turn proves these inputs were taken; keep that fact in the agent's
     // existing read mark, even when the turn supplied no final text.
@@ -660,6 +685,7 @@ pub(crate) async fn conclude(
     else {
         return Err(unavailable("reply_post_failed"));
     };
+    drop(handoff);
     // One turn can hold several answers. Each comes along if a message it
     // answers still waits here: not to somebody else, and not where a notice
     // answered it. The last one answers what no earlier one did.
@@ -852,7 +878,15 @@ async fn typed_messages(
         .message_deliveries(conversation.clone(), named)
         .await?
     {
-        if delivery.agent.as_str() != agent.as_str() || delivery.state != DeliveryState::Taken {
+        // Typed prompts name only a sequence. A turn starting in the same
+        // millisecond as an edit cannot prove which version it received.
+        if delivery.agent.as_str() != agent.as_str()
+            || delivery.state != DeliveryState::Taken
+            || (delivery.update.is_some()
+                && turn
+                    .started_at_ms
+                    .is_none_or(|at| at <= delivery.created_at_ms))
+        {
             continue;
         }
         let handed_to = handed_to(state, opened, agent, &delivery)
@@ -897,6 +931,7 @@ async fn initial_note(
     };
     if !deliveries.iter().any(|delivery| {
         delivery.seq == message.seq
+            && delivery.id.as_str() == client
             && delivery.agent.as_str() == agent.as_str()
             && delivery.state == dure_team::conversation::DeliveryState::Taken
     }) {

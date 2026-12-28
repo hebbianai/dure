@@ -42,7 +42,9 @@ pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
     let Some(mut current) = host.facts.delivery(&delivery.id) else {
         return cancel();
     };
-    if current.home != delivery.home
+    if !delivery.valid_update()
+        || !current.valid_update()
+        || current.home != delivery.home
         || !matches!(current.state, DeliveryState::Pending | DeliveryState::Held)
     {
         return cancel();
@@ -79,7 +81,7 @@ pub fn dispatch(host: &Host<'_>, delivery: &Delivery, now_ms: i64) -> Dispatch {
         return cancel();
     }
     // The host drops its second copy of the body once the home holds it.
-    if delivery.state == DeliveryState::Held {
+    if delivery.state == DeliveryState::Held && !delivery.retracted() {
         current.body = message.body;
     }
     Dispatch::Send(Deliver {

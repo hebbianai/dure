@@ -424,7 +424,10 @@ impl PersonalWorkspace {
             if changes.iter().any(|change| {
                 matches!(
                     change,
-                    Change::Log { .. } | Change::MarkRead { .. } | Change::SettleDelivery { .. }
+                    Change::Log { .. }
+                        | Change::MarkRead { .. }
+                        | Change::SettleDelivery { .. }
+                        | Change::ReviseDelivery(_)
                 )
             }) {
                 wake.rise();
@@ -616,6 +619,8 @@ impl Opened {
                 changes,
                 effects,
             } = serve(host, &caller, ids);
+            let mut keep = keep;
+            keep.extend(route::superseded_attempts(host.facts, &changes));
             let served = Served {
                 answer: answer.map(Ok),
                 changes,

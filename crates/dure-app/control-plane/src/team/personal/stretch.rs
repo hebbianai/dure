@@ -9,6 +9,7 @@ use super::{Opened, PersonalError, replies::answered_through};
 
 pub(crate) struct UnansweredStretch {
     pub first: u64,
+    pub revision: Option<dure_team::id::DeliveryId>,
     pub messages: Vec<Message>,
 }
 
@@ -23,7 +24,13 @@ impl Opened {
             let principal = facts.agent_principal(&home, &agent)?;
             let conversation = facts.dm_between(&dm_parties(&person, &principal))?;
             let page = facts.messages(&conversation, Among::All, Range::Latest, 200);
-            stretch(page, &person, &principal)
+            stretch(page, &person, &principal, |seq| {
+                let delivery = facts
+                    .message_deliveries(&conversation, seq)
+                    .into_iter()
+                    .find(|d| d.principal == principal)?;
+                Some((delivery.update?.after, delivery.id))
+            })
         })
         .await
     }
@@ -33,21 +40,33 @@ fn stretch(
     page: Vec<Message>,
     person: &PrincipalId,
     agent: &PrincipalId,
+    revision: impl Fn(u64) -> Option<(u64, dure_team::id::DeliveryId)>,
 ) -> Option<UnansweredStretch> {
     let mut known_start = page.len() < 200;
     let mut first = None;
     let mut latest_person = None;
     let mut waiting = Vec::<Message>::new();
+    let mut edits = std::collections::BTreeMap::new();
     for message in page {
         if &message.author == person {
             first.get_or_insert(message.seq);
             latest_person = Some(message.seq);
             if message.deleted_at_ms.is_none() {
+                if message.edited_at_ms.is_some()
+                    && let Some(update) = revision(message.seq)
+                {
+                    edits.insert(message.seq, update);
+                }
                 waiting.push(message);
             }
         } else if &message.author == agent {
             let through = answered_through(&message);
-            waiting.retain(|message| message.seq > through);
+            waiting.retain(|input| {
+                input.seq > through
+                    || edits
+                        .get(&input.seq)
+                        .is_some_and(|(after, _)| message.seq <= *after)
+            });
             if waiting.is_empty()
                 && (latest_person.is_some_and(|seq| seq <= through)
                     || through == message.seq.saturating_sub(1))
@@ -61,8 +80,10 @@ fn stretch(
     if !known_start || waiting.is_empty() {
         return None;
     }
+    let first = first?;
     Some(UnansweredStretch {
-        first: first?,
+        first,
+        revision: edits.remove(&first).map(|(_, id)| id),
         messages: waiting,
     })
 }

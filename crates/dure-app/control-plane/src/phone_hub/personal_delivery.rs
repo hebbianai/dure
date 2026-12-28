@@ -257,12 +257,32 @@ async fn all_settled(
     Ok(since)
 }
 
+/// Read the original Chat input, never the retraction's own queue entry.
+/// An interrupted attempt may already have reached the provider.
+pub(super) async fn retracted_chat_input(
+    state: &ServiceState,
+    opened: &Opened,
+    delivery: &Delivery,
+) -> Result<Option<crate::agent_inbox::Handed>, BackendDispatchError> {
+    let Some(previous) = delivery.update.as_ref().and_then(|u| u.previous.as_ref()) else {
+        return Ok(None);
+    };
+    let agent = AgentIdV1::new(delivery.agent.as_str()).map_err(unreadable)?;
+    let ids = mention_ids(&opened.organization, previous);
+    match crate::agent_inbox::queued_input(state, &agent, &ids, false).await {
+        Err(error) if error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => {
+            Ok(Some(crate::agent_inbox::Handed::Taken))
+        }
+        other => other,
+    }
+}
+
 /// What the records say of the messages `seqs`. One whose delivery nothing
 /// tells of waits, and one the person took back waits for nothing. None is
 /// unconfirmed that the agent has written after: `posted` is its newest post.
 ///
-/// Of ones the person `deleted` the row says one thing only, as the
-/// conversation says nothing under them: that they wait, while the records
+/// Of ones the person `deleted` the row says one thing only:
+/// that they wait, while the records
 /// show them still on their way to the agent. That is one the route handed
 /// on before it was deleted, which the agent has not taken and nobody took
 /// back. Text that a terminal's Host still holds reads as given: once its
@@ -288,6 +308,13 @@ async fn settled(
     for delivery in deliveries {
         if delivery.agent.as_str() != agent.as_str() {
             since.waits = true;
+            continue;
+        }
+        if deleted
+            && delivery.retracted()
+            && let Some(input) = retracted_chat_input(state, opened, &delivery).await?
+        {
+            since.waits |= input == crate::agent_inbox::Handed::Waits;
             continue;
         }
         match has(state, opened, agent, &delivery).await? {
@@ -978,7 +1005,7 @@ async fn attempted(
         return Ok((Vec::new(), waiting));
     }
     if let Some(reply) = opened.reply_status(conversation).await? {
-        ended.retain(|item| item.agent != reply.agent || item.seq > reply.answered);
+        ended.retain(|item| item.agent != reply.agent || !reply.answers(item.seq, Some(item)));
     }
     let (uncertain, cleared) = opened.still_unconfirmed(ended).await?;
     // Its notice went with a refusal, or with an acceptance since.

@@ -113,6 +113,14 @@ pub(crate) enum Reading {
 }
 
 impl Planned {
+    /// No turn starts for a retraction whose input was withdrawn elsewhere.
+    pub(crate) fn dropped(id: DeliveryId) -> Self {
+        Self {
+            settled: vec![(id, Settlement::Dropped)],
+            ..Self::default()
+        }
+    }
+
     /// A decision as a test makes it up.
     #[cfg(test)]
     pub(crate) fn of(at_home: Vec<HomeChange>, settled: Vec<(DeliveryId, Settlement)>) -> Self {
@@ -208,7 +216,13 @@ impl Opened {
                 .filter(|_| settled)
                 .and_then(|found| {
                     let message = host.facts.message(&found.conversation, found.seq)?;
-                    unconfirmed(&message.not_delivered, found).then_some((found, message))
+                    (unconfirmed(&message.not_delivered, found)
+                        && host
+                            .facts
+                            .message_deliveries(&found.conversation, found.seq)
+                            .iter()
+                            .any(|current| current.id == found.id))
+                    .then_some((found, message))
                 })
                 .map(|(found, mut message)| {
                     message.not_delivered.retain(|notice| {
@@ -543,6 +557,32 @@ impl Opened {
         });
         refused_as_unavailable(kept.await.map_err(PersonalError::Store)?)
     }
+}
+
+/// A typing notice belongs to the old input. Retire it in the same
+/// transaction as the new deliveries, only for their recipients. A refused
+/// or whitespace-only edit has no replacement and keeps its notices.
+pub(super) fn superseded_attempts(
+    facts: &dyn HostFacts,
+    changes: &[dure_team::host::Change],
+) -> Option<HomeChange> {
+    let mut replacements = changes.iter().filter_map(|change| match change {
+        dure_team::host::Change::AddDelivery(d) if d.update.is_some() => Some(d),
+        _ => None,
+    });
+    let first = replacements.next()?;
+    let mut message = facts.message(&first.conversation, first.seq)?;
+    let before = message.not_delivered.len();
+    message.not_delivered.retain(|notice| {
+        notice.limit.as_str() != UNCONFIRMED
+            || (notice.agent != first.principal
+                && !replacements.clone().any(|d| d.principal == notice.agent))
+    });
+    (message.not_delivered.len() != before).then_some(HomeChange::DeliveryNotices {
+        starting: false,
+        message: message.id,
+        notices: message.not_delivered,
+    })
 }
 
 fn unconfirmed(notices: &[NotDelivered], delivery: &Delivery) -> bool {

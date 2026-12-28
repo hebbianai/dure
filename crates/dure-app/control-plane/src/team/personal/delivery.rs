@@ -1,7 +1,7 @@
 //! The existing delivery records behind a page the personal workspace
 //! authorized. Inbox progress and reply correlation share these identities.
 
-use dure_team::conversation::{Delivery, DeliveryState};
+use dure_team::conversation::Delivery;
 use dure_team::host::{Change, Served};
 use dure_team::id::ResourceId;
 
@@ -76,14 +76,7 @@ impl Opened {
                     .and_then(|id| host.facts.delivery(id))
             {
                 update.previous = previous.update.and_then(|old| old.previous);
-                if update.retracted && update.previous.is_none() {
-                    changes.push(Change::SettleDelivery {
-                        id: next.id,
-                        state: DeliveryState::Cancelled,
-                    });
-                } else {
-                    changes.push(Change::ReviseDelivery(next));
-                }
+                changes.push(Change::ReviseDelivery(next));
             }
             (
                 Served {

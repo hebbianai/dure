@@ -39,13 +39,33 @@ export function visibleReceipt(message: TeamMessage) {
 	return message.receipt === "sent" ? "saved" : message.receipt;
 }
 
+/** A previous version may already have reached the agent while this one waits. */
+export function deleteAfterRead(message: TeamMessage): boolean {
+	const receipt = visibleReceipt(message);
+	return receipt === "read" || receipt === "answered" || message.agentDelivery?.previouslyTaken === true;
+}
+
+export function editGoesToAgent(message: TeamMessage): boolean {
+	if (message.notDelivered?.length || message.receipt === "none" || message.receipt === "waits") return false;
+	const receipt = visibleReceipt(message);
+	return Boolean(message.agentDelivery || receipt === "read" || receipt === "answered");
+}
+
+/** Match Rust split_whitespace, including its treatment of U+FEFF. */
+export function editedReceipt(held: TeamMessage, body: string) {
+	if (held.receipt !== "read" && held.receipt !== "answered") return held.receipt;
+	const words = (text: string) => text.replace(/\p{White_Space}+/gu, " ").replace(/^ | $/g, "");
+	return words(held.body) === words(body) ? held.receipt : "sent";
+}
+
 export function hasDeliveryWait(messages: readonly TeamMessage[]): boolean {
-	return messages.some((message) => message.notDelivered?.some(({ reason }) => WAITING.has(reason)));
+	return messages.some((message) => message.agentDelivery?.retractionTaken === false || message.notDelivered?.some(({ reason }) => WAITING.has(reason)));
 }
 
 /** A visible personal message still waits for its backend receipt to move. */
 export function hasUnansweredReceipt(messages: readonly TeamMessage[]): boolean {
-	return messages.some((message) => message.deletedAtMs === undefined && (message.receipt === "sent" || message.receipt === "read"));
+	return messages.some((message) => message.agentDelivery?.retractionTaken === false ||
+		(message.deletedAtMs === undefined && (message.receipt === "sent" || message.receipt === "read")));
 }
 
 /** A queue can drain between watches. Re-read only the displayed page while

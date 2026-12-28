@@ -23,7 +23,7 @@ import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
-import { canSendAgain, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
+import { canSendAgain, deleteAfterRead, editGoesToAgent, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
@@ -245,7 +245,7 @@ export function TeamMessageRow({
 	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
 	// Where its words stand below again for an agent, what became of them is
 	// said there.
-	const beside = missed || (mode === "edit" && message.threadRoot !== undefined)
+	const beside = missed
 		? (snapshot.messages.get(conversation) ?? [])
 		: [];
 	const notDelivered = message.notDelivered?.filter(
@@ -261,6 +261,7 @@ export function TeamMessageRow({
 	const reachesOnly = (agent: PrincipalId) =>
 		message.threadRoot === undefined || starter === agent || (starter !== undefined && snapshot.directory.get(starter)?.kind === "person");
 	const receipt = visibleReceipt(message);
+	const retracted = message.author === viewer ? message.agentDelivery?.retractionTaken : undefined;
 	// Text, files, question, choices.
 	const { words, question } =
 		message.ask?.response && message.attachments?.length
@@ -335,14 +336,12 @@ export function TeamMessageRow({
 					/>
 				)}
 				{deleted ? (
-					<p className={cn("m-0 text-muted-foreground", ITALIC_CLASS)}>{t("team.message.deleted")}</p>
+					<p className={cn("m-0 text-muted-foreground", ITALIC_CLASS)}>{retracted === undefined
+						? t("team.message.deleted")
+						: t(retracted ? "team.message.retractionTaken" : "team.message.retractionPending")}</p>
 				) : mode === "edit" ? (
 					<EditBody
-						toAgent={Boolean(
-							(place?.kind === "dm" && (organization?.personal || place.parties?.some((id) => directory.get(id)?.kind === "agent"))) ||
-							mentioned.some((party) => party.kind === "agent") ||
-							(starter && directory.get(starter)?.kind === "agent")
-						)}
+						toAgent={editGoesToAgent(message)}
 						body={message.body}
 						busy={busy}
 						closed={closed}
@@ -393,7 +392,7 @@ export function TeamMessageRow({
 				)}
 				{mode === "confirmDelete" && controls.remove && (
 					<InlineConfirmRow
-						question={message.receipt === "read" || message.receipt === "answered"
+						question={deleteAfterRead(message)
 							? t("team.message.deleteAfterRead")
 							: t("team.message.deleteQuestion")}
 						confirmLabel={t("team.message.delete")}

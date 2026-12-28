@@ -567,27 +567,64 @@ describe("changing my message to an agent", () => {
 		return () => setLang(previous);
 	});
 
-	it("explains who gets the edit beside the keyboard hint", () => {
-		show(message({ author: "mina" }));
+	it.each([
+		["a human conversation", {}, false],
+		["a mention without delivery permission", { mentions: ["theo"] }, false],
+		["a channel mention", { mentions: ["theo"], agentDelivery: { previouslyTaken: false } }, true],
+		["an agent thread with the root off screen", { threadRoot: 1, seq: 5, agentDelivery: { previouslyTaken: false } }, true],
+		["a failed start", { receipt: "sent", notDelivered: [{ agent: "theo", reason: "delivery.failed" }] }, false],
+		["a direct delivery", { receipt: "read" }, true],
+	] as const)("explains where the text goes for %s", (_, extra, expected) => {
+		show(message({ author: "mina", ...extra }));
 		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));
-		expect(screen.getByText((text) => text.includes(t("team.message.editHint"))).textContent).toMatch(/agent gets the new text/i);
+		const hint = screen.getByText((text) => text.includes(t("team.message.editHint")));
+		expect(hint.textContent?.includes(t("team.message.agentEditHint"))).toBe(expected);
 	});
 
 	it.each(["sent", "waits", "read", "answered"] as const)("confirms deletion after %s", (receipt) => {
 		show(message({ author: "mina", receipt }));
 		fireEvent.click(screen.getByRole("button", { name: t("team.message.delete") }));
 		if (receipt === "read" || receipt === "answered") {
-			expect(screen.getByText(/agent has already read/i)).toBeTruthy();
+			expect(screen.getByText(t("team.message.deleteAfterRead"))).toBeTruthy();
 		} else {
 			expect(screen.getByText(t("team.message.deleteQuestion"))).toBeTruthy();
 		}
 	});
 
-	it("shows the receipt for the words currently displayed", () => {
-		for (const [receipt, expected] of [["read", "read"], ["sent", "saved"], ["read", "read"]] as const) {
-			show(message({ author: "mina", receipt, editedAtMs: 5 }));
-			expect(screen.getByText(t(`team.message.receipt.${expected}`))).toBeTruthy();
-			cleanup();
+	it("does not treat a held message as read", () => {
+		show(message({ author: "mina", receipt: "read", notDelivered: [{ agent: "theo", reason: "agent.step" }] }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.delete") }));
+		expect(screen.getByText(t("team.message.deleteQuestion"))).toBeTruthy();
+	});
+
+	it("follows the current receipt and the earlier read through an edit and retraction", async () => {
+		const edit = vi.fn(async () => ({ taken: true }));
+		const actions = { edit } as unknown as TeamChannelsActions;
+		const row = (extra: Partial<TeamMessage>) => (
+			<TeamChannelsProvider source={{ snapshot: snapshot(), actions }}>
+				<TeamMessageRow conversation={C} message={message({ author: "mina", ...extra })} grouped={false}
+					granted={GRANTED} inThread={false} onOpenThread={vi.fn()} />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(row({ receipt: "read" }));
+		expect(screen.getByText(t("team.message.receipt.read"))).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));
+		const field = screen.getByRole("textbox");
+		fireEvent.change(field, { target: { value: "Revised" } });
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+		expect(edit).toHaveBeenCalledWith(C, 1, "Revised");
+		const revised = { body: "Revised", editedAtMs: 5, agentDelivery: { previouslyTaken: true } };
+		rerender(row({ ...revised, receipt: "sent" }));
+		expect(screen.getByText(t("team.message.receipt.saved"))).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.delete") }));
+		expect(screen.getByText(t("team.message.deleteAfterRead"))).toBeTruthy();
+		rerender(row({ ...revised, receipt: "read" }));
+		expect(screen.getByText(t("team.message.receipt.read"))).toBeTruthy();
+		for (const retractionTaken of [false, true]) {
+			rerender(row({ body: "", deletedAtMs: 6, agentDelivery: { previouslyTaken: true, retractionTaken } }));
+			expect(screen.getByText(t(retractionTaken ? "team.message.retractionTaken" : "team.message.retractionPending"))).toBeTruthy();
+			expect(screen.queryByText(t("team.message.deleted"))).toBeNull();
 		}
 	});
 });

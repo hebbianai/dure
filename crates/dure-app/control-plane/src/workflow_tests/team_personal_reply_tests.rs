@@ -1894,50 +1894,64 @@ async fn only_a_completed_work_input_without_final_text_qualifies_for_a_nudge() 
 }
 
 #[tokio::test]
-async fn deleting_one_of_a_reminders_messages_withdraws_its_waiting_copy() {
+async fn one_partial_reply_cannot_answer_two_edits_covered_by_an_older_reply() {
     let m = Mentioned::start().await;
     let conversation = direct(&m).await;
-    let first = post(&m, &conversation, None, "first", "remove from the reminder").await;
-    let second = post(&m, &conversation, None, "second", "keep this line").await;
+    let first = post(&m, &conversation, None, "first", "First").await;
+    let second = post(&m, &conversation, None, "second", "Second").await;
     m.pass(&mut Route::default(), &Turns::new(counted(0, false)))
         .await;
-    let mut ignored = completed(&m, &conversation, vec![first, second], "no-answer").await;
-    ignored.response = None;
-    assert!(!reply(&m, &ignored).await);
-    assert!(nudge(&m, i64::MAX).await);
-    let opened = m.opened().await;
-    let deliveries = opened
-        .message_deliveries(conversation.clone(), vec![first, second])
+    let old = completed(&m, &conversation, vec![first, second], "both").await;
+    assert!(reply(&m, &old).await);
+    for seq in [first, second] {
+        command(
+            &m.state,
+            None,
+            &Command::Edit {
+                conversation: conversation.clone(),
+                seq,
+                body: format!("Edited {seq}"),
+                signed: None,
+            },
+        )
         .await
         .unwrap();
-    let ids =
-        |index: usize| mention_ids(&opened.organization, &deliveries[index].id).interaction_id;
-    command(
+    }
+    m.pass(&mut Route::default(), &Turns::new(counted(1, false)))
+        .await;
+    let partial = completed(&m, &conversation, vec![first], "only-first").await;
+    assert!(reply(&m, &partial).await);
+    let opened = m.opened().await;
+    m.state.phone_hub.personal_progress.record(
+        &opened.organization,
+        &conversation,
+        &AgentIdV1::new(AGENT).unwrap(),
+        second,
+        "Checking the new words".into(),
+        crate::now_ms().unwrap(),
+    );
+    let page = super::super::team_personal_tests::query(
         &m.state,
         None,
-        &Command::Delete {
-            conversation,
-            seq: first,
-            signed: None,
+        &Query::Messages {
+            conversation: conversation.clone(),
+            range: Range::Latest,
+            limit: 50,
         },
     )
     .await
     .unwrap();
-    m.restart().await;
-    let read = super::super::inbox_digest_tests::worker_read(
-        &m.state,
-        &m.context,
-        "after-delete",
-        &json!(0),
-        128,
-        None,
-    )
-    .await
-    .to_string();
-    assert!(
-        read.contains(&ids(1)) && !read.contains(&ids(0)) && !read.contains("message.team-remind."),
-        "{read}"
+    let receipts = &page["answer"]["with"]["receipts"];
+    assert_eq!(receipts[0]["status"], "answered");
+    assert_eq!(receipts[1]["status"], "sent");
+    assert_eq!(
+        page["answer"]["with"]["progress"]["summary"],
+        "Checking the new words"
     );
+    let mut ignored = completed(&m, &conversation, vec![second], "no-answer").await;
+    ignored.response = None;
+    assert!(!reply(&m, &ignored).await);
+    assert!(nudge(&m, i64::MAX).await);
 }
 
 #[tokio::test]
@@ -2781,3 +2795,120 @@ async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnec
 
 #[path = "antigravity_delivery_tests.rs"]
 mod antigravity_delivery;
+
+#[tokio::test]
+async fn a_read_through_two_edits_wakes_the_watch_even_at_the_old_cursor() {
+    use super::super::team_personal_tests::{query, watch};
+    let m = Mentioned::start().await;
+    let conversation = direct(&m).await;
+    let first = post(&m, &conversation, None, "first", "First").await;
+    let second = post(&m, &conversation, None, "second", "Second").await;
+    let read = Command::MarkRead {
+        conversation: conversation.clone(),
+        seq: second,
+    };
+    command(&m.state, Some(AGENT), &read).await.unwrap();
+    for seq in [first, second] {
+        command(
+            &m.state,
+            None,
+            &Command::Edit {
+                conversation: conversation.clone(),
+                seq,
+                body: format!("Revised {seq}"),
+                signed: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    m.pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    let cursor = watch(&m.state, None).await["cursor"].clone();
+    let reading = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        command(&m.state, Some(AGENT), &read).await.unwrap();
+    };
+    let (heard, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(watch(&m.state, Some(&cursor)), reading)
+    })
+    .await
+    .expect("the revised delivery wakes the watch");
+    assert_eq!(heard["gap"], true);
+    let page = query(
+        &m.state,
+        None,
+        &Query::Messages {
+            conversation,
+            range: Range::Latest,
+            limit: 50,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        page["answer"]["with"]["receipts"],
+        json!([{"seq":first,"status":"read"},{"seq":second,"status":"read"}])
+    );
+}
+
+#[tokio::test]
+async fn a_post_read_deletion_reports_whether_the_agent_has_taken_the_retraction() {
+    let m = Mentioned::start().await;
+    let conversation = direct(&m).await;
+    let seq = post(&m, &conversation, None, "first", "Read this").await;
+    m.pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    command(
+        &m.state,
+        Some(AGENT),
+        &Command::MarkRead {
+            conversation: conversation.clone(),
+            seq,
+        },
+    )
+    .await
+    .unwrap();
+    let page = || async {
+        super::super::team_personal_tests::query(
+            &m.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["agentDeliveries"][0]
+            .clone()
+    };
+    command(
+        &m.state,
+        None,
+        &Command::Edit {
+            conversation: conversation.clone(),
+            seq,
+            body: "Revised".into(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page().await["previouslyTaken"], true);
+    command(
+        &m.state,
+        None,
+        &Command::Delete {
+            conversation: conversation.clone(),
+            seq,
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page().await["retractionTaken"], false);
+    let mut route = m.restart().await;
+    m.pass(&mut route, &Turns::new(counted(1, false))).await;
+    assert_eq!(page().await["retractionTaken"], true);
+}

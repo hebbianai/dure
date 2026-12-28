@@ -57,7 +57,11 @@ pub(crate) fn write(connection: &Connection, change: &Change) -> Result<(), Stor
             sql::ADD_DELIVERY.write_one(connection, values)
         }
         Change::ReviseDelivery(delivery) => {
-            let values = params![delivery.id.as_str(), delivery.body, json(&delivery.update)?];
+            let values = params![
+                delivery.id.as_str(),
+                delivery.body,
+                delivery.update.as_ref().map(json).transpose()?
+            ];
             sql::REVISE_DELIVERY.write_one(connection, values)?;
             sql::REVISE_HELD.write(connection, values).map(drop)
         }
@@ -129,6 +133,19 @@ pub(crate) fn message_deliveries(
         )?);
     }
     Ok(deliveries)
+}
+
+pub(crate) fn unread_updates(
+    connection: &Connection,
+    principal: &PrincipalId,
+    conversation: &ResourceId,
+    through: u64,
+) -> Found<Vec<Delivery>> {
+    sql::UNREAD_UPDATES.many(
+        connection,
+        params![conversation.as_str(), bound(through), principal.as_str()],
+        read_delivery,
+    )
 }
 
 pub(crate) fn pending_deliveries(

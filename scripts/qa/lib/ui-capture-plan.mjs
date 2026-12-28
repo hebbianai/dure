@@ -415,8 +415,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-message-edit": {
     page: "scripts/qa/work-not-delivered.fixture.html",
     viewport: { width: 900, height: 420 },
-    scenes: ["edit-box", "edit-saved", "edit-read", "edit-delete"],
-    about: "Editing a Work message, waiting for the agent, its read receipt and the confirmation before deletion",
+    scenes: ["edit-box", "edit-saved", "edit-read", "edit-delete", "edit-telling", "edit-told"],
+    about: "Editing a Work message, waiting for the agent, its read receipt and deletion before and after the agent is told",
   },
   "work-not-delivered": {
     page: "scripts/qa/work-not-delivered.fixture.html",

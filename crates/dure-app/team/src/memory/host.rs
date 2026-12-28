@@ -1383,6 +1383,28 @@ impl HostFacts for MemoryHost {
         latest
     }
 
+    fn unread_updates(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        through: u64,
+    ) -> Vec<Delivery> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.deliveries
+            .iter()
+            .rev()
+            .filter(|d| {
+                &d.conversation == conversation
+                    && &d.principal == principal
+                    && d.seq <= through
+                    && seen.insert(d.seq)
+                    && d.state == DeliveryState::Taken
+                    && d.update.as_ref().is_some_and(|update| !update.read)
+            })
+            .cloned()
+            .collect()
+    }
+
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery> {
         self.deliveries.iter().find(|it| &it.id == id).cloned()
     }

@@ -214,6 +214,7 @@ pub(super) async fn serve(
                 Command::Post { conversation, .. } => Some(conversation.clone()),
                 _ => None,
             };
+            let editing = matches!(command, Command::Edit { .. });
             let revising = match (&who, &command) {
                 (
                     Who::Person { .. },
@@ -231,6 +232,17 @@ pub(super) async fn serve(
             } else {
                 None
             };
+            // A formatting-only edit leaves even an uncertain launch or
+            // typing attempt alone. Match the host's comparison.
+            let revising = match (&command, revising) {
+                (Command::Edit { body, .. }, Some((conversation, seq))) => opened
+                    .authored_message(conversation.clone(), seq)
+                    .await
+                    .map_err(personal_error)?
+                    .filter(|m| !m.body.split_whitespace().eq(body.split_whitespace()))
+                    .map(|_| (conversation, seq)),
+                (_, other) => other,
+            };
             if let Some((conversation, seq)) = &revising {
                 super::personal_route::recover_handoff(state, &opened, &home, conversation, *seq)
                     .await
@@ -240,7 +252,7 @@ pub(super) async fn serve(
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };
-            if let (Some((conversation, seq)), Decided::Done(_)) = (revising, &ran) {
+            if editing && let (Some((conversation, seq)), Decided::Done(_)) = (revising, &ran) {
                 for delivery in opened
                     .message_deliveries(conversation, vec![seq])
                     .await

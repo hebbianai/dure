@@ -50,12 +50,7 @@ pub(super) async fn annotate(
             .iter()
             .find(|d| d.seq == seq && d.agent == reply.agent);
         let update = current.and_then(|d| d.update.as_ref());
-        let answered = seq <= reply.answered
-            && update.is_none_or(|u| {
-                reply.posted > u.after
-                    && current
-                        .is_some_and(|d| d.state == dure_team::conversation::DeliveryState::Taken)
-            });
+        let answered = reply.answers(seq, current);
         let mut status = if answered {
             MessageStatus::Answered
         } else if update.map_or(seq <= reply.read, |u| u.read) {

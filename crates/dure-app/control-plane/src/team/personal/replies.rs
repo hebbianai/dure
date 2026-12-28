@@ -45,6 +45,26 @@ pub(crate) struct ReplyStatus {
     /// The agent's newest post, an answer or not. 0 when it wrote none.
     pub posted: u64,
     pub read: u64,
+    // Keep each post together with the last input its turn actually covered.
+    cutoffs: Vec<(u64, u64)>,
+}
+
+impl ReplyStatus {
+    pub(crate) fn answers(
+        &self,
+        seq: u64,
+        current: Option<&dure_team::conversation::Delivery>,
+    ) -> bool {
+        let Some(delivery) = current.filter(|d| d.update.is_some()) else {
+            return seq <= self.answered;
+        };
+        delivery.state == dure_team::conversation::DeliveryState::Taken
+            && delivery.update.as_ref().is_some_and(|update| {
+                self.cutoffs
+                    .iter()
+                    .any(|&(posted, through)| posted > update.after && through >= seq)
+            })
+    }
 }
 
 impl Opened {
@@ -83,12 +103,13 @@ impl Opened {
             .map_err(PersonalError::Store)?;
         let mut answered = last.as_ref().map_or(0, answered_through);
         let posted = last.as_ref().map_or(0, |message| message.seq);
+        let mut cutoffs = vec![(posted, answered)];
         // An older answer appended after a notice must not move the
         // conversation's high water mark backwards.
         if let Some(last) = last
             && answered + 1 < last.seq
         {
-            answered = self
+            let earlier = self
                 .look(move |facts| {
                     facts
                         .messages(&conversation, Among::All, Range::Before(last.seq), 200)
@@ -96,16 +117,22 @@ impl Opened {
                         .rev()
                         .take_while(|m| m.seq > answered)
                         .filter(|m| m.author == principal)
-                        .map(answered_through)
-                        .fold(answered, u64::max)
+                        .map(|m| (m.seq, answered_through(m)))
+                        .collect::<Vec<_>>()
                 })
                 .await?;
+            answered = earlier
+                .iter()
+                .map(|&(_, through)| through)
+                .fold(answered, u64::max);
+            cutoffs.extend(earlier);
         }
         Ok(Some(ReplyStatus {
             agent,
             read,
             answered,
             posted,
+            cutoffs,
         }))
     }
 
@@ -177,22 +204,7 @@ impl Opened {
         home: HomeId,
         agent: AgentRef,
     ) -> Result<Vec<dure_team::conversation::Message>, PersonalError> {
-        let owner = self.person.clone();
-        let conversation = self
-            .look(move |facts| {
-                let principal = facts.agent_principal(&home, &agent)?;
-                facts.dm_between(&dm_parties(&owner, &principal))
-            })
-            .await?;
-        let Some(conversation) = conversation else {
-            return Ok(Vec::new());
-        };
-        let answered = self
-            .reply_status(conversation.clone())
-            .await?
-            .map_or(0, |status| status.answered);
-        self.reply_inputs(conversation, answered, Range::Latest, 200)
-            .await
+        self.reply_window(home, agent, None).await
     }
 
     /// Whether the person's message `seq` is still there: they have not
@@ -214,7 +226,7 @@ impl Opened {
     /// The numbers of the person's messages after `answered` in one page:
     /// those that stand, then those they deleted. A list reads both, since
     /// a deleted one can still be on its way to the agent. A reply reads
-    /// [`Self::reply_inputs`], to which a deleted message is nothing.
+    /// [`Self::reply_window`], to which a deleted message is nothing.
     pub(crate) async fn inputs_and_deleted(
         &self,
         conversation: ResourceId,
@@ -235,30 +247,6 @@ impl Opened {
                 }
             }
             (standing, deleted)
-        })
-        .await
-    }
-
-    /// The person's unanswered messages in one page. A partial automatic
-    /// reply can itself fall after the cutoff, so skip the agent's posts.
-    pub(crate) async fn reply_inputs(
-        &self,
-        conversation: ResourceId,
-        answered: u64,
-        range: Range,
-        limit: usize,
-    ) -> Result<Vec<Message>, PersonalError> {
-        let person = self.person.clone();
-        self.look(move |facts| {
-            facts
-                .messages(&conversation, Among::All, range, limit)
-                .into_iter()
-                .filter(|message| {
-                    message.author == person
-                        && message.seq > answered
-                        && message.deleted_at_ms.is_none()
-                })
-                .collect()
         })
         .await
     }

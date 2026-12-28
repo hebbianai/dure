@@ -2,6 +2,7 @@
 // windows of messages it has read, and how far it has watched the host's
 // log. Every change is a pure function of the state and what the host
 // answered, so the store only sequences requests.
+import { editedReceipt } from "@/lib/team/deliveryWait";
 import type {
 	TeamAnswer,
 	TeamChecked,
@@ -457,14 +458,6 @@ function posted(state: WorkspaceState, message: TeamMessage): WorkspaceState {
 	return next;
 }
 
-/** A watch carries no page receipts. Only an edit that changes the words
- * needs a fresh receipt. Match the host's whitespace comparison. */
-function editedReceipt(held: TeamMessage, edited: TeamMessage) {
-	if (edited.receipt || !held.receipt) return edited.receipt;
-	const words = (body: string) => body.trim().replace(/\s+/gu, " ");
-	return words(held.body) === words(edited.body) ? held.receipt : "sent";
-}
-
 function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 	switch (event.event) {
 		case "conversation": {
@@ -492,7 +485,8 @@ function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 					? (removedOver(held, event.message) ?? held)
 					: {
 							...event.message,
-							receipt: event.event === "edited" ? editedReceipt(held, event.message) : undefined,
+							receipt: event.event === "edited" ? event.message.receipt ?? editedReceipt(held, event.message.body) : undefined,
+							agentDelivery: event.message.agentDelivery ?? (event.event === "edited" ? held.agentDelivery : undefined),
 							// Edits and deletes carry the message as it is now, but
 							// its reply count is the latest read's.
 							replies: held.replies,
@@ -654,6 +648,14 @@ export function followUps(state: WorkspaceState, events: readonly TeamEvent[]): 
 			conversations = true;
 		}
 		if (event.event === "conversation" && !state.listed.has(event.conversation.id)) conversations = true;
+		// Watch events carry neither receipts nor the fate of a retraction.
+		if ((event.event === "edited" || event.event === "deleted") && state.workspace.personal &&
+			event.message.author === state.workspace.principal) {
+			const { conversation, seq } = event.message;
+			if (state.timelines.get(conversation)?.messages.some((each) => each.seq === seq)) {
+				roots.set(threadKey(conversation, seq), { conversation, seq });
+			}
+		}
 		if (event.event === "posted" && event.message.replaces) conversations = true;
 		if (event.event === "posted" && event.message.threadRoot !== undefined) {
 			const { conversation, threadRoot } = event.message;

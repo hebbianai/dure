@@ -452,25 +452,14 @@ impl Draft<'_> {
             if delivery.sender.author != message.author {
                 continue;
             }
-            let taken = delivery.state == DeliveryState::Taken;
             let previous = match delivery.state {
                 DeliveryState::Taken => Some(delivery.id.clone()),
                 DeliveryState::Pending | DeliveryState::Held => {
+                    self.cancel(&delivery);
                     delivery.update.and_then(|update| update.previous)
                 }
                 _ => continue,
             };
-            if body.is_none() && previous.is_none() {
-                // The home drops its held copy on release. Cancel an unsent
-                // copy here so it does not occupy a place in the queue.
-                if delivery.state == DeliveryState::Pending {
-                    self.changes.push(Change::SettleDelivery {
-                        id: delivery.id,
-                        state: DeliveryState::Cancelled,
-                    });
-                }
-                continue;
-            }
             delivery.update = Some(DeliveryUpdate {
                 previous,
                 after,
@@ -478,15 +467,76 @@ impl Draft<'_> {
                 read: false,
             });
             delivery.body = body.unwrap_or_default().to_owned();
-            if taken {
-                delivery.id = self.ids.delivery();
-                delivery.state = DeliveryState::Pending;
-                delivery.created_at_ms = self.context.now_ms;
-                self.changes.push(Change::AddDelivery(delivery));
-            } else {
+            if delivery.retracted()
+                && delivery
+                    .update
+                    .as_ref()
+                    .is_some_and(|u| u.previous.is_none())
+            {
+                // Remember the author's verified withdrawal in case the home
+                // took this delivery before hearing of the cancellation.
+                delivery.state = DeliveryState::Cancelled;
                 self.changes.push(Change::ReviseDelivery(delivery));
+            } else {
+                self.replace_delivery(delivery);
             }
         }
+    }
+
+    fn cancel(&mut self, delivery: &Delivery) {
+        self.changes.push(Change::SettleDelivery {
+            id: delivery.id.clone(),
+            state: DeliveryState::Cancelled,
+        });
+    }
+
+    // Never let a settlement for the old words close the new delivery.
+    fn replace_delivery(&mut self, mut delivery: Delivery) {
+        delivery.id = self.ids.delivery();
+        delivery.state = DeliveryState::Pending;
+        delivery.created_at_ms = self.context.now_ms;
+        self.changes.push(Change::AddDelivery(delivery));
+    }
+
+    /// An acknowledgement crossed an edit or deletion. Only an update
+    /// recorded by the author above can become a correction or retraction.
+    pub(super) fn late_take(&mut self, old: &Delivery) {
+        let Some(mut latest) = self
+            .host
+            .facts
+            .message_deliveries(&old.conversation, old.seq)
+            .into_iter()
+            .find(|d| d.principal == old.principal && d.sender.author == old.sender.author)
+        else {
+            return;
+        };
+        if !latest.valid_update() {
+            return;
+        }
+        let Some(update) = &mut latest.update else {
+            return;
+        };
+        if update.previous.is_some() {
+            return;
+        }
+        update.previous = Some(old.id.clone());
+        match latest.state {
+            DeliveryState::Cancelled if latest.retracted() => {}
+            DeliveryState::Held | DeliveryState::Pending => {
+                let Some(message) = self
+                    .host
+                    .facts
+                    .message(&old.conversation, old.seq)
+                    .filter(|m| m.deleted_at_ms.is_none())
+                else {
+                    return;
+                };
+                self.cancel(&latest);
+                latest.body = message.body;
+            }
+            _ => return,
+        }
+        self.replace_delivery(latest);
     }
 
     /// Removes someone's message, as a moderator. What its author signed goes

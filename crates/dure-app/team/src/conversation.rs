@@ -524,8 +524,18 @@ impl Delivery {
         self.update.as_ref().is_some_and(|update| update.retracted)
     }
 
+    /// Only a person can revise their words. A retraction carries no text.
+    pub fn valid_update(&self) -> bool {
+        self.update.is_none()
+            || (self.sender.kind.is(PrincipalKind::PERSON)
+                && (!self.retracted() || self.body.is_empty()))
+    }
+
     /// The sequence is the message's own, including for a reply in a thread.
     pub fn words(&self, body: &str) -> String {
+        if !self.valid_update() {
+            return String::new();
+        }
         let seq = self.seq;
         if self.retracted() {
             format!("The person took message {seq} back.")

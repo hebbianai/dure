@@ -607,6 +607,20 @@ impl HostFacts for Facts<'_> {
         ))
     }
 
+    fn unread_updates(
+        &self,
+        principal: &PrincipalId,
+        conversation: &ResourceId,
+        through: u64,
+    ) -> Vec<Delivery> {
+        self.found(agent::unread_updates(
+            self.connection,
+            principal,
+            conversation,
+            through,
+        ))
+    }
+
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery> {
         self.found(agent::delivery(self.connection, id))
     }

@@ -845,6 +845,7 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
         states,
         [
             (gone, DeliveryState::Cancelled),
+            (changed, DeliveryState::Cancelled),
             (changed, DeliveryState::Taken)
         ]
     );
@@ -855,7 +856,7 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
         .deliveries()
         .map(|delivery| (delivery.seq, delivery.body.as_str()))
         .collect();
-    assert_eq!(kept, [(gone, ""), (changed, "")]);
+    assert_eq!(kept, [(gone, ""), (changed, ""), (changed, "")]);
 }
 
 /// Taking an agent out takes everything it has there, also a seat that ran
@@ -1228,10 +1229,9 @@ fn a_delivery_that_waits_for_a_turn_to_end_is_held_then_taken() {
 }
 
 /// A message deleted while its delivery waits for the agent's turn to end
-/// is not given to the agent: what waited is let go unread, and the host
-/// hears that it was dropped.
+/// is cancelled by the host. The home lets it go unread.
 #[test]
-fn a_delivery_whose_message_is_deleted_while_it_waits_is_dropped() {
+fn a_delivery_whose_message_is_deleted_while_it_waits_is_cancelled() {
     let Design {
         mut world, lead, ..
     } = design();
@@ -1258,7 +1258,7 @@ fn a_delivery_whose_message_is_deleted_while_it_waits_is_dropped() {
 
     let moved = world.turn_ends("prn-mina", "lead");
     assert!(moved.inbox.is_empty(), "{moved:?}");
-    assert_eq!(state_of(&world, seq), DeliveryState::Dropped);
+    assert_eq!(state_of(&world, seq), DeliveryState::Cancelled);
 }
 
 #[test]
@@ -1564,4 +1564,86 @@ fn agent_changes_and_moderation_never_speak_as_a_person() {
     let remove = support::world::take_down(&world.host, &conversation("design"), seq);
     world.run("prn-mina", remove).unwrap();
     assert!(world.link("prn-mina").deliver(NOW).is_empty());
+}
+
+#[test]
+fn host_and_home_reject_updates_that_cannot_be_a_persons_words() {
+    let Design {
+        mut world, lead, ..
+    } = design();
+    world.post("prn-theo", "design", None, "original", &[&lead]);
+    let original = world
+        .host
+        .outgoing(&world.policy, world.mina_home.id(), NOW)
+        .pop()
+        .unwrap();
+    for retracted in [false, true] {
+        let mut bad = original.clone();
+        if !retracted {
+            bad.delivery.sender.kind = dure_team::id::PrincipalKind::new("agent").unwrap();
+        }
+        bad.delivery.update = Some(dure_team::conversation::DeliveryUpdate {
+            previous: Some(bad.delivery.id.clone()),
+            retracted,
+            ..Default::default()
+        });
+        assert!(matches!(
+            dure_team::home::receive(&world.mina_home, &bad),
+            dure_team::home::Receipt::Refused(_)
+        ));
+        assert!(!bad.delivery.words("forged").contains("The person"));
+        world.host.apply(vec![Change::ReviseDelivery(bad.delivery)]);
+        assert!(
+            world
+                .host
+                .outgoing(&world.policy, world.mina_home.id(), NOW)
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_late_remote_take_cannot_settle_the_replacement_or_lose_a_retraction() {
+    for deleted in [false, true] {
+        let Design {
+            mut world, lead, ..
+        } = design();
+        let seq = world.post("prn-theo", "design", None, "original", &[&lead]);
+        let old = world.host.deliveries().next().unwrap().id.clone();
+        world.run("prn-theo", change_words(seq, "newest")).unwrap();
+        if deleted {
+            world
+                .run(
+                    "prn-theo",
+                    Command::Delete {
+                        conversation: conversation("design"),
+                        seq,
+                        signed: None,
+                    },
+                )
+                .unwrap();
+        }
+        for _ in 0..2 {
+            world
+                .host
+                .run(
+                    &world.policy,
+                    &caller_at("prn-mina", "home-mina"),
+                    &Command::Settle {
+                        delivery: old.clone(),
+                        settlement: Settlement::Taken,
+                    },
+                )
+                .unwrap();
+        }
+        let inbox = world.link("prn-mina").deliver(NOW);
+        assert_eq!(inbox.len(), 1);
+        assert!(inbox[0].body.contains(if deleted {
+            "took message"
+        } else {
+            "changed message"
+        }));
+        assert_eq!(inbox[0].body.contains("newest"), !deleted);
+        assert!(world.link("prn-mina").deliver(NOW).is_empty());
+    }
 }

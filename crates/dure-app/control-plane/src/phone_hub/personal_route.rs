@@ -963,23 +963,48 @@ pub(super) async fn recover_handoff(
     seq: u64,
 ) -> Result<(), PersonalError> {
     use super::personal_delivery::{HandedTo, handed_to};
+    use dure_team::conversation::DeliveryState;
     for delivery in opened
         .message_deliveries(conversation.clone(), vec![seq])
         .await?
     {
-        if delivery.state != dure_team::conversation::DeliveryState::Pending
-            || delivery.sender.author != opened.person
-        {
+        if delivery.sender.author != opened.person {
             continue;
         }
+        if delivery.state == DeliveryState::Held
+            && crate::agent_start::is_note_delivery(&delivery.id)
+        {
+            // A launched Run owns its immutable initial prompt outside the
+            // home queue. A change must follow it on the ordinary route.
+            let agent = AgentIdV1::new(delivery.agent.as_str())
+                .map_err(|e| PersonalError::Unavailable(e.to_string()))?;
+            if let Some(start) = crate::agent_start::start_note(state, &agent, &delivery.id).await {
+                crate::agent_start::finish_note(state, &start)
+                    .await
+                    .map_err(|error| PersonalError::Unavailable(error.message))?;
+            }
+            continue;
+        }
+        if delivery.state != DeliveryState::Pending {
+            continue;
+        }
+        // A terminal without an inbox can have received the words before
+        // the backend stopped. Its durable typing attempt is the evidence.
+        let interrupted = !opened
+            .still_unconfirmed(vec![delivery.clone()])
+            .await?
+            .0
+            .is_empty();
         let agent = AgentIdV1::new(delivery.agent.as_str())
             .map_err(|error| PersonalError::Unavailable(error.to_string()))?;
-        if !matches!(
-            handed_to(state, opened, &agent, &delivery)
-                .await
-                .map_err(|e| PersonalError::Unavailable(e.message))?,
-            HandedTo::Terminal
-        ) {
+        if interrupted
+            || !matches!(
+                handed_to(state, opened, &agent, &delivery)
+                    .await
+                    .map_err(|e| PersonalError::Unavailable(e.message))?,
+                HandedTo::Terminal
+            )
+        {
             let plan = opened
                 .plan_delivery(home, delivery.id, [delivery.agent].into())
                 .await?;
@@ -998,9 +1023,27 @@ async fn current(
 ) -> Result<bool, PersonalError> {
     for mention in &planned.inbox {
         let delivery = &mention.delivery;
-        if !opened.current_delivery(delivery).await?
-            || withdraw_previous(state, opened, delivery).await?
-        {
+        if !opened.current_delivery(delivery).await? {
+            return Ok(false);
+        }
+        if delivery.retracted() {
+            // The home can have taken the input while Chat still queues it.
+            // Leave that queue to its owner and wait for the handoff.
+            use crate::agent_inbox::Handed;
+            match super::personal_delivery::retracted_chat_input(state, opened, delivery)
+                .await
+                .map_err(|error| PersonalError::Unavailable(error.message))?
+            {
+                Some(Handed::Waits) => return Ok(false),
+                Some(Handed::Withdrawn) => {
+                    opened
+                        .keep(&delivery.home, Planned::dropped(delivery.id.clone()))
+                        .await?;
+                    return Ok(false);
+                }
+                Some(Handed::Taken) | None => {}
+            }
+        } else if withdraw_previous(state, opened, delivery).await? {
             return Ok(false);
         }
     }
@@ -1022,7 +1065,8 @@ pub(super) async fn withdraw_previous(
     else {
         return Ok(false);
     };
-    if delivery.state != dure_team::conversation::DeliveryState::Pending
+    if delivery.retracted()
+        || delivery.state != dure_team::conversation::DeliveryState::Pending
         || delivery.sender.author != opened.person
     {
         return Ok(false);
@@ -1030,8 +1074,6 @@ pub(super) async fn withdraw_previous(
     let ids = mention_ids(&opened.organization, previous);
     let agent = AgentIdV1::new(delivery.agent.as_str())
         .map_err(|e| PersonalError::Unavailable(e.to_string()))?;
-    super::personal_nudges::withdraw_quoting(state, &agent, &delivery.conversation, delivery.seq)
-        .await?;
     if withdraw_waiting(state, &agent, &ids).await? {
         opened.unqueue(delivery.clone()).await?;
         return Ok(true);
@@ -1039,40 +1081,32 @@ pub(super) async fn withdraw_previous(
     Ok(false)
 }
 
-pub(super) async fn withdraw_waiting(
+async fn withdraw_waiting(
     state: &ServiceState,
     agent: &AgentIdV1,
     ids: &InboxMessageIds,
 ) -> Result<bool, PersonalError> {
-    let failed = |error: BackendDispatchError| PersonalError::Unavailable(error.message);
-    if state
-        .store
-        .withdraw_unread_work_message(&ids.interaction_id)
-        .await
-        .map_err(|e| PersonalError::Unavailable(e.to_string()))?
-    {
-        return Ok(true);
-    }
     use crate::agent_inbox::{self, Handed};
-    match agent_inbox::queued_input(state, agent, ids, false)
-        .await
-        .map_err(failed)?
-    {
-        Some(Handed::Withdrawn) => Ok(true),
-        Some(Handed::Waits) => {
-            match agent_inbox::withdraw(state, agent, ids).await {
-                Ok(outcome) => Ok(outcome != Some(Handed::Taken)),
-                Err(error) => {
-                    // A simultaneous queue drain can win the claim.
-                    match agent_inbox::queued_input(state, agent, ids, false).await {
-                        Ok(Some(Handed::Taken)) => Ok(false),
-                        Ok(Some(Handed::Withdrawn)) => Ok(true),
-                        _ => Err(failed(error)),
-                    }
+    let result = match agent_inbox::queued_input(state, agent, ids, false).await {
+        Ok(Some(Handed::Withdrawn)) => Ok(true),
+        Ok(Some(Handed::Waits)) => match agent_inbox::withdraw(state, agent, ids).await {
+            Ok(outcome) => Ok(outcome != Some(Handed::Taken)),
+            Err(error) => {
+                // A simultaneous queue drain can win the claim.
+                match agent_inbox::queued_input(state, agent, ids, false).await {
+                    Ok(Some(Handed::Taken)) => Ok(false),
+                    Ok(Some(Handed::Withdrawn)) => Ok(true),
+                    Err(error) => Err(error),
+                    _ => Err(error),
                 }
             }
-        }
-        _ => Ok(false),
+        },
+        Ok(_) => Ok(false),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => Ok(false),
+        other => other.map_err(|e| PersonalError::Unavailable(e.message)),
     }
 }
 

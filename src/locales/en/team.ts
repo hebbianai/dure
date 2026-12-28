@@ -511,6 +511,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.receipt.waits": "Your message waits",
 	"team.message.agentEditHint": "The agent gets the new text.",
 	"team.message.deleteAfterRead": "The agent has already read this message. Delete it for everyone?",
+	"team.message.retractionPending": "You deleted this message. Dure is telling the agent.",
+	"team.message.retractionTaken": "You deleted this message. The agent was told.",
 	"team.notDelivered.unconfirmed": "{agent} may not have received this. You can send it again.",
 	"team.notDelivered.compacting": "{agent} reads it once it has compacted.",
 	"team.notDelivered.waiting": "{agent} hasn't taken this yet.",

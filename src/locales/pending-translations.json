@@ -5,5 +5,7 @@
   "settings.backends.commandMessages.onTogether",
   "team.message.agentEditHint",
   "team.message.deleteAfterRead",
+  "team.message.retractionPending",
+  "team.message.retractionTaken",
   "workspace.rehost.accountRemoved"
 ]

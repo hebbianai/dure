@@ -678,7 +678,39 @@ async fn an_unanswered_local_queue_dispatch_reads_as_unconfirmed_after_replaceme
 }
 
 #[tokio::test]
-async fn team_edits_replace_queued_chat_input_and_delete_withdraws_it_even_after_a_refused_steer() {
+async fn team_retraction_waits_for_chat_to_take_the_queued_message() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    listed.write("queued").await;
+    let waiting = chat.queue().await;
+    listed.delete(listed.newest().await).await;
+    assert_eq!(chat.queue().await, waiting);
+    assert_eq!(listed.says().await, [false; 3]);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.state
+        .agent_conversations
+        .start_queued_turn(&chat.conversation.binding)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..2 {
+        pass(
+            &chat.state,
+            &listed.opened,
+            &mut Route::default(),
+            &Runtimes,
+        )
+        .await
+        .unwrap();
+    }
+    let heard = chat.provider.heard();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!(heard[0].contains(TEXT));
+    assert!(heard[1].contains("took message 1 back"));
+}
+
+#[tokio::test]
+async fn team_edits_replace_queued_chat_input_even_after_a_refused_steer() {
     use dure_app::AgentQueuedTurnStore as _;
     for refused in [false, true] {
         let listed = Listed::working().await;
@@ -728,21 +760,6 @@ async fn team_edits_replace_queued_chat_input_and_delete_withdraws_it_even_after
             assert!(kept.intent().input.contains(body));
             assert!(!kept.intent().input.contains("changed message"));
         }
-        let delete = dure_team::host::Command::Delete {
-            conversation: listed.dm.clone(),
-            seq: 1,
-            signed: None,
-        };
-        personal::command(&chat.state, None, &delete).await.unwrap();
-        pass(
-            &chat.state,
-            &listed.opened,
-            &mut Route::default(),
-            &Runtimes,
-        )
-        .await
-        .unwrap();
-        assert!(chat.queue().await.is_empty());
     }
 }
 

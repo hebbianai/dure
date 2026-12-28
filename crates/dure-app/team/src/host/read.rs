@@ -76,12 +76,12 @@ impl Draft<'_> {
         let found = self.conversation_for(actor, action::CONVERSATION_READ, conversation)?;
         let seq = seq.min(found.last_seq);
         if !self.is_person(&actor.principal) {
-            for mut delivery in self.host.facts.message_deliveries(conversation, seq) {
-                if delivery.principal == actor.principal
-                    && delivery.state == crate::conversation::DeliveryState::Taken
-                    && let Some(update) = &mut delivery.update
-                    && !update.read
-                {
+            for mut delivery in self
+                .host
+                .facts
+                .unread_updates(&actor.principal, conversation, seq)
+            {
+                if let Some(update) = &mut delivery.update {
                     update.read = true;
                     self.changes.push(Change::ReviseDelivery(delivery));
                 }

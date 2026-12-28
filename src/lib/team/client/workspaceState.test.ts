@@ -231,12 +231,12 @@ describe("applyWatched", () => {
 	});
 
 	it("keeps Read on spacing changes and waits for a receipt for new words", () => {
-		const read = (state: WorkspaceState, body: string) =>
+		const read = (state: WorkspaceState, body: string, receipt: TeamMessage["receipt"] = "read") =>
 			withAnswer(
 				state,
 				{
 					answer: "messages",
-					messages: [message(1, { body, receipt: "read" })],
+					messages: [message(1, { body, receipt })],
 					more: false,
 				},
 				{ read: "timeline", conversation: "c", range: "latest" },
@@ -252,9 +252,22 @@ describe("applyWatched", () => {
 			);
 		const original = read(workspace(), "old words");
 		expect(receipt(edit(original, "old \n words"))).toBe("read");
+		expect(receipt(edit(original, "\uFEFFold words"))).toBe("sent");
+		for (const status of ["waits", "none"] as const) {
+			expect(receipt(edit(read(workspace(), "old words", status), "new words"))).toBe(status);
+		}
 		const updated = edit(original, "new words");
 		expect(receipt(updated)).toBe("sent");
 		expect(receipt(read(updated, "new words"))).toBe("read");
+	});
+
+	it("refreshes a personal row after an edit or deletion on watch", () => {
+		const held = workspace();
+		const state = { ...held, workspace: { ...held.workspace, personal: true } };
+		for (const event of ["edited", "deleted"] as const) {
+			expect(followUps(state, [{ event, message: message(1, { author: "mina" }) }]).roots)
+				.toEqual([{ conversation: "c", seq: 1 }]);
+		}
 	});
 
 	it("keeps an edited or deleted message in its place, with its reply count", () => {
