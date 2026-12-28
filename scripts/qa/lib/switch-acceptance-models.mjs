@@ -243,6 +243,13 @@ async function scriptedReply(agent, conversation, account, tools, callFor) {
   return missing ? { text: `I have no ${missing}.` } : { call };
 }
 
+/** The connection breaks once the answer began. */
+function cutOff(response) {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.write(": the answer began\n\n");
+  setTimeout(() => response.destroy(), 200);
+}
+
 /** Claude's Messages API for logins `names` (signed in by the driver). */
 export async function startClaudeModel({ root, agent }) {
   const standin = await startClaudeLoginStandin({
@@ -250,8 +257,10 @@ export async function startClaudeModel({ root, agent }) {
     // The check real logins have: a conversation resumed under another login
     // first asks whose it is (#1348).
     features: { tengu_serene_hammock: true },
+    lost: () => agent.lost?.() ?? false,
     async answer(body, login, response) {
       const tools = body.tools ?? [];
+      if (agent.lost?.(claudeConversation(body))) return cutOff(response);
       // A login at its limit refuses every request, the agent's and the
       // others'; only a turn's own request, the one with tools, is a step.
       if (agent.limited(login)) {
@@ -272,7 +281,9 @@ export async function startClaudeModel({ root, agent }) {
         stop_reason: stop, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }));
     },
   });
-  return { environment: standin.environment, signIn: standin.signIn, close: () => standin.close() };
+  // An agent that loses its connection has Dure ask whether the host answers.
+  const trusted = agent.lost ? { SSL_CERT_FILE: standin.environment.NODE_EXTRA_CA_CERTS } : {};
+  return { environment: { ...standin.environment, ...trusted }, signIn: standin.signIn, close: () => standin.close() };
 }
 
 function replyCodex(response, reply) {
@@ -294,6 +305,7 @@ export async function startCodexModel({ agent }) {
     // Dure shares the person's Codex settings, this address among them, with
     // every account; the account's own API key says which one asks.
     const account = String(request.headers.authorization ?? "").match(/^Bearer sk-qa-([a-z]+)$/u)?.[1] ?? "unknown";
+    if (request.method !== "POST" && agent.lost?.()) return response.destroy();
     if (request.method === "GET" && rest?.startsWith("/models")) {
       response.writeHead(200, { "content-type": "application/json" });
       return response.end(JSON.stringify({ object: "list", data: [] }));
@@ -305,6 +317,7 @@ export async function startCodexModel({ agent }) {
     } catch {
       return response.writeHead(400).end();
     }
+    if (agent.lost?.(codexConversation(body))) return cutOff(response);
     const tools = body.tools ?? [];
     const reply = tools.length > 0
       ? await scriptedReply(agent, codexConversation(body), account, tools, codexCall)

@@ -20,29 +20,37 @@ const accessTokenOf = (name) => `fixture-access-${name}`;
  * and nothing reaches the network.
  *
  * `answer(body, login, response)` serves each Messages request, with the name
- * of the login that sent it. `features` are the feature flags the host serves. */
-export async function startClaudeLoginStandin({ root, features = {}, answer }) {
+ * of the login that sent it. `features` are the feature flags the host serves.
+ * While `lost()`, no new connection reaches a host. */
+export async function startClaudeLoginStandin({ root, features = {}, lost = () => false, answer }) {
   const directory = path.join(root, "claude-login-standin");
   fs.mkdirSync(directory, { mode: 0o700 });
-  const [key, certificate, config] = ["key.pem", "cert.pem", "cert.cnf"].map((name) => path.join(directory, name));
+  const [certificate, rootKey, key, request, served, config] = ["cert.pem", "root-key.pem", "key.pem", "request.pem",
+    "served.pem", "cert.cnf"].map((name) => path.join(directory, name));
   fs.writeFileSync(config, `[req]
 distinguished_name=name
-x509_extensions=extensions
+x509_extensions=root
 prompt=no
 [name]
 CN=Dure QA stand-in
-[extensions]
+[root]
 basicConstraints=critical,CA:TRUE
+[served]
+basicConstraints=critical,CA:FALSE
 subjectAltName=${HOSTS.map((host) => `DNS:${host}`).join(",")}
 `);
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-    "-keyout", key, "-out", certificate, "-config", config], { stdio: "ignore" });
+  // Dure's own client refuses a root as a host's certificate, so it signs one.
+  const openssl = (...options) => execFileSync("openssl", options, { stdio: "ignore" });
+  openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", rootKey, "-out", certificate, "-config", config);
+  openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", request, "-config", config, "-subj", "/CN=Dure QA host");
+  openssl("x509", "-req", "-in", request, "-CA", certificate, "-CAkey", rootKey, "-set_serial", "1", "-days", "2",
+    "-out", served, "-extfile", config, "-extensions", "served");
 
   const logins = new Map();
   const codes = new Map();
   const json = (response, status, value) =>
     response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
-  const api = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(certificate) }, (request, response) => {
+  const api = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(served) }, (request, response) => {
     let raw = "";
     request.on("data", (bytes) => { raw += bytes; });
     request.on("end", () => {
@@ -76,6 +84,7 @@ subjectAltName=${HOSTS.map((host) => `DNS:${host}`).join(",")}
   const proxy = createServer((_, response) => response.writeHead(403).end());
   proxy.on("connect", (request, socket) => {
     socket.on("error", () => socket.destroy());
+    if (lost()) return socket.destroy();
     if (!HOSTS.some((host) => request.url === `${host}:443`)) return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
     return api.emit("connection", socket);
