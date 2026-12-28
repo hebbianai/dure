@@ -2599,6 +2599,7 @@ mod tests {
         fs::create_dir_all(&lock_dir).unwrap();
         let lock_file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(lock_dir.join("agy-locked.lock"))
