@@ -1817,7 +1817,7 @@ async fn read_chat(
         || (reading.activity.quiescent
             && reading.activity.attention == ConversationAttention::None);
     if reading.turn_completed.is_none() && settles_on_turn {
-        reading.turn_completed = completed_turn_behind(&state.store, binding)
+        reading.turn_completed = completed_turn_behind(&state.store, binding, OUTCOME_TAIL_ROWS)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
     }

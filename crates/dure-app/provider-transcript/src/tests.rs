@@ -1873,6 +1873,33 @@ fn pages_into_a_gap_stop_at_its_floor_and_join_both_sides() {
     );
 }
 
+#[test]
+fn an_oversized_first_record_in_a_gap_leaves_no_cursor_at_the_floor() {
+    let root = tempfile::tempdir().unwrap();
+    let large = "x".repeat(MAX_BACKEND_PAGE_OUTPUT_BYTES + 1);
+    let (_, starts) = claude_conversation_fixture(
+        root.path(),
+        &[
+            ("assistant", "above", "Earlier answer"),
+            ("user", "large", &large),
+            ("assistant", "reply", "Still readable"),
+            ("user", "below", "Next prompt"),
+        ],
+    );
+    let page = read_roots_activity_page(
+        &roots(root.path(), &root.path().join("no-codex-sessions")),
+        "claude",
+        "conversation",
+        starts[3],
+        starts[1],
+    )
+    .unwrap();
+    assert_eq!(page.transcript.entries.len(), 1);
+    assert_eq!(page.transcript.entries[0].text, "Still readable");
+    assert!(!page.transcript.history_complete);
+    assert_eq!(page.older_cursor, None);
+}
+
 /// A floor is where a record starts. One inside a record, or past the page's
 /// end, names a transcript that is not the one it was measured in.
 #[test]

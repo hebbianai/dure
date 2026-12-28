@@ -12,13 +12,17 @@ fn claude_record(text: &str) -> String {
 }
 
 fn write_at(path: &Path, content: &str, modified_secs: u64) {
+    write_at_time(path, content, Duration::from_secs(modified_secs));
+}
+
+fn write_at_time(path: &Path, content: &str, modified: Duration) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
     fs::File::options()
         .write(true)
         .open(path)
         .unwrap()
-        .set_modified(UNIX_EPOCH + Duration::from_secs(modified_secs))
+        .set_modified(UNIX_EPOCH + modified)
         .unwrap();
 }
 
@@ -171,6 +175,41 @@ fn the_newest_copy_across_the_default_root_and_profiles_is_read() {
     );
     let read = read_newest(&roots, &[profile], "claude", "conversation-1").unwrap();
     assert_eq!(read.entries[0].text, "newer in the default root");
+}
+
+#[test]
+fn a_profile_copy_updated_in_the_same_second_holds_the_latest_reply() {
+    let home = tempfile::tempdir().unwrap();
+    let roots = TranscriptRoots::resolve(home.path(), no_environment);
+    let profile = home.path().join(".dure/accounts/claude-work");
+    let original = roots.claude_projects.join("-project/chat.jsonl");
+    let continued = profile.join("projects/-project/chat.jsonl");
+    let first = claude_record("First answer");
+    write_at(&original, &first, 1_000);
+    let updated = first + &claude_record("Latest answer");
+    write_at_time(&continued, &updated, Duration::from_millis(1_000_500));
+
+    let read = read_newest(&roots, &[profile], "claude", "chat").unwrap();
+    assert_eq!(read.entries.last().unwrap().text, "Latest answer");
+}
+
+#[test]
+fn a_codex_rollout_updated_in_the_same_second_beats_its_archive() {
+    let home = tempfile::tempdir().unwrap();
+    let roots = TranscriptRoots::in_state_directory(home.path());
+    let archive = home.path().join("archived_sessions/rollout-chat.jsonl");
+    let active = roots.codex_sessions.join("rollout-chat.jsonl");
+    let header = r#"{"type":"session_meta","payload":{"id":"chat"}}"#;
+    let answer = r#"{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Latest answer"}}"#;
+    write_at(&archive, header, 1_000);
+    write_at_time(
+        &active,
+        &format!("{header}\n{answer}\n"),
+        Duration::from_millis(1_000_500),
+    );
+
+    let read = crate::read_roots(&roots, "codex", "chat").unwrap();
+    assert_eq!(read.final_response.as_deref(), Some("Latest answer"));
 }
 
 #[test]
