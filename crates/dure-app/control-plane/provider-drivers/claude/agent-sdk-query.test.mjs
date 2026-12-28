@@ -3324,10 +3324,88 @@ test("a steer Claude answers in a turn of its own keeps the host turn open for i
 			.map(({ payload }) => payload.text),
 		["first answer", "steered answer"],
 	);
+	assert.deepEqual(
+		observed.events
+			.filter(({ kind, payload }) => kind === "provider_event" && payload.type === "result")
+			.map(({ payload }) => payload),
+		[
+			{
+				answered: ["late-steer-message-1"],
+				failed: false,
+				subtype: "success",
+				type: "result",
+			},
+		],
+		"the result in the middle names the message it answers",
+	);
 
 	const next = await controller.startTurn({ clientMessageId: "late-steer-message-3", input: "hello" });
 	assert.equal(next.sdkUserMessageId, observed.inputs[2].uuid);
 	assert.deepEqual(observed.terminals, []);
+	await controller.close();
+});
+
+test("a result in the middle of a turn says that it failed at its message", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			if (inputs.length < 2) return;
+			const [prompt, steer] = inputs.map(({ uuid }) => uuid);
+			output.push(commandLifecycle(steer, "queued"));
+			pushAssistantMessage(output, { delta: "let me look", providerMessageId: "message-1" });
+			output.push({ ...successResult(prompt, "API Error: 529 Overloaded"), is_error: true });
+			output.push(commandLifecycle(steer, "started"));
+			pushAssistantMessage(output, { delta: "steered answer", providerMessageId: "message-2" });
+			output.push(successResult(steer, "steered answer"));
+		}),
+	);
+	const turn = controller.startTurn({ clientMessageId: "failed-first", input: "go" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "steer-after-it", input: "go further" });
+	await turn;
+	assert.deepEqual(
+		observed.events
+			.filter(({ kind, payload }) => kind === "provider_event" && payload.type === "result")
+			.map(({ payload }) => payload),
+		[{ answered: ["failed-first"], failed: true, subtype: "success", type: "result" }],
+	);
+	await controller.close();
+});
+
+test("a prompt folded into a turn of Claude's own is named by that turn's result", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			if (inputs.length < 3) return;
+			const [folded, second, third] = inputs.map(({ uuid }) => uuid);
+			for (const prompt of [folded, second, third]) output.push(commandLifecycle(prompt, "queued"));
+			output.push(commandLifecycle(folded, "started"));
+			pushOwnTurn(output, observed.bindings.at(-1), "answered inside Claude's turn");
+			output.push(commandLifecycle(second, "started"));
+			pushAssistantMessage(output, { delta: "second answer", providerMessageId: "message-2" });
+			output.push(successResult(second, "second answer"));
+			output.push(commandLifecycle(third, "started"));
+			pushAssistantMessage(output, { delta: "third answer", providerMessageId: "message-3" });
+			output.push(successResult(third, "third answer"));
+		}),
+	);
+	const turn = controller.startTurn({ clientMessageId: "folded", input: "go" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "second", input: "go further" });
+	controller.steerTurn({ clientMessageId: "third", input: "and further" });
+	await turn;
+	assert.deepEqual(
+		observed.events
+			.filter(({ kind, payload }) => kind === "provider_event" && payload.type === "result")
+			.map(({ payload }) => payload.answered),
+		[["folded"], ["second"]],
+	);
 	await controller.close();
 });
 

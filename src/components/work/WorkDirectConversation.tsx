@@ -77,6 +77,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { giveKept, keptFor } from "@/lib/ipc/keptValues";
 import { secretCalls } from "@/lib/ipc/personalWorkspace";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createSecretActions } from "@/lib/team/client/secretActions";
@@ -640,6 +641,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			{...(server === undefined ? {} : { server })}
 			decisions={there.decisions}
 			secrets={there.secrets}
+			keepsSecrets={there.keepsSecrets}
 		>
 			{children}
 		</ClientSource>
@@ -660,6 +662,7 @@ function ClientSource({
 	server,
 	decisions,
 	secrets,
+	keepsSecrets,
 	children,
 }: {
 	client: TeamClient;
@@ -678,6 +681,7 @@ function ClientSource({
 	/** That backend, this computer's, takes a value for an agent's command
 	 * (#2843). */
 	secrets?: SecretSupport;
+	keepsSecrets?: true;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -703,9 +707,9 @@ function ClientSource({
 	const actions = useMemo(
 		() => ({
 			...directConversationActions(store, client, files),
-			...(secrets ? { secrets: createSecretActions(secretCalls, secrets) } : {}),
+			...(secrets ? { secrets: createSecretActions(secretCalls, secrets, keepsSecrets && { list: keptFor, give: giveKept }) } : {}),
 		}),
-		[store, client, files, secrets],
+		[store, client, files, secrets, keepsSecrets],
 	);
 	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
 	// The same snapshot while the people hold every party by its name in the
@@ -873,6 +877,7 @@ function DirectTimeline({
 								<WorkGiveSecret
 									key={recipient}
 									prepare={() => offer(key, recipient)}
+									kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
 									refresh={() => void actions.refreshMessages?.(key)}
 								/>
 							)}

@@ -15,13 +15,13 @@ const press = (key: string) => fireEvent.click(screen.getByRole("button", { name
 const field = (key: string) => screen.getByLabelText(t(key)) as HTMLInputElement;
 const type = (key: string, value: string) => fireEvent.change(field(key), { target: { value } });
 
-function show(prepare: Parameters<typeof WorkGiveSecret>[0]["prepare"]) {
+function show(prepare: Parameters<typeof WorkGiveSecret>[0]["prepare"], kept?: Parameters<typeof WorkGiveSecret>[0]["kept"]) {
 	const post = vi.fn();
 	const refresh = vi.fn();
 	render(
 		<TooltipProvider>
 			<form onSubmit={post}>
-				<WorkGiveSecret prepare={prepare} refresh={refresh} />
+				<WorkGiveSecret prepare={prepare} kept={kept} refresh={refresh} />
 			</form>
 		</TooltipProvider>,
 	);
@@ -94,6 +94,52 @@ describe("giving a value before the agent asks", () => {
 		expect(submit.textContent).toContain(t("team.secret.giveUntilThen"));
 		fireEvent.click(submit);
 		await waitFor(() => expect(give.mock.calls[0]?.[2]).toBe(at));
+	});
+
+	it("gives a kept value until a chosen time, under its label unless the person changes it", async () => {
+		const nowMs = new Date(2026, 0, 1, 9, 30).getTime();
+		const give = vi.fn().mockResolvedValue({ taken: true });
+		const project = "/work/site/.git";
+		show(
+			async () => ({ taken: true, agent: "Mint", clock: { nowMs, received: Date.now() }, give }),
+			async () => ({ taken: true, project, values: [{ id: "a", label: "Release token", project }] }),
+		);
+		fireEvent.click(await screen.findByRole("radio", { name: t("team.secret.until") }));
+		expect(field("team.secret.visibleLabel").value).toBe("Release token");
+		fireEvent.click(document.querySelector<HTMLButtonElement>('button[type="submit"]')!);
+		await waitFor(() => expect(give).toHaveBeenCalledWith("Release token", { project, entry: "a" }, new Date(2026, 0, 1, 10, 30).getTime()));
+	});
+
+	it("shows the project the agent moved to once nothing was given or kept", async () => {
+		const marker = crypto.randomUUID();
+		const give = vi.fn().mockResolvedValue({ taken: false, notice: { reason: "hosting.kept_moved" } });
+		const kept = vi.fn().mockResolvedValueOnce({ taken: true, project: "/work/site", values: [] })
+			.mockResolvedValue({ taken: true, project: "/work/shop", values: [] });
+		show(async () => ({ taken: true, agent: "Mint", give }), kept);
+		fireEvent.click(await screen.findByRole("checkbox"));
+		type("team.secret.visibleLabel", "Publishing");
+		type("team.secret.value", marker);
+		press("team.secret.give");
+		expect(await screen.findByText(t("team.secret.keptMoved"))).toBeTruthy();
+		expect(await screen.findByText(/ · shop · /)).toBeTruthy();
+		expect(field("team.secret.value").value).toBe("");
+		type("team.secret.value", marker);
+		press("team.secret.give");
+		await waitFor(() => expect(give).toHaveBeenLastCalledWith("Publishing", { project: "/work/shop", value: marker, keep: "Publishing" }, undefined));
+	});
+
+	it("stays open to say that a value was given and not kept", async () => {
+		const marker = crypto.randomUUID();
+		const give = vi.fn().mockResolvedValue({ taken: true, notice: { reason: "not_kept.kept_store" } });
+		show(async () => ({ taken: true, agent: "Mint", give }), async () => ({ taken: true, project: "/work/site", values: [] }));
+		await screen.findByRole("checkbox");
+		type("team.secret.visibleLabel", "Publishing");
+		type("team.secret.value", marker);
+		fireEvent.click(screen.getByRole("checkbox"));
+		press("team.secret.give");
+		expect(await screen.findByText(t("team.secret.notKept"))).toBeTruthy();
+		expect(give).toHaveBeenCalledWith("Publishing", { project: "/work/site", value: marker, keep: "Publishing" }, undefined);
+		expect(document.querySelector('input[type="password"]')).toBeNull();
 	});
 
 	it.each(["{time}", "{time} {time}", "{agent}"])("shows the full permission sentence for name %s", async (agent) => {

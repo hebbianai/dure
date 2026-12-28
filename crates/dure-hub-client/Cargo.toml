@@ -2,7 +2,8 @@
 name = "dure-hub-client"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# As dure-hub-protocol, whose code uses let chains.
+rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
 description = "Reaches a Dure hub through the relay and proves it is the pinned one"

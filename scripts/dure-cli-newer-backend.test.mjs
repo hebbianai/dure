@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { localEndpoint, nodeProgram, program, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
 import {
   appendFileSync,
@@ -695,6 +695,33 @@ describe("compatible same-build backend reuse", () => {
     },
     10_000,
   );
+
+  // Each release pins its Node, and its Claude driver runs on no other.
+  it.skipIf(windows)("restarts an older release on the Node that release carries", async () => {
+    const state = await fixture({
+      sameBuild: true,
+      differentClientExecutable: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+    });
+    const bin = dirname(state.descriptor.controlPlaneIdentity.executablePath);
+    const driver = join(bin, "provider-drivers", "claude");
+    const sdk = join(driver, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+    mkdirSync(sdk, { recursive: true });
+    for (const name of ["dure.mjs", "node", "dure-claude-process-relay"]) {
+      writeFileSync(join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+    }
+    writeFileSync(join(driver, "shared-sdk-host-entrypoint.mjs"), "export {};\n", { mode: 0o600 });
+    writeFileSync(join(driver, "package.json"), JSON.stringify({
+      engines: { node: "24.1.2" },
+      dependencies: { "@anthropic-ai/claude-agent-sdk": "0.3.234" },
+    }));
+    writeFileSync(join(sdk, "package.json"), JSON.stringify({ version: "0.3.234", claudeCodeVersion: "2.1.234" }));
+    await state.closeBackend();
+    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
+    const launches = state.serveLaunches();
+    expect(launches).toHaveLength(1);
+    expect(optionValue(launches[0], "--claude-node-bin")).toBe(realpathSync(join(bin, "node")));
+  }, 10_000);
 
   it("joins a restarted owner that answered before this CLI read its new descriptor", async () => {
     let published;
