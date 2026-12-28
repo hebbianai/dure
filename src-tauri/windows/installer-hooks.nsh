@@ -4,7 +4,11 @@
 ;
 ; - installing over an open terminal moves the program's old file aside and the
 ;   terminal goes on;
-; - uninstalling says that terminals are open, and then ends them.
+; - uninstalling says that terminals and agents are open, and then ends them.
+;
+; What the app put outside its folder, Dure's own command takes away: the backend,
+; the command line, and Dure's entries in the settings of Claude and others
+; (cli/lib/backend-leave-here.mjs).
 ;
 ; Nor does its uninstaller know what an earlier version installed: it deletes the
 ; files of its own version. NSIS_HOOK_POSTUNINSTALL removes the rest.
@@ -13,10 +17,31 @@
 ; hooks, so nothing opens another terminal meanwhile.
 ;
 ; A terminal runs the copy of the program that the app published for its version,
-; one folder a version, or, from an earlier app, the one in the install folder.
+; one folder a version, or, from an earlier app, the one in the install folder. An
+; agent that the backend started runs the one in the backend's own release.
 !define DURE_PUBLISHED "$PROFILE\.local\share\hmux\versions"
+!define DURE_RELEASES "$PROFILE\.local\share\hebbian-ide-cli"
 
 Var DureProcesses
+
+; Runs `dure backend leave-here` from the app's own copy, without a window. What it
+; can't do, it says in the uninstaller's details. It doesn't stop the uninstaller.
+!macro DureLeaves
+  Push $R8
+  Push $R9
+  FindFirst $R8 $R9 "$INSTDIR\resources\dure-cli\versions\*"
+  ${DoWhile} $R9 != ""
+    ${If} ${FileExists} "$INSTDIR\resources\dure-cli\versions\$R9\bin\dure.mjs"
+      nsExec::ExecToLog /TIMEOUT=120000 '"$INSTDIR\resources\dure-cli\versions\$R9\bin\node.exe" "$INSTDIR\resources\dure-cli\versions\$R9\bin\dure.mjs" backend leave-here'
+      Pop $R9
+      ${Break}
+    ${EndIf}
+    FindNext $R8 $R9
+  ${Loop}
+  FindClose $R8
+  Pop $R9
+  Pop $R8
+!macroend
 
 ; Does ACTION, "count" or "end", with each process whose program is FILE, and
 ; adds their number to $DureProcesses. The Restart Manager also names processes
@@ -69,22 +94,15 @@ Var DureProcesses
   System::Store L
 !macroend
 
-; The same for every file in the install folder that PATTERN names, and for the
-; published programs.
-!macro DureProcessesOfEach ACTION PATTERN
-  StrCpy $DureProcesses 0
+; Whether FOLDER holds nothing or isn't there: OTHERS stays as it is, or is 1.
+!macro DureLookFor FOLDER OTHERS
   Push $R8
   Push $R9
-  FindFirst $R8 $R9 "$INSTDIR\${PATTERN}"
+  FindFirst $R8 $R9 "${FOLDER}\*"
   ${DoWhile} $R9 != ""
-    !insertmacro DureProcessesOf ${ACTION} "$INSTDIR\$R9"
-    FindNext $R8 $R9
-  ${Loop}
-  FindClose $R8
-  FindFirst $R8 $R9 "${DURE_PUBLISHED}\*"
-  ${DoWhile} $R9 != ""
-    ${If} ${FileExists} "${DURE_PUBLISHED}\$R9\bin\hmux-runtime.exe"
-      !insertmacro DureProcessesOf ${ACTION} "${DURE_PUBLISHED}\$R9\bin\hmux-runtime.exe"
+    ${If} $R9 != "."
+    ${AndIf} $R9 != ".."
+      StrCpy ${OTHERS} 1
     ${EndIf}
     FindNext $R8 $R9
   ${Loop}
@@ -93,12 +111,71 @@ Var DureProcesses
   Pop $R8
 !macroend
 
+; ACTION for the terminals' programs in each version in FOLDER.
+!macro DureProcessesOfVersions ACTION FOLDER
+  FindFirst $R8 $R9 "${FOLDER}\*"
+  ${DoWhile} $R9 != ""
+    ${If} ${FileExists} "${FOLDER}\$R9\bin\hmux-runtime.exe"
+      !insertmacro DureProcessesOf ${ACTION} "${FOLDER}\$R9\bin\hmux-runtime.exe"
+    ${EndIf}
+    FindNext $R8 $R9
+  ${Loop}
+  FindClose $R8
+!macroend
+
+; The same as DureProcessesOf for every file in the install folder that PATTERN
+; names, and for the versions outside it. Dure's own command has ended those
+; already, unless it couldn't run.
+!macro DureProcessesOfEach ACTION PATTERN
+  StrCpy $DureProcesses 0
+  Push $R7
+  Push $R8
+  Push $R9
+  FindFirst $R8 $R9 "$INSTDIR\${PATTERN}"
+  ${DoWhile} $R9 != ""
+    !insertmacro DureProcessesOf ${ACTION} "$INSTDIR\$R9"
+    FindNext $R8 $R9
+  ${Loop}
+  FindClose $R8
+  !insertmacro DureProcessesOfVersions ${ACTION} "${DURE_RELEASES}\versions"
+  ; A development build shares the others, and then they stay (whatGoes in
+  ; cli/lib/backend-leave-here.mjs).
+  StrCpy $R7 0
+  !insertmacro DureLookFor "${DURE_RELEASES}\channels" $R7
+  !insertmacro DureLookFor "$PROFILE\.dure\channels" $R7
+  ${If} $R7 = 0
+    !insertmacro DureProcessesOfVersions ${ACTION} "${DURE_PUBLISHED}"
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+  Pop $R7
+!macroend
+
+; Moves a program that may be running out of the new file's way and leaves a copy
+; under its name, so that Dure is whole if the installation stops halfway. TICKS
+; makes the name its own.
+!macro DureSetAside NAME TICKS
+  Push $1
+  ${If} ${FileExists} "$INSTDIR\${NAME}.exe"
+    ClearErrors
+    Rename "$INSTDIR\${NAME}.exe" "$INSTDIR\${NAME}.old-${TICKS}.exe"
+    ${IfNot} ${Errors}
+      System::Call 'kernel32::CopyFileW(w "$INSTDIR\${NAME}.old-${TICKS}.exe", w "$INSTDIR\${NAME}.exe", i 0) i .r1'
+      ${If} $1 = 0
+        Delete "$INSTDIR\${NAME}.exe"
+        Rename "$INSTDIR\${NAME}.old-${TICKS}.exe" "$INSTDIR\${NAME}.exe"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   Push $0
   System::Call 'kernel32::GetTickCount() i .r0'
-  Rename "$INSTDIR\hmux-runtime.exe" "$INSTDIR\hmux-runtime.old-$0.exe"
-  Rename "$INSTDIR\hmux.exe" "$INSTDIR\hmux.old-$0.exe"
+  !insertmacro DureSetAside "hmux-runtime" $0
+  !insertmacro DureSetAside "hmux" $0
   Pop $0
   ; Those that no terminal runs, earlier updates' too. Windows keeps the rest.
   Delete "$INSTDIR\hmux*.old-*.exe"
@@ -115,12 +192,13 @@ Var DureProcesses
     !insertmacro DureProcessesOfEach count "hmux-runtime*.exe"
     ${If} $DureProcesses > 0
     ${AndIf} ${Cmd} `MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 \
-      "Terminals still open in Dure: $DureProcesses$\r$\n$\r$\nUninstalling Dure ends them and everything running in them." \
+      "Terminals and agents still open in Dure: $DureProcesses$\r$\n$\r$\nUninstalling Dure ends them and everything running in them." \
       /SD IDOK IDCANCEL`
       ; What Tauri's installer takes for "cancelled".
       SetErrorLevel 1
       Quit
     ${EndIf}
+    !insertmacro DureLeaves
     !insertmacro DureProcessesOfEach end "hmux*.exe"
     ; Windows can hold the file of a program that has just ended a little longer.
     Push $0

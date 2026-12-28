@@ -1126,19 +1126,21 @@ impl SqliteDomainStore {
     pub async fn current_run_children(&self) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
         use crate::agent_runtime_close::EFFECTIVE_CLOSE;
         let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT json_extract(receipt_json, '$.plan.agentId') FROM agent_spawn_receipts
-               WHERE (json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+            r#"SELECT planned_agent_id FROM agent_spawn_receipts
+               WHERE CASE WHEN json_valid(receipt_json) THEN
+                 (json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
                    OR json_extract(receipt_json, '$.plan.request.parentClient') IS NOT NULL
                    OR json_extract(receipt_json, '$.plan.request.parent') IS NOT NULL)
                  AND (EXISTS (
                     SELECT 1 FROM agent_runtime_selections AS selections
-                    WHERE selections.agent_id = json_extract(receipt_json, '$.plan.agentId')
+                    WHERE selections.agent_id = planned_agent_id
                       AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}))
                    OR (state = 'retry_required' AND json_extract(receipt_json, '$.recovery.stage')
                        IN ('worktree', 'runtime_launch', 'structured_launch')
                        AND (updated_at_ms > unixepoch('now', '-1 day', 'subsec') * 1000
                          OR EXISTS (SELECT 1 FROM held_agent_starts AS held
-                                    WHERE held.operation_id = agent_spawn_receipts.operation_id))))"#
+                                    WHERE held.operation_id = agent_spawn_receipts.operation_id))))
+                 END"#
         )))
         .fetch_all(&self.pool)
         .await

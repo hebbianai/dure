@@ -74,6 +74,12 @@ export const BACKEND_COMMANDS = Object.freeze({
       unlisted: true,
     },
     {
+      name: "leave-here",
+      usage: ["dure backend leave-here"],
+      summary: ["What Dure's uninstaller on Windows runs before the app goes"],
+      unlisted: true,
+    },
+    {
       name: "prepare",
       usage: ["dure backend prepare [--if-present] [--json]"],
       summary: [
