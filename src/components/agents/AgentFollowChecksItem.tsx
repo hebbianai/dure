@@ -9,13 +9,7 @@ import type { Agent } from "@/types";
 const readChoice = (profileId: string, agent: Agent) =>
 	createAgentFollowChecksClient(profileId).get(agent);
 
-export function AgentFollowChecksItem(props: AgentMenuChoiceProps) {
-	const { branch } = props.agent;
-	if (!branch || branch === "(detached)") return null;
-	return <FollowChecksChoice {...props} />;
-}
-
-function FollowChecksChoice({ agent, Item }: AgentMenuChoiceProps) {
+export function AgentFollowChecksItem({ agent, Item }: AgentMenuChoiceProps) {
 	const { profileId, read } = useAgentMenuChoice(agent, readChoice);
 	if (!profileId || !read) return null;
 	const following = read !== "reading" && read.followChecks;
@@ -26,8 +20,9 @@ function FollowChecksChoice({ agent, Item }: AgentMenuChoiceProps) {
 				if (read === "reading") return;
 				const name = agentDisplayName(agent);
 				try {
-					await createAgentFollowChecksClient(profileId).set(agent, !following, read.routeAuthority);
-					if (!following) showToast(t("agents.followChecks.enabled", { name }));
+					const result = await createAgentFollowChecksClient(profileId).set(agent, !following, read.routeAuthority);
+					if (result === "no_branch") showErrorToast(t("agents.followChecks.noBranch", { name }));
+					else if (!following) showToast(t("agents.followChecks.enabled", { name }));
 				} catch {
 					showErrorToast(t("agents.followChecks.failed", { name }));
 				}

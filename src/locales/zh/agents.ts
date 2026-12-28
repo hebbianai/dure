@@ -1145,4 +1145,5 @@ export const agents: Record<string, string> = {
 	"agents.followChecks.off": "停止关注此智能体的拉取请求",
 	"agents.followChecks.enabled": "拉取请求中的检查失败时，Dure 会通知 {name}。",
 	"agents.followChecks.failed": "无法更改对 {name} 的拉取请求的关注状态。请重试。",
+	"agents.followChecks.noBranch": "{name} 没有可供关注的专属分支。",
 };

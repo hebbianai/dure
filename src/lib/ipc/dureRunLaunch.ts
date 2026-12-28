@@ -34,17 +34,24 @@ function failedCheckUrls(pullRequests: unknown): string[] {
 	return urls;
 }
 
-/** Launch callers pin their generation. Team reads the selected profile's
- * snapshot for a single agent, never a page of unrelated Runs. */
-export async function readAgentRun(
+/** Only the generation that reported the agent can supply its launch. */
+export function readAgentRun(agentId: string, authority: DureBackendRouteAuthorityV1) {
+	return listedRun(agentId, { authority });
+}
+
+export function readTeamAgentRun(agentId: string, profileId: string, repository: string) {
+	return listedRun(agentId, { profileId, repository });
+}
+
+async function listedRun(
 	agentId: string,
-	authority: DureBackendRouteAuthorityV1 | string,
+	target: { authority: DureBackendRouteAuthorityV1 } | { profileId: string; repository: string },
 ): Promise<{ operationId: string; failedChecks?: readonly string[] } | undefined> {
-	const profile = typeof authority === "string" ? authority : undefined;
+	const profile = "profileId" in target ? target.profileId : undefined;
 	const { result } = await createRunRequester(undefined, profile)(
 		"agent_spawn.list",
 		{ schemaVersion: 1, selector: agentId },
-		typeof authority === "string" ? { kind: "complete_selected_snapshot" } : { kind: "exact", authority },
+		"authority" in target ? { kind: "exact", authority: target.authority } : { kind: "complete_selected_snapshot" },
 	);
 	const runs = asRecord(result)?.runs;
 	if (!Array.isArray(runs)) throw invalidRunReceipt();
@@ -52,6 +59,11 @@ export async function readAgentRun(
 	if (!run) return undefined;
 	const { operationId } = run;
 	if (!isDureDomainIdV1(operationId)) throw invalidRunReceipt();
+	if ("authority" in target) return { operationId };
+	const notices = result.pullRequestObservation;
+	if (Array.isArray(notices) && notices.some((notice) => asRecord(notice)?.repository === target.repository)) {
+		return { operationId };
+	}
 	const failedChecks = failedCheckUrls(run.pullRequests);
 	return failedChecks.length ? { operationId, failedChecks } : { operationId };
 }

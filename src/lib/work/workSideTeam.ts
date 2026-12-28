@@ -148,9 +148,16 @@ export function matchClaimsByAgent(
 	return matched;
 }
 
-/** Distinct issue numbers grouped by repository (for one `gh` call per repo)
- * and distinct `(repoPath, branch)` lookups needed for the managed agents'
- * claims, with the Runs that can supply checks for those branches. */
+interface TeamBranchTarget {
+	repoPath: string;
+	branch: string;
+	repository: string;
+	profile: string;
+	id: string;
+}
+
+/** The cache shares each branch lookup. Keep every claiming agent because
+ * only the Run that opened the pull request can supply its checks. */
 export function collectTeamGithubTargets(
 	claimsByAgent: ReadonlyMap<string, WorkClaimRecordV1>,
 	agents: readonly TeamAgentFact[],
@@ -159,16 +166,10 @@ export function collectTeamGithubTargets(
 		readonly repoPath: string;
 		readonly numbers: readonly number[];
 	}[];
-	readonly runs: readonly Pick<TeamAgentFact, "id" | "profile" | "selectKey">[];
-	readonly branches: readonly {
-		readonly repoPath: string;
-		readonly branch: string;
-	}[];
+	readonly branches: readonly TeamBranchTarget[];
 } {
 	const issuesByRepoMap = new Map<string, Set<number>>();
-	const runs: Pick<TeamAgentFact, "id" | "profile" | "selectKey">[] = [];
-	const branchSeen = new Set<string>();
-	const branches: { repoPath: string; branch: string }[] = [];
+	const branches: TeamBranchTarget[] = [];
 
 	for (const agent of agents) {
 		if (!agent.localRepoPath) continue;
@@ -184,15 +185,13 @@ export function collectTeamGithubTargets(
 			set.add(number);
 		}
 		if (record.claim.branch) {
-			runs.push({ id: agent.id, profile: agent.profile, selectKey: agent.selectKey });
-			const key = `${agent.localRepoPath}\0${record.claim.branch}`;
-			if (!branchSeen.has(key)) {
-				branchSeen.add(key);
-				branches.push({
-					repoPath: agent.localRepoPath,
-					branch: record.claim.branch,
-				});
-			}
+			branches.push({
+				repoPath: agent.localRepoPath,
+				branch: record.claim.branch,
+				repository: record.claim.repository,
+				profile: agent.profile,
+				id: agent.id,
+			});
 		}
 	}
 
@@ -206,7 +205,7 @@ export function collectTeamGithubTargets(
 		(a, b) =>
 			a.repoPath.localeCompare(b.repoPath) || a.branch.localeCompare(b.branch),
 	);
-	return { issuesByRepo, branches, runs };
+	return { issuesByRepo, branches };
 }
 
 interface JobGroup {
@@ -308,7 +307,7 @@ export function buildWorkTeamJobs({
 	agents: readonly TeamAgentFact[];
 	claims: readonly WorkClaimRecordV1[];
 	github: TeamGithubLookup;
-	failedChecks?: ReadonlyMap<string, readonly string[]>;
+	failedChecks?: ReadonlySet<string>;
 	nowMs: number;
 }): TeamJobsView {
 	const claimsByAgent = matchClaimsByAgent(claims, agents);
@@ -370,12 +369,9 @@ export function buildWorkTeamJobs({
 			const pr = github.pullRequest(agent.localRepoPath, record.claim.branch);
 			if (pr && !prSeen.has(pr.number)) {
 				prSeen.add(pr.number);
-				// A job can group several agents on this branch. Only the
-				// opening Run has the checks, whichever agent was listed first.
 				const { url } = pr;
-				const failed = pr.state === "open" && url && groupAgents.some(
-					(member) => failedChecks?.get(member.selectKey)?.includes(url),
-				);
+				// Without a forge summary we cannot distinguish a push that started no checks.
+				const failed = pr.state === "open" && pr.checks?.failed !== 0 && url && failedChecks?.has(url);
 				pullRequests.push({
 					number: pr.number,
 					state: pr.state,

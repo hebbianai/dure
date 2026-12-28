@@ -1146,4 +1146,5 @@ export const agents: Record<string, string> = {
 	"agents.followChecks.off": "Parar de acompanhar o pull request do agente",
 	"agents.followChecks.enabled": "O Dure avisará {name} se uma verificação falhar no pull request do agente.",
 	"agents.followChecks.failed": "Não foi possível alterar o acompanhamento do pull request de {name}. Tente novamente.",
+	"agents.followChecks.noBranch": "{name} não tem uma branch própria para acompanhar.",
 };

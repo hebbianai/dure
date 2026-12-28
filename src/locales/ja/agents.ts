@@ -1146,4 +1146,5 @@ export const agents: Record<string, string> = {
 	"agents.followChecks.off": "プルリクエストのフォローを解除",
 	"agents.followChecks.enabled": "プルリクエストのチェックが失敗すると、Dure が {name} に知らせます。",
 	"agents.followChecks.failed": "{name} のプルリクエストのフォロー設定を変更できませんでした。もう一度お試しください。",
+	"agents.followChecks.noBranch": "{name} にはフォローできる専用のブランチがありません。",
 };

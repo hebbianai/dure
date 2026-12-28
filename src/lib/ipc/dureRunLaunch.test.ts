@@ -9,7 +9,7 @@ import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Project } from "@/types";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "./dureAgentRuntime";
-import { readAgentRun, readRunLaunch } from "./dureRunLaunch";
+import { readAgentRun, readRunLaunch, readTeamAgentRun } from "./dureRunLaunch";
 
 const answer = vi.hoisted(() => ({ receipt: undefined as unknown, runs: [] as unknown[] }));
 const requests = vi.hoisted(() => [] as unknown[]);
@@ -146,7 +146,7 @@ it("takes failed checks only from this agent's open pull requests with a recorde
 			{ ...pr, checks: { ...checks, state: "passed" } }, pr,
 		] },
 	];
-	await expect(readAgentRun("orbit", "server")).resolves.toEqual({
+	await expect(readTeamAgentRun("orbit", "server", "/repo/.git")).resolves.toEqual({
 		operationId: "run-orbit", failedChecks: [url],
 	});
 });
