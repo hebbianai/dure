@@ -10,7 +10,7 @@ use dure_app::{
     AgentRuntimeTransitionStateV1 as Stage, AgentRuntimeTransitionStore, AgentTurnEffectStateV1,
     WorkflowSessionGenerationV1,
 };
-use dure_app_sqlite::{ContextAction as Action, ContextStep as Step};
+use dure_app_sqlite::{ContextAction as Action, ContextStep as Step, UnconfirmedMessage};
 
 pub(crate) const OPERATION: &str = "agent_runtime.reduce_context.v1";
 const REQUEST: &str = "Write a concise handover for your next conversation. Include your goal, what is done, what is still open, what you changed and any script that still runs in the background. Include no secrets. Reply with only the handover, not a file. Do not ask questions.";
@@ -107,10 +107,15 @@ async fn request(state: &ServiceState, body: &Value) -> Result<Value> {
     if !state.is_mutation_authority() {
         return Err("agent_runtime_transition_conflict".into());
     }
-    let kept = state.store.context_action(&id).await.map_err(|_| STORE)?;
+    let mut kept = state.store.context_action(&id).await.map_err(|_| STORE)?;
+    if let (Some(token), Some(job)) = (&resend, &mut kept)
+        && let Some(at) = job.earlier.unconfirmed.iter().position(|m| &m.id == token)
+    {
+        send_again(state, job, at).await?;
+        return Ok(json!({"schemaVersion":1,"agentId":id,"action":action,"state":"queued"}));
+    }
     if kept.as_ref().is_some_and(|job| {
-        job.step == Step::Draining
-            || (matches!(job.step, Step::Failed(_)) && !job.messages.is_empty())
+        !job.messages.is_empty() && matches!(job.step, Step::Draining | Step::Failed(_))
     }) {
         return Err("agent_runtime_transition_conflict".into());
     }
@@ -150,16 +155,26 @@ async fn request(state: &ServiceState, body: &Value) -> Result<Value> {
                     .await;
             }
             Authority::NativeCli { authority } => {
-                let inbox = terminal_inbox(state, &selection, &authority).await;
+                let now = terminal_place(state, &selection, &authority).await?;
                 let mut sent = job.clone();
                 sent.step = Step::Draining;
-                deliver(state, inbox, retry, message.clone(), &job, &sent).await?;
+                // If its answer is lost too, it stays as a message that may
+                // not have arrived.
+                job = deliver(state, now, retry, message.clone(), None, &job, sent).await?;
             }
         }
         finish(state, &mut job, None).await?;
         return Ok(queued);
     }
-    let job = if let Some(job) = kept.filter(|a| !matches!(a.step, Step::Failed(_))) {
+    // The new request takes the row. What only the person may send stays in it.
+    let unconfirmed = kept
+        .as_mut()
+        .filter(|a| matches!(a.step, Step::Failed(_) | Step::Draining))
+        .map(|a| std::mem::take(&mut a.earlier.unconfirmed))
+        .unwrap_or_default();
+    let job = if let Some(job) =
+        kept.filter(|a| !matches!(a.step, Step::Failed(_) | Step::Draining))
+    {
         if job.compact != compact {
             return Err(
                 BackendDispatchError::terminal("agent_context_busy").with_message(if job.compact {
@@ -202,7 +217,10 @@ async fn request(state: &ServiceState, body: &Value) -> Result<Value> {
             terminal: None,
             key: key(&action)?,
             compact,
-            earlier: Default::default(),
+            earlier: dure_app_sqlite::ContextAside {
+                unconfirmed,
+                ..Default::default()
+            },
             messages: Default::default(),
             step: Step::Waiting,
         };
@@ -264,53 +282,114 @@ pub(crate) fn prompt(action: &Action) -> String {
     }
 }
 
+/// What the line above the message box says of an agent's row.
+#[derive(Default)]
+pub(super) struct Shown {
+    pub(super) handover: Option<Value>,
+    pub(super) messages: Option<Value>,
+}
+
+/// The messages this row still has: how many wait for their turn, and the
+/// first of those that only the person may send again, with its text so that
+/// they see which one it is. One being typed right now still waits.
+fn messages(state: &ServiceState, job: &Action) -> Option<Value> {
+    use crate::agent_inbox::Attempt;
+    let mut waiting = job.messages.len();
+    let mut unconfirmed = Vec::new();
+    for message in &job.earlier.unconfirmed {
+        match state.typed_messages.attempt(&message.id) {
+            Attempt::Typing => waiting += 1,
+            Attempt::Accepted => {}
+            _ => unconfirmed.push(message),
+        }
+    }
+    let mut shown = serde_json::Map::new();
+    if waiting > 0 {
+        shown.insert("waiting".into(), json!(waiting));
+    }
+    if let Some(first) = unconfirmed.first() {
+        let reason = if first.elsewhere {
+            "other_conversation"
+        } else {
+            "uncertain"
+        };
+        shown.insert(
+            "unconfirmed".into(),
+            json!({"count":unconfirmed.len(),"episode":first.id,"state":reason,"text":first.text}),
+        );
+    }
+    (!shown.is_empty()).then(|| shown.into())
+}
+
 pub(super) async fn load(
     state: &ServiceState,
     id: &AgentIdV1,
     hide: Option<&str>,
-) -> Result<Option<Value>> {
+) -> Result<Shown> {
     let Some(mut job) = state.store.context_action(id).await.map_err(|_| STORE)? else {
-        return Ok(None);
+        return Ok(Shown::default());
     };
-    if job.compact || job.step == Step::Draining {
-        return Ok(None);
-    }
-    if hide == Some(episode(&job).as_str()) || matches!(job.step, Step::Uncertain(_)) {
+    let shows = |job: &Action| !job.compact && job.step != Step::Draining;
+    let dismissed = |job: &Action| {
+        job.earlier
+            .unconfirmed
+            .iter()
+            .position(|m| Some(m.id.as_str()) == hide)
+    };
+    let mut ended = false;
+    if dismissed(&job).is_some()
+        || (shows(&job)
+            && (hide == Some(episode(&job).as_str()) || matches!(job.step, Step::Uncertain(_))))
+    {
         let _guard = state.agent_operations.acquire(id).await;
         let Some(current) = state.store.context_action(id).await.map_err(|_| STORE)? else {
-            return Ok(None);
+            return Ok(Shown::default());
         };
         job = current;
-        if job.compact || job.step == Step::Draining || reconcile_prompt(state, &mut job).await? {
-            return Ok(None);
+        if let Some(at) = dismissed(&job) {
+            job.earlier.unconfirmed.remove(at);
+            if job.step == Step::Draining && !job.keeps_messages() {
+                finish(state, &mut job, None).await?;
+            } else {
+                keep(state, &job).await?;
+            }
         }
-        if hide == Some(episode(&job).as_str()) {
-            match job.step {
-                Step::Waiting if job.chat.is_some() => {
-                    if state
-                        .store
-                        .cancel_waiting_context_action(&job)
-                        .await
-                        .map_err(|_| STORE)?
-                    {
-                        state.compactions.watch_action(id, false);
-                        changed(state, &job).await;
-                        return Ok(None);
+        if shows(&job) {
+            if reconcile_prompt(state, &mut job).await? {
+                ended = true;
+            } else if hide == Some(episode(&job).as_str()) {
+                match job.step {
+                    Step::Waiting if job.chat.is_some() => {
+                        ended = state
+                            .store
+                            .cancel_waiting_context_action(&job)
+                            .await
+                            .map_err(|_| STORE)?;
+                        if ended {
+                            state.compactions.watch_action(id, !job.messages.is_empty());
+                            changed(state, &job).await;
+                        }
                     }
+                    Step::Waiting | Step::Failed(_) | Step::Uncertain(_) => {
+                        finish(state, &mut job, None).await?;
+                        ended = true;
+                    }
+                    _ => {}
                 }
-                Step::Waiting | Step::Failed(_) | Step::Uncertain(_) => {
-                    finish(state, &mut job, None).await?;
-                    return Ok(None);
-                }
-                _ => {}
             }
         }
     }
     // An app that shows no handover hides its line by `load.episode`, so
     // that one stays the measurement's.
-    let mut handover = status(&job);
-    handover["episode"] = json!(episode(&job));
-    Ok(Some(handover))
+    let handover = (!ended && shows(&job)).then(|| {
+        let mut handover = status(&job);
+        handover["episode"] = json!(episode(&job));
+        handover
+    });
+    Ok(Shown {
+        handover,
+        messages: messages(state, &job),
+    })
 }
 
 async fn changed(state: &ServiceState, job: &Action) {
@@ -324,6 +403,19 @@ async fn changed(state: &ServiceState, job: &Action) {
 }
 
 async fn finish(state: &ServiceState, job: &mut Action, failure: Option<&str>) -> Result<()> {
+    // The conversation goes on, and the messages kept meanwhile are for it.
+    // After a handover they are for the new one, which `drain` learns.
+    if !job.messages.is_empty()
+        && job.earlier.meant_for.is_none()
+        && (failure.is_some()
+            || job.compact
+            || matches!(
+                job.step,
+                Step::Waiting | Step::Writing { .. } | Step::Failed(_)
+            ))
+    {
+        job.earlier.meant_for = Some(job.conversation.clone());
+    }
     if let Some(reason) = failure {
         job.step = Step::Failed(reason.to_owned());
         state
@@ -332,14 +424,16 @@ async fn finish(state: &ServiceState, job: &mut Action, failure: Option<&str>) -
             .await
             .map_err(|_| STORE)?;
     }
-    if !job.messages.is_empty() {
+    if job.keeps_messages() {
         if job.compact || failure.is_none() {
             job.step = Step::Draining;
             save(state, job).await?;
         } else {
             changed(state, job).await;
         }
-        state.compactions.watch_action(&job.agent, true);
+        state
+            .compactions
+            .watch_action(&job.agent, !job.messages.is_empty());
         return Ok(());
     }
     if job.compact || failure.is_none() {
@@ -358,6 +452,11 @@ const IDLE_LIMIT_MS: i64 = 10 * 60_000;
 
 async fn save(state: &ServiceState, job: &mut Action) -> Result<()> {
     job.progress_at_ms = clock()?;
+    keep(state, job).await
+}
+
+/// A change of the messages alone, which must not reset the idle deadline.
+async fn keep(state: &ServiceState, job: &Action) -> Result<()> {
     state
         .store
         .keep_context_action(job, None)
@@ -684,7 +783,7 @@ async fn terminal(
         return Ok(Outcome::Failed("unconfirmed"));
     };
     if waiting {
-        if !job.earlier.is_empty()
+        if !job.earlier.receipts.is_empty()
             && state
                 .store
                 .context_has_earlier(
@@ -698,7 +797,7 @@ async fn terminal(
         {
             return Ok(Outcome::Wait);
         }
-        job.earlier.clear();
+        job.earlier.receipts.clear();
         let Ok(meta) = tokio::fs::metadata(path).await else {
             return Ok(Outcome::Failed("unconfirmed"));
         };
@@ -1033,91 +1132,263 @@ fn person_message(id: String, text: String) -> InboxMessage {
     }
 }
 
+/// Where an agent takes a message now.
+struct Place {
+    inbox: AgentInbox,
+    /// The terminal or Chat, as the row names it.
+    session: String,
+    conversation: Option<String>,
+    /// Whether it still runs the provider that handovers are for.
+    same_provider: bool,
+}
+
+async fn terminal_place(
+    state: &ServiceState,
+    selection: &Selection,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<Place> {
+    let host = crate::agent_final_response::inspect_terminal(state, selection, authority)
+        .await
+        .ok()
+        .flatten();
+    Ok(Place {
+        inbox: terminal_inbox(state, selection, authority).await,
+        session: authority.binding.session_id.clone(),
+        conversation: host
+            .and_then(|host| transition::native_source_conversation(authority, &host)),
+        same_provider: selection.provider_id.as_str() == "claude",
+    })
+}
+
+async fn place(state: &ServiceState, id: &AgentIdV1) -> Result<Option<Place>> {
+    let Observed::Stable {
+        selection,
+        authority,
+    } = read_locked(state, id).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match *authority {
+        Authority::NativeCli { authority } => terminal_place(state, &selection, &authority).await?,
+        Authority::StructuredProtocol { binding } => Place {
+            session: binding.interaction_session_id.as_str().to_owned(),
+            conversation: binding.provider_conversation_ref.clone(),
+            same_provider: selection.provider_id.as_str() == "claude",
+            inbox: AgentInbox::Conversation(binding),
+        },
+    }))
+}
+
+/// Lets the waiting messages go on only in the conversation they are for.
+/// Answers whether that one runs here; `false` also while nobody can say.
+/// Those for another conversation are set aside together, for the person to
+/// send here or to dismiss (#4782).
+fn settle_place(job: &mut Action, now: &Place) -> bool {
+    let elsewhere = match (job.meant_for(), now.conversation.as_deref()) {
+        _ if !now.same_provider => true,
+        (_, None) => return false,
+        (Some(meant), Some(runs)) => meant != runs,
+        // Nobody has seen the conversation yet. The terminal that got the
+        // handover runs it, and no other one can be taken for it.
+        (None, Some(_)) => {
+            Some(now.session.as_str())
+                != job
+                    .terminal
+                    .as_deref()
+                    .or(job.chat.as_ref().map(|chat| chat.as_str()))
+        }
+    };
+    if !elsewhere {
+        job.earlier.meant_for.clone_from(&now.conversation);
+        return true;
+    }
+    let conversation = job.meant_for().map(str::to_owned);
+    for (id, text) in std::mem::take(&mut job.messages) {
+        job.earlier.unconfirmed.push(UnconfirmedMessage {
+            id,
+            text,
+            conversation: conversation.clone(),
+            elsewhere: true,
+        });
+    }
+    job.earlier.meant_for = None;
+    false
+}
+
+/// The person sends one message again, into the conversation that runs now.
+/// It goes before those that still wait, as they wrote it first. The caller
+/// holds the agent operation lock, so nothing types it now.
+async fn send_again(state: &ServiceState, job: &mut Action, at: usize) -> Result<()> {
+    let runs = matches!(
+        job.step,
+        Step::Waiting | Step::Writing { .. } | Step::Ready(_) | Step::Starting(_)
+    );
+    // During a handover it follows the handover, like any other message.
+    if !runs {
+        let now = place(state, &job.agent).await?.ok_or_else(unsupported)?;
+        let Some(conversation) = now.conversation.clone() else {
+            return Err("agent_runtime_transition_conflict".into());
+        };
+        let message = &mut job.earlier.unconfirmed[at];
+        if !message.elsewhere
+            && message
+                .conversation
+                .as_ref()
+                .is_some_and(|c| *c != conversation)
+        {
+            // The line didn't say yet that another conversation would get it.
+            message.elsewhere = true;
+            keep(state, job).await?;
+            return Err("agent_runtime_transition_conflict".into());
+        }
+        if !job.messages.is_empty() {
+            settle_place(job, &now);
+        }
+        job.earlier.meant_for = Some(conversation);
+    }
+    let message = job.earlier.unconfirmed.remove(at);
+    // The old ID stands for the attempt that may have arrived.
+    job.messages.push_front((key("message")?, message.text));
+    keep(state, job).await?;
+    state.compactions.watch_action(&job.agent, true);
+    Ok(())
+}
+
 /// A Dispatch can accept the message now and rebind its wake. Without
 /// one, keep the typed input in the same durable action, under the same
-/// agent lock. Adding a message must not reset the idle deadline.
+/// agent lock. `None` when nothing holds it back after all: those that waited
+/// are for another conversation.
 pub(crate) async fn hold_input(
     state: &ServiceState,
     selection: &Selection,
     authority: &AgentCheckpointBindingAuthorityV1,
-    text: String,
-) -> Result<Value> {
-    let inbox = terminal_inbox(state, selection, authority).await;
+    text: &str,
+) -> Result<Option<Value>> {
+    let mut job = state
+        .store
+        .context_action(&selection.agent_id)
+        .await
+        .map_err(|_| STORE)?
+        .ok_or(STORE)?;
     let id = key("message")?;
-    if matches!(inbox, AgentInbox::Terminal(_)) {
-        let mut job = state
-            .store
-            .context_action(&selection.agent_id)
-            .await
-            .map_err(|_| STORE)?
-            .ok_or(STORE)?;
+    if !job.messages.is_empty()
+        && matches!(
+            job.step,
+            Step::Draining | Step::Failed(_) | Step::Uncertain(_)
+        )
+    {
+        let now = terminal_place(state, selection, authority).await?;
+        settle_place(&mut job, &now);
+        if job.messages.is_empty() {
+            keep(state, &job).await?;
+            return Ok(None);
+        }
+    }
+    let inbox = terminal_inbox(state, selection, authority).await;
+    // An inbox the agent got meanwhile must not take it past those that wait.
+    if !job.messages.is_empty() || matches!(inbox, AgentInbox::Terminal(_)) {
         // One that can't be typed later would stop all those behind it.
-        if job.messages.len() >= KEPT_MESSAGES
-            || person_message(id.clone(), text.clone()).typed().len() > TYPED_LIMIT
+        if job.messages.len() + job.earlier.unconfirmed.len() >= KEPT_MESSAGES
+            || person_message(id.clone(), text.to_owned()).typed().len() > TYPED_LIMIT
         {
             return Err(native::not_idle());
         }
-        job.messages.push_back((id, text));
-        state
-            .store
-            .keep_context_action(&job, None)
-            .await
-            .map_err(|_| STORE)?;
+        job.messages.push_back((id, text.to_owned()));
+        keep(state, &job).await?;
     } else {
-        inbox.deliver(state, person_message(id, text)).await?;
+        inbox
+            .deliver(state, person_message(id, text.to_owned()))
+            .await?;
     }
-    Ok(
+    Ok(Some(
         json!({"schemaVersion":1,"receipt":{"terminalEpoch":authority.terminal_epoch,"state":"kept_in_inbox"}}),
-    )
+    ))
 }
 
+/// Hands one message to the agent and answers the row afterwards, which the
+/// caller stores: `sent`, and beside it the message itself while nobody knows
+/// that it arrived. The row says so before the first byte is typed, so a
+/// backend that stops there leaves the message to the person. An inbox and a
+/// Chat take a message once by its ID and need no such note.
 async fn deliver(
     state: &ServiceState,
-    inbox: AgentInbox,
+    now: Place,
     id: String,
     text: String,
+    only: Option<&str>,
     before: &Action,
-    after: &Action,
-) -> Result<()> {
-    let claim = crate::agent_inbox::Typing::Context { before, after };
-    inbox
-        .deliver_with(state, person_message(id, text), false, Some(claim), None)
-        .await
+    sent: Action,
+) -> Result<Action> {
+    let mut unsure = sent.clone();
+    let typed = matches!(now.inbox, AgentInbox::Terminal(_));
+    if typed {
+        unsure.earlier.unconfirmed.push(UnconfirmedMessage {
+            id: id.clone(),
+            text: text.clone(),
+            conversation: now.conversation,
+            elsewhere: false,
+        });
+    }
+    let claim = crate::agent_inbox::Typing::Context {
+        before,
+        after: &unsure,
+        conversation: only,
+    };
+    now.inbox
+        .deliver_with(
+            state,
+            person_message(id.clone(), text),
+            false,
+            Some(claim),
+            None,
+        )
+        .await?;
+    let arrived = !typed || arrived(state, &id);
+    Ok(if arrived { sent } else { unsure })
+}
+
+fn arrived(state: &ServiceState, id: &str) -> bool {
+    state.typed_messages.attempt(id) == crate::agent_inbox::Attempt::Accepted
 }
 
 /// Drain in order only after releasing the fence. The existing at-rest
-/// worker retries a refused head, including after a backend restart.
+/// worker retries a refused head, including after a backend restart. One that
+/// may have arrived holds back none of those behind it, as a handover doesn't
+/// either: nobody may be there to answer, and most lost answers are of
+/// messages that did arrive.
 async fn drain(state: &ServiceState, job: &mut Action) -> Result<()> {
+    // The store may have refused the row after the Host's answer.
+    let before = job.earlier.unconfirmed.len();
+    job.earlier.unconfirmed.retain(|m| !arrived(state, &m.id));
+    let mut settled = job.earlier.unconfirmed.len() != before;
     if !job.messages.is_empty() {
-        let Observed::Stable {
-            selection,
-            authority,
-        } = read_locked(state, &job.agent).await?
-        else {
+        let Some(now) = place(state, &job.agent).await? else {
             return Ok(());
         };
-        let mut next = job.clone();
-        let (id, text) = next.messages.pop_front().expect("nonempty queue");
-        let inbox = match *authority {
-            Authority::NativeCli { authority } => {
-                terminal_inbox(state, &selection, &authority).await
+        let known = job.earlier.meant_for.clone();
+        if settle_place(job, &now) {
+            // Remember the conversation even if the agent takes nothing yet.
+            if known != job.earlier.meant_for {
+                keep(state, job).await?;
             }
-            Authority::StructuredProtocol { binding } => AgentInbox::Conversation(binding),
-        };
-        deliver(state, inbox, id, text, job, &next).await?;
-        state
-            .store
-            .keep_context_action(&next, None)
-            .await
-            .map_err(|_| STORE)?;
-        *job = next;
-        if !job.messages.is_empty() {
-            state.compactions.check_action(&job.agent);
+            let mut sent = job.clone();
+            let (id, text) = sent.messages.pop_front().expect("nonempty queue");
+            let only = job.earlier.meant_for.clone();
+            *job = deliver(state, now, id, text, only.as_deref(), job, sent).await?;
+        } else if !job.messages.is_empty() {
             return Ok(());
         }
+        settled = true;
     }
-    if job.step == Step::Draining {
+    if job.step == Step::Draining && !job.keeps_messages() {
         return finish(state, job, None).await;
+    }
+    if settled {
+        keep(state, job).await?;
+    }
+    if !job.messages.is_empty() {
+        state.compactions.check_action(&job.agent);
+        return Ok(());
     }
     if !matches!(job.step, Step::Uncertain(_)) || job.attempts == 0 {
         state.compactions.watch_action(&job.agent, false);

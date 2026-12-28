@@ -35,11 +35,12 @@ import {
 	shortCompactCommand,
 	refreshAgentLoad,
 } from "@/lib/agents/agentLoad";
-import { t, tAround } from "@/lib/i18n";
+import { messageLang, t, tAround } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import {
 	type AgentLoadV1,
 	type Handover,
+	type KeptMessages,
 	readAgentLoad,
 } from "@/lib/ipc/dureAgentLoad";
 
@@ -199,7 +200,142 @@ function LineAction(props: {
 	);
 }
 
-export function AgentLoadLine({
+/** The second click of a double-click can land on the button that took the
+ * first one's place, which restarts the browser's click count. */
+function useMeantClick(shown: string | undefined) {
+	const last = useRef<string>(undefined);
+	const replacedAt = useRef(-Infinity);
+	useLayoutEffect(() => {
+		if (last.current && last.current !== shown)
+			replacedAt.current = performance.now();
+		last.current = shown;
+	}, [shown]);
+	return (event: { detail: number }) =>
+		event.detail < 2 && performance.now() - replacedAt.current >= 500;
+}
+
+function waitingMessages(waiting: number) {
+	return waiting === 1
+		? t("agents.kept.waitingOne")
+		: t("agents.kept.waiting", { count: waiting });
+}
+
+/** A message that only the person may send again, with its text so that they
+ * see which one it is (#4782). */
+function UnconfirmedMessage({
+	agentId,
+	profile,
+	message,
+	indented,
+	hide,
+}: Target & {
+	message: NonNullable<KeptMessages["unconfirmed"]>;
+	indented?: boolean;
+	hide: (episode: string) => void;
+}) {
+	const { count, episode, state, text } = message;
+	const shown = `${state} ${episode}`;
+	const [sending, setSending] = useState<string>();
+	const [failed, setFailed] = useState<string>();
+	const meant = useMeantClick(shown);
+	const resend = async () => {
+		setSending(shown);
+		setFailed(undefined);
+		try {
+			await reduceAgentContext(agentId, undefined, episode);
+		} catch {
+			setFailed(shown);
+			setSending(undefined);
+		}
+		// A refusal can mean that the message is for another conversation now.
+		refreshAgentLoad("local", [agentId]);
+	};
+	return (
+		<WaitBar tone="quiet" slot="agent-unconfirmed-message" indented={indented}>
+			<div className="flex min-w-0 flex-1 flex-col items-start gap-1 self-center [overflow-wrap:anywhere]">
+				<span role="status" className="text-pretty">
+					{failed === shown
+						? t("agents.kept.resendFailed")
+						: state === "uncertain"
+							? t("agents.kept.uncertain")
+							: t("agents.kept.otherConversation")}
+					{count > 1 && ` ${t("agents.kept.first", { count })}`}
+				</span>
+				<blockquote
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region the keyboard must reach
+					tabIndex={0}
+					lang={messageLang(text)}
+					className="max-h-[4lh] w-full overflow-y-auto rounded-sm border-l-2 pl-2 whitespace-pre-wrap text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+				>
+					{text}
+				</blockquote>
+				{/* Like a handover, only this computer's backend takes the request. */}
+				{profile === "local" && (
+					<LineAction
+						disabled={sending === shown}
+						onClick={(event) => {
+							if (meant(event)) void resend();
+						}}
+					>
+						{t("agents.handover.resend")}
+					</LineAction>
+				)}
+			</div>
+			<IconButton
+				disabled={sending === shown}
+				title={t("agents.compaction.hide")}
+				onClick={(event) => {
+					if (meant(event)) hide(episode);
+				}}
+			>
+				<X />
+			</IconButton>
+		</WaitBar>
+	);
+}
+
+type LineProps = Target & {
+	provider?: string;
+	busy: boolean;
+	ended?: boolean;
+	send?: (command: string) => Promise<unknown>;
+	disabled?: boolean;
+	indented?: boolean;
+};
+
+export function AgentLoadLine(props: LineProps) {
+	const { agentId, profile, indented } = props;
+	const beside = useContext(AgentLoadInMainConversation);
+	const load = useAgentLoad({
+		agentId,
+		profile: beside ? undefined : profile,
+	});
+	const { waiting, unconfirmed } = load.fact?.messages ?? {};
+	return (
+		<>
+			{unconfirmed && (
+				<UnconfirmedMessage
+					agentId={agentId}
+					profile={profile}
+					message={unconfirmed}
+					indented={indented}
+					hide={(episode) => load.hide.current(episode)}
+				/>
+			)}
+			{/* The line of a handover counts them itself. */}
+			{!!waiting && !load.fact?.handover && (
+				<WaitBar tone="quiet" slot="agent-kept-messages" indented={indented}>
+					<span role="status" className="text-pretty">
+						{waitingMessages(waiting)}
+					</span>
+				</WaitBar>
+			)}
+			<LoadLine {...props} {...load} />
+		</>
+	);
+}
+
+function LoadLine({
 	agentId,
 	profile,
 	provider,
@@ -208,20 +344,10 @@ export function AgentLoadLine({
 	send,
 	disabled,
 	indented,
-}: Target & {
-	provider?: string;
-	busy: boolean;
-	ended?: boolean;
-	send?: (command: string) => Promise<unknown>;
-	disabled?: boolean;
-	indented?: boolean;
-}) {
-	const beside = useContext(AgentLoadInMainConversation);
+	fact,
+	hide,
+}: LineProps & ReturnType<typeof useAgentLoad>) {
 	const command = shortCompactCommand(provider);
-	const { fact, hide } = useAgentLoad({
-		agentId,
-		profile: beside ? undefined : profile,
-	});
 	const [asking, setAsking] = useState<{ episode: string; fresh: boolean }>();
 	const [started, setStarted] = useState<{
 		fact: AgentLoadV1;
@@ -231,22 +357,14 @@ export function AgentLoadLine({
 	const [sending, setSending] = useState(false);
 	const [failed, setFailed] = useState(false);
 	const [resendFailed, setResendFailed] = useState<string>();
-	const lastState = useRef<Handover["state"]>(undefined);
-	const replacedAt = useRef(-Infinity);
-	// The second click of a double-click can land on the button that took the
-	// first one's place, which restarts the browser's click count.
-	const meant = (event: { detail: number }) =>
-		event.detail < 2 && performance.now() - replacedAt.current >= 500;
 	useEffect(() => {
 		if (!busy) setWaiting(undefined);
 	}, [busy]);
 	const status =
 		started && started.fact === fact ? started.status : fact?.handover;
+	const meant = useMeantClick(status?.state);
 	useLayoutEffect(() => {
 		if (status) setAsking(undefined);
-		if (lastState.current && lastState.current !== status?.state)
-			replacedAt.current = performance.now();
-		lastState.current = status?.state;
 	}, [status]);
 	const startFresh = async () => {
 		if (!fact || sending || disabled) return;
@@ -270,6 +388,7 @@ export function AgentLoadLine({
 	};
 	if (status) {
 		const key = status.episode;
+		const waitingCount = fact?.handover && fact.messages?.waiting;
 		const resend = async () => {
 			if (!key || sending) return;
 			setSending(true);
@@ -304,6 +423,7 @@ export function AgentLoadLine({
 										: t("agents.handover.failed", {
 												reason: handoverReason(status.reason),
 											})}
+					{waitingCount && ` ${waitingMessages(waitingCount)}`}
 				</span>
 				{status.state === "uncertain" && (
 					<LineAction disabled={sending} onClick={() => void resend()}>

@@ -788,3 +788,160 @@ it("forgets an open question when a handover starts elsewhere", async () => {
 	await screen.findByText(button);
 	expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+const quiet = { ...facts, line: undefined, episode: undefined };
+const unconfirmed = {
+	count: 1,
+	episode: "message-1",
+	state: "uncertain" as const,
+	text: "Run the tests\non Windows too.",
+};
+
+it.each([
+	[1, "1 message is waiting for this agent."],
+	[3, "3 messages are waiting for this agent."],
+] as const)(
+	"counts %i waiting after the handover arrived, beside the usual line",
+	async (waiting, words) => {
+		vi.mocked(readAgentLoad).mockResolvedValue({
+			...facts,
+			messages: { waiting },
+		});
+		showHandover();
+		expect(await screen.findByText(words)).toBeTruthy();
+		expect(screen.getByText(button)).toBeTruthy();
+	},
+);
+
+it("adds the count to the handover's own line", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...quiet,
+		handover: { state: "writing", episode: "handover" },
+		messages: { waiting: 2 },
+	});
+	showHandover();
+	const line = await screen.findByText(
+		"Writing a handover… 2 messages are waiting for this agent.",
+	);
+	expect(line.getAttribute("role")).toBe("status");
+	expect(screen.getAllByText(/2 messages are waiting/)).toHaveLength(1);
+});
+
+it.each([
+	["uncertain", "A message may not have arrived."],
+	[
+		"other_conversation",
+		"A message for the earlier conversation wasn't sent.",
+	],
+] as const)(
+	"shows the whole %s message and sends it only on request",
+	async (state, words) => {
+		vi.mocked(readAgentLoad)
+			.mockResolvedValueOnce({
+				...quiet,
+				messages: { unconfirmed: { ...unconfirmed, state } },
+			})
+			.mockResolvedValue(quiet);
+		vi.mocked(reduceAgentContext).mockResolvedValue({ state: "queued" });
+		showHandover();
+		expect((await screen.findByRole("status")).textContent).toBe(words);
+		const text = screen.getByText(/Run the tests/);
+		expect(text.textContent).toBe(unconfirmed.text);
+		expect(text.tabIndex).toBe(0);
+		expect(reduceAgentContext).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByText("Send it again"));
+		await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+		expect(reduceAgentContext).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			undefined,
+			"message-1",
+		);
+	},
+);
+
+it("dismisses one message by its own ID and guards the next from the same click", async () => {
+	const second = { ...unconfirmed, episode: "message-2", text: "And Linux." };
+	vi.mocked(readAgentLoad)
+		.mockResolvedValueOnce({
+			...quiet,
+			messages: { unconfirmed: { ...unconfirmed, count: 2 } },
+		})
+		.mockResolvedValue({ ...quiet, messages: { unconfirmed: second } });
+	showHandover();
+	const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+	expect((await screen.findByRole("status")).textContent).toBe(
+		"A message may not have arrived. This is the first of 2.",
+	);
+	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+	await screen.findByText("And Linux.");
+	expect(readAgentLoad).toHaveBeenLastCalledWith(
+		"local",
+		"agent-1",
+		"message-1",
+	);
+	fireEvent.click(screen.getByRole("button", { name: "Hide" }), { detail: 1 });
+	fireEvent.click(screen.getByText("Send it again"), { detail: 1 });
+	expect(readAgentLoad).toHaveBeenCalledTimes(2);
+	expect(reduceAgentContext).not.toHaveBeenCalled();
+	clock.mockReturnValue(700);
+	fireEvent.click(screen.getByRole("button", { name: "Hide" }), { detail: 1 });
+	expect(readAgentLoad).toHaveBeenLastCalledWith(
+		"local",
+		"agent-1",
+		"message-2",
+	);
+});
+
+it("explains a failed resend, and says instead when the conversation is another one", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...quiet,
+		messages: { unconfirmed },
+	});
+	vi.mocked(reduceAgentContext).mockRejectedValue(new Error("offline"));
+	showHandover();
+	fireEvent.click(await screen.findByText("Send it again"));
+	await screen.findByText(
+		"The message couldn't be sent. Try again when the agent is running.",
+	);
+	const again = screen.getByRole("button", { name: "Send it again" });
+	expect(again.hasAttribute("disabled")).toBe(false);
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...quiet,
+		messages: { unconfirmed: { ...unconfirmed, state: "other_conversation" } },
+	});
+	fireEvent.click(again);
+	await screen.findByText(
+		"A message for the earlier conversation wasn't sent.",
+	);
+});
+
+it("shows a message on another backend, which takes no request to send it again", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...quiet,
+		messages: { unconfirmed },
+	});
+	render(
+		<NativeAgentLoad
+			profile="remote"
+			agent={managedAgentFixture({ provider: "claude" })}
+			runtime={{
+				activity: "waiting",
+				lifecycle: "running",
+				attention: "none",
+				terminalEpoch: "one",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				source: "provider_event",
+			}}
+		/>,
+	);
+	await screen.findByText("A message may not have arrived.");
+	expect(screen.getByText(/Run the tests/)).toBeTruthy();
+	expect(screen.queryByText("Send it again")).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+	expect(vi.mocked(readAgentLoad).mock.lastCall?.slice(0, 3)).toEqual([
+		"remote",
+		expect.any(String),
+		"message-1",
+	]);
+});
