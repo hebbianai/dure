@@ -3,7 +3,6 @@ import {
 	getCurrentWebviewWindow,
 	WebviewWindow,
 } from "@tauri-apps/api/webviewWindow";
-import type { BackgroundThrottlingPolicy } from "@tauri-apps/api/window";
 import { type DockviewApi, DockviewReact } from "dockview-react";
 import { createRoot } from "react-dom/client";
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
@@ -13,7 +12,7 @@ import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntim
 import { serveAgentChatFixtureForQa } from "@/lib/agents/chat/agentChatSessionRuntime";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
-import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
 import { rehydrateDurableStore } from "@/lib/persistence/durableStoreRehydration";
@@ -25,7 +24,6 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
-import { waitForSecondaryWindowCreation } from "@/lib/workspace/window/secondaryWindowOperation";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
 import { agentSessionWindowLabel } from "@/lib/workspace/window/windowLabel";
 import {
@@ -483,13 +481,12 @@ export async function runChatLargeWindowProbe(): Promise<void> {
 		);
 
 		const largeLabel = agentSessionWindowLabel(AGENT_ID);
-		const storage = await webviewStorageOptions();
 		/** Opens the large window as the product opener does, with the level
 		 * saved for its label, but hidden and unfocusable. */
 		const openLarge = async () => {
 			reports.delete("loaded");
-			const opened = new WebviewWindow(largeLabel, {
-				...storage,
+			await openQaWindow({
+				label: largeLabel,
 				url: `${windowRoleUrl({
 					kind: "sessionWindow",
 					agentId: AGENT_ID,
@@ -497,15 +494,11 @@ export async function runChatLargeWindowProbe(): Promise<void> {
 				})}&qaChatLargeWindow=${encodeURIComponent(proof)}`,
 				width: 1180,
 				height: 880,
-				visible: false,
-				focus: false,
-				focusable: false,
 				...keepOnTopWindowOptions(largeLabel),
-				backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
 			});
-			return waitForSecondaryWindowCreation(opened, () =>
-				WebviewWindow.getByLabel(largeLabel),
-			);
+			const opened = await WebviewWindow.getByLabel(largeLabel);
+			check(opened, "The large window did not open");
+			return opened;
 		};
 		large = await openLarge();
 		await waitFor("the large window loads", () => reports.has("loaded"));

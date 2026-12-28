@@ -250,7 +250,6 @@
     "src/lib/workspace/performance/workspaceCachePolicy.test.ts": 6,
     "src/lib/workspace/performance/workspacePerformance.test.ts": 1,
     "src/lib/workspace/window/popoutReturnLayout.test.ts": 3,
-    "src/lib/workspace/window/windows.test.ts": 6,
     "src/lib/workspace/window/windowShellShape.test.ts": 20,
     "src/store.fileTree.test.ts": 4
   }

@@ -3,7 +3,6 @@ import {
 	getCurrentWebviewWindow,
 	WebviewWindow,
 } from "@tauri-apps/api/webviewWindow";
-import type { BackgroundThrottlingPolicy } from "@tauri-apps/api/window";
 import { createDockview, type DockviewApi } from "dockview-react";
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
@@ -25,7 +24,7 @@ import { normalizeAgentInteractionProfileV1 } from "@/lib/agents/chat/agentInter
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile, writeFile } from "@/lib/ipc";
-import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import {
 	rehydrateDurableStore,
@@ -622,14 +621,11 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 			.click();
 		await report("source-ready");
 		observations.push(snapshot("source-ready"));
-		peer = new WebviewWindow(peerLabel, {
-			...(await webviewStorageOptions()),
+		await openQaWindow({
+			label: peerLabel,
 			url: `index.html?qaWindowSmokeController=1&qaChatDraftWindows=${proof}&peer=1&desktop=draft-target`,
-			visible: false,
-			focus: false,
-			focusable: false,
-			backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
 		});
+		peer = (await WebviewWindow.getByLabel(peerLabel)) ?? undefined;
 		await waitFor(
 			"independent native peer",
 			() => reports.get(peerLabel)?.phase === "ready",

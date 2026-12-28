@@ -119,10 +119,9 @@ pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Option<String> {
 }
 
 /// Whether `webview` shows agents' panes: a full window, a popout, or a session
-/// window, which shows one agent large. The last two are known by their label
-/// alone; no other window can give a new window such a label because Rust opens
-/// secondary windows by typed role (`open_secondary_window`) and only `main`
-/// keeps `core:webview:allow-create-webview-window` (`capabilities/window-creation.json`).
+/// window, which shows one agent large. No capability grants JS window creation;
+/// product windows open through Rust (`open_desktop_window`,
+/// `open_secondary_window`).
 fn holds_panes<R: Runtime>(webview: &Webview<R>) -> bool {
     let labelled = ["win-popout-", "win-session-"].iter().any(|prefix| {
         webview
@@ -276,7 +275,7 @@ fn desktop_url(desktop_id: &str) -> WebviewUrl {
     app_url(&[("desktop", desktop_id)])
 }
 
-fn main_window_config<'a>(
+pub(crate) fn main_window_config<'a>(
     config: &'a Config,
     unavailable: &str,
 ) -> Result<&'a WindowConfig, String> {

@@ -587,11 +587,14 @@ fn a_window_a_page_names_like_a_full_window_is_not_a_caller() {
     let main = app.get_webview_window("main").unwrap();
     assert_eq!(caller(main.as_ref()), Ok("main".to_owned()));
 
-    // main may still create windows for dev/QA harnesses, under labels the team
-    // capability names, but the record still refuses them. Popout windows hold
-    // no window creation permission at all.
-    create_window(&main, "win-9-9").unwrap();
-    let named = app.get_webview_window("win-9-9").unwrap();
+    // Neither main nor popouts hold JS window creation permission, and even an
+    // unrecorded window with a full-window-shaped label is refused by the record.
+    let main_refused = create_window(&main, "win-9-9").unwrap_err();
+    assert!(
+        main_refused.contains("not allowed"),
+        "win-9-9: {main_refused}"
+    );
+    let named = window(&app, "win-9-9");
     let refused = invoke(&named, "plugin:team|workspaces", json!({})).unwrap_err();
     assert!(refused.contains(NOT_ALLOWED), "win-9-9: {refused}");
 

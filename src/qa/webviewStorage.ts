@@ -3,10 +3,9 @@ import {
 	getCurrentWebviewWindow,
 	WebviewWindow,
 } from "@tauri-apps/api/webviewWindow";
-import type { BackgroundThrottlingPolicy } from "@tauri-apps/api/window";
 import { webviewStorageOptions } from "@/lib/ipc/core";
 import {
-	openWebviewStorageQaNativePeer,
+	openWebviewStorageQaPeer,
 	reportWindowFocusQa,
 	webviewStorageQaSnapshot,
 } from "@/lib/ipc/windowFocusQa";
@@ -122,30 +121,16 @@ async function run() {
 			stop();
 		}
 	}
-	async function createJsPeer(peerRole: string) {
-		return new WebviewWindow("win-storage-js", {
-			...(await webviewStorageOptions()),
-			...(peerRole === "isolated"
-				? { dataStoreIdentifier: isolatedIdentifier }
-				: {}),
-			url: `src/qa/webviewStorage.html?proof=${encodeURIComponent(proof)}&role=${peerRole}`,
-			visible: false,
-			focus: false,
-			focusable: false,
-			backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
-		});
-	}
-	await observePeer("native", () => openWebviewStorageQaNativePeer(proof));
-	let peer: WebviewWindow | undefined;
-	await observePeer("js", async () => {
-		peer = await createJsPeer("js");
-	});
-	await peer?.destroy();
-	await observePeer("recreated", async () => {
-		peer = await createJsPeer("recreated");
-	});
-	await peer?.destroy();
-	await observePeer("isolated", () => createJsPeer("isolated"));
+	await observePeer("native", () => openWebviewStorageQaPeer(proof, "native"));
+	await observePeer("js", () => openWebviewStorageQaPeer(proof, "js"));
+	await (await WebviewWindow.getByLabel("win-storage-js"))?.destroy();
+	await observePeer("recreated", () =>
+		openWebviewStorageQaPeer(proof, "recreated"),
+	);
+	await (await WebviewWindow.getByLabel("win-storage-js"))?.destroy();
+	await observePeer("isolated", () =>
+		openWebviewStorageQaPeer(proof, "isolated"),
+	);
 	check(
 		localStorage.getItem(key) === sentinel,
 		"Independent store modified the original store",
