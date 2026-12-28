@@ -113,7 +113,7 @@ pub(super) async fn admit_replacement(
         }
         None => body.target_launch_selection.clone(),
     };
-    let key = idempotency_key.clone();
+    let move_id = operation_id.clone();
     let successor_intent = corrected_successor_intent(
         state,
         current,
@@ -141,7 +141,7 @@ pub(super) async fn admit_replacement(
     if let Some(provider) = body.provider_move_from(&current.intent.source.provider_id) {
         let source = &current.intent.source;
         Box::pin(crate::folder_questions::moves::admit(
-            state, source, provider, &key, body,
+            state, source, provider, &move_id, body,
         ))
         .await?;
     }

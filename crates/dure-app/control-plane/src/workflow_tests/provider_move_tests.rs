@@ -1510,24 +1510,30 @@ async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
 /// own reset meanwhile. The question goes with the stop it was asked for.
 #[tokio::test]
 async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
-    for answered in [true, false] {
+    let reset = now_ms().unwrap() + 3_600_000;
+    for (answered, resets_at_ms) in [
+        (true, Some(reset)),
+        (false, Some(reset)),
+        // Without a reset to wait for, the question is all that is left.
+        (true, None),
+    ] {
         let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
         make_fixture_mutation_authority(&mut fixture.state);
         fixture.trust.given.store(false, Ordering::SeqCst);
-        let resets_at_ms = now_ms().unwrap() + 3_600_000;
-        stopped_at_a_limit_with_codex_allowed(&fixture, Some(resets_at_ms), Vec::new()).await;
+        stopped_at_a_limit_with_codex_allowed(&fixture, resets_at_ms, Vec::new()).await;
         let state = Arc::new(fixture.state);
         for _ in 0..3 {
             let held = crate::agent_recovery::advance(&state, &agent()).await;
-            assert!(
-                matches!(held, Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(at)) if at >= resets_at_ms),
-                "{held:?}"
-            );
+            let waits = matches!(held, Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(at)) if at >= reset);
+            assert_eq!(waits, resets_at_ms.is_some(), "{held:?}");
+            assert_eq!(folder_questions(&state).await.len(), 1, "{held:?}");
         }
         assert_eq!(selected_provider(&state).await, "claude");
         assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
         let asked = folder_questions(&state).await;
-        assert_eq!(asked.len(), 1, "{asked:?}");
+        // An answer that changed nothing leaves it recovery's question.
+        assert_eq!(answer(&state, &asked[0], "go_on").await, "starting");
+        assert_eq!(folder_questions(&state).await, asked);
         fixture.trust.given.store(true, Ordering::SeqCst);
         if answered {
             assert_eq!(answer(&state, &asked[0], "go_on").await, "completed");
@@ -1548,4 +1554,30 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
         }
         assert!(folder_questions(&state).await.is_empty());
     }
+}
+
+/// Trust given after the person ended the agent doesn't start it again.
+#[tokio::test]
+async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    fixture.trust.given.store(false, Ordering::SeqCst);
+    let ask = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", ask)
+        .await
+        .unwrap_err();
+    let asked = folder_questions(state).await;
+    assert_eq!(asked.len(), 1);
+    let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: agent(),
+    };
+    agent_runtime_close_apply::apply(state, "end", stop)
+        .await
+        .unwrap();
+    fixture.trust.given.store(true, Ordering::SeqCst);
+    let late = answered(state, &asked[0], "go_on").await;
+    assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
+    assert!(folder_questions(state).await.is_empty());
+    assert!(fixture.codex.opens.lock().unwrap().is_empty());
 }

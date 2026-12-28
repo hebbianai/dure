@@ -7,7 +7,8 @@ pub(crate) async fn apply(
     attempt_id: &str,
     body: AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
-    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+    let agent_id = body.agent_id.clone();
+    let _agent_guard = state.agent_operations.acquire(&agent_id).await;
     let at_rest = at_rest::AtRest::ended_by_a_person(state, &body).await?;
     let applied = apply_marked(
         state,
@@ -17,6 +18,8 @@ pub(crate) async fn apply(
         &at_rest,
     )
     .await?;
+    // Another account takes a move's question with it.
+    Box::pin(crate::folder_questions::moves::look_again(state, &agent_id)).await;
     applied.receipt()
 }
 

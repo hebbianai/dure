@@ -35,7 +35,7 @@ fn row_of(agent_id: &AgentIdV1) -> Result<OperationIdV1, String> {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WaitingMove {
-    key: String,
+    operation_id: OperationIdV1,
     body: AgentRuntimeTransitionApplyBodyV1,
     /// Whether the Agent was ended, keeping its conversation, when its person
     /// asked. One ended since stays ended.
@@ -168,7 +168,7 @@ pub(crate) async fn admit(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
-    key: &str,
+    operation_id: &OperationIdV1,
     body: &AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<(), BackendDispatchError> {
     let agent_id = &source.agent_id;
@@ -182,7 +182,11 @@ pub(crate) async fn admit(
         .await
         .map_err(store_error)?
         .into_iter()
-        .find(|attempt| attempt.runtime_attempt_id() == key)
+        .find(|attempt| {
+            attempt
+                .runtime_operation_id()
+                .is_ok_and(|id| id == *operation_id)
+        })
         .and_then(|attempt| {
             Some(Recovery {
                 attempt: attempt.attempt_id().to_owned(),
@@ -212,7 +216,7 @@ pub(crate) async fn admit(
     };
     if asks {
         let waiting = WaitingMove {
-            key: key.to_owned(),
+            operation_id: operation_id.clone(),
             body: body.clone(),
             ended: ended(state, agent_id).await?,
             recovery,
@@ -392,8 +396,8 @@ pub(super) async fn settle(
         keep(state, agent_id, &waiting, place).await?;
         return Ok(answer("starting"));
     }
-    // A key of its own: the one of recovery names its attempt's own move.
-    let key = format!("trusted-{}", waiting.key);
+    // A key of its own: recovery's names its attempt's own move.
+    let key = format!("trusted-{}", waiting.operation_id);
     let moved = Box::pin(agent_runtime_transition_apply::apply(
         state,
         &key,

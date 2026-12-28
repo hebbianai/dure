@@ -200,6 +200,11 @@ pub(super) async fn drive_locked(
     )
     .await?;
     super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
+    Box::pin(crate::folder_questions::moves::look_again(
+        state,
+        &close.intent.source.agent_id,
+    ))
+    .await;
     Ok(CloseDriveOutcome::Stopped)
 }
 
