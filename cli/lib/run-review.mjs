@@ -60,9 +60,6 @@ export async function collectReview({ opts, resolveBackend, requestBackend, load
       ? failure({ code: "runs_request_invalid", message: result.message }) : malformed();
     if (!commit(result.head) || !words(result.reader) || !words(result.id) || !positive.test(result.id) ||
         !Number.isSafeInteger(result.number) || result.number < 1 ||
-        (result.previous != null && !commit(result.previous)) ||
-        (result.proof != null && (result.state !== "yes" || result.proof.first !== result.previous ||
-          !["first", "second", "remoteBase", "tree"].every(key => commit(result.proof[key])))) ||
         (result.retried !== undefined && typeof result.retried !== "boolean") ||
         (result.state === "not-yet" ? !words(result.reason) : result.reason != null) ||
         (ask ? result.number !== body.number || !["waiting", "yes", "not-yet"].includes(result.state)

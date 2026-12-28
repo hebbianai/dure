@@ -180,26 +180,38 @@ impl SqliteDomainStore {
 
     // No transaction spans a forge request, Git or an inbox call. Compare the
     // opening's version seen before the request, including changes on other heads.
-    pub async fn save_review(&self, q: &Review, expected: i64) -> Result<Option<Review>, Error> {
+    // Only the sender can tell whether an uncertain message is still being
+    // typed. A retry names the exact message it wants to replace.
+    pub async fn save_review(
+        &self,
+        q: &Review,
+        expected: i64,
+        reissue: Option<i64>,
+    ) -> Result<Option<Review>, Error> {
         let mut db = self.pool.acquire().await.map_err(failed)?;
         begin_immediate(&mut db, WRITE).await?;
-        let result = save(&mut db, q, expected).await;
+        let result = save(&mut db, q, expected, reissue).await;
         finish_transaction(&mut db, WRITE, result).await
     }
 
-    // Defer closed PRs until a reopen. An answer already given still goes
-    // to the author. Only the first pending change per question can pass.
+    // Answers to the author stay in order. A question goes to the reader
+    // and never waits for an answer to reach the author. Earlier questions
+    // were cancelled by the write that replaced them.
     pub async fn pending_reviews(&self, now: i64) -> Result<Vec<Message>, Error> {
-        let rows=sqlx::query("SELECT q.*,m.delivery,m.id AS message_id,m.state AS decision,m.reason,m.speaker
+        let rows = sqlx::query(
+            "SELECT q.*,m.delivery,m.id AS message_id,m.state AS decision,m.reason,m.speaker
             FROM pull_request_review_messages m JOIN pull_request_questions q ON q.slot=m.slot
             WHERE m.delivery IN ('waiting','retry') AND m.due_ms<=?
-            AND NOT EXISTS (SELECT 1 FROM pull_request_review_messages earlier
-                WHERE earlier.slot=m.slot AND earlier.id<m.id AND earlier.delivery IN ('waiting','retry'))
-            AND (m.state<>'waiting' OR (SELECT kind FROM pull_request_events
-                WHERE json_extract(event_json,'$.pullRequest.url')=json_extract(q.review_json,'$.url')
-                AND kind<>'pr.checks' ORDER BY occurred_at_ms DESC,sequence DESC LIMIT 1) NOT IN ('pr.closed','pr.merged'))
-            ORDER BY m.id LIMIT 128")
-            .bind(now).fetch_all(&self.pool).await.map_err(failed)?;
+            AND (m.state='waiting' OR NOT EXISTS (
+                SELECT 1 FROM pull_request_review_messages earlier
+                WHERE earlier.slot=m.slot AND earlier.id<m.id AND earlier.state<>'waiting'
+                AND earlier.delivery IN ('waiting','retry')))
+            ORDER BY m.id LIMIT 128",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
         rows.iter()
             .map(|row| {
                 let mut question = Review::read(row)?;
@@ -225,7 +237,8 @@ impl SqliteDomainStore {
 
     pub async fn review_delivery(&self, id: i64, status: &str, now: i64) -> Result<bool, Error> {
         let result=sqlx::query("UPDATE pull_request_review_messages SET delivery=?1,
-            due_ms=CASE WHEN ?1='retry' THEN ?2+min(1800000,15000 << min(attempts,7)) ELSE 0 END,
+            due_ms=CASE ?1 WHEN 'waiting' THEN ?2+15000
+                           WHEN 'retry' THEN ?2+min(1800000,15000 << min(attempts,7)) ELSE 0 END,
             attempts=attempts+(?1='retry')
             WHERE id=?3 AND (delivery IN ('waiting','retry') OR (delivery='uncertain' AND ?1 IN ('told','waiting')))")
             .bind(status).bind(now).bind(id).execute(&self.pool).await.map_err(failed)?;
@@ -246,6 +259,7 @@ async fn save(
     db: &mut SqliteConnection,
     q: &Review,
     expected: i64,
+    reissue: Option<i64>,
 ) -> Result<Option<Review>, Error> {
     let old = current(db, &q.opening, &q.head).await?;
     let asking = q.id == 0;
@@ -261,15 +275,13 @@ async fn save(
                 return Ok(None);
             }
             if prev.reader == q.reader {
-                let same = if asking {
-                    prev.state != "waiting"
-                        || !matches!(prev.delivery.as_str(), "uncertain" | "cancelled")
-                } else {
-                    prev.state == q.state
-                        && prev.details.reason == q.details.reason
-                        && prev.delivery != "uncertain"
-                };
-                if same {
+                let retry = reissue == Some(prev.revision)
+                    && (prev.delivery == "uncertain" || (asking && prev.delivery == "cancelled"));
+                if (asking && prev.state != "waiting")
+                    || (!retry
+                        && (asking
+                            || (prev.state == q.state && prev.details.reason == q.details.reason)))
+                {
                     return Ok(old);
                 }
                 request = Some(prev.id);

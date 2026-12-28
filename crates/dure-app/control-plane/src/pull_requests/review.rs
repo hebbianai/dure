@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     BackendDispatchError, BackendRequest,
-    agent_inbox::{AgentInbox, Attempt, Hearing, InboxMessage, Typing},
+    agent_inbox::{AgentInbox, Attempt, Hearing, InboxMessage, InboxMessageIds, Typing},
     agent_name,
     agent_process::{self, Peer},
     agent_spawn_parents::{RunParent, run_parents},
@@ -14,6 +14,7 @@ use dure_source_control::forge::{HeadPullRequest, HeadRevision};
 
 pub(crate) const REVIEW: &str = "agent_runtime.pr_review.review";
 pub(crate) const ANSWER: &str = "agent_runtime.pr_review.answer";
+const NO_QUESTION: &str = "This question is no longer open. It may have gone to another reader.";
 const UNREAD: &str = "Dure can't read the current pull request head from GitHub.";
 const PROCESS: &str = "Dure can't verify that this process belongs to the reader on this computer.";
 fn failed<T>(_: T) -> String {
@@ -102,7 +103,7 @@ async fn run(
             .review(id)
             .await
             .map_err(failed)?
-            .ok_or("This question went to another reader.")?;
+            .ok_or(NO_QUESTION)?;
         if agent_process::of_the_agent(state, &asked.reader, peer)
             .await
             .is_err()
@@ -170,21 +171,26 @@ async fn run(
     {
         return Err(PROCESS.into());
     }
+    let current = state
+        .store
+        .review_at(&event.event_id, &revision.head_ref_oid)
+        .await
+        .map_err(failed)?;
     if reply.is_none() {
-        // A decision belongs to this head and base even after its reader leaves.
-        if let Some(q) = state
-            .store
-            .review_at(&event.event_id, &revision.head_ref_oid)
-            .await
-            .map_err(failed)?
+        // A decision survives its reader. A queued question can itself be
+        // starting the reader, before there is a session root to check.
+        if let Some(q) = &current
             && q.details.base == revision.base_ref_name
-            && q.state != "waiting"
+            && (q.state != "waiting" || (q.reader == reader && delivering(state, q)))
         {
+            let (_, name) = names(state, &author, &q.reader).await?;
             if q.reader != reader {
-                return Err("Another reader already answered for this commit.".into());
+                return Err(match &q.details.reason {
+                    Some(reason) => format!("Not yet from {name}: {reason}"),
+                    None => format!("{name} already said yes to this commit."),
+                });
             }
-            let (_, name) = names(state, &author, &reader).await?;
-            return Ok(result(&q, &name, false));
+            return Ok(result(q, &name, false));
         }
         independent(state, &author, &reader, n).await?;
         available(state, &author, &reader).await?;
@@ -195,6 +201,7 @@ async fn run(
         &reader,
         &revision,
         Observation {
+            current,
             version,
             checkout: Some(checkout),
             backend,
@@ -349,7 +356,7 @@ pub(crate) async fn independent(
     Ok(())
 }
 
-async fn available(
+pub(crate) async fn available(
     state: &ServiceState,
     author: &AgentIdV1,
     reader: &AgentIdV1,
@@ -367,9 +374,20 @@ async fn available(
             "{name} can't answer here. Choose a local reader on Linux or macOS."
         ));
     }
-    if matches!(read_from(&state.store,reader).await,Ok(AgentRuntimeObservedV1::Transitioning{transition,..}) if transition.is_dormant())
+    if let Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) =
+        read_from(&state.store, reader).await
+        && transition.is_dormant()
     {
-        return Ok(());
+        if transition.dormant_conversation().is_some()
+            || crate::agent_runtime_transition_apply::deferred::rests_for_a_message(state, reader)
+                .await
+                .is_some()
+        {
+            return Ok(());
+        }
+        return Err(format!(
+            "{name} can't be woken by a message. Start it or choose another reader."
+        ));
     }
     if let Ok(root) = agent_process::session_root(state, reader).await {
         #[cfg(test)]
@@ -397,6 +415,7 @@ async fn available(
 }
 
 pub(crate) struct Observation {
+    pub current: Option<Review>,
     pub version: i64,
     pub checkout: Option<String>,
     pub backend: Option<String>,
@@ -415,18 +434,40 @@ pub(crate) async fn decide(
     let (_, name) = names(state, &event.subject.agent_id, reader).await?;
     let now = crate::now_ms().map_err(failed)?;
     let head = &rev.head_ref_oid;
+    let mut reissue = None;
     let mut retried = false;
     let q = if let Some((old, choice, reason)) = answer {
         if old.opening != event.event_id
             || &old.head != head
             || old.details.base != rev.base_ref_name
         {
+            if let Some(q) = &observation.current
+                && q.reader == *reader
+                && q.details.base == rev.base_ref_name
+                && q.details.proof.is_some()
+            {
+                return Err(format!(
+                    "Your yes carried over to {}. To change it, answer question {}.",
+                    &head[..7],
+                    q.id
+                ));
+            }
             return Err(format!(
                 "PR #{} now waits for {name}'s yes on {} against {}.",
                 event.pull_request.number,
                 &head[..7],
                 rev.base_ref_name
             ));
+        }
+        if let Some(current) = &observation.current
+            && current.id == old.id
+            && current.state == choice
+            && current.details.reason == reason
+        {
+            if current.delivery != "uncertain" || delivering(state, current) {
+                return Ok(result(current, &name, false));
+            }
+            reissue = Some(current.revision);
         }
         let mut q = old.clone();
         q.state = choice.into();
@@ -443,16 +484,15 @@ pub(crate) async fn decide(
             now,
         );
         q.details.backend = observation.backend;
-        let current = store
-            .review_at(&event.event_id, head)
-            .await
-            .map_err(failed)?;
-        if let Some(current) = current {
-            retried = current.reader == *reader
-                && current.delivery == "uncertain"
-                && current.state == "waiting"
-                && current.details.base == rev.base_ref_name;
+        if let Some(current) = observation.current {
             if current.reader == *reader && current.details.base == rev.base_ref_name {
+                if current.state == "waiting"
+                    && matches!(current.delivery.as_str(), "cancelled" | "uncertain")
+                    && !delivering(state, &current)
+                {
+                    reissue = Some(current.revision);
+                    retried = current.delivery == "uncertain";
+                }
                 q.details.previous = current.details.previous;
             }
         } else if let Some(old) = store
@@ -493,10 +533,10 @@ pub(crate) async fn decide(
         return Err(failed(()));
     }
     let saved = store
-        .save_review(&q, observation.version)
+        .save_review(&q, observation.version, reissue)
         .await
         .map_err(failed)?
-        .ok_or("The review changed while Dure checked GitHub. Run review again.")?;
+        .ok_or("The review changed while Dure checked GitHub. Try again.")?;
     state.pull_requests.review_changed.notify_one();
     Ok(result(&saved, &name, retried))
 }
@@ -505,6 +545,25 @@ fn result(q: &Review, name: &str, retried: bool) -> Value {
     let d = &q.details;
     json!({"schemaVersion":1,"id":q.id.to_string(),"number":d.number,"head":q.head,"reader":name,"state":q.state,
         "reason":d.reason,"previous":d.previous,"proof":d.proof,"retried":retried})
+}
+
+fn message_ids(q: &Review, sequence: i64) -> InboxMessageIds {
+    follow::ids(&q.details.url, "manual", sequence)
+}
+
+// The durable mark precedes typing. While this Host still owns that
+// attempt, a repeated command must leave its message alone.
+fn delivering(state: &ServiceState, q: &Review) -> bool {
+    match q.delivery.as_str() {
+        "waiting" | "retry" => true,
+        "uncertain" => matches!(
+            state
+                .typed_messages
+                .attempt(&message_ids(q, q.revision).input_id),
+            Attempt::Typing | Attempt::Held | Attempt::Accepted
+        ),
+        _ => false,
+    }
 }
 
 fn message(q: &Review, sequence: i64, author: &str, name: &str) -> InboxMessage {
@@ -526,7 +585,7 @@ fn message(q: &Review, sequence: i64, author: &str, name: &str) -> InboxMessage 
         ),
     };
     InboxMessage {
-        ids: follow::ids(url, "manual", sequence),
+        ids: message_ids(q, sequence),
         title: format!("Review of PR #{n}"),
         markdown: text,
         hearing: Hearing::NextTurn,
@@ -543,9 +602,7 @@ async fn send(state: &ServiceState, id: i64, q: &Review) -> Result<(), DomainSto
         &q.details.author
     };
     if !store.review_agent_present(agent).await? {
-        if let Ok(now) = crate::now_ms() {
-            store.review_delivery(id, "retry", now).await?;
-        }
+        store.review_delivery(id, "cancelled", 0).await?;
         return Ok(());
     }
     let recipient = ChildParent::Agent {
@@ -553,7 +610,9 @@ async fn send(state: &ServiceState, id: i64, q: &Review) -> Result<(), DomainSto
         session: None,
     };
     let inbox = AgentInbox::waking(state, &recipient).await;
-    let status = if let Ok(Some(inbox)) = inbox
+    let status = if matches!(&inbox, Err(e) if e.code == "agent_inbox_busy") {
+        "waiting"
+    } else if let Ok(Some(inbox)) = inbox
         && let Ok((author, reader)) = names(state, &q.details.author, &q.reader).await
     {
         if !state.is_mutation_authority()
@@ -577,6 +636,7 @@ async fn send(state: &ServiceState, id: i64, q: &Review) -> Result<(), DomainSto
                 return Ok(());
             }
             Ok(()) => "told",
+            Err(e) if e.code == "agent_inbox_busy" => "waiting",
             Err(e) if e.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => "uncertain",
             Err(_) => "retry",
         }

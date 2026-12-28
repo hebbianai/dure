@@ -7219,12 +7219,21 @@ describe("one reader for an observed pull request", () => {
   });
   it.each([
     { state: "yes", head: "7ac412e" }, { state: "yes", reader: 1 }, { state: "yes", id: "x" },
-    { state: "waiting", previous: "abcdef" }, { state: "refused" }, { state: "not-yet" },
-    { state: "yes", schemaVersion: 2 }, { state: "yes", proof: {} }, null,
+    { state: "refused" }, { state: "not-yet" },
+    { state: "yes", schemaVersion: 2 }, null,
   ])("reports a malformed reply as runs_response_invalid %j", async reply => {
     const result = await run(review, reply);
     expect(result.report.error?.code).toBe("runs_response_invalid");
     expect(result.code).not.toBe(0);
+  });
+  it.each([
+    [{ state: "waiting", previous: "abcdef" }, "Finch's yes was for abcdef. PR #42 now waits for its yes on 7ac412e.", 2],
+    [{ state: "yes", proof: {} }, head, 0],
+  ])("leaves previous and proof to the backend for %j", async (reply, expected, exit) => {
+    const { text, code, report } = await run(review, reply);
+    expect(text).toBe(expected);
+    expect(code).toBe(exit);
+    expect(report.review).toMatchObject(reply);
   });
   it("names a non-default backend in a question and accepts a leading dash after --", async () => {
     const result = await run([...review, "--backend", "work"], { state: "waiting" });

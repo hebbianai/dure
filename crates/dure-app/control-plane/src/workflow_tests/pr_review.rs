@@ -20,6 +20,11 @@ async fn decide(
         reader,
         rev,
         Observation {
+            current: state
+                .store
+                .review_at(&event.event_id, &rev.head_ref_oid)
+                .await
+                .unwrap(),
             checkout,
             version,
             backend: Some("work".into()),
@@ -318,6 +323,7 @@ async fn pr_review_excludes_self_and_both_directions_of_the_recorded_line_but_al
     assert!(independent(&state, &a, &b, 12).await.is_ok());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_live_head() {
     use super::child_result_delivery_tests::{register_child_project, spawn_registered_child};
@@ -411,7 +417,18 @@ async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_l
     let stale = review::dispatch(&state, &other, Some(&peer(21)))
         .await
         .unwrap();
-    assert_eq!(stale["message"], "This question went to another reader.");
+    assert_eq!(
+        stale["message"],
+        "This question is no longer open. It may have gone to another reader."
+    );
+    state.phone_hub.secrets.test().roots.remove(reader.as_str());
+    assert_eq!(review().await, first, "the reader is still starting");
+    state
+        .phone_hub
+        .secrets
+        .test()
+        .roots
+        .insert(reader.as_str().into(), peer(10).0);
     assert_eq!(review().await, first);
     let mut wire = ask.clone();
     wire.operation = ANSWER.into();
@@ -432,6 +449,20 @@ async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_l
             .contains("bbbbbbb")
     );
     show("OPEN", live('a'));
+    let mut alternative = ask.clone();
+    alternative.body["readerId"] = json!(previous);
+    let mut no = wire.clone();
+    no.body = json!({"schemaVersion":1,"id":first["id"],"answer":"not-yet","reason":"결제 내역"});
+    assert_eq!(
+        review::dispatch(&state, &no, Some(&peer(12)))
+            .await
+            .unwrap()["state"],
+        "not-yet"
+    );
+    assert_eq!(
+        review::dispatch(&state, &alternative, None).await.unwrap()["message"],
+        "Not yet from reader: 결제 내역"
+    );
     assert_eq!(answer(Some(peer(12))).await["state"], "yes");
     assert_eq!(review().await["state"], "yes");
     state.store.close().await;
@@ -442,6 +473,12 @@ async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_l
     let after = review::dispatch(&reopened, &ask, None).await.unwrap();
     assert_eq!(after["id"], first["id"]);
     assert_eq!(after["state"], "yes");
+    assert_eq!(
+        review::dispatch(&reopened, &alternative, None)
+            .await
+            .unwrap()["message"],
+        "reader already said yes to this commit."
+    );
 }
 
 async fn removed(state: &ServiceState, reader: &AgentIdV1) {
@@ -461,7 +498,7 @@ async fn removed(state: &ServiceState, reader: &AgentIdV1) {
 }
 
 #[tokio::test]
-async fn pr_review_busy_reader_backs_off_without_asking_github_and_recovers_after_restart() {
+async fn pr_review_busy_reader_waits_one_tick_without_asking_github_and_recovers_after_restart() {
     let (_root, _repo, state, reader, prompts, _) =
         terminal(vec![DeliveryOutcome::Succeed], 0).await;
     let author = known_agent(&state, "orbit", "example").await;
@@ -481,7 +518,22 @@ async fn pr_review_busy_reader_backs_off_without_asking_github_and_recovers_afte
     assert!(prompts.requests().is_empty());
     let id = first["id"].as_str().unwrap().parse().unwrap();
     let question = state.store.review(id).await.unwrap().unwrap();
-    assert_eq!(question.delivery, "retry");
+    assert_eq!(question.delivery, "waiting");
+    make_due(&state).await;
+    resume(&state).await.unwrap();
+    assert_eq!(
+        state.store.review(id).await.unwrap().unwrap().delivery,
+        "waiting"
+    );
+    assert!(
+        state
+            .store
+            .pending_reviews(crate::now_ms().unwrap() + 15000)
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| m.id == question.revision)
+    );
     super::terminal_inbox_tests::report(&state, &binding, "waiting", ("none", None));
     resume(&state).await.unwrap();
     assert!(prompts.requests().is_empty(), "the pause still holds");
@@ -594,6 +646,19 @@ async fn pr_review_replacement_retarget_and_uncertain_terminal_require_an_explic
     )
     .await
     .unwrap();
+    let stale = decide(
+        &state,
+        &event,
+        &other,
+        &live('a'),
+        None,
+        Some((&q, "not-yet", Some("too late".into()))),
+    )
+    .await;
+    assert_eq!(
+        stale.unwrap_err(),
+        "The review changed while Dure checked GitHub. Try again."
+    );
     let mut rev = live('a');
     rev.base_ref_name = "release".into();
     let moved = decide(&state, &event, &other, &rev, None, None)
@@ -685,6 +750,37 @@ async fn pr_review_decide_carries_the_last_yes_through_a_real_merge_but_never_a_
         assert_eq!(answer["previous"], q.head);
         assert_eq!(answer["state"], if conflict { "waiting" } else { "yes" });
         assert_eq!(answer["proof"].is_object(), !conflict);
+        if !conflict {
+            let stale = decide(
+                &state,
+                &event,
+                &reader,
+                &rev,
+                None,
+                Some((&q, "not-yet", Some("stop".into()))),
+            )
+            .await
+            .unwrap_err();
+            let id = answer["id"].as_str().unwrap();
+            assert!(stale.contains(&format!("question {id}")), "{stale}");
+            let carried = state
+                .store
+                .review(id.parse().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            let changed = decide(
+                &state,
+                &event,
+                &reader,
+                &rev,
+                None,
+                Some((&carried, "not-yet", Some("stop".into()))),
+            )
+            .await
+            .unwrap();
+            assert_eq!(changed["state"], "not-yet");
+        }
     }
 }
 
@@ -725,4 +821,114 @@ async fn pr_review_refuses_a_parent_session_with_several_possible_leads() {
             .unwrap_err(),
         "Dure can't tell who started these agents."
     );
+}
+
+#[tokio::test]
+async fn pr_review_neither_typing_nor_a_held_first_prompt_repeats_a_question_or_answer() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    for answering in [false, true] {
+        let (_root, _repo, state, recipient, prompts, release) = terminal(
+            vec![DeliveryOutcome::Fail(
+                "workflow_prompt_held_for_start",
+                true,
+            )],
+            1,
+        )
+        .await;
+        super::first_prompt_tests::host_says(&state, &recipient, json!({"state":"held"})).await;
+        let other = known_agent(&state, "other", "example").await;
+        let (author, reader) = if answering {
+            (&recipient, &other)
+        } else {
+            (&other, &recipient)
+        };
+        let [event, _] = failed_checks(&state, author, "run-held").await;
+        let first = decide(&state, &event, reader, &live('a'), None, None)
+            .await
+            .unwrap();
+        let id = first["id"].as_str().unwrap().parse().unwrap();
+        let repeat = async || {
+            let q = state.store.review(id).await.unwrap().unwrap();
+            let reply = answering.then_some((&q, "yes", None));
+            decide(&state, &event, reader, &live('a'), None, reply)
+                .await
+                .unwrap()
+        };
+        let original = repeat().await;
+        let before = state.store.review(id).await.unwrap().unwrap();
+        let sending = resume(&state);
+        tokio::pin!(sending);
+        tokio::select! {
+            _ = &mut sending => panic!("the receipt should be pending"),
+            ready = eventually(async || !prompts.requests().is_empty()) => ready.unwrap()
+        }
+        let check = async || {
+            assert_eq!(repeat().await, original);
+            let current = state.store.review(id).await.unwrap().unwrap();
+            assert_eq!(current.revision, before.revision);
+            assert_eq!(current.delivery, "uncertain");
+        };
+        check().await;
+        release.notify_one();
+        sending.await.unwrap();
+        check().await;
+        assert_eq!(settle_all(&state, FirstPrompt::Written).await, 1);
+        assert_eq!(repeat().await, original);
+        resume(&state).await.unwrap();
+        assert_eq!(prompts.requests().len(), 1);
+        assert_eq!(
+            state.store.review(id).await.unwrap().unwrap().delivery,
+            "told"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pr_review_a_removed_recipient_is_cancelled() {
+    let (_root, mut state, _, _) = fixture(vec![]).await;
+    make_fixture_mutation_authority(&mut state);
+    let author = known_agent(&state, "orbit", "example").await;
+    let reader = known_agent(&state, "finch", "example").await;
+    let [event, _] = failed_checks(&state, &author, "run-removed").await;
+    let question = decide(&state, &event, &reader, &live('a'), None, None)
+        .await
+        .unwrap();
+    removed(&state, &reader).await;
+    resume(&state).await.unwrap();
+    let id = question["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        state.store.review(id).await.unwrap().unwrap().delivery,
+        "cancelled"
+    );
+    assert!(
+        state
+            .store
+            .pending_reviews(i64::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pr_review_a_resting_terminal_must_be_wakeable_by_a_message() {
+    for (provider, can_wake) in [("cursor", false), ("codex", true)] {
+        let (_root, mut state, launcher, asleep, _repo) =
+            super::runtime_transition_deferred_tests::hibernated_native("resting-reader", provider)
+                .await;
+        make_fixture_mutation_authority(&mut state);
+        let author = known_agent(&state, "orbit", "example").await;
+        let reader = &asleep.intent.source.agent_id;
+        let answer = available(&state, &author, reader).await;
+        if can_wake {
+            answer.unwrap();
+        } else {
+            assert_eq!(
+                answer.unwrap_err(),
+                "resting-reader can't be woken by a message. Start it or choose another reader."
+            );
+        }
+        assert!(launcher.requests().is_empty());
+    }
 }
