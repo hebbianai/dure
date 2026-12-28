@@ -112,6 +112,56 @@ async fn a_busy_terminal_agent_moves_into_chat_once_at_rest() {
     stop(&state, &agent_id, "chat-close").await;
 }
 
+/// The model and effort picked inside the terminal, which Dure was never told,
+/// go into Chat with the conversation, also in a move that waited (#1925).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux, control-plane driver and app-server protocol fixture; run pnpm test:hmux-on-demand"]
+async fn a_move_into_chat_keeps_the_model_picked_inside_the_terminal() {
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal_that_can_chat("at-rest-chat-recorded", SAVED).await;
+    let mut body = change(&agent_id, None);
+    body.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+    let waits = ask(&state, "chat-recorded", &body, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"interactionProfile": "structured_protocol"})
+    );
+    let rollout = disposable_home().join(".codex/sessions/2026/10/31");
+    fs::create_dir_all(&rollout).unwrap();
+    let rollout = rollout.join(format!("rollout-2026-10-31T00-00-00-{SAVED}.jsonl"));
+    // The time keeps it from tests that relaunch this conversation themselves.
+    let turn = json!({"timestamp": "2026-10-31T00:00:00.000Z", "type": "turn_context",
+        "payload": {"model": MODEL, "effort": "low", "collaboration_mode": {"mode": "default"}}});
+    let meta = json!({"timestamp": "2026-10-31T00:00:00.000Z", "type": "session_meta",
+        "payload": {"id": SAVED}});
+    fs::write(&rollout, format!("{meta}\n{turn}\n")).unwrap();
+
+    rests(&hmux, &source);
+    let tried = look(&state, &agent_id).await;
+    fs::remove_file(&rollout).unwrap();
+    assert_eq!(tried, Tried::Applied);
+    let moved = selection(&state, &agent_id).await;
+    assert_eq!(
+        (
+            moved.interaction_profile,
+            moved.model,
+            moved.effort.as_ref().map(|effort| effort.as_str())
+        ),
+        (
+            AgentInteractionProfileV1::StructuredProtocol,
+            model(MODEL).model,
+            Some("low")
+        )
+    );
+    stop(&state, &agent_id, "chat-recorded-close").await;
+}
+
 /// A Chat that does not start leaves no Agent stopped: it runs in a terminal
 /// again, on what it ran on, and the change says why it ended.
 #[tokio::test]

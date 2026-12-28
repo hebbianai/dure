@@ -1035,6 +1035,7 @@ pub(super) async fn load_or_admit_with_activation(
         stopped_turn
     })
     .going_on_with_another_model(at_rest.goes_on());
+    let intent = super::session_settings::with_recorded_chat_selection(state, intent).await;
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
@@ -1455,9 +1456,12 @@ pub(super) async fn validate_replay(
             && transition.intent.source_stop_policy != body.source_stop_policy)
         || !execution_matches
         || !names_target_provider(body, &transition.intent)
-        // A move stores the launch it picked (#2857), which its request asks
-        // for only in part.
-        || if transition.intent.moves_provider() {
+        // A move stores the launch it picked (#2857) or the one the
+        // conversation last ran on (#1925), which its request asks for only in
+        // part.
+        || if transition.intent.moves_provider()
+            || super::session_settings::enters_chat(&transition.intent)
+        {
             !asks_admitted_launch(body, &transition.intent)
         } else {
             transition.intent.target_launch_selection != body.target_launch_selection

@@ -1197,7 +1197,10 @@ async fn body_over(
         share_conversations: change.shares_conversations,
         target_execution_profile,
         target_provider_id: None,
-        target_launch_selection: Some(change.choice.launch_over(source)),
+        // Without a model or effort of its choice, the Agent keeps what it
+        // last ran on, as in a change that doesn't wait.
+        target_launch_selection: (change.choice.model.is_some() || change.choice.effort.is_some())
+            .then(|| change.choice.launch_over(source)),
     })
 }
 
