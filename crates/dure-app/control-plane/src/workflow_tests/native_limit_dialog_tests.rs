@@ -232,6 +232,7 @@ impl Claude {
                     continue_after_reset,
                     groups: Vec::new(),
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )
@@ -793,6 +794,7 @@ async fn a_held_limit_attempt_starts_only_while_claude_stands_at_its_limit() {
         turn_completed_count: None,
         limit_resets_at_ms: None,
         source_credential_generation: None,
+        go_on_window: None,
     };
     claude
         .state()

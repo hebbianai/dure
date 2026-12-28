@@ -43,6 +43,7 @@ mod ignored_files;
 mod local_exclude;
 mod reclaim;
 mod storage;
+mod subfolder;
 mod worktree_link;
 pub use background::in_background;
 pub use build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaim_build_output};
@@ -66,6 +67,7 @@ pub use storage::{
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,
     inspect_checkout_storage, list_checkouts,
 };
+pub use subfolder::{same_checkout_directory, same_checkout_subfolder};
 pub use worktree_link::{
     linked_worktree_repository, main_checkout_of_worktree, project_folder_to_trust,
 };

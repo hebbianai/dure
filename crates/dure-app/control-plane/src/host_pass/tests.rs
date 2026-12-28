@@ -85,6 +85,7 @@ impl FakeHosts {
                     continue_after_reset: false,
                     groups: Vec::new(),
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )

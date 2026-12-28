@@ -413,6 +413,7 @@ async fn recovery_pool_fixture_on(
                     Vec::new()
                 },
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -1600,6 +1601,40 @@ async fn recovery_configuration_is_shared_and_replays_without_overwriting_newer_
     .await;
     assert_eq!(latest["result"]["policy"], changed["result"]["policy"]);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
+/// The accounts of other providers an agent goes on with are answered beside
+/// the policy, in both answers: a released app refuses a policy with a key it
+/// doesn't know (#2857).
+#[tokio::test]
+async fn the_policy_keeps_the_shape_released_apps_read() {
+    let (_root, state, _, _) = recovery_fixture(false).await;
+    let elsewhere = json!([{ "name": "Work", "profile": { "schemaVersion": 1,
+        "providerId": "claude", "referenceId": "work", "credentialGeneration": "generation-1" } }]);
+    let put = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.put",
+        "account_recovery.v1",
+        json!({ "schemaVersion": 1, "providerId": "codex", "expectedRevision": 1,
+            "idempotencyKey": "terminals-too", "enabled": false, "accounts": [],
+            "goOnWith": elsewhere, "terminalsGoOnWith": elsewhere }),
+    )
+    .await;
+    let get = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.get",
+        "account_recovery.v1",
+        json!({ "schemaVersion": 1, "providerId": "codex" }),
+    )
+    .await;
+    for answer in [&put["result"], &get["result"]] {
+        assert_eq!(answer["goOnWith"], elsewhere, "{answer}");
+        assert_eq!(answer["terminalsGoOnWith"], elsewhere);
+        assert_eq!(answer["policy"]["revision"], 2);
+        for key in ["goOnWith", "terminalsGoOnWith", "terminalsGoOnSinceMs"] {
+            assert!(answer["policy"].get(key).is_none(), "{key}");
+        }
+    }
 }
 
 /// An app publishes its whole selection, and `provider_recovery.get` serves
@@ -3126,6 +3161,7 @@ async fn a_turn_claude_began_after_the_limit(
                 continue_after_reset: true,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -3934,6 +3970,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
                             accounts: vec!["default".into(), "other".into()],
                         }],
                         go_on_with: None,
+                        terminals_go_on_with: None,
                     },
                     policy.updated_at_ms,
                 )
@@ -4238,6 +4275,7 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
                                 continue_after_reset: false,
                                 groups,
                                 go_on_with: None,
+                                terminals_go_on_with: None,
                             },
                             policy.updated_at_ms,
                         )
@@ -4532,6 +4570,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
                     accounts: vec!["default".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy.updated_at_ms,
         )
@@ -4714,6 +4753,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
                     accounts: vec!["default".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             chat_policy.updated_at_ms,
         )
@@ -5061,6 +5101,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
                     continue_after_reset: false,
                     groups: vec![],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -5245,6 +5286,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
                 continue_after_reset: false,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -5301,6 +5343,7 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
                 continue_after_reset: false,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -5686,6 +5729,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
                     accounts: vec!["default".into(), "home".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )

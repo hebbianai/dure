@@ -108,6 +108,8 @@ export const settings: Record<string, string> = {
 	"settings.recovery.continueAfterReset": "Continuar cuando se restablezca el límite",
 	"settings.recovery.continueAfterResetDescription": "Si no hay ninguna cuenta permitida disponible y el proveedor indicó cuándo se restablece su límite, el servidor continúa la misma solicitud una vez, unos minutos después del restablecimiento, incluso con Dure cerrado. Si el límite sigue vigente, la conversación te espera.",
 	"settings.recovery.goOnWithDescription": "Cuando todas las cuentas de aquí alcanzan su límite, un agente de chat pasa a {provider} y continúa, con una línea que lo indica.",
+	"settings.recovery.goOnWithDescriptionTerminals": "Cuando todas las cuentas de aquí alcanzan su límite, un agente de terminal pasa a {provider} y continúa, con una línea que lo indica.",
+	"settings.recovery.goOnWithDescriptionBoth": "Cuando todas las cuentas de aquí alcanzan su límite, los agentes de chat y de terminal pasan a {provider} y continúan, con una línea que lo indica.",
 	"settings.recovery.server": "Servidor",
 	"settings.recovery.accounts": "Cuentas permitidas y orden",
 	"settings.recovery.runningAgents": "{count} en ejecución · {names}",
