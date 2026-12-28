@@ -5789,6 +5789,163 @@ describe("페어링한 컴퓨터", () => {
     }
   });
 
+  function sessionSwipe(root: HTMLElement) {
+    return (selector: string, from: number, to: number, claimed: boolean) => {
+      const target = pick(root, selector);
+      for (const [type, x, at] of [["touchstart", from, 0], ["touchmove", to, 200], ["touchend", to, 220]] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperties(event, {
+          touches: { value: type === "touchend" ? [] : [{ clientX: x, clientY: 300 }] }, timeStamp: { value: at },
+        });
+        target.dispatchEvent(event);
+        if (type === "touchmove") expect(event.defaultPrevented).toBe(claimed);
+      }
+    };
+  }
+
+  it.each(["chat", "terminal"])("holds Work open through a pending detach and redraw on the %s tab", async (tab) => {
+    const root = await openConversation();
+    if (tab === "terminal") pick(root, '.session__view[data-view="terminal"]').click();
+    const view = pick(root, ".view");
+    view.dispatchEvent(new Event("animationend"));
+    holdNextDetach = true;
+    const surface = tab === "chat" ? ".chat__row" : ".session__stage";
+    const swipe = sessionSwipe(root);
+    swipe(surface, 20, 190, true);
+    await settle();
+    expect(releaseHeldDetach).toBeDefined();
+    const held = () => {
+      const workspace = pick(root, ".workspace--detail.workspace--sliding");
+      expect(workspace.style.getPropertyValue("--work-offset")).toBe("100%");
+      return workspace;
+    };
+    const first = held();
+    pick(root, ".list-back").click();
+    swipe(surface, 20, 190, false);
+    expect(invocations.filter(({ command }) => command === "detach_session")).toHaveLength(1);
+    // A terminal read can fail while the phone is still letting go of it.
+    pendingTerminalReads.get(activeAttachmentId!)!.reject(new Error("Connection lost"));
+    await vi.waitFor(() => expect(held()).not.toBe(first));
+    releaseHeldDetach?.();
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__peek")).not.toBeNull();
+    expect(root.querySelector(".workspace--sliding")).toBeNull();
+    expect(view.classList.contains("motion-screen")).toBe(false);
+  });
+
+  it.each(["success", "superseded"] as const)("shows Connecting during a swiped reattach and prevents a second attach until %s", async (outcome) => {
+    const root = await openConversation();
+    pick(root, ".list-back").click();
+    await settle();
+    const view = pick(root, ".view");
+    view.dispatchEvent(new Event("animationend"));
+    holdNextWritableAttach = true;
+    const swipe = sessionSwipe(root);
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(releaseHeldWritableAttach).toBeDefined();
+    const attaches = () => invocations.filter(({ command }) => command === "attach_hub_session").length;
+    const before = attaches();
+    expect(before).toBe(2);
+    expect(root.querySelector(".workspace--settling")).toBeNull();
+    expect(pick(root, ".session--connecting .agent-chat-screen__machine").textContent).toBe(t("연결 중…"));
+    expect(pick(root, ".session--connecting .chat__composer").inert).toBe(true);
+    // A second swipe left starts no second attach.
+    swipe(".session--connecting", 300, 80, false);
+    expect(attaches()).toBe(before);
+    releaseHeldWritableAttach?.(outcome);
+    await settle();
+    expect(root.querySelector(".workspace--sliding")).toBeNull();
+    expect(root.querySelector(".session--connecting")).toBeNull();
+    expect(pick(root, ".workspace").style.getPropertyValue("--work-offset")).toBe("");
+    expect(view.classList.contains("motion-screen")).toBe(false);
+    if (outcome === "superseded") {
+      pick(root, ".workspace__peek").click();
+      await settle();
+      expect(attaches()).toBe(before + 1);
+    }
+    expect(root.querySelector(".workspace--detail .chat__input")).not.toBeNull();
+    expect(pick(root, ".workspace--detail .chat__composer").inert).toBe(false);
+  });
+
+  it("keeps a second swiped attach connecting after cancelling an earlier one before it settles", async () => {
+    const root = await openConversation();
+    pick(root, ".list-back").click();
+    await settle();
+    const swipe = sessionSwipe(root);
+    holdNextWritableAttach = true;
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    const releaseFirst = releaseHeldWritableAttach!;
+    pick(root, ".session--connecting .list-back").click();
+    await settle();
+    holdNextWritableAttach = true;
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    const releaseSecond = releaseHeldWritableAttach!;
+    releaseFirst("superseded");
+    await settle();
+    expect(pick(root, ".session--connecting .agent-chat-screen__machine").textContent).toBe(t("연결 중…"));
+    releaseSecond("success");
+    await settle();
+    expect(root.querySelector(".workspace--detail .chat__input")).not.toBeNull();
+    expect(pick(root, ".workspace--detail .chat__composer").inert).toBe(false);
+  });
+
+  it.each(["back", "swipe"] as const)("returns to Work via %s during a held swiped attach and ignores the late attach", async (way) => {
+    const root = await openConversation();
+    pick(root, ".list-back").click();
+    await settle();
+    const view = pick(root, ".view");
+    view.dispatchEvent(new Event("animationend"));
+    holdNextWritableAttach = true;
+    const swipe = sessionSwipe(root);
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(releaseHeldWritableAttach).toBeDefined();
+    expect(pick(root, ".session--connecting .agent-chat-screen__machine").textContent).toBe(t("연결 중…"));
+    expect(root.querySelector(".workspace--settling")).toBeNull();
+    if (way === "back") {
+      pick(root, ".session--connecting .list-back").click();
+    } else {
+      swipe(".session--connecting", 20, 190, true);
+    }
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__peek")).not.toBeNull();
+    expect(root.querySelector(".session--connecting")).toBeNull();
+    const detachesBefore = invocations.filter(({ command }) => command === "detach_session").length;
+    releaseHeldWritableAttach?.("success");
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__peek")).not.toBeNull();
+    expect(root.querySelector(".workspace--detail")).toBeNull();
+    expect(invocations.filter(({ command }) => command === "detach_session").length).toBeGreaterThan(detachesBefore);
+  });
+
+  it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {
+    const root = await openConversation();
+    const field = root.querySelector<HTMLTextAreaElement>(".chat__input")!;
+    field.value = "still writing";
+    field.dispatchEvent(new Event("input"));
+    const swipe = sessionSwipe(root);
+    const view = pick(root, ".view");
+    view.dispatchEvent(new Event("animationend"));
+    swipe(".chat__row", 20, 190, true);
+    await settle();
+    expect(view.classList.contains("motion-screen")).toBe(false);
+    expect(root.querySelector(".workspace__behind .chat__input")).toBe(field);
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(view.classList.contains("motion-screen")).toBe(false);
+    expect(root.querySelector(".workspace--detail .chat__input")).toBe(field);
+    expect(field.value).toBe("still writing");
+    pick(root, '.session__view[data-view="terminal"]').click();
+    swipe(".tray__keys", 20, 190, false);
+    pick(root, ".tray__toggle--history").click();
+    swipe(".session__stage", 20, 190, false);
+    await settle();
+    expect(root.querySelector(".tray__panel")).not.toBeNull();
+  });
+
   /** #3089: a conversation's back counts what waits on the list, and a swipe right opens the list. */
   it("counts on its back what waits on the list, and a swipe right opens the list", async () => {
     hubRows = [hubRow()];
@@ -5815,11 +5972,17 @@ describe("페어링한 컴퓨터", () => {
       root.querySelector(".chat__row")?.dispatchEvent(event);
     };
     swipe("touchstart", 20, 0);
+    const session = root.querySelector(".session");
     swipe("touchmove", 70, 150);
+    expect(pick(root, ".workspace--detail").style.getPropertyValue("--work-offset")).toBe("50px");
+    expect(root.querySelector(".session")).toBe(session);
     swipe("touchmove", 140, 300);
     swipe("touchend", 140, 300);
     await settle();
     expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+    pick(root, '.work-row__open[data-session-id="hub-asks"]').click();
+    await settle();
+    expect(root.querySelector(".session__title")?.textContent).toBe("질문");
   });
 
   it("shows a message from another conversation over the one open, and a tap opens that conversation", async () => {

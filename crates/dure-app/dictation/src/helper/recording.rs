@@ -137,6 +137,10 @@ impl Recording for HelperRecording {
         self.heard.clone()
     }
 
+    fn drain(&self) -> Option<Captured> {
+        self.heard.pending()
+    }
+
     fn finish(mut self: Box<Self>) -> Result<Captured, DictationError> {
         // The helper closes the microphone, sends what is still on its way
         // and ends.

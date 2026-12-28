@@ -26,9 +26,21 @@ pub trait Engine: Send + Sync {
     fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError>;
 }
 
+/// A quick guess can be replaced. Only a complete phrase can be settled.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reading {
+    Preview,
+    Phrase { previous_language: Option<String> },
+}
+
 /// A loaded model. The language is the speaker's to choose by speaking: an
 /// implementation detects it and never takes it from the keyboard layout.
 pub trait Transcriber: Send {
     /// Gives up with an error soon after `stop`.
-    fn transcribe(&mut self, speech: &Speech, stop: &Stop) -> Result<Transcript, DictationError>;
+    fn transcribe(
+        &mut self,
+        speech: &Speech,
+        reading: Reading,
+        stop: &Stop,
+    ) -> Result<Transcript, DictationError>;
 }

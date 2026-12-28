@@ -1689,9 +1689,8 @@ async fn observe_child(
     }))
 }
 
-/// A chat child's newest outcome. Its conversation is read only when it
-/// changed since the last reading, or while background work holds back the
-/// turn it finished.
+/// A chat child's newest outcome. A finished turn that has yet to reach
+/// the parent may still be held back by background work.
 async fn observe_chat_child(
     state: &ServiceState,
     child: &mut LinkedChild,
@@ -1701,7 +1700,15 @@ async fn observe_chat_child(
     if let Some(reading) = &child.conversation
         && reading.interaction_session_id == binding.interaction_session_id
     {
-        return Ok(reading.observation.clone());
+        // Under attention-only notifications we skip the provider check below.
+        // Enabling turn notices need not change the conversation.
+        let check_work = turns_reported
+            && matches!(&reading.observation, Observation::Outcome(current)
+                if current.outcome == ChildOutcomeV1::TurnCompleted
+                    && child.delivered.as_ref() != Some(&current.marker));
+        if !check_work {
+            return Ok(reading.observation.clone());
+        }
     }
     if binding.provider_id.as_str() == "claude" {
         state.compactions.observed(
