@@ -281,10 +281,10 @@ export async function collectRunsCommand({
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
     if (action === "follow-pr" || action === "follow-checks") {
-      const { followChecks, reviewsSupported, error } = await requestFollowChecks({ backend, requestBackend, agentId: selected.agentId,
+      const { error, ...status } = await requestFollowChecks({ backend, requestBackend, agentId: selected.agentId,
         choice: opts.rest[2] });
       if (error) return failure(error, owner());
-      return { ...base, ok: true, ...owner({ ...selected, followChecks: { ...selected.followChecks, enabled: followChecks } }), followChecks, reviewsSupported };
+      return { ...base, ok: true, ...owner({ ...selected, followChecks: { ...selected.followChecks, enabled: status.followChecks } }), ...status };
     }
     if (action === "keep-awake") {
       const { keepAwake, error } = await requestKeepAwake({ backend, requestBackend, agentId: selected.agentId,

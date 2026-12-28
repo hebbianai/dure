@@ -46,6 +46,7 @@ pub mod conversation_sharing;
 #[cfg(windows)]
 #[path = "conversation_sharing/windows.rs"]
 pub mod conversation_sharing;
+pub mod conversation_storage;
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, unix))]
 #[path = "../../control-plane/src/fixture_executable.rs"]

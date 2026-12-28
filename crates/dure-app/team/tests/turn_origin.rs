@@ -163,6 +163,7 @@ fn deliver(entry: &DeliverEntry) -> Deliver {
             seq: entry.thread,
             thread: entry.thread,
             sender,
+            update: None,
             body: "a message".to_string(),
             state: DeliveryState::Pending,
             created_at_ms: 1_000,

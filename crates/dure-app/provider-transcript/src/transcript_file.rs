@@ -57,6 +57,14 @@ impl Encoding {
     }
 }
 
+/// The plain transcript file name (`*.jsonl`) for a plain or zstd-compressed
+/// transcript file name, without checking whether another encoding sits beside
+/// it. Used for disk measurement where both files occupy space.
+#[must_use]
+pub fn transcript_plain_name(name: &str) -> Option<&str> {
+    Encoding::of(name).map(|(_, plain)| plain)
+}
+
 /// The name of the plain transcript a walk reads `path` as: its own name for
 /// a plain transcript, and the plain name for a compressed copy whose plain
 /// file is not beside it. `None` for any other file.
