@@ -92,11 +92,11 @@ pub(crate) async fn run(
     crate::private_driver_socket::validate_socket_target(&endpoint)?;
     let (program, script) = starting(&executable, std::env::var_os("PATH").as_deref())?;
     let mut command = Command::new(program);
+    command.args(script);
     if let Some(provider) = account {
         on_account(&mut command, &provider)?;
     }
     let mut child = command
-        .args(script)
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dure_provider_adapter::program_files::{folders_in, programs_in};
+use dure_provider_adapter::program_files::{folders_in, programs_in, starting};
 use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run_async_detailed};
 use serde_json::json;
 
@@ -321,9 +321,14 @@ impl ProviderVersionRange {
             MoveProbe::Version.failed(ProbeFailure::Lookup).record();
             error.code
         })?;
-        let mut command = CommandSpec::new(executable);
-        command.arg("--version").clear_env();
-        if let Some(path) = std::env::var_os("PATH") {
+        let path = std::env::var_os("PATH");
+        let (program, script) = starting(&executable, path.as_deref()).map_err(|_| {
+            MoveProbe::Version.failed(ProbeFailure::Lookup).record();
+            "provider_executable_unavailable"
+        })?;
+        let mut command = CommandSpec::new(program);
+        command.args(script).arg("--version").clear_env();
+        if let Some(path) = path {
             command.env("PATH", path);
         }
         let version = MoveProbe::Version

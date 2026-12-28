@@ -114,6 +114,7 @@ async fn run(
     let (program, script) = starting(&executable, std::env::var_os("PATH").as_deref()).ok()?;
     let mut command = tokio::process::Command::new(program);
     command
+        .args(script)
         .current_dir(workspace.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -122,7 +123,7 @@ async fn run(
     OwnedProcessGroup::lead(&mut command);
     crate::provider_executable::apply_provider_environment(&mut command, environment);
     apply_account_invocation(&mut command, provider_id.as_str(), environment);
-    command.args(script).args(arguments);
+    command.args(arguments);
     person_launch::restore(command.as_std_mut());
     let mut child = command.spawn().ok()?;
     // Dropping the group stops anything the provider left behind.

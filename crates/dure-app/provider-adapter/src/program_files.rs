@@ -24,19 +24,13 @@ pub fn programs_in(directory: &Path, executable: &str) -> [PathBuf; 1] {
 /// them. That file is the program here, a script too ([`starting`]).
 #[cfg(windows)]
 pub fn programs_in(directory: &Path, executable: &str) -> Vec<PathBuf> {
-    let path = Path::new(executable);
-    let name = match path.extension() {
-        Some(extension) if extension.eq_ignore_ascii_case("exe") => path.with_extension(""),
-        _ => path.to_path_buf(),
+    let (name, program) = match executable.rsplit_once('.') {
+        Some((name, end)) if end.eq_ignore_ascii_case("exe") => (name, executable.to_owned()),
+        _ => (executable, format!("{executable}.exe")),
     };
-    let name = name.to_string_lossy();
-    let mut programs = vec![if name.len() < executable.len() {
-        directory.join(executable)
-    } else {
-        directory.join(format!("{executable}.exe"))
-    }];
+    let mut programs = vec![directory.join(program)];
     if directory.join(format!("{name}.cmd")).is_file() {
-        programs.extend(npm_programs(directory, &name));
+        programs.extend(npm_programs(directory, name));
     }
     programs
 }
@@ -44,7 +38,8 @@ pub fn programs_in(directory: &Path, executable: &str) -> Vec<PathBuf> {
 /// The npm packages that install a provider's program, by its name. Another
 /// package's command by the same name isn't the provider's.
 #[cfg(any(windows, test))]
-const NPM_PACKAGES: [(&str, &str); 8] = [
+const NPM_PACKAGES: [(&str, &str); 9] = [
+    ("amp", "@ampcode/cli"),
     ("amp", "@sourcegraph/amp"),
     ("claude", "@anthropic-ai/claude-code"),
     ("gemini", "@google/gemini-cli"),
@@ -56,7 +51,9 @@ const NPM_PACKAGES: [(&str, &str); 8] = [
 ];
 
 /// The files that the command `name` starts in its packages in `directory`, as
-/// each package's own `package.json` names them.
+/// each package's own `package.json` names them. Amp and Claude Code are
+/// programs of their own by now. An older version that is a script counts as not
+/// installed: what asks for their logins and usage starts them without Node.
 #[cfg(any(windows, test))]
 fn npm_programs(directory: &Path, name: &str) -> Vec<PathBuf> {
     NPM_PACKAGES
@@ -74,7 +71,7 @@ fn npm_programs(directory: &Path, name: &str) -> Vec<PathBuf> {
             let within = file
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_)));
-            let starts = is_node_script(file)
+            let starts = is_node_script(file) && !matches!(*command, "amp" | "claude")
                 || file
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
@@ -95,24 +92,25 @@ fn is_node_script(file: &Path) -> bool {
 /// What starts `program`, a file that [`programs_in`] names: a program, and the
 /// first argument before all others if it needs one. A system with `#!` lines
 /// starts each such file itself. Windows starts only an `.exe`, so there a
-/// script goes to Node: the one beside npm's commands, as those take it, or
-/// else the one on `path`.
+/// script goes to Node ([`with_node`]).
 ///
 /// # Errors
 ///
 /// The program is a script and there is no Node.
-#[cfg(unix)]
-pub fn starting(program: &Path, _path: Option<&OsStr>) -> io::Result<(PathBuf, Option<PathBuf>)> {
-    Ok((program.to_path_buf(), None))
+pub fn starting(program: &Path, path: Option<&OsStr>) -> io::Result<(PathBuf, Option<PathBuf>)> {
+    #[cfg(windows)]
+    return with_node(program, path);
+    #[cfg(unix)]
+    {
+        let _ = path;
+        Ok((program.to_path_buf(), None))
+    }
 }
 
-/// See the other one.
-///
-/// # Errors
-///
-/// The program is a script and there is no Node.
+/// `program`, or the Node that starts it: the one beside npm's commands, as
+/// those take it, or else the one on `path`.
 #[cfg(windows)]
-pub fn starting(program: &Path, path: Option<&OsStr>) -> io::Result<(PathBuf, Option<PathBuf>)> {
+fn with_node(program: &Path, path: Option<&OsStr>) -> io::Result<(PathBuf, Option<PathBuf>)> {
     // Node takes no path that begins with `\\?\`.
     let program = dunce::simplified(program).to_path_buf();
     if !is_node_script(&program) {
@@ -171,6 +169,8 @@ mod npm_tests {
         assert_eq!(programs, [package.join("bundle/gemini.js")]);
         let (programs, package) = named("opencode", "opencode-ai", r#""./bin/opencode.exe""#);
         assert_eq!(programs, [package.join("bin/opencode.exe")]);
+        let (programs, package) = named("amp", "@ampcode/cli", r#"{"amp":"bin/amp.exe"}"#);
+        assert_eq!(programs, [package.join("bin/amp.exe")]);
 
         // Another package's, another command's, a way out of the package, and
         // what Windows can't start.
@@ -181,6 +181,11 @@ mod npm_tests {
             ("qwen", "@qwen-code/qwen-code", r#"{"qwen":"/cli.js"}"#),
             ("qwen", "@qwen-code/qwen-code", r#"{"qwen":"cli.sh"}"#),
             ("qwen", "@qwen-code/qwen-code", "7"),
+            (
+                "claude",
+                "@anthropic-ai/claude-code",
+                r#"{"claude":"cli.js"}"#,
+            ),
         ] {
             assert!(named(name, package, bin).0.is_empty(), "{package} {bin}");
         }
@@ -242,6 +247,24 @@ mod tests {
                 program("node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
             ]
         );
+    }
+
+    #[test]
+    fn a_package_names_no_file_outside_itself() {
+        let folder = tempfile::tempdir().unwrap();
+        let package = folder.path().join("node_modules/@qwen-code/qwen-code");
+        std::fs::create_dir_all(&package).unwrap();
+        for file in [
+            r"..\..\x.js",
+            r"C:\x.js",
+            "C:x.js",
+            r"\x.js",
+            r"\\server\share\x.js",
+        ] {
+            let manifest = serde_json::json!({ "bin": { "qwen": file } });
+            std::fs::write(package.join("package.json"), manifest.to_string()).unwrap();
+            assert!(npm_programs(folder.path(), "qwen").is_empty(), "{file}");
+        }
     }
 
     #[test]
