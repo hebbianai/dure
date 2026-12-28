@@ -1063,6 +1063,38 @@ pub(super) async fn posted(
     }
 }
 
+/// A deleted message is given to nobody. What still waits of it in its
+/// agent's own queue is taken back, as the person's "take back" does, so
+/// that no later turn starts with it. What a turn took, typed text and a
+/// Session's inbox are past taking back, and stay as they are.
+pub(super) async fn deleted(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: ResourceId,
+    seq: u64,
+) {
+    let Ok(found) = opened.message_deliveries(conversation, vec![seq]).await else {
+        return;
+    };
+    let mut handed = false;
+    for delivery in found {
+        let Ok(agent) = AgentIdV1::new(delivery.agent.as_str()) else {
+            continue;
+        };
+        if delivery.state != DeliveryState::Taken {
+            continue;
+        }
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        // One that no longer waits there keeps what became of it.
+        let _ = crate::agent_inbox::withdraw(state, &agent, &ids).await;
+        handed = true;
+    }
+    if handed {
+        // A row may have read its wait while the queue still held it.
+        state.phone_hub.personal_progress.invalidate();
+    }
+}
+
 pub(crate) async fn annotate(
     state: &ServiceState,
     opened: &Opened,
