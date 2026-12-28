@@ -6,7 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use dure_app::{AgentIdV1, AgentRuntimeSelectionV1, HeldAgentStartV1, OperationIdV1, ProviderIdV1};
+use dure_app::{
+    AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _,
+    DomainStore as _, HeldAgentStartV1, OperationIdV1, ProviderIdV1,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -25,7 +28,7 @@ pub(super) fn agent_of(operation_id: &OperationIdV1) -> Option<AgentIdV1> {
 }
 
 fn row_of(agent_id: &AgentIdV1) -> Result<OperationIdV1, String> {
-    OperationIdV1::new(format!("{PREFIX}{agent_id}")).map_err(store_error)
+    OperationIdV1::new(format!("{PREFIX}{agent_id}")).map_err(|error| error.to_string())
 }
 
 /// The request that waits, as it is made again once the folder is trusted.
