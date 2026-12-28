@@ -669,6 +669,7 @@ fn hello(fence: SessionFence, mode: AttachMode, capabilities: &[&str]) -> FrameB
         capability_token: "relayed-client-has-no-token".into(),
         authorization_proof_reference: None,
         initial_snapshot_profile: None,
+        input_actor: None,
     })
 }
 

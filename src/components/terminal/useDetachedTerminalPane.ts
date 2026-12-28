@@ -43,6 +43,7 @@ export function useDetachedTerminalPane(
 									() => latest.current,
 									text,
 									appendEnter,
+									{ automated: true },
 								),
 							{ readsPasteMode: false, notWritten: agentInputNotWritten },
 						),
