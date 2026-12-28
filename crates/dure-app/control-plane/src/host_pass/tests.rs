@@ -1675,6 +1675,7 @@ async fn a_burst_during_the_gap_reads_the_last_state_once() {
     assert_eq!(hosts.probes(), [["a"]]);
     let mut readers = [&mut reader as &mut dyn HostReader];
     tokio::time::pause();
+    pass.next_change = Some(Instant::now() + CHANGE_GAP);
     change();
     {
         let mut read = std::pin::pin!(pass.read_nudged(&hosts.state, &mut readers, &nudges));
@@ -1787,4 +1788,80 @@ async fn a_change_only_reader_gets_the_retry_even_if_it_skips_ordinary_quick_rea
         Due::These([agent].into())
     );
     assert!(!pass.needs_quick());
+}
+
+#[tokio::test]
+async fn one_session_change_reaches_a_child_on_the_second_binding() {
+    let mut hosts = FakeHosts::new().await;
+    let first = hosts.add("a", OTHER).await;
+    let second = hosts.add("b", OTHER).await;
+    hosts.share_session("b", "a").await;
+    // Legacy bindings may even name the very same Host generation.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(hosts.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE agent_checkpoint_binding_authorities SET
+        runner_principal = 'a-runner', runner_instance = 'a-instance',
+        host_instance_id = 'a-host', terminal_epoch = 'a-terminal' WHERE agent_id = 'b'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    hosts.show("a", resting(1));
+    let state = &hosts.state;
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let change = pass.subscribed_host(state, &first, &nudges).await;
+    state.child_hosts.watch_uninspected([second.clone()].into());
+    let mut child = state.child_hosts.reader();
+    child.finish(true);
+    state.child_hosts.take_due();
+    change();
+    pass.read_nudged(state, &mut [&mut child], &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert_eq!(state.child_hosts.take_due(), Due::These([second].into()));
+}
+
+#[tokio::test]
+async fn a_listed_pass_frees_ended_nudges_and_keeps_live_sessions_and_waiters() {
+    let hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    pass.subscriptions.nudges = Some(nudges.clone());
+    nudges.wait_long();
+    let mut here = std::pin::pin!(nudges.here("waiting"));
+    assert!(futures_util::poll!(&mut here).is_pending());
+    {
+        let mut cancelled = std::pin::pin!(nudges.here("cancelled"));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+    }
+    nudges.nudge("a-session");
+    for i in 3..MAX_NUDGED {
+        nudges.nudge(&format!("ended-{i}"));
+    }
+    assert_eq!(nudges.waiting().sessions.len(), MAX_NUDGED);
+    nudges.nudged().await;
+    pass.read(&hosts.state, &mut [&mut ProviderConversations])
+        .await
+        .unwrap();
+    nudges.nudge("new");
+    let waiting = nudges.take();
+    assert_eq!(
+        waiting.keys().cloned().collect::<Vec<_>>(),
+        names(&["a-session", "new", "waiting"])
+    );
+    assert!(futures_util::poll!(std::pin::pin!(nudges.nudged())).is_ready());
+    waiting["waiting"]
+        .as_ref()
+        .unwrap()
+        .send(Some(true))
+        .unwrap();
+    assert_eq!(here.await, Some(true));
 }

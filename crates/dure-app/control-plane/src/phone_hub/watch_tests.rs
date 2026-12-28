@@ -3112,3 +3112,43 @@ async fn a_read_without_the_watch_cannot_answer_here_or_cache_a_miss() {
     assert_eq!(here.await, Some(true));
     assert_eq!(again.await, Some(true));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_does_not_hide_an_alert_when_another_reader_retries_a_change() {
+    let mut watched = Watched::new().await;
+    let agent = watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("a-terminal", 0, None));
+    assert_eq!(watched.pass().await, []);
+    let _screen = watched.attach_screen().await;
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    let change = watched
+        .pass
+        .subscribed_host(&watched.hosts.state, &agent, &nudges)
+        .await;
+    let mut other = crate::host_pass::tests::between_reader();
+    watched.hosts.silence("a");
+    change();
+    watched
+        .pass
+        .read_nudged(
+            &watched.hosts.state,
+            &mut [&mut watched.watch, &mut other],
+            &nudges,
+        )
+        .await
+        .unwrap();
+    watched.watch.settled().await;
+    assert!(watched.pushes.take().is_empty());
+    watched.hosts.show("a", approval("a-terminal", 0, "ask"));
+    watched
+        .pass
+        .read_working(&watched.hosts.state, &mut [&mut watched.watch, &mut other])
+        .await
+        .unwrap();
+    watched.watch.settled().await;
+    assert_eq!(watched.hosts.probes(), [["a"], ["a"], ["a"]]);
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "a", "a-terminal:attention:ask")]
+    );
+}

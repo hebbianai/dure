@@ -97,7 +97,9 @@ impl Subscriptions {
             .iter()
             .filter_map(|t| authority_fence(&t.authority).ok())
             .collect();
-        for attempt in self.due(wanted) {
+        let attempts = self.due(wanted);
+        nudges.retain_listed(targets);
+        for attempt in attempts {
             let root = state.hmux_identity.discovery_root.clone();
             let nudges = nudges.clone();
             let signal = attempt.signal.clone();
@@ -150,22 +152,35 @@ impl Subscriptions {
         self.slots.iter_mut().find(|s| s.fence == fence)
     }
 
-    pub(super) fn healthy(&self, target: &Target) -> bool {
-        authority_fence(&target.authority).is_ok_and(|fence| {
-            self.slots
-                .iter()
-                .any(|s| s.fence == fence && !s.retry && s.signal.state().healthy)
-        })
+    // An ordinary quick read is for a working agent with no live stream.
+    // A healthy stream only needs this tick to retry a missed nudge.
+    pub(super) fn quick_read(&self, target: &Target) -> Option<Between> {
+        if let Ok(fence) = authority_fence(&target.authority)
+            && let Some(slot) = self.slots.iter().find(|s| s.fence == fence)
+            && slot.signal.state().healthy
+        {
+            return slot.retry.then_some(Between::Nudged);
+        }
+        Some(Between::Quick)
     }
 
-    // A healthy stream may never send the missed change again. Even a
-    // failed batch must leave it dirty until an exact reading arrives.
+    pub(super) fn gone(&mut self, target: &Target) {
+        if let Some(slot) = self.slot(target) {
+            slot.retry = false;
+        }
+    }
+
+    // A healthy stream may never send the missed change again. A broken
+    // stream already polls working agents, so leave the rest for the next
+    // listed pass even if a stale Host record survives a reboot.
     pub(super) fn restore_missed(&mut self, target: &Target) -> bool {
         let Some(slot) = self.slot(target).filter(|slot| slot.retry) else {
             return false;
         };
-        slot.signal.state().changed = true;
-        true
+        let mut state = slot.signal.state();
+        state.changed = true;
+        slot.retry = state.healthy;
+        slot.retry
     }
 
     pub(super) fn changes(&self) -> BTreeSet<String> {
@@ -317,10 +332,11 @@ impl Signal {
         while !self.state().closed {
             match read(timeout) {
                 Ok(FrameBody::AgentRuntimeState(mut runtime)) => {
-                    // Progress can advance every couple of seconds. Readers
-                    // need fresh revisions on the next pass, but no reader
-                    // acts on progress itself. Compare everything else.
+                    // Readers need fresh revisions on the next pass. Only
+                    // the Host's resulting attention matters immediately
+                    // when the program reports a new status or progress.
                     runtime.progress = None;
+                    runtime.program_status = None;
                     runtime.revision = 0;
                     runtime.observed_through_output_seq = 0;
                     if previous.as_ref() == Some(&runtime) {

@@ -388,3 +388,95 @@ fn ten_quiet_minutes_with_successful_resyncs_keep_one_stream() {
         "a timeout after successful probes must continue the same read loop"
     );
 }
+
+#[tokio::test]
+async fn broken_streams_with_unanswered_hosts_only_cost_listed_probes() {
+    use crate::host_pass::tests::{between_reader, probed};
+    let mut hosts = FakeHosts::new().await;
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let mut reader = between_reader();
+    for index in 0..30 {
+        let name = format!("lost-{index}");
+        let agent = hosts.add(&name, OTHER).await;
+        if index < 20 {
+            let status = if index < 10 {
+                "stale_transport"
+            } else {
+                "incompatible_protocol"
+            };
+            hosts.answer(&name, probed(&name, status));
+        }
+        let seed = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+        seed();
+        let slot = pass.subscriptions.slots.last().unwrap();
+        slot.signal.failed(Some((&nudges, &slot.fence.session_id)));
+    }
+    pass.read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes().len(), 1, "one disconnect check");
+    for _ in 0..4 {
+        pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+        for _ in 0..2 {
+            pass.read_working(&hosts.state, &mut [&mut reader])
+                .await
+                .unwrap();
+        }
+    }
+    let probes = hosts.probes();
+    assert_eq!(probes.len(), 4);
+    assert!(probes.iter().all(|batch| batch.len() == 30));
+    assert_eq!(pass.subscriptions.changes().len(), 30);
+}
+
+#[tokio::test]
+async fn a_confirmed_absence_clears_the_missed_reading_retry() {
+    use crate::host_pass::tests::{between_reader, probed};
+    for status in ["not_found", "exited"] {
+        let mut hosts = FakeHosts::new().await;
+        let agent = hosts.add("a", OTHER).await;
+        let mut pass = HostPass::default();
+        let nudges = Nudges::default();
+        let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+        let mut reader = between_reader();
+        change();
+        pass.read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+            .await
+            .unwrap();
+        assert!(pass.needs_quick());
+        hosts.answer("a", probed("a", status));
+        pass.read_working(&hosts.state, &mut [&mut reader])
+            .await
+            .unwrap();
+        assert!(!pass.subscriptions.slots[0].retry);
+        assert!(!pass.needs_quick());
+        pass.read_working(&hosts.state, &mut [&mut reader])
+            .await
+            .unwrap();
+        assert_eq!(hosts.probes(), [["a"], ["a"]]);
+    }
+}
+
+#[tokio::test]
+async fn program_status_alone_invalidates_replay_without_nudging() {
+    let hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let send = pass.host_stream(&hosts.state, &agent, &nudges).await;
+    let runtime = |value| FrameBody::AgentRuntimeState(serde_json::from_value(value).unwrap());
+    send(runtime(resting(1)));
+    assert!(nudges.take().contains_key("a-session"));
+    pass.subscriptions.slots[0].signal.state().changed = false;
+    let mut next = resting(2);
+    next["program_status"] = serde_json::json!({"state": "idle", "message": "ready"});
+    send(runtime(next.clone()));
+    assert!(pass.subscriptions.changes().contains("a-session"));
+    assert!(!nudges.waits());
+    next["revision"] = "3".into();
+    next["attention"] = "input_required".into();
+    next["attention_id"] = "ask".into();
+    send(runtime(next));
+    assert!(nudges.take().contains_key("a-session"));
+}
