@@ -31,6 +31,18 @@ pub(super) enum Place {
     },
 }
 
+impl Place {
+    /// The folder the start was asked from, where it names one.
+    pub(super) fn path(&self) -> Option<&str> {
+        match self {
+            Self::Folder { path }
+            | Self::RegisteredPath { path }
+            | Self::CurrentDirectory { path } => Some(path),
+            Self::Project { .. } | Self::NoProject => None,
+        }
+    }
+}
+
 pub(super) struct Resolved {
     pub project: ProjectAuthority,
     pub owned: bool,

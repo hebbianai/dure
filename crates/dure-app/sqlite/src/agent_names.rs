@@ -37,16 +37,16 @@ impl SqliteDomainStore {
             WITH names AS (
                 SELECT agent_id, display_name AS name FROM agents
                 UNION SELECT agent_id, given_name AS name FROM agents WHERE given_name IS NOT NULL
-                UNION SELECT json_extract(receipt_json, '$.plan.agentId'),
-                    json_extract(receipt_json, '$.plan.request.agentName') FROM agent_spawn_receipts
+                UNION SELECT planned_agent_id, planned_agent_name FROM agent_spawn_receipts
+                WHERE planned_agent_name IS NOT NULL
             )
             SELECT DISTINCT name FROM names WHERE NOT EXISTS (
                 SELECT 1 FROM agent_runtime_closes AS closed
                 WHERE closed.agent_id = names.agent_id
                   AND json_extract(closed.removal_json, '$.completedAtMs') IS NOT NULL
             ) AND agent_id NOT IN (
-                SELECT json_extract(receipt_json, '$.plan.agentId') FROM agent_spawn_receipts
-                WHERE json_extract(receipt_json, '$.state') = 'failed'
+                SELECT planned_agent_id FROM agent_spawn_receipts
+                WHERE state = 'failed' AND planned_agent_id IS NOT NULL
             )
         "#,
         )

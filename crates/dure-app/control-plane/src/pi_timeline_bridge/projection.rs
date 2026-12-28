@@ -430,6 +430,17 @@ fn shell_command(id: &str, message: &Value, at: i64) -> Result<AgentTimelineItem
 }
 
 impl ProjectedHistory {
+    /// The message whose turn is the newest one, while Pi recorded no end of
+    /// it.
+    pub(super) fn open_turn(&self) -> Option<&AgentClientMessageIdV1> {
+        self.items
+            .iter()
+            .rev()
+            .find(|item| item.body == TurnBoundary::Started.body())
+            .and_then(|item| item.client_message_id.as_ref())
+            .filter(|id| !self.completed.contains(*id))
+    }
+
     /// The items to append, oldest first. A window that `meets_timeline`,
     /// whose items the timeline partly holds, continues its rows. One that
     /// leaves out older history the timeline does not hold opens with the

@@ -42,6 +42,19 @@ pub(crate) const CONFIRMED_INPUT: &str = "SELECT EXISTS(\
     SELECT 1 FROM agent_turn_effects \
     WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'accepted')";
 
+pub(crate) async fn confirmed_input_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    id: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar(CONFIRMED_INPUT)
+        .bind(session.as_str())
+        .bind(id.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_confirmed_input", error))
+}
+
 /// Whether a `<id>-queued` timeline row belongs to a fallback copy that was
 /// taken back after the provider's event stream confirmed the original input
 /// (#4301), including if that turn was later cut and requeued anew.
@@ -136,16 +149,24 @@ pub(crate) async fn project_replaced_steers(
                 continue;
             }
         }
-        if matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
-            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-            && let Some(id) = &row.item.client_message_id
-            && sqlx::query_scalar::<_, bool>(CONFIRMED_INPUT)
-                .bind(session.as_str())
-                .bind(id.as_str())
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|error| map_sqlx("read_confirmed_input", error))?
-        {
+        // Both rows of a start nobody answered go, the one that says so and
+        // the one that closed its turn (#4817).
+        let confirmed = match (&row.item.body, &row.item.client_message_id) {
+            (AgentTimelineItemBodyV1::Error { code, .. }, Some(id))
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
+            {
+                confirmed_input_on(connection, session, id).await?
+            }
+            (
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
+                    ..
+                },
+                Some(_),
+            ) => crate::agent_timeline::went_on_after_on(connection, binding, row).await?,
+            _ => false,
+        };
+        if confirmed && let Some(id) = &row.item.client_message_id {
             row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
                 namespace: "dure.delivery".into(),
                 kind: "confirmed".into(),

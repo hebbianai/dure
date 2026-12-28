@@ -142,6 +142,21 @@ describe("search in the Work list (#2651)", () => {
 		expect(names()).toEqual([expect.stringContaining("Docs site")]);
 	});
 
+	it("finds a waiting child by its displayed name before it has a conversation", () => {
+		seed();
+		const child = { agentId: "review", name: "Patch reviewer", profile: "local", lead: listed.rows[0].key };
+		const waiting = { key: "local\nreview", child, waits: true, startWaits: true, atMs: 2_000 };
+		listed.rows.unshift(waiting);
+		listed.every.unshift(waiting);
+		render(<WorkConversationList />);
+		expect(screen.getByText(child.name)).toBeTruthy();
+		fireEvent.click(icon());
+		search("reviewer");
+		expect(names()).toEqual([expect.stringContaining(child.name)]);
+		fireEvent.click(screen.getByText(child.name));
+		expect(useWorkConversationStore.getState().selected).toBe(waiting.key);
+	});
+
 	it("finds a row in a group the person folded, with no heading among what is found", () => {
 		seed();
 		// A section beside the project gives both a heading; the project is folded.

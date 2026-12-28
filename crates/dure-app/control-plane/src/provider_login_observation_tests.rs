@@ -1,8 +1,9 @@
 use super::*;
 use dure_provider_profile::login_usage::{
     ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK, CODEX_USAGE_CHECK,
-    GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1, OtherUsageWindowV1, ResetUsageWindowV1,
-    ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1, UsageSourceV1, UsageWindowV1,
+    GROK_NOT_SIGNED_IN, GROK_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
+    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
+    UsageSourceV1, UsageWindowV1,
 };
 use serde_json::json;
 
@@ -710,6 +711,8 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
             login.usage.weekly.map(|window| window.used_percent),
             Some(100.0)
         );
+        // Paid usage is no room for a start that Dure sends to the cloud.
+        assert!(!login.has_included_room(15.0), "{id}");
         // A model's own weekly window is not the account's limit.
         assert!(login.exhausted_for_model(Some("fable")), "{id}");
     }
@@ -731,6 +734,7 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         Some((Some(60.0), (NOW_S - 60) * 1000))
     );
     assert_eq!(room.limit_resets_at_ms(), Some(reset_ms));
+    assert!(room.has_included_room(15.0));
     // An active session's newer statusLine reading wins, and the check's
     // extra usage still covers its full window.
     let line = observe_as("acc-line");
@@ -1120,6 +1124,7 @@ fn registered_login_clears_login_expires_at_when_signed_out_report_applies() {
         credential_generation: "credential-v2-work".into(),
     };
     let mut login = RegisteredLoginObservationV1 {
+        first_setup_open: None,
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(true),
         first_setup_open: None,
@@ -1815,4 +1820,53 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
         ..ProviderLoginObservationV1::default()
     };
     assert_eq!(undated.used_up_group(Some("gemini-4-neon"), NOW_MS), None);
+}
+
+#[test]
+fn grok_reads_the_default_plan_and_clears_signed_out_after_a_newer_login_file() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    let observe_default = || {
+        observe(
+            "grok",
+            &ProviderLoginLocationV1 {
+                application_home: &application_home,
+                platform_home: home,
+                profile_directory: None,
+                reference_ids: &[],
+            },
+            NOW_MS,
+        )
+    };
+    write(
+        &application_home.join(GROK_USAGE_CHECK),
+        &json!({
+            "schemaVersion": 1,
+            "snapshots": [{
+                "credentialId": null,
+                "capturedAt": null,
+                "attemptedAt": NOW_S - 10,
+                "error": GROK_NOT_SIGNED_IN,
+                "signedOut": {"since": NOW_S - 60, "lastSeen": "notSignedIn"},
+            }],
+        }),
+    );
+    let missing = observe_default();
+    assert_eq!(missing.signed_in, Some(false));
+    assert!(missing.signed_out.is_some());
+
+    // A login file older than the failed check does not clear the sign-out.
+    let auth = home.join(".grok/auth.json");
+    write(&auth, &json!({"accessToken": "old"}));
+    written_at(&auth, NOW_S - 60);
+    let stale = observe_default();
+    assert_eq!(stale.signed_in, Some(false));
+    assert_eq!(stale.signed_out, missing.signed_out);
+
+    // A login file written after the failed check clears cached sign-out state.
+    written_at(&auth, NOW_S - 5);
+    let signed_in_since = observe_default();
+    assert_eq!(signed_in_since.signed_in, None);
+    assert_eq!(signed_in_since.signed_out, None);
 }
