@@ -1,7 +1,8 @@
-//! A missed schedule handoff, or a missed handover to another provider's
-//! terminal (#2857), is an unfinished delivery, independent of the committed
-//! move. Its operation receipt holds only delivery state. The transition
-//! still owns what is told and the exact intended recipient.
+//! A missed notice is an unfinished delivery, independent of the committed
+//! move: the handoff of schedules, the handover to another provider's
+//! terminal (#2857), or the word to continue a stopped turn (#4621). Its
+//! operation receipt holds only delivery state. The transition still owns
+//! what is told and the exact intended recipient.
 use super::*;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, OperationEventBodyV1 as Event, OperationEventIdV1,
@@ -104,6 +105,7 @@ pub(super) async fn told(state: &ServiceState, attempt: &OperationIdV1) {
 
 pub(super) async fn missed(
     state: &ServiceState,
+    agent_id: &AgentIdV1,
     attempt: &OperationIdV1,
     uncertain: bool,
 ) -> Result<(), &'static str> {
@@ -121,6 +123,7 @@ pub(super) async fn missed(
         )
         .await?;
     }
+    crate::agent_runtime_changes::announce(state, agent_id).await;
     Ok(())
 }
 
@@ -129,8 +132,10 @@ pub(super) async fn pending(
     transition: &AgentRuntimeTransitionRecordV1,
     authority: &AgentRuntimeBindingAuthorityV1,
 ) -> Result<Option<ScheduleNotice>, String> {
-    if (transition.intent.pending_scheduled_prompts.is_none()
-        && !transition.intent.moves_provider())
+    let intent = &transition.intent;
+    if (intent.pending_scheduled_prompts.is_none()
+        && intent.continues_turn_stopped_by.is_none()
+        && !intent.moves_provider())
         || transition.state != AgentRuntimeTransitionStateV1::Committed
         || transition.target_authority.as_ref() != Some(authority)
         || !matches!(authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. })
@@ -189,7 +194,8 @@ pub(super) async fn pending(
 }
 
 /// Called under the native input lock after checking the person's selection
-/// and terminal epoch. Never replay the stopped turn or launch another session.
+/// and terminal epoch. Never replay the stopped turn beside a schedule, or
+/// launch another session.
 pub(crate) async fn retry(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
@@ -220,19 +226,20 @@ pub(crate) async fn retry(
             .ok_or("agent_runtime_provider_conversation_unavailable")?
             .text
     } else {
-        let prompts = intent.pending_scheduled_prompts.as_deref().ok_or(CHANGED)?;
         conversation.ok_or(CHANGED)?;
-        // The resumed transcript may already describe a later wakeup.
-        // Use only the move's schedule list and the generic wakeup guidance.
-        source_background_work::scheduled_prompts_notice(
-            prompts,
-            source_background_work::RestartGap::of(state, &transition).await,
-            None,
-            &[],
-            0,
-        )
+        let gap = source_background_work::RestartGap::of(state, &transition).await;
+        let text = match intent.pending_scheduled_prompts.as_deref() {
+            // The resumed transcript may already describe a later wakeup.
+            // Use only the move's schedule list and the generic wakeup guidance.
+            Some(prompts) => {
+                source_background_work::scheduled_prompts_notice(prompts, gap, None, &[], 0)
+            }
+            None => successor_prompt::stopped_turn_again(state, &transition, gap)
+                .await
+                .ok_or(CHANGED)?,
+        };
         // What runs now, not what ran when the notice was first sent (#4681).
-            + &left_work::look_again(state, &transition).await.text()
+        text + &left_work::look_again(state, &transition).await.text()
     };
     let request = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: authority.binding.runtime_kind_id.clone(),

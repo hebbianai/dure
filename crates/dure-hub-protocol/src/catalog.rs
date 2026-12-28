@@ -241,6 +241,55 @@ fn known_model_wait<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
+/// An agent waiting for its heavy-command turn (`dure turn`, #4860).
+/// Carries only the sanitized executable base name — never command arguments
+/// or paths, because a command line can hold a secret.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeavyTurnWait {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    pub ahead: u32,
+    pub since_ms: u64,
+}
+
+const MAX_HEAVY_TURN_PROGRAM_BYTES: usize = 64;
+
+fn valid_heavy_turn_program(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.len() > MAX_HEAVY_TURN_PROGRAM_BYTES
+        || trimmed.contains(['=', '/', '\\'])
+        || trimmed.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || crate::notice::is_unseen_character(ch)
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// An unreadable heavy-turn wait counts as absent without costing the catalog.
+fn known_heavy_turn_wait<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<HeavyTurnWait>, D::Error> {
+    let Ok(raw) =
+        serde_json::from_value::<HeavyTurnWait>(serde_json::Value::deserialize(deserializer)?)
+    else {
+        return Ok(None);
+    };
+    if raw.ahead == 0 || !(1..=8_640_000_000_000_000).contains(&raw.since_ms) {
+        return Ok(None);
+    }
+    Ok(Some(HeavyTurnWait {
+        program: raw.program.as_deref().and_then(valid_heavy_turn_program),
+        ahead: raw.ahead,
+        since_ms: raw.since_ms,
+    }))
+}
+
 /// The model an agent that a limit stopped can go on with
 /// (`SessionPresentation::go_on_with_model`). The desktop chooses it; the
 /// phone draws it and sends `stop` and `model` back as they are.
@@ -507,6 +556,15 @@ pub struct SessionPresentation {
         deserialize_with = "program_report"
     )]
     pub program_report: Option<String>,
+    /// The agent is waiting in line to run a heavy command (`dure turn`, #4860).
+    /// Carries only the executable's base name, count ahead, and queue start
+    /// time — never command arguments or paths. Older peers omit or ignore it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_heavy_turn_wait"
+    )]
+    pub heavy_turn_wait: Option<HeavyTurnWait>,
     /// Unix milliseconds of the newest direct message for which desktop
     /// Work confirmed a normal last turn with nothing still running. For an
     /// agent without such a conversation, the earlier of its `activityAt` and
@@ -1813,6 +1871,61 @@ mod tests {
             serde_json::to_value(row).unwrap()["programReport"],
             format!("Run \"a\" {}…", "🌱".repeat(271))
         );
+    }
+
+    #[test]
+    fn heavy_turn_wait_round_trips_and_drops_unsafe_values_without_failing_catalog() {
+        let wire = serde_json::json!({
+            "displayState": "working",
+            "heavyTurnWait": {
+                "program": "cargo",
+                "ahead": 2,
+                "sinceMs": 1_700_000_000_000_u64
+            }
+        });
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(serde_json::from_value(wire.clone()).unwrap());
+        let decoded = read(&mut encode(&current).unwrap().as_slice()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&decoded.sessions[0].presentation).unwrap(),
+            wire
+        );
+
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"working"}"#).unwrap();
+        assert_eq!(older.heavy_turn_wait, None);
+
+        // Unsafe program names (arguments, assignments, paths) are stripped, while
+        // malformed counts or timestamps drop only the wait field.
+        let sanitized: SessionPresentation = serde_json::from_value(serde_json::json!({
+            "displayState": "working",
+            "heavyTurnWait": {
+                "program": "SECRET=123",
+                "ahead": 1,
+                "sinceMs": 1_700_000_000_000_u64
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            sanitized.heavy_turn_wait,
+            Some(HeavyTurnWait {
+                program: None,
+                ahead: 1,
+                since_ms: 1_700_000_000_000,
+            })
+        );
+        for bad in [
+            serde_json::json!({"ahead": 0, "sinceMs": 1_700_000_000_000_u64}),
+            serde_json::json!({"ahead": 1, "sinceMs": 0}),
+            serde_json::json!("bad"),
+        ] {
+            let row: SessionPresentation = serde_json::from_value(serde_json::json!({
+                "displayState": "working",
+                "heavyTurnWait": bad
+            }))
+            .unwrap();
+            assert_eq!(row.heavy_turn_wait, None);
+        }
     }
 
     #[test]

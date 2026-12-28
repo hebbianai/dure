@@ -266,7 +266,8 @@ pub(crate) async fn invoke(
                     result["defaultFirstSetupOpen"] = json!(open);
                 }
                 let mut agents = std::collections::BTreeMap::<String, Vec<Value>>::new();
-                for (account, agent_id, name) in state
+                let mut cloud_agent_ids = Vec::new();
+                for (account, agent_id, name, cloud) in state
                     .store
                     .login_agent_names(&request.provider_id)
                     .await
@@ -277,8 +278,12 @@ pub(crate) async fn invoke(
                         .entry(account)
                         .or_default()
                         .push(json!({"agentId":agent_id, "name":name}));
+                    if cloud {
+                        cloud_agent_ids.push(agent_id);
+                    }
                 }
                 result["agents"] = json!(agents);
+                result["cloudAgentIds"] = json!(cloud_agent_ids);
             }
             if let Some(logins) = logins {
                 result["logins"] = json!(logins);
@@ -407,21 +412,19 @@ pub(crate) async fn invoke(
                     attempt_id = Some(latest.attempt_id.clone());
                 }
             }
-            let held = match attempt_id.as_deref() {
-                Some(attempt_id) => state
-                    .store
-                    .agent_recovery_held(attempt_id)
-                    .await
-                    .map_err(store_error)?,
-                None => None,
-            };
-            let held_detail = match attempt_id.as_deref() {
+            let (held, held_detail) = match attempt_id.as_deref() {
                 Some(attempt_id) => {
-                    crate::agent_recovery::agent_recovery_held_detail(state, attempt_id)
-                        .await
-                        .map_err(|_| "provider_recovery_store_failed")?
+                    let observed_at_ms =
+                        now_ms().map_err(|_| "provider_recovery_clock_unavailable")?;
+                    crate::agent_recovery::agent_recovery_held_and_detail(
+                        state,
+                        attempt_id,
+                        observed_at_ms,
+                    )
+                    .await
+                    .map_err(|_| "provider_recovery_store_failed")?
                 }
-                None => None,
+                None => (None, None),
             };
             // Every move recovery made for the Agent, naming both accounts
             // and their organizations; older clients ignore the list.
@@ -520,9 +523,12 @@ pub(crate) async fn invoke(
                 .agent_recovery_waits()
                 .await
                 .map_err(store_error)?;
+            let identities =
+                crate::agent_recovery::observe_grouped_provider_identities(state, observed_at_ms)
+                    .await;
             let signed_out_switches = state
                 .store
-                .agent_signed_out_switches(observed_at_ms)
+                .agent_signed_out_switches_with(observed_at_ms, &identities)
                 .await
                 .map_err(store_error)?;
             // Why a waiting Agent stays on its own account, when it does. A
@@ -534,7 +540,7 @@ pub(crate) async fn invoke(
             } else {
                 state
                     .store
-                    .agent_recovery_wait_holds()
+                    .agent_recovery_wait_holds_with(&identities)
                     .await
                     .map_err(store_error)?
                     .into_iter()

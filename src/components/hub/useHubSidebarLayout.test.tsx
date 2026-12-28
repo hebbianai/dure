@@ -10,9 +10,10 @@ import * as layout from "@/lib/hub/sidebarLayout";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { forgetToldAgents, noteUntold, offerModel } from "@/lib/hub/modelOffers";
-import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
-import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import type { Agent, Project } from "@/types";
 import { HubSessionBridge } from "@/components/hub/HubSessionBridge";
 import * as git from "@/components/hub/useHubGitStatus";
@@ -968,6 +969,34 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		act(() => useAgentAttention.setState({ restingSince: {} }));
 		act(() => forgetToldAgents({ [agent.id]: "working" }));
 		expect(sent()).toBeUndefined();
+	});
+
+	it("sends that the backend's word to go on was missed, until the agent has worked (#4621)", () => {
+		const fenced = { ...agent, runtimeBinding: managedBindingFixture({ sessionId: "hmux-1", stopFence: stopFenceFixture() }) };
+		const waiting = { ...working("x"), terminalEpoch: stopFenceFixture().terminalEpoch, activity: "waiting" as const };
+		useStore.setState({
+			agents: [fenced],
+			sessionAgentRuntimeState: { [agent.sessionId]: waiting },
+			sessionScheduleNotices: { [agent.sessionId]: { local: {
+				ownerKey: agentRuntimePresentationOwnerKey(fenced), routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
+				selectionRevision: 4, state: "failed", revision: 2, turn: true,
+			} } },
+		});
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnUntold;
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "waiting" } }));
+		expect(sent()).toBe(true);
+		// One that may have arrived is not said to be missed.
+		const notices = useStore.getState().sessionScheduleNotices;
+		const uncertain = { ...notices[agent.sessionId].local, state: "uncertain" as const };
+		act(() => useStore.setState({ sessionScheduleNotices: { [agent.sessionId]: { local: uncertain } } }));
+		expect(sent()).toBeUndefined();
+		act(() => useStore.setState({ sessionScheduleNotices: notices }));
+		expect(sent()).toBe(true);
+		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: { ...waiting, turnCompletedCount: "1" } } }));
+		expect(sent()).toBeUndefined();
+		act(() => useStore.setState({ sessionScheduleNotices: {} }));
 	});
 
 	it("sends that a stopped agent's change of model waits, and no offer beside it (#4621)", () => {

@@ -191,3 +191,17 @@ it("publishes Work's structured cause without the provider's words", () => {
 	});
 	expect(sessionPresentation({ displayState: "waiting", now })).not.toHaveProperty("turnFailure");
 });
+
+it("carries heavyTurnWait on working or waiting rows and omits it when absent", () => {
+	const wait = { program: "cargo", ahead: 1, sinceMs: 1_700_000_000_000 } as const;
+	const now = { kind: "responding", display: "working", sinceMs: 42, heavyTurnWait: wait } as const;
+	expect(sessionPresentation({ displayState: "working", now })).toMatchObject({
+		workingSinceMs: 42,
+		heavyTurnWait: wait,
+	});
+	expect(sessionPresentation({ displayState: "waiting", now })).toMatchObject({
+		displayState: "waiting",
+		heavyTurnWait: wait,
+	});
+	expect(sessionPresentation({ displayState: "working" })).not.toHaveProperty("heavyTurnWait");
+});

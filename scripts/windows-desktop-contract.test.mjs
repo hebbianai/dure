@@ -33,6 +33,8 @@ describe("Windows desktop configuration boundary", () => {
     // Beside the resources of every system in tauri.conf.json.
     expect(windows.bundle.resources).toEqual({
       "resources/dure-cli/": "resources/dure-cli/",
+      // The picture beside Dure's name in its notifications (#4885).
+      "icons/128x128.png": "resources/icon.png",
     });
     expect(json("src-tauri/tauri.conf.json").bundle.resources).toHaveProperty(
       "resources/remote-git-checkout-helper/",

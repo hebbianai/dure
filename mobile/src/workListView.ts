@@ -237,7 +237,12 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 		};
 	if (stop) return undefined;
 	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
-		if (item.view.compactingSinceMs !== undefined || item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
+		if (
+			item.view.compactingSinceMs !== undefined ||
+			item.view.heavyTurnWait !== undefined ||
+			item.view.workingSinceMs !== undefined ||
+			item.view.progressUnconfirmed
+		)
 			return { working: workingWords(item.view, "list"), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	}

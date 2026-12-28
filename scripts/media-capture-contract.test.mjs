@@ -3124,7 +3124,6 @@ describe("native multi-window media", () => {
       }).app.security.capabilities,
     ).toEqual([
       "default",
-      "window-creation",
       {
         identifier: "exclusive-focus-native-media-window-title-proof",
         windows: ["main", "native-operate"],

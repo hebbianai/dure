@@ -74,6 +74,24 @@ enum ResumeArgument {
 }
 
 #[derive(Clone, Copy)]
+enum ExactIdentity {
+    Any,
+    Uuid,
+    UuidOrUlid,
+}
+
+impl ExactIdentity {
+    fn accepts(self, value: &str) -> bool {
+        safe_cli_identity(value)
+            && match self {
+                Self::Any => true,
+                Self::Uuid => exact_uuid_identity(value),
+                Self::UuidOrUlid => exact_uuid_identity(value) || exact_ulid_identity(value),
+            }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum EffortArgument {
     /// `flag <level>`. A mode selection runs at its level with its setting on.
     Flag(&'static str, &'static [EffortMode]),
@@ -208,7 +226,7 @@ struct NativeProviderAdapter {
     model_argument: Option<LaunchFlag>,
     effort_argument: Option<EffortArgument>,
     resume: ResumeArgument,
-    exact_identity_is_uuid: bool,
+    exact_identity: ExactIdentity,
     /// The provider's own prompt takes typed input while a turn runs: it
     /// queues the text or steers the turn with it, so a prompt need not wait
     /// for the turn to end. Reviewed per provider; unknown stays idle-only.
@@ -236,7 +254,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: Some(EffortArgument::Flag("--effort", CLAUDE_EFFORT_MODES)),
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: true,
         launch_features: CLAUDE_LAUNCH_FEATURES,
     },
@@ -257,7 +275,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: Some(EffortArgument::CodexConfig),
         resume: ResumeArgument::Adjacent(&["resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -273,7 +291,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["-S"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -281,7 +299,14 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "gemini",
         executable: "gemini",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
+        // The backend that runs Gemini chooses its argv. Remove the Windows
+        // exception once its Host can type into Gemini's editor. Elsewhere
+        // defer resumed prompts: 0.74.1 can submit before loading history.
+        prompt_delivery: PromptDelivery::Named(if cfg!(windows) {
+            LaunchFlag::Always("--prompt-interactive")
+        } else {
+            LaunchFlag::FreshOnly("--prompt-interactive")
+        }),
         default_arguments: &[],
         auto_edit_arguments: Some(&["--approval-mode=auto_edit"]),
         plan_arguments: None,
@@ -289,7 +314,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -305,7 +330,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: Some(EffortArgument::Flag("--reasoning-effort", &[])),
         resume: ResumeArgument::Inline("--resume"),
-        exact_identity_is_uuid: true,
+        exact_identity: ExactIdentity::Uuid,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -321,7 +346,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Inline("--resume"),
-        exact_identity_is_uuid: true,
+        exact_identity: ExactIdentity::Uuid,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -337,7 +362,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::FreshOnly("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--session"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -353,7 +378,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: Some(EffortArgument::Flag("--reasoning-effort", &[])),
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: true,
+        exact_identity: ExactIdentity::Uuid,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -369,7 +394,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: Some(EffortArgument::Flag("--thinking", &[])),
         resume: ResumeArgument::Adjacent(&["--session"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -385,7 +410,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: None,
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["threads", "continue"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -401,7 +426,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: None,
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -409,15 +434,18 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "auggie",
         executable: "auggie",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--instruction")),
+        // Auggie 1.x stops parsing options and @files at --, but still
+        // dispatches a leading slash as a command when it takes the prompt.
+        prompt_delivery: PromptDelivery::FramedPositional,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
-        resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        resume: ResumeArgument::Adjacent(&["--session"]),
+        // --session takes the first prefix match, so require a complete ID.
+        exact_identity: ExactIdentity::UuidOrUlid,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -436,7 +464,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -452,7 +480,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--id"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -468,7 +496,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Unsupported,
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -484,7 +512,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: None,
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--continue"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -500,7 +528,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--session"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -516,7 +544,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: None,
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -535,7 +563,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: Some(EffortArgument::Flag("--effort", &[])),
         resume: ResumeArgument::Adjacent(&["--conversation"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -551,7 +579,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -567,7 +595,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -583,7 +611,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -599,7 +627,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume", "--session-id"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -615,7 +643,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity_is_uuid: false,
+        exact_identity: ExactIdentity::Any,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -876,11 +904,13 @@ pub fn native_provider_launch_plan_with_initial_prompt(
         .into_iter()
         .flatten(),
     );
-    if let Some((reference, exact)) = match conversation {
+    if let Some((reference, identity)) = match conversation {
         NativeProviderConversationReference::Fresh => None,
-        NativeProviderConversationReference::Exact(reference) => Some((reference, true)),
+        NativeProviderConversationReference::Exact(reference) => {
+            Some((reference, adapter.exact_identity))
+        }
         NativeProviderConversationReference::TemplatePlaceholder(reference) => {
-            Some((reference, false))
+            Some((reference, ExactIdentity::Any))
         }
         NativeProviderConversationReference::Fork {
             source,
@@ -890,9 +920,7 @@ pub fn native_provider_launch_plan_with_initial_prompt(
             None
         }
     } {
-        if !safe_cli_identity(reference)
-            || (exact && adapter.exact_identity_is_uuid && !exact_uuid_identity(reference))
-        {
+        if !identity.accepts(reference) {
             return Err(failure("conversation_resume_identity_invalid"));
         }
         match adapter.resume {
@@ -974,11 +1002,13 @@ fn fork_arguments(
     source: &str,
     conversation: Option<&str>,
 ) -> Result<Vec<String>, ExtensionFailureCodeV1> {
-    let valid = |identity: &str| {
-        safe_cli_identity(identity)
-            && (!adapter.exact_identity_is_uuid || exact_uuid_identity(identity))
+    // Forks enforce the UUID requirement. The UUID-or-ULID rule guards
+    // against prefix matching on resume and does not apply to forks.
+    let identity = match adapter.exact_identity {
+        ExactIdentity::Uuid => ExactIdentity::Uuid,
+        ExactIdentity::Any | ExactIdentity::UuidOrUlid => ExactIdentity::Any,
     };
-    if !valid(source) || conversation.is_some_and(|identity| !valid(identity)) {
+    if !identity.accepts(source) || conversation.is_some_and(|id| !identity.accepts(id)) {
         return Err(failure("conversation_resume_identity_invalid"));
     }
     let arguments = match (adapter.provider_id, conversation) {
@@ -1127,6 +1157,13 @@ pub fn exact_uuid_identity(value: &str) -> bool {
                 byte.is_ascii_hexdigit()
             }
         })
+}
+
+fn exact_ulid_identity(value: &str) -> bool {
+    value.len() == 26
+        && value
+            .bytes()
+            .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b.to_ascii_uppercase()))
 }
 
 fn adapter(provider_id: &ProviderIdV1) -> Option<&'static NativeProviderAdapter> {

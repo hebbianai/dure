@@ -21,6 +21,7 @@ import {
 } from "@/lib/agents/needsPerson";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
+import { parseHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import type { LiveTurn } from "./workingTurn";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 import { spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
@@ -533,9 +534,20 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 		const source = row.source;
 		const seat = row.hostGroup ? undefined : model.layout.placements[row.key];
 		const shown = presentations.get(row.key);
+		const parsedHeavyTurnWait = shown ? parseHeavyTurnWait(shown.heavyTurnWait) : undefined;
+		const presentedState = shown ? presentedDisplayState(shown) : undefined;
+		const canShowHeavyTurnWait =
+			parsedHeavyTurnWait !== undefined &&
+			shown?.restingSinceMs === undefined &&
+			shown?.continuesAtMs === undefined &&
+			shown?.recoveryFault === undefined;
+		const displayState: AgentDisplayState | undefined =
+			presentedState === "waiting" && canShowHeavyTurnWait ? "working" : presentedState;
 		const presentation: PresentedSession | undefined = shown && {
 			...shown,
-			displayState: presentedDisplayState(shown),
+			heavyTurnWait:
+				displayState === "working" && canShowHeavyTurnWait ? parsedHeavyTurnWait : undefined,
+			displayState,
 			turnFailure: shown.displayState === "error" ? listedTurnFailure(shown.turnFailure) : undefined,
 		};
 		// A row on a Host's account is on that Host, whichever way it came:

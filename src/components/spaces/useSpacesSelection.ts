@@ -17,7 +17,7 @@ import {
   type MouseEvent,
 } from "react";
 import { ask, message as messageDialog } from "@tauri-apps/plugin-dialog";
-import { movePanelsToDesktop, openAgentPanel } from "@/lib/workspace/dock";
+import { movePanelsToDesktop } from "@/lib/workspace/dock";
 import { openSessionDiffPanel } from "@/lib/workspace/dock/openScmPanel";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import {
@@ -28,13 +28,10 @@ import { t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
 import { switchProviderRowAccount } from "@/lib/terminal/terminalProviderAccountSwitch";
 import { useStore } from "@/store";
-import type { Provider } from "@/types";
 import {
   availableStandaloneDiff,
   standaloneDiffSource,
 } from "@/lib/scm/review/diffReviewCapability";
-import { forkAgent } from "@/lib/agents/fork";
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import { runHmuxSessionConversionBatch } from "@/lib/hmux/conversion/hmuxSessionConversionBatch";
 import { resolveSpacesDragItems } from "@/lib/spaces/spacesDrag";
@@ -115,7 +112,6 @@ export function useSpacesSelection({
     readonly busy: boolean;
   } | null>(null);
   const conversionInFlight = useRef(new Set<string>());
-  const forkInFlight = useRef(new Set<string>());
   const lastClicked = useRef<RowAt | null>(null);
   // Shift ranges walk the rows in the order they are drawn.
   const flatKeys = selectionOrder;
@@ -199,22 +195,6 @@ export function useSpacesSelection({
     const { spaces: all, selected: sel } = stateRef.current;
     return resolveSpacesDragItems(all, sel, key);
   }, []);
-
-  const forkRegisteredAgent = useCallback(
-    (agentId: string, desktopId: string, provider: Provider) => {
-      if (forkInFlight.current.has(agentId)) return;
-      forkInFlight.current.add(agentId);
-      void forkAgent(agentId, provider)
-        .then((forked) => openAgentPanel(desktopId, forked))
-        .catch((error) =>
-          messageDialog(t("common.forkFailed", { e: serverSignInNeeded(error) ?? String(error) }), {
-            kind: "error",
-          }),
-        )
-        .finally(() => forkInFlight.current.delete(agentId));
-    },
-    [],
-  );
 
   const runClose = useCallback(async (items: readonly PaneCloseTarget[]) => {
     const receipt = await closeSpacePanes(items);
@@ -425,7 +405,6 @@ export function useSpacesSelection({
     onSpaceClick,
     onContextMenuOpenChange,
     menuHandlers,
-    forkRegisteredAgent,
     resolveDragItems,
   };
 }

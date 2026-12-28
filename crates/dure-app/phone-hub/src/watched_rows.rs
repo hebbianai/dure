@@ -170,6 +170,7 @@ impl Rest {
         shown.display_state = Some(self.display_state().to_owned());
         shown.turn_failure = None;
         shown.at_limit = (self.after_failure && self.at_limit).then_some(true);
+        shown.heavy_turn_wait = None;
         if self.after_failure {
             shown.settled_at_ms = None;
             shown.stopped_at_ms = None;
@@ -218,6 +219,8 @@ pub struct Recovery {
     pub resting_sessions: HashMap<SessionKey, Rest>,
     /// The Agents whose open request is still their lead's to answer (#4149).
     pub wait_for_leads: HashSet<String>,
+    /// The Agents waiting in line for a heavy command turn (`dure turn`, #4860).
+    pub heavy_turn_waits: HashMap<String, dure_hub_protocol::catalog::HeavyTurnWait>,
 }
 
 /// A wait to go on after a passing fault.
@@ -235,6 +238,19 @@ impl Recovery {
     fn waits_for_lead(&self, agent_id: &str, reading: &Reading) -> Option<bool> {
         (attention::lead_can_resolve(reading) && self.wait_for_leads.contains(agent_id))
             .then_some(true)
+    }
+
+    fn heavy_turn_wait(
+        &self,
+        agent_id: &str,
+        state: row_state::RowState,
+    ) -> Option<dure_hub_protocol::catalog::HeavyTurnWait> {
+        matches!(
+            state,
+            row_state::RowState::Working | row_state::RowState::Waiting
+        )
+        .then(|| self.heavy_turn_waits.get(agent_id).cloned())
+        .flatten()
     }
 }
 
@@ -634,6 +650,15 @@ impl WatchedRows {
         self.held().unconfirmed.keys().cloned().collect()
     }
 
+    /// Whether any watched terminal reading currently shows an expired sign-in.
+    #[must_use]
+    pub fn has_signed_out(&self) -> bool {
+        self.held()
+            .by_key
+            .values()
+            .any(|row| row_state::signs_out(&row.reading).is_some())
+    }
+
     /// The agents whose rows the hub may serve now: those of the readings
     /// it holds and of the chat agents a feed told. The backend's marks of
     /// them are what those rows say of how far they were read.
@@ -739,6 +764,15 @@ impl WatchedRows {
                     None => recovery.continues_at_ms.get(&row.agent_id).copied(),
                 };
                 presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
+                presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none()
+                    && presentation.compacting_since_ms.is_none()
+                    && presentation.continues_at_ms.is_none()
+                    && presentation.recovery_fault.is_none()
+                {
+                    recovery.heavy_turn_wait(&row.agent_id, shows.display_state)
+                } else {
+                    None
+                };
                 if fault_wait.is_none()
                     && presentation.continues_at_ms.is_some()
                     && let Some((reason, account)) = recovery.held.get(&row.agent_id)
@@ -918,6 +952,15 @@ impl WatchedRows {
                 None => recovery.continues_at_ms.get(&watched.agent_id).copied(),
             };
             presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
+            presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none()
+                && presentation.compacting_since_ms.is_none()
+                && presentation.continues_at_ms.is_none()
+                && presentation.recovery_fault.is_none()
+            {
+                recovery.heavy_turn_wait(&watched.agent_id, shows.display_state)
+            } else {
+                None
+            };
             if fault_wait.is_none()
                 && presentation.continues_at_ms.is_some()
                 && let Some((reason, account)) = recovery.held.get(&watched.agent_id)

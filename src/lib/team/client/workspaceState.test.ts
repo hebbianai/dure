@@ -230,6 +230,68 @@ describe("applyWatched", () => {
 		expect(replayed.listed.get("c")).toMatchObject({ unread: 1 });
 	});
 
+	it("keeps Read on spacing changes and waits for a receipt for new words", () => {
+		const read = (state: WorkspaceState, body: string, receipt: TeamMessage["receipt"] = "read") =>
+			withAnswer(
+				state,
+				{
+					answer: "messages",
+					messages: [message(1, { body, receipt })],
+					more: false,
+				},
+				{ read: "timeline", conversation: "c", range: "latest" },
+			);
+		const receipt = (state: WorkspaceState) =>
+			state.timelines.get("c")?.messages[0].receipt;
+		const edit = (state: WorkspaceState, body: string) =>
+			applyWatched(
+				state,
+				watched([
+					{ event: "edited", message: message(1, { body, editedAtMs: 8 }) },
+				]),
+			);
+		const original = read(workspace(), "old words");
+		expect(receipt(edit(original, "old \n words"))).toBe("read");
+		expect(receipt(edit(original, "\uFEFFold words"))).toBe("sent");
+		for (const status of ["waits", "none"] as const) {
+			expect(receipt(edit(read(workspace(), "old words", status), "new words"))).toBe(status);
+		}
+		const updated = edit(original, "new words");
+		expect(receipt(updated)).toBe("sent");
+		expect(receipt(read(updated, "new words"))).toBe("read");
+	});
+
+	it("refreshes a personal row after an edit or deletion on watch", () => {
+		const held = workspace();
+		const state = { ...held, workspace: { ...held.workspace, personal: true } };
+		for (const event of ["edited", "deleted"] as const) {
+			expect(followUps(state, [{ event, message: message(1, { author: "mina" }) }]).roots)
+				.toEqual([{ conversation: "c", seq: 1 }]);
+		}
+	});
+
+	it("keeps a post-read retraction pending until the page confirms it, even on replay", () => {
+		const read = message(1, { author: "mina", receipt: "read", agentDelivery: { previouslyTaken: false } });
+		const events: TeamEvent[] = [{ event: "deleted", message: message(1, { author: "mina", body: "", deletedAtMs: 7 }) }];
+		const refresh = (row: TeamMessage) => withAnswer(workspace(), { answer: "messages", messages: [row], more: false },
+			{ read: "refresh", conversation: "c" });
+		const replay = (row: TeamMessage) => replayEvents(refresh(row), events).timelines.get("c")?.messages[0];
+		expect(replay(read)?.agentDelivery).toEqual({ previouslyTaken: true, retractionTaken: false });
+		const told = { ...read, deletedAtMs: 7, agentDelivery: { previouslyTaken: true, retractionTaken: true } };
+		expect(replay(told)?.agentDelivery).toEqual(told.agentDelivery);
+	});
+
+	it("refreshes a posted, edited or deleted personal reply in its open thread", () => {
+		const reply = message(3, { author: "mina", threadRoot: 1 });
+		const held = withAnswer(workspace(), { answer: "messages", messages: [reply], more: false },
+			{ read: "thread", conversation: "c", root: 1, range: "latest" });
+		const state = { ...held, workspace: { ...held.workspace, personal: true } };
+		for (const event of ["posted", "edited", "deleted"] as const) {
+			expect(followUps(state, [{ event, message: reply }]).roots)
+				.toContainEqual({ conversation: "c", seq: 3, threadRoot: 1 });
+		}
+	});
+
 	it("keeps an edited or deleted message in its place, with its reply count", () => {
 		const state = applyWatched(
 			workspace(),

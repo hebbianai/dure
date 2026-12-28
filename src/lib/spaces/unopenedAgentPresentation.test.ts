@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import {
+	agentRowActivityAt,
 	indexUnopenedAgentConversations,
-	resolveUnopenedAgentPresentation,
+	resolveUnopenedAgentTitle,
 	unopenedAgentConversation,
 } from "@/lib/spaces/unopenedAgentPresentation";
 import type { Agent, Project } from "@/types";
@@ -43,23 +44,11 @@ function record(
 }
 
 describe("unopened agent conversation projection", () => {
-	it("does not count a transcript file touch as conversation activity", () => {
-		expect(resolveUnopenedAgentPresentation({
-			agent,
-			conversation: record({ mtime: 1_788_612_456 }),
-			promptActivity: { text: "Actual earlier work", at: 1_788_396_429_463 },
-		}).activityAt).toBe(1_788_396_429_463);
-		expect(resolveUnopenedAgentPresentation({
-			agent,
-			conversation: record({ mtime: 1_788_612_456 }),
-		}).activityAt).toBeUndefined();
-	});
-
-	it("shows exact Codex activity even when the recent inventory omits the conversation", () => {
-		expect(resolveUnopenedAgentPresentation({
-			agent: { ...agent, provider: "codex" },
-			conversationActivityAt: 1_788_615_558_095,
-		}).activityAt).toBe(1_788_615_558_095);
+	it("uses semantic activity even without a provider inventory entry", () => {
+		expect(agentRowActivityAt()).toBeUndefined();
+		expect(agentRowActivityAt(undefined, 1_788_615_558_095)).toBe(1_788_615_558_095);
+		expect(agentRowActivityAt({ text: "Actual earlier work", at: 1_788_396_429_463 })).toBe(1_788_396_429_463);
+		expect(agentRowActivityAt({ text: "Latest prompt", at: 120_000 }, 100_000)).toBe(120_000);
 	});
 
 	it("joins only the exact provider and execution location identity", () => {
@@ -73,48 +62,43 @@ describe("unopened agent conversation projection", () => {
 		expect(unopenedAgentConversation(index, agent, localProject)).toBe(exact);
 	});
 
-	it("uses pane title precedence and the newest known activity timestamp", () => {
+	it("uses pane title precedence", () => {
 		const conversation = record({ mtime: 500 });
 		expect(
-			resolveUnopenedAgentPresentation({
+			resolveUnopenedAgentTitle({
 				agent,
 				liveConversationTitle: "Live thread title",
-				conversationActivityAt: 100_000,
 				liveSessionTitle: "Terminal session title",
 				conversation,
-				promptActivity: { text: "Latest prompt", at: 120_000 },
 			}),
-		).toEqual({ title: "Live thread title", activityAt: 120_000 });
+		).toBe("Live thread title");
 
 		expect(
-			resolveUnopenedAgentPresentation({
+			resolveUnopenedAgentTitle({
 				agent: { ...agent, displayName: "My review" },
-				conversationActivityAt: 100_000,
 				liveConversationTitle: "Live thread title",
 				conversation,
 			}),
-		).toEqual({ title: "My review", activityAt: 100_000 });
+		).toBe("My review");
 	});
 
 	it("falls through opaque identities to session and history titles", () => {
 		expect(
-			resolveUnopenedAgentPresentation({
+			resolveUnopenedAgentTitle({
 				agent,
 				liveConversationTitle: "conversation-1",
-				conversationActivityAt: 100_000,
 				liveSessionTitle: "Terminal session title",
 				conversation: record(),
 			}),
-		).toEqual({ title: "Terminal session title", activityAt: 100_000 });
+		).toBe("Terminal session title");
 	});
 
 	it("does not replace a useful agent folder name with a provider fallback", () => {
 		expect(
-			resolveUnopenedAgentPresentation({
+			resolveUnopenedAgentTitle({
 				agent,
 				conversation: record({ title: "Claude Code" }),
-				conversationActivityAt: 100_000,
 			}),
-		).toEqual({ title: "agent-slug", activityAt: 100_000 });
+		).toBe("agent-slug");
 	});
 });

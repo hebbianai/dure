@@ -15,6 +15,7 @@ import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { orderedPaneSlots, shellHasAgent, type PaneSlot } from "@/lib/spaces/paneLayoutOrder";
 import { spacesPaneHoverKey } from "@/lib/spaces/spacesPaneHover";
 import { reuseStableRows } from "@/lib/ui/stableRows";
+import { selectedPaneFromLayout } from "@/lib/workspace/clientViewLayout";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { useHiddenFilePanes } from "@/lib/workspace/pane/hiddenFilePanesStore";
 import { isPanePinned } from "@/lib/workspace/pane/panePin";
@@ -45,7 +46,7 @@ function useLayoutSlots({ desktops, activeDesktopId }: PaneState) {
 				return orderedPaneSlots(
 					id,
 					live ? live.toJSON() : layouts[id],
-					live ? (live.activePanel?.id ?? null) : undefined,
+					live ? (live.activePanel?.id ?? null) : (selectedPaneFromLayout(layouts[id]) ?? undefined),
 				);
 			});
 			previous = reuseStableRows(previous, slots);

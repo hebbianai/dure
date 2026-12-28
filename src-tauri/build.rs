@@ -147,7 +147,13 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=src");
     let window_focus_qa = InlinedPlugin::new()
-        .commands(&["window_context", "report_window", "storage_snapshot", "storage_native_peer"])
+        .commands(&[
+            "window_context",
+            "report_window",
+            "storage_snapshot",
+            "storage_peer",
+            "open_qa_window",
+        ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     // The team space's commands, reached only by the windows of the `team`
     // capability (`src/team/commands_tests.rs` checks the list).

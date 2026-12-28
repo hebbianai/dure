@@ -5453,7 +5453,7 @@ describe("페어링한 컴퓨터", () => {
     const asked = invocations.find((entry) => entry.command === "hub_conversation_transcript");
     expect(asked?.args).toMatchObject({
       id: HUB_ID,
-      input: { boxId: "this-laptop", workspaceId: "agent-ide", sessionId: "hub-live" },
+      input: { boxId: "this-laptop", workspaceId: "agent-ide", sessionId: "hub-live", personViews: true },
     });
     // The terminal keeps running under the chat: same writable attach, records still read.
     const attaches = invocations.filter((entry) => entry.command === "attach_hub_session");
@@ -5768,9 +5768,82 @@ describe("페어링한 컴퓨터", () => {
     const asked = invocations.find((entry) => entry.command === "hub_agent_chat_timeline");
     expect(asked?.args).toMatchObject({
       id: HUB_ID,
-      input: { boxId: "this-laptop", agentId: "agent-chat-1" },
+      input: { boxId: "this-laptop", agentId: "agent-chat-1", personViews: true },
     });
     expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
+  });
+
+  it("sends personViews false for Home's waiting Chat read and true once opened (#5012)", async () => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_id: "agent-chat-wait",
+      session_name: "Waiting chat",
+      workspace_id: "",
+      session_class: "chat_owned",
+      provider_id: "claude",
+      launch_program: null,
+      box_id: "this-laptop",
+      box_label: "Laptop",
+      agent_chat: true,
+      presentation: { displayState: "blocked", kind: "agent", provider: "claude" },
+    }];
+    const root = await launch();
+    await vi.waitFor(() =>
+      expect(invocations.some((entry) => entry.command === "hub_agent_chat_timeline")).toBe(true),
+    );
+    const homeReads = invocations.filter((entry) => entry.command === "hub_agent_chat_timeline");
+    expect(homeReads.every((entry) => (entry.args.input as { personViews?: boolean }).personViews === false)).toBe(true);
+
+    const beforeOpen = invocations.length;
+    [...root.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.trim() === t("home.needsYou.open"))?.click();
+    await settle();
+    await vi.waitFor(() =>
+      expect(invocations.slice(beforeOpen).some((entry) => entry.command === "hub_agent_chat_timeline")).toBe(true),
+    );
+    const openRead = invocations.slice(beforeOpen).find((entry) => entry.command === "hub_agent_chat_timeline");
+    expect(openRead?.args).toMatchObject({
+      id: HUB_ID,
+      input: { boxId: "this-laptop", agentId: "agent-chat-wait", personViews: true },
+    });
+  });
+
+  it("sends personViews false on terminal Chat transcript reads when hidden or switched to Terminal (#5012)", async () => {
+    const root = await openConversation();
+    // Hidden page: returning to Chat while backgrounded must not count as seen.
+    pick(root, '.session__view[data-view="terminal"]').click();
+    await settle();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      const beforeHidden = invocations.length;
+      pick(root, '.session__view[data-view="chat"]').click();
+      await settle();
+      await vi.waitFor(() =>
+        expect(invocations.slice(beforeHidden).some((entry) => entry.command === "hub_conversation_transcript")).toBe(true),
+      );
+      const hiddenRead = invocations.slice(beforeHidden).find((entry) => entry.command === "hub_conversation_transcript");
+      expect(hiddenRead?.args).toMatchObject({
+        id: HUB_ID,
+        input: { sessionId: "hub-live", personViews: false },
+      });
+    } finally {
+      visibility.mockRestore();
+    }
+    // Visible again: returning to Chat counts as seen.
+    pick(root, '.session__view[data-view="terminal"]').click();
+    await settle();
+    const beforeVisible = invocations.length;
+    pick(root, '.session__view[data-view="chat"]').click();
+    await settle();
+    await vi.waitFor(() =>
+      expect(invocations.slice(beforeVisible).some((entry) => entry.command === "hub_conversation_transcript")).toBe(true),
+    );
+    const visibleRead = invocations.slice(beforeVisible).find((entry) => entry.command === "hub_conversation_transcript");
+    expect(visibleRead?.args).toMatchObject({
+      id: HUB_ID,
+      input: { sessionId: "hub-live", personViews: true },
+    });
   });
 
   it("shares a result seen in the agent's chat when the next Work refresh first lists its turn", async () => {
@@ -6278,7 +6351,10 @@ describe("페어링한 컴퓨터", () => {
       action.click();
       await settle();
       expect(root.querySelector(".terminal")).not.toBeNull();
-      pick(root, ".session__header .session__back").click();
+      // Back returns to the conversation, not the Work list, so wide-window CSS keeps it visible.
+      const back = pick(root, ".session__header .session__back");
+      expect(back.classList.contains("list-back")).toBe(false);
+      back.click();
       await settle();
       expect(root.querySelector(".workspace--drawer")).toBeNull();
       expect(root.querySelector(".talk")).toBe(talk);
@@ -6340,7 +6416,9 @@ describe("페어링한 컴퓨터", () => {
       pick(root, ".talk .chat__meta .needs-you__action--primary").click();
       await settle();
       expect(pick(root, ".session .banner").textContent).toContain(t("terminal.attach.unreachable"));
-      pick(root, ".session__back").click();
+      const back = pick(root, ".session__back");
+      expect(back.classList.contains("list-back")).toBe(false);
+      back.click();
       await settle();
       expect(root.querySelector(".talk")).toBe(talk);
       expect(pick(root, ".talk .chat__scroll").scrollTop).toBe(120);
@@ -6821,7 +6899,7 @@ describe("페어링한 컴퓨터", () => {
     const asked = invocations.find((entry) => entry.command === "hub_conversation_transcript");
     expect(asked?.args).toMatchObject({
       id: HUB_ID,
-      input: { boxId: "this-laptop", sessionId: remoteSession().session_id, after: null },
+      input: { boxId: "this-laptop", sessionId: remoteSession().session_id, after: null, personViews: true },
     });
     expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
   });

@@ -121,6 +121,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["list", "list-ko", "left", "left-ko", "forgotten", "forgotten-ko"],
     about: "Settings › Kept passwords and keys: two values, one that couldn't be removed, and after Forget",
   },
+  "conversation-storage": {
+    page: "scripts/qa/conversation-storage.fixture.html",
+    viewport: { width: 760, height: 560 },
+    scenes: ["empty", "few", "many", "stopped", "many-ko"],
+    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, and Korean",
+  },
   "markdown-svg": {
     ...markdownSvg,
     viewport: { width: 960, height: 840 },
@@ -441,8 +447,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-goes-on": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
-    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
+    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko", "unheard", "unheard-narrow", "unheard-ko", "unheard-narrow-ko"],
+    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up; and one that restarted and never got the message to go on",
   },
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
@@ -450,11 +456,23 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
   },
+  "work-heavy-turn": {
+    page: "scripts/qa/work-heavy-turn.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "many", "narrow", "few-ko", "settings-auto", "settings-busy", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting line and Settings › Agents limit for dure turn: empty, few, many, narrow, and Settings Auto/Busy/Limit states",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },
     scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
     about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
+  },
+  "work-message-edit": {
+    page: "scripts/qa/work-not-delivered.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["edit-box", "edit-saved", "edit-read", "edit-delete", "edit-telling", "edit-told"],
+    about: "Editing a Work message, waiting for the agent, its read receipt and deletion before and after the agent is told",
   },
   "work-not-delivered": {
     page: "scripts/qa/work-not-delivered.fixture.html",

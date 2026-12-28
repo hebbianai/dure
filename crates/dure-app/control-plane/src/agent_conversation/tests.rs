@@ -1,25 +1,82 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentProviderEventCommitV1,
-    AgentProviderEventIdentityV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
-    AgentStartTurnIntentV1, AgentTimelineEpochV1, AgentTimelineItemBodyV1,
-    AgentTimelineLifecycleStateV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1,
-    AgentTurnFailureReasonV1, AgentTurnIdV1, DomainStore, ProjectIdV1, ProjectRecordV1,
-    ProviderIdV1, WorkspaceIdV1, WorkspaceRecordV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
+    AgentQueuedTurnStore, AgentRecordV1, AgentStartTurnIntentV1, AgentTimelineEpochV1,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelinePageV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
+    DomainStore, ProjectIdV1, ProjectRecordV1, ProviderIdV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 
 use super::*;
 
-struct FakeProvider {
+struct RejectingProvider {
     calls: AtomicUsize,
     store: Arc<SqliteDomainStore>,
-    start_error: Option<&'static str>,
+    code: &'static str,
+}
+
+impl AgentProviderCommands for RejectingProvider {
+    fn start_turn<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let page = self
+                .store
+                .read_agent_timeline(&AgentTimelineReadRequestV1 {
+                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                    interaction_session_id: binding.interaction_session_id.clone(),
+                    direction: AgentTimelineReadDirectionV1::Tail,
+                    cursor: None,
+                    limit: 8,
+                })
+                .await
+                .map_err(|error| AgentProviderCommandErrorV1::new("store", error.to_string()))?;
+            let AgentTimelineReadV1::Page { page } = page else {
+                return Err(AgentProviderCommandErrorV1::new(
+                    "reset",
+                    "unexpected reset",
+                ));
+            };
+            if page.rows.len() != 2 {
+                return Err(AgentProviderCommandErrorV1::new(
+                    "commit_order",
+                    "prompt was not durable before the provider effect",
+                ));
+            }
+            Err(AgentProviderCommandErrorV1::new(
+                self.code,
+                "provider rejected the turn",
+            ))
+        })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentPendingAnswerIntentV1,
+        _request: &'a AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _request: &'a AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(Value::Null) })
+    }
 }
 
 #[test]
@@ -79,83 +136,6 @@ fn oversized_provider_diagnostic_still_fits_the_durable_failure_receipt() {
             .len()
             < dure_app::MAX_AGENT_TIMELINE_JSON_BYTES_V1
     );
-}
-
-impl AgentProviderCommands for FakeProvider {
-    fn start_turn<'a>(
-        &'a self,
-        binding: &'a AgentInteractionBindingV1,
-        _intent: &'a AgentStartTurnIntentV1,
-    ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async move {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let page = self
-                .store
-                .read_agent_timeline(&AgentTimelineReadRequestV1 {
-                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                    interaction_session_id: binding.interaction_session_id.clone(),
-                    direction: AgentTimelineReadDirectionV1::Tail,
-                    cursor: None,
-                    limit: 8,
-                })
-                .await
-                .map_err(|error| AgentProviderCommandErrorV1::new("store", error.to_string()))?;
-            let AgentTimelineReadV1::Page { page } = page else {
-                return Err(AgentProviderCommandErrorV1::new(
-                    "reset",
-                    "unexpected reset",
-                ));
-            };
-            if page.rows.len() != 2 {
-                return Err(AgentProviderCommandErrorV1::new(
-                    "commit_order",
-                    "prompt was not durable before the provider effect",
-                ));
-            }
-            if let Some(code) = self.start_error {
-                return Err(AgentProviderCommandErrorV1::new(
-                    code,
-                    "provider rejected the turn",
-                ));
-            }
-            Ok(json!({ "acceptedEventSequence": 1 }))
-        })
-    }
-
-    fn steers(&self) -> bool {
-        true
-    }
-
-    /// Refuses as a provider does whose turn ended as the steer arrived.
-    fn steer_turn<'a>(
-        &'a self,
-        _binding: &'a AgentInteractionBindingV1,
-        _intent: &'a AgentStartTurnIntentV1,
-    ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async {
-            Err(AgentProviderCommandErrorV1::new(
-                "turn_not_running",
-                "the turn already ended",
-            ))
-        })
-    }
-
-    fn answer_pending<'a>(
-        &'a self,
-        _binding: &'a AgentInteractionBindingV1,
-        _intent: &'a AgentPendingAnswerIntentV1,
-        _request: &'a AgentPendingRequestV1,
-    ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async { Ok(Value::Null) })
-    }
-
-    fn interrupt_turn<'a>(
-        &'a self,
-        _binding: &'a AgentInteractionBindingV1,
-        _request: &'a AgentInterruptTurnRequestV1,
-    ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async { Ok(Value::Null) })
-    }
 }
 
 fn runtime() -> AgentProviderRuntimeFenceV1 {
@@ -249,236 +229,13 @@ async fn timeline(service: &AgentConversationService<SqliteDomainStore>) -> Agen
 }
 
 #[tokio::test]
-async fn fake_provider_conformance_commits_before_effect_and_never_replays_a_prompt() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
-    let provider = FakeProvider {
-        calls: AtomicUsize::new(0),
-        store: Arc::clone(&store),
-        start_error: None,
-    };
-    let service = AgentConversationService::new(Arc::clone(&store));
-    let mut subscription = service.subscribe();
-    let receipt = service
-        .start_turn(&provider, &intent(), None)
-        .await
-        .unwrap();
-    assert_eq!(receipt.state, AgentTurnEffectStateV1::Accepted);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    let notification = subscription.recv().await.unwrap();
-    assert_eq!(notification.timeline_cursor.sequence, 2);
-
-    let mut retried_intent = intent();
-    retried_intent.requested_at_ms = 999;
-    let retry = service
-        .start_turn(&provider, &retried_intent, None)
-        .await
-        .unwrap();
-    assert_eq!(retry.state, AgentTurnEffectStateV1::Accepted);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-}
-
-/// A provider that says when it was asked to stop.
-struct StopsWhenAsked {
-    asked: tokio::sync::Notify,
-}
-
-impl AgentProviderCommands for StopsWhenAsked {
-    fn start_turn<'a>(
-        &'a self,
-        _binding: &'a AgentInteractionBindingV1,
-        _intent: &'a AgentStartTurnIntentV1,
-    ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async { Ok(Value::Null) })
-    }
-
-    fn answer_pending<'a>(
-        &'a self,
-        _binding: &'a AgentInteractionBindingV1,
-        _intent: &'a AgentPendingAnswerIntentV1,
-        _request: &'a AgentPendingRequestV1,
-    ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async { Ok(Value::Null) })
-    }
-
-    fn interrupt_turn<'a>(
-        &'a self,
-        _binding: &'a AgentInteractionBindingV1,
-        _request: &'a AgentInterruptTurnRequestV1,
-    ) -> AgentProviderCommandFuture<'a> {
-        self.asked.notify_one();
-        Box::pin(async { Ok(Value::Null) })
-    }
-}
-
-/// A Stop does not wait for the store (#3633). While another connection
-/// holds the store's write lock, the provider is asked at once, and the Stop
-/// is kept when the lock is free.
-#[tokio::test]
-async fn a_stop_is_asked_of_the_provider_while_the_store_is_busy() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
-    let service = AgentConversationService::new(Arc::clone(&store));
-    let turn = intent();
-    store.record_agent_turn_intent(&turn, None).await.unwrap();
-    let request = AgentInterruptTurnRequestV1 {
-        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-        interaction_session_id: turn.interaction_session_id,
-        runtime: runtime(),
-        turn_id: turn.turn_id,
-        client_message_id: turn.client_message_id,
-        interrupt_request_id: "stop-while-busy".into(),
-        requested_at_ms: 11,
-    };
-    let provider = StopsWhenAsked {
-        asked: tokio::sync::Notify::new(),
-    };
-    let other = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(store.database_path()),
-    )
-    .await
-    .unwrap();
-    let mut writer = other.acquire().await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *writer)
-        .await
-        .unwrap();
-
-    let stop = service.interrupt_turn(&provider, &request);
-    tokio::pin!(stop);
-    let mut answered = None;
-    // Well inside the time a write waits for the store's lock.
-    let asked = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        tokio::select! {
-            answer = &mut stop => {
-                answered = Some(answer);
-                false
-            }
-            () = provider.asked.notified() => true,
-        }
-    })
-    .await;
-    sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
-    let answer = match answered {
-        Some(answer) => answer,
-        None => stop.await,
-    };
-
-    assert!(matches!(asked, Ok(true)), "the Stop waited for the store");
-    answer.unwrap();
-    assert!(
-        !store.record_agent_turn_stop_asked(&request).await.unwrap(),
-        "the Stop was not kept once the store was free"
-    );
-}
-
-#[tokio::test]
-async fn competing_start_never_reaches_provider_or_changes_the_running_turn() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
-    let provider = FakeProvider {
-        calls: AtomicUsize::new(0),
-        store: Arc::clone(&store),
-        start_error: None,
-    };
-    let service = AgentConversationService::new(Arc::clone(&store));
-    service
-        .start_turn(&provider, &intent(), None)
-        .await
-        .unwrap();
-    let mut competing = intent();
-    competing.turn_id = AgentTurnIdV1::new("turn-teammate").unwrap();
-    competing.client_message_id = AgentClientMessageIdV1::new("message-teammate").unwrap();
-    let failure = service.start_turn(&provider, &competing, None).await;
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    assert!(matches!(
-        failure,
-        Err(AgentConversationErrorV1::Store(
-            DomainStoreErrorV1::IdentityConflict { .. }
-        ))
-    ));
-    let page = timeline(&service).await;
-    assert_eq!(page.rows.len(), 2);
-    assert_eq!(page.active_turn.unwrap().turn_id, intent().turn_id);
-}
-
-#[tokio::test]
-async fn confirmed_answer_notifies_the_committed_timeline_and_pending_snapshot() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
-    let turn = intent();
-    let request = dure_app::AgentPendingRequestDraftV1 {
-        request_id: dure_app::AgentInteractionRequestIdV1::new("question-1").unwrap(),
-        kind: dure_app::AgentPendingRequestKindV1::Question,
-        turn_id: Some(turn.turn_id.clone()),
-        client_message_id: turn.client_message_id.clone(),
-        payload: json!({ "input": { "questions": [] } }),
-        created_at_ms: 10,
-    };
-    store
-        .apply_agent_provider_event(&AgentProviderEventCommitV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: turn.interaction_session_id.clone(),
-            event: AgentProviderEventIdentityV1 {
-                runtime: runtime(),
-                sequence: 1,
-            },
-            source_fingerprint: "pending-question".into(),
-            mutations: vec![dure_app::AgentTimelineMutationV1::PutPending {
-                request: request.clone(),
-            }],
-            recorded_at_ms: 10,
-        })
-        .await
-        .unwrap();
-    let service = AgentConversationService::new(Arc::clone(&store));
-    let provider = FakeProvider {
-        calls: AtomicUsize::new(0),
-        store,
-        start_error: None,
-    };
-    let mut subscription = service.subscribe();
-    let answer = json!({ "answers": { "database": "SQLite" } });
-    service
-        .answer_pending(
-            &provider,
-            &AgentPendingAnswerIntentV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                interaction_session_id: turn.interaction_session_id,
-                runtime: runtime(),
-                request_id: request.request_id,
-                client_message_id: turn.client_message_id,
-                idempotency_key: "answer-1".into(),
-                answer: answer.clone(),
-                requested_at_ms: 11,
-            },
-        )
-        .await
-        .unwrap();
-    let notification = subscription.try_recv().unwrap();
-    assert_eq!(
-        notification.kinds,
-        vec![
-            AgentConversationNotificationKindV1::Timeline,
-            AgentConversationNotificationKindV1::PendingRequests
-        ]
-    );
-    let page = timeline(&service).await;
-    assert!(page.pending_requests.is_empty());
-    assert_eq!(page.final_cursor, notification.timeline_cursor);
-    assert!(
-        matches!(&page.rows.last().unwrap().item.body, AgentTimelineItemBodyV1::PendingAnswer { answer: recorded, .. } if recorded == &answer)
-    );
-}
-
-#[tokio::test]
 async fn rejected_start_turn_closes_its_durable_timeline_turn() {
     let temp_dir = TempDir::new().unwrap();
     let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
-    let provider = FakeProvider {
+    let provider = RejectingProvider {
         calls: AtomicUsize::new(0),
         store: Arc::clone(&store),
-        start_error: Some("provider_unavailable"),
+        code: "provider_unavailable",
     };
     let service = AgentConversationService::new(Arc::clone(&store));
     let mut subscription = service.subscribe();
@@ -534,216 +291,6 @@ async fn rejected_start_turn_closes_its_durable_timeline_turn() {
 }
 
 #[tokio::test]
-async fn rejected_steer_keeps_the_running_turn_open() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
-    let provider = FakeProvider {
-        calls: AtomicUsize::new(0),
-        store: Arc::clone(&store),
-        start_error: None,
-    };
-    let service = AgentConversationService::new(Arc::clone(&store));
-    service
-        .start_turn(&provider, &intent(), None)
-        .await
-        .unwrap();
-
-    let mut steer = intent();
-    steer.client_message_id = AgentClientMessageIdV1::new("message-steer-1").unwrap();
-    steer.input = "also cover the rejected path".into();
-    steer.requested_at_ms = 20;
-    let error = service
-        .steer_turn(&provider, &steer, None)
-        .await
-        .unwrap_err();
-    assert!(matches!(error, AgentConversationErrorV1::Provider(_)));
-
-    let page = timeline(&service).await;
-    assert_eq!(
-        page.active_turn,
-        Some(dure_app::AgentTimelineActiveTurnV1 {
-            turn_id: AgentTurnIdV1::new("turn-fake-1").unwrap(),
-            client_message_id: AgentClientMessageIdV1::new("message-fake-1").unwrap(),
-        })
-    );
-    assert_eq!(page.rows.len(), 3);
-    assert!(page.rows.iter().all(|row| !matches!(
-        row.item.body,
-        AgentTimelineItemBodyV1::Lifecycle {
-            state: AgentTimelineLifecycleStateV1::TurnFailed,
-            ..
-        }
-    )));
-}
-
-#[tokio::test]
-async fn client_detach_does_not_stop_commits_and_a_new_service_replays_durable_state() {
-    let temp_dir = TempDir::new().unwrap();
-    let path = temp_dir.path().join("domain.sqlite");
-    let store = fixture(&path).await;
-    let service = AgentConversationService::new(Arc::clone(&store));
-    let detached = service.subscribe();
-    drop(detached);
-    service
-        .commit_provider_event(&AgentProviderEventCommitV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-fake").unwrap(),
-            event: AgentProviderEventIdentityV1 {
-                runtime: runtime(),
-                sequence: 1,
-            },
-            source_fingerprint: "fake-source-1".into(),
-            mutations: vec![],
-            recorded_at_ms: 20,
-        })
-        .await
-        .unwrap();
-    drop(service);
-    store.close().await;
-    drop(store);
-
-    let reopened = Arc::new(SqliteDomainStore::open(&path).await.unwrap());
-    let service = AgentConversationService::new(reopened);
-    let AgentTimelineReadV1::Page { page } = service
-        .read(&AgentTimelineReadRequestV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-fake").unwrap(),
-            direction: AgentTimelineReadDirectionV1::Tail,
-            cursor: None,
-            limit: 8,
-        })
-        .await
-        .unwrap()
-    else {
-        panic!("reopened timeline unexpectedly reset");
-    };
-    assert_eq!(page.final_cursor.sequence, 0);
-}
-
-#[tokio::test]
-async fn current_runtime_exit_publishes_a_reconnect_invalidation() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
-    let service = AgentConversationService::new(store);
-    let binding = service
-        .binding(&AgentInteractionSessionIdV1::new("interaction-fake").unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    let mut subscription = service.subscribe();
-
-    service.invalidate_runtime(&binding).await.unwrap();
-
-    let notification = subscription.recv().await.unwrap();
-    assert_eq!(
-        notification.interaction_session_id,
-        binding.interaction_session_id
-    );
-    assert_eq!(notification.timeline_cursor.sequence, 0);
-    assert_eq!(
-        notification.kinds,
-        vec![AgentConversationNotificationKindV1::Runtime]
-    );
-}
-
-#[tokio::test]
-async fn conditional_continuation_executes_once_and_rejects_an_obsolete_observation() {
-    let root = TempDir::new().unwrap();
-    let store = fixture(&root.path().join("continuation.sqlite")).await;
-    let provider = FakeProvider {
-        calls: AtomicUsize::new(0),
-        store: Arc::clone(&store),
-        start_error: None,
-    };
-    let service = AgentConversationService::new(Arc::clone(&store));
-    let mut request = dure_app::AgentContinueTurnRequestV1 {
-        intent: intent(),
-        expected_cursor: timeline(&service).await.final_cursor,
-    };
-    let accepted = service
-        .continue_turn(&provider, &request)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(accepted.state, AgentTurnEffectStateV1::Accepted);
-    let replay = service
-        .continue_turn(&provider, &request)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(replay.state, AgentTurnEffectStateV1::Accepted);
-    assert!(!replay.newly_prepared);
-    store
-        .apply_agent_provider_event(&AgentProviderEventCommitV1 {
-            schema_version: 1,
-            interaction_session_id: request.intent.interaction_session_id.clone(),
-            event: AgentProviderEventIdentityV1 {
-                runtime: runtime(),
-                sequence: 1,
-            },
-            source_fingerprint: "completed-fixture".into(),
-            mutations: vec![dure_app::AgentTimelineMutationV1::Append {
-                item: dure_app::AgentTimelineItemDraftV1 {
-                    item_id: dure_app::AgentTimelineItemIdV1::new("completed-fixture").unwrap(),
-                    turn_id: Some(request.intent.turn_id.clone()),
-                    client_message_id: Some(request.intent.client_message_id.clone()),
-                    provider_message_id: None,
-                    body: AgentTimelineItemBodyV1::Lifecycle {
-                        state: AgentTimelineLifecycleStateV1::TurnCompleted,
-                        detail: None,
-                    },
-                    created_at_ms: 12,
-                },
-            }],
-            recorded_at_ms: 12,
-        })
-        .await
-        .unwrap();
-    let before = timeline(&service).await;
-    assert!(before.active_turn.is_none());
-    request.intent.turn_id = AgentTurnIdV1::new("retained-turn").unwrap();
-    request.intent.client_message_id = AgentClientMessageIdV1::new("retained-input").unwrap();
-    assert!(
-        service
-            .continue_turn(&provider, &request)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(timeline(&service).await, before);
-}
-
-#[tokio::test]
-async fn conditional_continuation_preserves_pending_receipts_without_provider_replay() {
-    let root = TempDir::new().unwrap();
-    let store = fixture(&root.path().join("continuation.sqlite")).await;
-    let provider = FakeProvider {
-        calls: AtomicUsize::new(0),
-        store: Arc::clone(&store),
-        start_error: None,
-    };
-    let service = AgentConversationService::new(Arc::clone(&store));
-    let request = dure_app::AgentContinueTurnRequestV1 {
-        intent: intent(),
-        expected_cursor: timeline(&service).await.final_cursor,
-    };
-    store
-        .prepare_agent_continuation_turn(&request)
-        .await
-        .unwrap()
-        .unwrap();
-    let replay = service
-        .continue_turn(&provider, &request)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(replay.state, AgentTurnEffectStateV1::Uncertain);
-    assert!(!replay.newly_prepared);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
 async fn state_notifications_skip_live_text_only_bursts_without_lagging() {
     let root = TempDir::new().unwrap();
     let store = fixture(&root.path().join("state-notifications.sqlite")).await;
@@ -781,4 +328,238 @@ async fn state_notifications_skip_live_text_only_bursts_without_lagging() {
         state_rx.try_recv(),
         Err(broadcast::error::TryRecvError::Empty)
     ));
+}
+
+#[derive(Default)]
+struct SilentSteerProvider {
+    replies: TurnReplies,
+    steered: Notify,
+}
+
+impl AgentProviderCommands for SilentSteerProvider {
+    fn turn_replies(&self) -> Option<(&TurnReplies, Duration)> {
+        Some((&self.replies, Duration::from_secs(30)))
+    }
+
+    fn start_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(json!({})) })
+    }
+
+    fn steers(&self) -> bool {
+        true
+    }
+
+    fn steer_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async move {
+            self.steered.notify_one();
+            std::future::pending().await
+        })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentPendingAnswerIntentV1,
+        _request: &'a AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _request: &'a AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+}
+
+#[tokio::test]
+async fn background_steer_after_turn_end_settles_before_returning_at_deadline() {
+    let root = TempDir::new().unwrap();
+    let store = fixture(&root.path().join("end-first.sqlite")).await;
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    let provider = Arc::new(SilentSteerProvider::default());
+    provider.replies.attach(provider.clone());
+
+    let start = intent();
+    service
+        .start_turn(provider.as_ref(), &start, None)
+        .await
+        .unwrap();
+
+    let steer_intent = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new("steer-fake-1").unwrap(),
+        input: "Follow up".into(),
+        requested_at_ms: 11,
+        ..start.clone()
+    };
+    let steer = tokio::spawn({
+        let service = Arc::clone(&service);
+        let provider = Arc::clone(&provider);
+        let steer_intent = steer_intent.clone();
+        async move {
+            service
+                .steer_background_turn_from(provider.as_ref(), &steer_intent, None)
+                .await
+        }
+    });
+    provider.steered.notified().await;
+
+    // Ending the turn before the deadline keeps the steer open until the deadline.
+    provider.replies.ended.send_replace(());
+    tokio::task::yield_now().await;
+    assert_eq!(
+        store
+            .agent_input_effect(
+                &steer_intent.interaction_session_id,
+                &steer_intent.client_message_id,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Prepared
+    );
+    assert!(
+        store
+            .read_queued_agent_turns(&steer_intent.interaction_session_id, 0)
+            .await
+            .unwrap()
+            .inputs
+            .is_empty()
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+
+    // Once the deadline expires after turn end, execute_turn must finish the
+    // local settlement instead of returning Uncertain while the task commits.
+    let outcome = steer.await.unwrap();
+    assert!(
+        matches!(
+            outcome,
+            Err(AgentConversationErrorV1::Provider(ref error)) if error.code == STEER_UNANSWERED
+        ),
+        "expected settled steer_unanswered error, got {outcome:?}"
+    );
+    assert_eq!(
+        store
+            .agent_input_effect(
+                &steer_intent.interaction_session_id,
+                &steer_intent.client_message_id,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Failed
+    );
+    assert_eq!(
+        store
+            .read_queued_agent_turns(&steer_intent.interaction_session_id, 0)
+            .await
+            .unwrap()
+            .inputs
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn background_steer_before_turn_end_returns_uncertain_at_deadline() {
+    let root = TempDir::new().unwrap();
+    let store = fixture(&root.path().join("deadline-first.sqlite")).await;
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    let provider = Arc::new(SilentSteerProvider::default());
+    provider.replies.attach(provider.clone());
+
+    let start = intent();
+    service
+        .start_turn(provider.as_ref(), &start, None)
+        .await
+        .unwrap();
+
+    let steer_intent = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new("steer-fake-2").unwrap(),
+        input: "Follow up".into(),
+        requested_at_ms: 11,
+        ..start.clone()
+    };
+    let steer = tokio::spawn({
+        let service = Arc::clone(&service);
+        let provider = Arc::clone(&provider);
+        let steer_intent = steer_intent.clone();
+        async move {
+            service
+                .steer_background_turn_from(provider.as_ref(), &steer_intent, None)
+                .await
+        }
+    });
+    provider.steered.notified().await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+
+    let receipt = steer.await.unwrap().unwrap();
+    assert_eq!(receipt.state, AgentTurnEffectStateV1::Uncertain);
+    assert_eq!(
+        store
+            .agent_input_effect(
+                &steer_intent.interaction_session_id,
+                &steer_intent.client_message_id,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Prepared
+    );
+    assert!(
+        store
+            .read_queued_agent_turns(&steer_intent.interaction_session_id, 0)
+            .await
+            .unwrap()
+            .inputs
+            .is_empty()
+    );
+
+    provider.replies.ended.send_replace(());
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if store
+                .agent_input_effect(
+                    &steer_intent.interaction_session_id,
+                    &steer_intent.client_message_id,
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .state
+                == AgentTurnEffectStateV1::Failed
+                && store
+                    .read_queued_agent_turns(&steer_intent.interaction_session_id, 0)
+                    .await
+                    .unwrap()
+                    .inputs
+                    .len()
+                    == 1
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }

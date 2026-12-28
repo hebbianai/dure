@@ -151,7 +151,7 @@ describe("app command context", () => {
 	});
 
 	it("lists keyboard-only commands without a runnable action", () => {
-		for (const id of ["term-kill-line", "native-search"]) {
+		for (const id of ["term-kill-line", "native-search", "toggle-dictation"]) {
 			expect(itemFor(id, NOTHING)?.action, id).toEqual({ type: "unavailable" });
 		}
 		expect(itemFor("new-terminal")?.action).toEqual({

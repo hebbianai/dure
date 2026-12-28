@@ -2224,3 +2224,67 @@ fn watched_turn_failures_clear_with_the_error() {
         .chat_read("chat", &chat_activity("working", "none"), Some(T0));
     assert!(shown().get("turnFailure").is_none());
 }
+
+#[test]
+fn heavy_turn_wait_reaches_working_and_waiting_rows_but_never_hides_attention_or_rest() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let wait = dure_hub_protocol::catalog::HeavyTurnWait {
+        program: Some("cargo".to_owned()),
+        ahead: 2,
+        since_ms: T0,
+    };
+    let recovery = Recovery {
+        heavy_turn_waits: [("chat-a".to_owned(), wait.clone())].into(),
+        ..Recovery::default()
+    };
+
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    let working = rows.chat_served("chat-a", true, &recovery).unwrap();
+    assert_eq!(working.heavy_turn_wait, Some(wait.clone()));
+
+    rows.rows.chat_read(
+        "chat-a",
+        &chat_activity("waiting", "approval_required"),
+        Some(T0 + 5_000),
+    );
+    let blocked = rows.chat_served("chat-a", true, &recovery).unwrap();
+    assert_eq!(blocked.display_state.as_deref(), Some("blocked"));
+    assert_eq!(blocked.heavy_turn_wait, None);
+
+    let mut resting = vec![chat_session("chat-a")];
+    resting[0].presentation = Some(SessionPresentation {
+        resting_since_ms: Some(T0),
+        heavy_turn_wait: Some(wait),
+        ..SessionPresentation::default()
+    });
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    rows.rows.serve_chats(
+        &mut resting,
+        &rows.layout.get_with_screen().1,
+        true,
+        &recovery,
+        None,
+    );
+    assert_eq!(
+        resting[0].presentation.as_ref().unwrap().heavy_turn_wait,
+        None
+    );
+
+    // An automatic recovery continuation on a waiting row must not be masked
+    // by a queued heavy turn.
+    let recovering = Recovery {
+        continues_at_ms: [("chat-a".to_owned(), T0 + 60_000)].into(),
+        ..recovery
+    };
+    rows.rows.chat_read(
+        "chat-a",
+        &chat_activity("waiting", "none"),
+        Some(T0 + 6_000),
+    );
+    let waiting = rows.chat_served("chat-a", true, &recovering).unwrap();
+    assert_eq!(waiting.continues_at_ms, Some(T0 + 60_000));
+    assert_eq!(waiting.heavy_turn_wait, None);
+}

@@ -263,6 +263,10 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		agent(12, "A second window can now use the same session."),
 		me(ahead ? 0 : 10, "Please run the tests for both windows."),
 	],
+	"heavy-turn": () => [
+		me(8, "Please run the workspace tests."),
+		agent(6, "Starting the test suite now."),
+	],
 	...ASKED,
 	waiting: () => [held(2, "Can you check why the login test fails on main?")],
 	"waiting-two": () => [
@@ -783,7 +787,9 @@ if (failedTurn) {
 // `&works` has its agent work now, as home's row for it says.
 view.agentWorks(scene === "working"
 	? { turnClock: turnClock(now), workingSinceMs: ahead ? now : now - 10 * MINUTE, programReport: query.has("report") ? "Running tests" : undefined }
-	: query.has("works"));
+	: scene === "heavy-turn"
+		? { turnClock: turnClock(now), heavyTurnWait: { program: "cargo", ahead: 1, sinceMs: now - 2 * MINUTE } }
+		: query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: agentName, machine: `dure · ${computer}` },
