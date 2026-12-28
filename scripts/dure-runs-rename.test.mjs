@@ -50,13 +50,13 @@ function namesBackend(runs, { refuse } = {}) {
   return { requestBackend };
 }
 
-function fixture({ capabilities = ["agent_name.v1"], transport, refuse, environment = {}, runs,
+function fixture({ capabilities = ["agent_name.v1"], transport, refuse, environment = {}, runs, callerBackend = async () => null,
   registry = { state: "absent", agents: [] } } = {}) {
   const backend = namesBackend(runs ?? [runEntry("codex-1", "agent-one"), runEntry("codex-2", "agent-two")],
     { refuse });
   const run = (args) => collectRunsCommand({ opts: parseRunsOptions(args), environment,
     resolveBackend: async () => capable(capabilities, transport), requestBackend: backend.requestBackend,
-    loadRegistry: () => registry, callerBackend: async () => null });
+    loadRegistry: () => registry, callerBackend });
   const sent = () => backend.requestBackend.mock.calls.map(([, request]) => request)
     .filter((request) => request.operation === "agent_name.set");
   return { ...backend, run, sent };
@@ -121,6 +121,17 @@ describe("dure runs rename", () => {
     }
     // A person: in a terminal of their own, or in a pane no agent runs in.
     for (const environment of [{}, PANE]) expect(await asks(environment)).toEqual(named);
+  });
+
+  it("never waits on a Chat ID or an already listed Session to protect a person's name on a server", async () => {
+    const callerBackend = vi.fn(async () => capable(["client_link.v1"]));
+    const registry = { state: "available", agents: [{ id: "agent-lead", name: "lead", sessionId: PANE.HMUX_SESSION_ID }] };
+    for (const environment of [{ DURE_AGENT_ID: "agent-lead" }, PANE]) {
+      const server = fixture({ environment, registry, transport: { kind: "ssh" }, callerBackend });
+      expect(await server.run(["rename", "codex-1", "Phone messages"])).toMatchObject({ ok: true });
+      expect(server.sent()[0].body.by).toBe("agent");
+      expect(callerBackend).not.toHaveBeenCalled();
+    }
   });
 
   it("says why the backend refused a rename", async () => {

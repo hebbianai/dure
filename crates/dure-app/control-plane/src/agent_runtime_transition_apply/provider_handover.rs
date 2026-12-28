@@ -77,20 +77,26 @@ pub(super) async fn read(
 }
 
 /// The text the new provider is told first: `rows` are the conversation's,
-/// oldest first; `agent` names the Agent for `dure transcript`.
+/// oldest first; `agent` names the Agent for `dure transcript`, and
+/// `by_itself` says that Dure moved it at a limit rather than its person.
 pub(super) fn text(
     source_provider: &str,
     target_provider: &str,
     agent: &str,
+    by_itself: bool,
     rows: Option<&[AgentTimelineRowV1]>,
 ) -> String {
     let rows = rows.unwrap_or_default();
+    let source = dure_app::provider_display_name(source_provider);
+    let target = dure_app::provider_display_name(target_provider);
+    let moved = if by_itself {
+        format!("its {source} accounts reached their limits, so Dure moved it to {target}")
+    } else {
+        format!("the person moved it to {target}")
+    };
     let mut parts = vec![format!(
-        "You are this agent, going on with its work. Until now it ran on {}; the person moved \
-         it to {}. To the person you are the same agent: don't introduce yourself and don't \
-         start over.",
-        dure_app::provider_display_name(source_provider),
-        dure_app::provider_display_name(target_provider),
+        "You are this agent, going on with its work. Until now it ran on {source}; {moved}. To \
+         the person you are the same agent: don't introduce yourself and don't start over."
     )];
     let messages: Vec<&str> = rows
         .iter()
@@ -468,7 +474,7 @@ mod tests {
             ),
             lifecycle(AgentTimelineLifecycleStateV1::TurnFailed),
         ]);
-        let told = text("claude", "codex", "fix-refunds", Some(&rows));
+        let told = text("claude", "codex", "fix-refunds", false, Some(&rows));
         assert!(told.starts_with(
             "You are this agent, going on with its work. Until now it ran on Claude Code; the \
              person moved it to Codex."
@@ -509,7 +515,7 @@ mod tests {
             let mut bodies = vec![lifecycle(AgentTimelineLifecycleStateV1::TurnStarted)];
             bodies.extend(call);
             let rows = rows(bodies);
-            let told = text("claude", "codex", "agent-1", Some(&rows));
+            let told = text("claude", "codex", "agent-1", false, Some(&rows));
             assert!(told.contains(
                 "ran 1 step and stopped before it finished:\n- [done] Bash: cargo test\n"
             ));
@@ -533,7 +539,7 @@ mod tests {
                 Some("OK"),
             ),
         ]);
-        let told = text("claude", "codex", "agent-1", Some(&rows));
+        let told = text("claude", "codex", "agent-1", false, Some(&rows));
         assert!(told.contains(
             "\n- [no result] Bash: git push\n- [done] Bash: cargo test\nThe end of its last step's \
              result:\n```\nOK\n```"
@@ -548,7 +554,7 @@ mod tests {
             agent("The totals per category."),
             lifecycle(AgentTimelineLifecycleStateV1::TurnCompleted),
         ]);
-        let told = text("claude", "codex", "agent-1", Some(&rows));
+        let told = text("claude", "codex", "agent-1", false, Some(&rows));
         assert!(!told.contains("Its last turn ran"));
         assert!(
             told.ends_with(
@@ -568,7 +574,7 @@ mod tests {
             Some(&long),
         ));
         let rows = rows(bodies);
-        let told = text("claude", "codex", "agent-1", Some(&rows));
+        let told = text("claude", "codex", "agent-1", false, Some(&rows));
         assert!(told.contains("oldest first (the 2 before them are in the transcript):"));
         assert!(!told.contains("message 2\n"));
         assert!(told.contains("--- message 8 ---\nmessage 10\n"));
@@ -578,7 +584,7 @@ mod tests {
 
     #[test]
     fn unread_rows_still_point_to_the_transcript() {
-        let told = text("claude", "codex", "agent-1", None);
+        let told = text("claude", "codex", "agent-1", false, None);
         assert!(told.contains("`dure transcript agent-1 --all`"));
         assert!(
             told.ends_with(

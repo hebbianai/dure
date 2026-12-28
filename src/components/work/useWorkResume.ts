@@ -3,6 +3,7 @@ import { useConversationContinuation } from "@/components/sessions/useConversati
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { t } from "@/lib/i18n";
+import { managedAgentAwaitsFirstStart } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { inspectAgentWorktree } from "@/lib/sessions/managed/agentWorktreeInspection";
 import {
@@ -22,23 +23,29 @@ export function resumeFailureText(cause: unknown, named: boolean): string {
 		: t(terminalRecoveryFailureMessageId(failure, false));
 }
 
+export function workFirstStart(agent: Agent | undefined) {
+	return agent?.started === false && managedAgentAwaitsFirstStart(agent);
+}
+
 /** Resume for an ended agent away from its own view: its Work row and the
  * line above its box (#3407). The same `resumeEndedAgent` its About runs,
  * offered as its end bar offers it: not while another session holds the
  * conversation or goes on with it, or before that is known. A saved worktree
  * that is gone leaves the choice to that end bar, as the reboot recovery
  * does. One at a time; a failure says why in a toast. */
-export function useWorkResume(agent: Agent | undefined): { resume?: () => void; resuming: boolean } {
+export function useWorkResume(agent: Agent | undefined) {
 	const restart = useNativeRehostApplying(agent);
 	const continuation = useConversationContinuation(agent);
 	// Whether another session writes its conversation: asked once.
 	useEffect(() => {
 		if (agent) void checkConversationWriter(agent);
 	}, [agent]);
-	const [resuming, setResuming] = useState(false);
+	// The create receipt can arrive before the action finishes. Keep its original verb.
+	const [pending, setPending] = useState<"start" | "resume">();
+	const action = pending ?? (workFirstStart(agent) ? "start" : "resume");
 	const resume = useCallback(() => {
-		if (!agent || resuming) return;
-		setResuming(true);
+		if (!agent || pending) return;
+		setPending(action);
 		void (async () => {
 			try {
 				if ((await inspectAgentWorktree(agent.id)) === "missing") {
@@ -51,9 +58,13 @@ export function useWorkResume(agent: Agent | undefined): { resume?: () => void; 
 			} catch (cause) {
 				showErrorToast(resumeFailureText(cause, agent.runtimeBinding?.source === "ssh"));
 			} finally {
-				setResuming(false);
+				setPending(undefined);
 			}
 		})();
-	}, [agent, resuming]);
-	return { ...(agent && !restart && continuation.state === "none" ? { resume } : {}), resuming };
+	}, [agent, pending, action]);
+	return {
+		...(agent && !restart && continuation.state === "none" ? { resume } : {}),
+		resuming: pending !== undefined,
+		label: t(action === "start" ? "plugins.issueTracker.work.start" : "common.resumeContinue"),
+	};
 }

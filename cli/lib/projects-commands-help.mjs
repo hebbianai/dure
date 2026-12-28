@@ -1,4 +1,5 @@
 // The `dure projects` commands, in the command-help.mjs shape (#2100).
+import { DURE_SLUG_RULE } from "./contracts/protocol-identity.mjs";
 
 /** The `dure projects` subcommands. */
 export const PROJECTS_COMMANDS = Object.freeze({
@@ -29,8 +30,8 @@ export const PROJECTS_COMMANDS = Object.freeze({
       about: ["register"],
       text: `Register a directory explicitly in the selected backend's project catalog.
 Registration creates no Run, pane or worktree. It is separate from client project add.
-<project-id> is a stable ID: 1-64 lowercase letters, digits, dots, underscores or
-hyphens, starting and ending with a letter or digit.
+<project-id> is a stable ID:
+${DURE_SLUG_RULE}.
 
   --path PATH       Directory to register; defaults to the current directory.
                     Local paths are resolved from the current directory.

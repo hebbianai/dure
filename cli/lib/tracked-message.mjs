@@ -6,6 +6,8 @@ import { ensureAppRoot } from "./app-control-location.mjs";
 import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
+import { integrationCommand } from "./integration-commands-help.mjs";
+import { INSTALLABLE_PROVIDERS, ORCHESTRATION_INTEGRATION_PROVIDERS } from "./orchestration-integration-target.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { backgroundAtSend, notAgentNorSession } from "./exact-session-input.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
@@ -15,16 +17,17 @@ import { collectSessionQuery } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
 import { shortId } from "./short-id.mjs";
 
+const TRACKED_CAPABILITIES = ["orchestration.invoke", "orchestration.interaction.progress_v1"];
+
 /** Without `deadlineMs`, a request has the backend profile's deadline. A
  * message open needs it: the backend answers only after it has stored the
  * message and written its wake to the target's terminal, which can take
- * seconds (#1219). Only `dure wait` bounds its repeated reads by its own
- * request deadline. */
+ * seconds (#1219). Waiting and checking a launch bound their own reads. */
 async function invoke(backend, method, body, { deadlineMs, signal } = {}) {
   if (backend?.error) throw backend.error;
   const response = await performBackendProfileRequest(backend.profile, {
     operation: "orchestration.invoke", body: createOrchestrationRequest({ method, body }),
-    requiredCapabilities: ["orchestration.invoke", "orchestration.interaction.progress_v1"],
+    requiredCapabilities: TRACKED_CAPABILITIES,
   }, { ...backend.transportOptions, deadlineMs, signal });
   if (!isOrchestrationResponse(response.result, method)) throw new Error("Invalid message observation receipt");
   return response.result.receipt;
@@ -119,6 +122,40 @@ function senderClaim(backend, { session, label, replaceKey } = {}) {
   return Object.keys(claim).length ? claim : undefined;
 }
 
+// --backend always tracks a terminal message. An unassigned Session may
+// still be starting, so check the installation before suggesting a change.
+function remoteInboxWarning(detail, profile, provider) {
+  if (profile.transport?.kind !== "ssh" || detail.remoteCode !== "orchestration_generation_conflict" ||
+      detail.reasonCode !== "session_dispatch_unassigned") return;
+  if (!ORCHESTRATION_INTEGRATION_PROVIDERS.includes(provider)) {
+    return { code: detail.reasonCode, message: "This provider has no Dure inbox integration. " +
+      "dure send --backend cannot reach this running terminal agent." };
+  }
+  const setup = INSTALLABLE_PROVIDERS.includes(provider)
+    ? ` Check the server with \`${integrationCommand("status", provider, profile.id)}\`. ` +
+      `If missing, a person can approve global settings with \`${integrationCommand("install", provider, profile.id)}\` ` +
+      "before the next session starts."
+    : "";
+  return { code: detail.reasonCode, message: "This terminal agent has no inbox yet. " +
+    "dure send --backend needs it to reach this running agent." + setup };
+}
+
+function messageContext(backend, session, request, options) {
+  return request(backend, "dispatch.context.get.exact-session", { schemaVersion: 1, session }, options);
+}
+
+/** Check only the launched generation, once. A failed read says nothing
+ * about the inbox unless the backend explicitly reports it unassigned. */
+export async function checkRemoteInbox(backend, session, request = invoke) {
+  if (!session || backend?.profile?.transport?.kind !== "ssh" || !INSTALLABLE_PROVIDERS.includes(session.providerId) ||
+      !TRACKED_CAPABILITIES.every((capability) => advertises(backend, capability))) return;
+  try {
+    await messageContext(backend, session, request, { deadlineMs: MESSAGE_READ_DEADLINE_MS });
+  } catch (error) {
+    return remoteInboxWarning(backendTransportErrorReport(error).error, backend.profile, session.providerId);
+  }
+}
+
 /** The file retains only the exact read authority, never a second delivery state machine. */
 export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, notAgent, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
   requireSendBackend(backend);
@@ -136,13 +173,14 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   const session = { sessionId: live.sessionId, workspaceId: live.workspaceId, providerId: live.provider.id, ...live.runtime.generation };
   let context;
   try {
-    context = await request(backend, "dispatch.context.get.exact-session", { schemaVersion: 1, session });
+    context = await messageContext(backend, session, request);
   } catch (error) {
     // Nothing is opened before the context resolves. Report typed codes and
     // the guidance derived from them only; backend messages may carry private paths.
     const detail = orchestrationFailureDetail(error);
-    const guided = detail.message !== backendTransportErrorReport(error).error.message;
-    const next = guided ? `. ${detail.message}` : "; check the target with dure ls --alive.";
+    const remote = remoteInboxWarning(detail, backend.profile, session.providerId);
+    const guidance = remote?.message ?? (detail.message !== backendTransportErrorReport(error).error.message ? detail.message : null);
+    const next = guidance ? `. ${guidance}` : "; check the target with dure ls --alive.";
     throw new SendFailure(CONTEXT_UNAVAILABLE, `The message context of Session ${shortId(session.sessionId)} is unavailable (${refusalReason(error)}). Nothing was sent${next}`, { cause: error });
   }
   const interactionId = `message.${randomUUID()}`;
