@@ -1,7 +1,6 @@
 //! Dure-owned process routing, independent of the Hmux broker's environment.
 //! Provider authentication, user tool configuration and isolation roots survive.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Ambient launcher/build state must not select a different app or runtime in
@@ -75,86 +74,16 @@ pub fn unix_managed_launch_prefix(channel: &str, command_directory: Option<&Path
     prefix
 }
 
-/// The command of Dure's own program that starts a provider on Windows, where
-/// no shell can stand in for the layers of [`unix_managed_launch_prefix`]: the
-/// arguments would be read as part of a command line of `cmd.exe`.
-pub const WINDOWS_LAUNCH_COMMAND: &str = "managed-launch";
-const WINDOWS_COMMAND_DIRECTORY: &str = "--commands";
-const WINDOWS_PROGRAM_FOLLOWS: &str = "--";
-
-/// What a launch on Windows puts before its provider program: `launcher`,
-/// which reads the rest with [`WindowsLaunch::parse`].
-pub fn windows_managed_launch_prefix(
-    launcher: &str,
-    channel: &str,
-    command_directory: Option<&str>,
-) -> Vec<String> {
-    let mut prefix = vec![
-        launcher.to_owned(),
-        WINDOWS_LAUNCH_COMMAND.into(),
-        channel.into(),
-    ];
-    if let Some(directory) = command_directory {
-        prefix.extend([WINDOWS_COMMAND_DIRECTORY.into(), directory.into()]);
-    }
-    prefix.push(WINDOWS_PROGRAM_FOLLOWS.into());
-    prefix
-}
-
-/// What [`windows_managed_launch_prefix`] asks its launcher to start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WindowsLaunch<'a> {
-    pub channel: &'a str,
-    /// Goes first on the provider's PATH.
-    pub command_directory: Option<&'a str>,
-    pub program: &'a str,
-    pub arguments: &'a [String],
-}
-
-impl<'a> WindowsLaunch<'a> {
-    /// The agent gets the current search path even without a channel directory.
-    pub fn command_path(
-        &self,
-        path: Option<OsString>,
-    ) -> Result<Option<OsString>, std::env::JoinPathsError> {
-        let Some(directory) = self.command_directory else {
-            return Ok(path);
-        };
-        let entries = path.iter().flat_map(std::env::split_paths);
-        std::env::join_paths(std::iter::once(PathBuf::from(directory)).chain(entries)).map(Some)
-    }
-
-    /// Reads what follows [`WINDOWS_LAUNCH_COMMAND`]. `None` for anything the
-    /// prefix does not write.
-    pub fn parse(arguments: &'a [String]) -> Option<Self> {
-        let (channel, rest) = arguments.split_first()?;
-        let (command_directory, rest) = match rest {
-            [option, directory, rest @ ..] if option == WINDOWS_COMMAND_DIRECTORY => {
-                (Some(directory.as_str()), rest)
-            }
-            _ => (None, rest),
-        };
-        match rest {
-            [follows, program, arguments @ ..] if follows == WINDOWS_PROGRAM_FOLLOWS => {
-                Some(Self {
-                    channel,
-                    command_directory,
-                    program,
-                    arguments,
-                })
-            }
-            _ => None,
-        }
-    }
-}
+pub use hmux_runtime_contract::windows_launch::{
+    WINDOWS_LAUNCH_COMMAND, WindowsLaunch, windows_managed_launch_prefix,
+};
 
 /// The program a recorded launch finally executes: argv[0] once the layers of
 /// [`unix_managed_launch_prefix`] or [`windows_managed_launch_prefix`] are
 /// removed. A command without those layers executes its own argv[0].
 pub fn managed_launch_program(command: &[String]) -> Option<&str> {
-    if let [_, name, launch @ ..] = command
-        && name == WINDOWS_LAUNCH_COMMAND
-        && let Some(launch) = WindowsLaunch::parse(launch)
+    if let [launcher, arguments @ ..] = command
+        && let Some(launch) = WindowsLaunch::from_command(launcher, arguments)
     {
         return Some(launch.program);
     }
@@ -178,9 +107,8 @@ pub fn managed_launch_with_command_directory(
     command: &[String],
     current: impl FnOnce(&Path) -> Option<PathBuf>,
 ) -> Option<Vec<String>> {
-    if let [launcher, name, launch @ ..] = command
-        && name == WINDOWS_LAUNCH_COMMAND
-        && let Some(launch) = WindowsLaunch::parse(launch)
+    if let [launcher, arguments @ ..] = command
+        && let Some(launch) = WindowsLaunch::from_command(launcher, arguments)
     {
         let recorded = launch.command_directory?;
         let directory = current(Path::new(recorded))?;
@@ -263,7 +191,8 @@ mod tests {
     fn a_launch_on_windows_says_what_its_launcher_starts() {
         let provider = strings(&[r"C:\Program Files\claude.exe", "--", "a & b", ""]);
         for directory in [None, Some(r"C:\Users\a b\bin")] {
-            let mut command = windows_managed_launch_prefix("dure.exe", "stable", directory);
+            let mut command =
+                windows_managed_launch_prefix("Dure-Control-Plane.EXE", "stable", directory);
             command.extend(provider.clone());
             assert_eq!(managed_launch_program(&command), Some(provider[0].as_str()));
             assert_eq!(
@@ -349,7 +278,8 @@ mod tests {
     #[test]
     fn a_launch_recorded_on_windows_is_rebuilt_as_well() {
         let launch = |directory| {
-            let mut command = windows_managed_launch_prefix("dure.exe", "stable", directory);
+            let mut command =
+                windows_managed_launch_prefix("dure-control-plane", "stable", directory);
             command.extend(strings(&["claude.exe", "--resume", "a & b"]));
             command
         };
@@ -393,6 +323,23 @@ mod tests {
                 managed_launch_with_command_directory(&command, |_| {
                     panic!("a launch without a recorded directory has nothing to map")
                 }),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_control_plane_owns_the_windows_launch_arguments() {
+        for launcher in [
+            "other.exe",
+            "dure-control-plane.cmd",
+            "my-dure-control-plane.exe",
+        ] {
+            let mut command = windows_managed_launch_prefix(launcher, "stable", Some("old"));
+            command.push("qwen.exe".into());
+            assert_eq!(managed_launch_program(&command), Some(launcher));
+            assert_eq!(
+                managed_launch_with_command_directory(&command, |_| Some("new".into())),
                 None
             );
         }
