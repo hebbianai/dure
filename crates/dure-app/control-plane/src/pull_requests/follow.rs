@@ -102,7 +102,8 @@ fn review_order(r: &HeadReview) -> Option<(i64, u64)> {
     Some((host_time(&r.submitted_at)?, r.id.parse().ok()?))
 }
 
-// After a restart a comment-only review can be missed if ten newer reviews arrived while the agent worked.
+// After a restart, a comment-only review or an earlier request by the same person
+// can be missed if ten newer reviews arrived while the agent worked.
 fn update_reviews(known: &mut BTreeMap<String, HeadReview>, page: &HeadReviews) {
     for review in &page.nodes {
         known.insert(review.id.clone(), review.clone());

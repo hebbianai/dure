@@ -386,8 +386,9 @@ latest approvals or requests for changes. When you turn following on, it
 includes each reviewer’s latest standing request for changes. After that,
 Dure reports each new request, even from the same person. A later approval
 by that person cancels their waiting requests. A comment or a push leaves
-them in place. Dismissing a review cancels its waiting message. Closing or
-merging the pull request ends both kinds of delivery.
+them in place. Dismissing a review cancels its waiting message and those of
+that person’s earlier requests. Closing or merging the pull request ends
+both kinds of delivery.
 A message you cancel stays cancelled. While GitHub cannot answer, Dure
 leaves queued messages in place and waits before sending anything new.
 The message waits for the next turn and wakes a resting agent. It grants
