@@ -1,6 +1,7 @@
 //! Shared provider usage log reader and append-only scan cache policy.
 //! Desktop keeps daily and rate-limit projections on disk. Agent attribution
 //! needs exact event times and running totals, kept only in backend memory.
+use dure_provider_transcript::visit_metadata_lines;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -193,8 +194,8 @@ pub fn for_each_marked_line_from<F>(path: &Path, from: u64, marker: &str, mut f:
 where
     F: FnMut(&str),
 {
-    read_lines(path, from, u64::MAX, u64::MAX, &mut None, |line| {
-        if let Some(line) = line.filter(|l| l.contains(marker)) {
+    visit_metadata_lines(path, from, |line, terminated| {
+        if let Some(line) = line.filter(|l| terminated && l.contains(marker)) {
             f(line);
         }
         true
@@ -294,8 +295,16 @@ fn read_lines(
 /// The desktop follows linked project directories. Backend reads skip
 /// links, including overlays pointing back to the same shared logs.
 pub fn recent_jsonl(dir: &Path, since: SystemTime, out: &mut Vec<PathBuf>) {
-    let mut walk = RecentFiles::new(dir);
-    walk.visit(since, None, &mut |path, _| out.push(path));
+    visit_recent_jsonl(dir, since, |path, _| out.push(path));
+}
+
+/// Feed desktop scans one stamped path at a time, in directory order.
+pub fn visit_recent_jsonl(
+    dir: &Path,
+    since: SystemTime,
+    mut visit: impl FnMut(PathBuf, FileStamp),
+) {
+    RecentFiles::new(dir).visit(since, None, &mut visit);
 }
 
 // Keep the directory cursor if a backend request runs out of entries or
@@ -365,14 +374,28 @@ fn u64_at(v: &serde_json::Value, key: &str) -> u64 {
 /// 파일의 `from` 바이트 이후 usage 레코드와, 마지막 완결 줄 다음 오프셋.
 /// 창 필터를 여기서 걸면 캐시가 창에 종속돼 기간을 바꿀 때마다 무효가 된다.
 pub fn parse_claude_records_from(path: &Path, from: u64) -> (Vec<ClaudeRecord>, u64) {
-    let mut out = Vec::new();
+    let mut out: Vec<ClaudeRecord> = Vec::new();
+    let mut latest = std::collections::HashMap::new();
     let consumed = for_each_marked_line_from(path, from, "\"usage\"", |line| {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
         };
-        if let Some(record) = claude_record(&v) {
-            out.push(record);
+        let Some(record) = claude_record(&v) else {
+            return;
+        };
+        // In every window that includes an earlier update, a later one for
+        // the same message wins. Keep both if the timestamps went backwards.
+        if let Some(id) = &record.id {
+            let index = latest.entry(id.clone()).or_insert(out.len());
+            if let Some(previous) = out.get_mut(*index)
+                && previous.ts <= record.ts
+            {
+                *previous = record;
+                return;
+            }
+            *index = out.len();
         }
+        out.push(record);
     });
     (out, consumed)
 }
@@ -381,16 +404,8 @@ pub fn parse_claude_records_from(path: &Path, from: u64) -> (Vec<ClaudeRecord>, 
 /// 1순위 — 파일명 규칙(rollout-<ISO>-<uuid>.jsonl)은 codex 내부 구현이라
 /// 폴백으로만 쓴다.
 fn codex_conversation_id(content: &str, path: &Path) -> Option<String> {
-    for line in content.lines().take(4) {
-        if !line.contains("session_meta") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if let Some(id) = v.pointer("/payload/session_id").and_then(|x| x.as_str()) {
-            return Some(id.to_string());
-        }
+    if let Some(id) = content.lines().take(4).find_map(session_meta_id) {
+        return Some(id);
     }
     let stem = path.file_stem()?.to_str()?;
     let rest = stem.strip_prefix("rollout-")?;
@@ -402,22 +417,30 @@ fn codex_conversation_id(content: &str, path: &Path) -> Option<String> {
     (uuid.len() == 36).then_some(uuid)
 }
 
+fn session_meta_id(line: &str) -> Option<String> {
+    if !line.contains("session_meta") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(line).ok()?;
+    value
+        .pointer("/payload/session_id")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// 파일 앞부분만 읽어 conversation id를 뽑는다. session_meta는 첫 몇 줄에
 /// 있으므로 파일 전체를 문자열로 올릴 이유가 없다 — 수백 MB짜리 세션 로그가
 /// 있어서 그 차이가 크다.
 pub fn codex_conversation_id_of(path: &Path) -> Option<String> {
-    use std::io::{BufRead, BufReader};
-    let head = fs::File::open(path)
-        .map(|f| {
-            BufReader::new(f)
-                .lines()
-                .take(4)
-                .map_while(Result::ok)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
-    codex_conversation_id(&head, path)
+    let mut id = None;
+    let mut left = 4;
+    let _ = visit_metadata_lines(path, 0, |line, _| {
+        left -= 1;
+        let Some(line) = line else { return false };
+        id = session_meta_id(line);
+        id.is_none() && left > 0
+    });
+    id.or_else(|| codex_conversation_id("", path))
 }
 
 fn claude_record(v: &Value) -> Option<ClaudeRecord> {
@@ -509,6 +532,71 @@ mod tests {
                 dir.join("projects/real/own.jsonl"),
             ]
         );
+    }
+
+    #[test]
+    fn repeated_claude_updates_keep_only_the_last_applicable_counts() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("stream.jsonl");
+        let mut body = String::new();
+        for i in 0..1000 {
+            let id = i % 2;
+            let record = json!({
+                "timestamp":"now", "message":{"id":id.to_string(), "usage":{"input_tokens":i}}
+            });
+            body.push_str(&record.to_string());
+            body.push('\n');
+        }
+        fs::write(&file, &body).unwrap();
+        let (records, consumed) = parse_claude_records_from(&file, 0);
+        assert_eq!(consumed, body.len() as u64);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].input, 998);
+        assert_eq!(records[1].input, 999);
+    }
+
+    #[test]
+    fn large_payloads_leave_usage_and_header_fields_in_a_bounded_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        let large = "x".repeat(3 * 1024 * 1024);
+        let line = format!(
+            r#"{{"padding":"{large}","type":"session_meta","payload":{{"session_id":"real"}},"timestamp":"now","message":{{"usage":{{"input_tokens":7}}}}}}"#
+        );
+        fs::write(&file, format!("{line}\r\n{line}")).unwrap();
+        let mut sizes = Vec::new();
+        let end = for_each_marked_line_from(&file, 0, "\"usage\"", |line| sizes.push(line.len()));
+        assert_eq!(end, line.len() as u64 + 2);
+        assert_eq!(sizes.len(), 1);
+        assert!(sizes[0] <= 1024 * 1024);
+        assert_eq!(parse_claude_records_from(&file, 0).0[0].input, 7);
+        assert_eq!(codex_conversation_id_of(&file).as_deref(), Some("real"));
+    }
+
+    #[test]
+    fn a_scan_does_not_chase_writes_or_reopen_a_removed_log() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl");
+        fs::write(&file, "first\nsecond\n").unwrap();
+        let mut seen = Vec::new();
+        let end = for_each_marked_line_from(&file, 0, "", |line| {
+            seen.push(line.to_owned());
+            if seen.len() == 1 {
+                writeln!(
+                    fs::OpenOptions::new().append(true).open(&file).unwrap(),
+                    "third"
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(seen, ["first", "second"]);
+        let end = for_each_marked_line_from(&file, end, "", |line| {
+            seen.push(line.to_owned());
+            fs::remove_file(&file).unwrap();
+        });
+        assert_eq!(seen, ["first", "second", "third"]);
+        assert_eq!(for_each_marked_line_from(&file, end, "", |_| panic!()), end);
     }
 
     #[test]
