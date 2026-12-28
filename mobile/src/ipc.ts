@@ -791,21 +791,20 @@ export const ipc = {
 
   /**
    * The newest messages of an agent session's conversation (`ConversationTranscriptV1`).
-   *
    * `after` is the previous answer's cursor; when nothing moved since, the
    * answer is `unchanged` and carries no entries. A computer that closes
-   * without answering fails with `conversation_no_answer`: one failed ask, as
-   * likely a dropped relay as an older Dure.
+   * without answering fails with `conversation_no_answer`.
    */
   hubConversationTranscript: (
     hubId: string,
     session: ConversationSession,
     after?: ConversationCursor,
     limit?: number,
+    personViews = false,
   ) =>
     invoke<ConversationTranscriptAnswer>("hub_conversation_transcript", {
       id: hubId,
-      input: { ...session, limit: limit ?? null, after: after ?? null },
+      input: { ...session, limit: limit ?? null, after: after ?? null, personViews },
     }),
 
   /**
@@ -829,10 +828,10 @@ export const ipc = {
    * with `conversation_no_answer`; one older than this phone's chat fails with
    * `agent_chat_desktop_outdated`.
    */
-  hubAgentChatTimeline: (hubId: string, target: AgentChatTarget, before?: number, limit?: number) =>
+  hubAgentChatTimeline: (hubId: string, target: AgentChatTarget, before?: number, limit?: number, personViews = false) =>
     invoke<AgentChatTimelineAnswer>("hub_agent_chat_timeline", {
       id: hubId,
-      input: { ...target, before: before ?? null, limit: limit ?? null },
+      input: { ...target, before: before ?? null, limit: limit ?? null, personViews },
     }),
 
   /**

@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, MutexGuard, oneshot};
 
+#[cfg(unix)]
+use super::HANG_DEADLINE;
+
 pub(crate) static HMUX_TEST_QUERY_LOCK: QueryLock = QueryLock(Mutex::const_new(()));
 
 pub(crate) struct QueryLock(Mutex<()>);
@@ -83,68 +86,25 @@ impl QueryLock {
 }
 
 #[cfg(unix)]
-mod process;
-#[cfg(unix)]
-use process::{KillOnDrop, unix_process_alive};
+pub(crate) mod blocked_worker;
 
 #[cfg(unix)]
 mod process_group_tests {
-    use super::{KillOnDrop, QUERY_TIMEOUT, unix_process_alive};
-    use crate::fixture_executable::write_fixture_executable;
+    use super::{QUERY_TIMEOUT, blocked_worker::Worker};
+    use crate::workflow_tests::{HANG_DEADLINE, clock_advances};
     use crate::{
-        HmuxSessionInspectionFailure, HmuxStopFence, HmuxToolchainIdentity,
-        query_hmux_with_lifecycle,
+        HmuxSessionInspectionFailure, HmuxStopFence, query_hmux_with_lifecycle,
+        resolve_hmux_toolchain_identity,
     };
-    use sha2::{Digest, Sha256};
-    use std::fs;
-    use std::os::unix::fs::MetadataExt;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
 
-    /// Timing out an `hmux` query must tear down `hmux` AND its child discovery
-    /// worker process group rather than leaving the descendant orphaned (#4912).
+    /// Timing out an Hmux query must also stop its discovery worker (#4912).
     #[tokio::test]
     async fn hmux_query_timeout_kills_grandchild_process_group() {
         let directory = tempfile::tempdir().unwrap();
-        let discovery = directory.path().join("discovery");
-        fs::create_dir_all(&discovery).unwrap();
         let fake_hmux = directory.path().join("fake-hmux");
-        let gc_pid_file = directory.path().join("gc.pid");
-        let gc_pid_tmp = directory.path().join("gc.pid.tmp");
-        write_fixture_executable(
-            &fake_hmux,
-            format!(
-                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nmv '{}' '{}'\nwait\n",
-                gc_pid_tmp.display(),
-                gc_pid_tmp.display(),
-                gc_pid_file.display(),
-            ),
-        );
-        let bytes = fs::read(&fake_hmux).unwrap();
-        let sha256 = format!("{:x}", Sha256::digest(&bytes));
-        let meta = fs::metadata(&fake_hmux).unwrap();
-        let modified = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
-        let disc_meta = fs::metadata(&discovery).unwrap();
-        let identity = HmuxToolchainIdentity {
-            executable_path: fake_hmux.clone(),
-            executable_device: meta.dev().to_string(),
-            executable_inode: meta.ino().to_string(),
-            executable_size: meta.len().to_string(),
-            executable_modified: format!("{}:{}", modified.as_secs(), modified.subsec_nanos()),
-            executable_sha256: sha256.clone(),
-            runtime_executable_path: fake_hmux,
-            runtime_executable_device: meta.dev().to_string(),
-            runtime_executable_inode: meta.ino().to_string(),
-            runtime_executable_size: meta.len().to_string(),
-            runtime_executable_modified: format!(
-                "{}:{}",
-                modified.as_secs(),
-                modified.subsec_nanos()
-            ),
-            runtime_executable_sha256: sha256,
-            discovery_root: discovery,
-            discovery_device: disc_meta.dev().to_string(),
-            discovery_inode: disc_meta.ino().to_string(),
-        };
+        let mut worker = Worker::fixture(&fake_hmux, "worker &\nwait");
+        let identity =
+            resolve_hmux_toolchain_identity(&fake_hmux, &fake_hmux, directory.path()).unwrap();
         let fence = HmuxStopFence {
             runner_principal: "p".into(),
             runner_instance: "i".into(),
@@ -152,33 +112,21 @@ mod process_group_tests {
             host_instance_id: "h".into(),
             terminal_epoch: "t".into(),
         };
-        let outcome = QUERY_TIMEOUT
-            .scope(
-                Duration::from_millis(1_500),
-                query_hmux_with_lifecycle(&identity, "s1", "w1", &fence, false),
-            )
-            .await;
+        // Once the worker answers, expire the query on the virtual clock.
+        let query = QUERY_TIMEOUT.scope(
+            HANG_DEADLINE,
+            query_hmux_with_lifecycle(&identity, "s1", "w1", &fence, false),
+        );
+        tokio::pin!(query);
+        let pid = tokio::select! {
+            _ = &mut query => panic!("query ended before the discovery worker was ready"),
+            pid = worker.ready() => pid,
+        };
+        clock_advances(HANG_DEADLINE).await;
         assert!(matches!(
-            outcome,
+            Worker::wait(query).await,
             Err(HmuxSessionInspectionFailure::DescriptorTimeout)
         ));
-        let wait_until = Instant::now() + Duration::from_secs(2);
-        while !gc_pid_file.exists() && Instant::now() < wait_until {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let gc_pid: u32 = fs::read_to_string(&gc_pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let _guard = KillOnDrop(gc_pid);
-        let exit_deadline = Instant::now() + Duration::from_secs(2);
-        while unix_process_alive(gc_pid) && Instant::now() < exit_deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(
-            !unix_process_alive(gc_pid),
-            "timed-out hmux query left grandchild pid {gc_pid} alive"
-        );
+        worker.assert_stopped(pid).await;
     }
 }
