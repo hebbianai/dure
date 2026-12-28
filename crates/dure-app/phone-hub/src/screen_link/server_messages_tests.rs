@@ -283,7 +283,7 @@ fn a_targeted_reply_on_a_server_goes_only_to_an_app_that_checks_answers() {
     let hub = Hub::hosting();
     let older_server = Arc::new(Server::default());
     let _older_screen = hub.attach(Arc::new(Desktop(Arc::clone(&older_server), true)));
-    let refused = answered(&phones(&hub), command(REMOTE_BOX), &reply);
+    let refused = answered(&phones(&hub), command(), &reply);
     assert_eq!(
         refused,
         HubPersonalAnswer::failed(PersonalFailure::InvalidRequest)
@@ -293,7 +293,7 @@ fn a_targeted_reply_on_a_server_goes_only_to_an_app_that_checks_answers() {
     let hub = Hub::hosting();
     let newer_server = Arc::new(Server::default());
     let _newer_screen = hub.attach(Arc::new(Newer(Desktop(Arc::clone(&newer_server), true))));
-    let ok = answered(&phones(&hub), command(REMOTE_BOX), &reply);
+    let ok = answered(&phones(&hub), command(), &reply);
     assert_eq!(ok, HubPersonalAnswer::result(said()));
     let asked = newer_server.asked();
     assert_eq!(asked.len(), 1);

@@ -227,20 +227,35 @@ async fn a_second_answer_to_a_question_hears_that_it_was_answered() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_replies_to_an_earlier_message_and_retries_without_duplicate() {
     let backend = backend().await;
-    backend
-        .agent_says("First update: database migration is ready.", "c-agent-1")
-        .await;
-    backend
-        .agent_says("Second update: lint passed.", "c-agent-2")
-        .await;
+    let direct = direct_with(&backend.state, AGENT).await;
+    let first_msg = command(
+        &backend.state,
+        Some(AGENT),
+        &post(
+            &direct,
+            "First update: database migration is ready.",
+            "c-agent-1",
+        ),
+    )
+    .await
+    .unwrap();
+    let first_seq = first_msg["reply"]["seq"].as_u64().expect("first seq");
+    let second_msg = command(
+        &backend.state,
+        Some(AGENT),
+        &post(&direct, "Second update: lint passed.", "c-agent-2"),
+    )
+    .await
+    .unwrap();
+    let second_seq = second_msg["reply"]["seq"].as_u64().expect("second seq");
     let reply = PersonalCommand::Post {
-        conversation: backend.conversation.as_str().to_owned(),
+        conversation: direct.as_str().to_owned(),
         body: "Ship that one.".into(),
         client_id: "c-phone-reply-1".into(),
-        read_through: Some(2),
+        read_through: Some(second_seq),
         attachments: Vec::new(),
         answers: Some(PersonalAnswers {
-            seq: 1,
+            seq: first_seq,
             value: None,
         }),
     };
@@ -251,13 +266,11 @@ async fn a_phone_replies_to_an_earlier_message_and_retries_without_duplicate() {
     let again = backend.through_hub(reply).await;
     assert_eq!(again["reply"]["seq"].as_u64(), Some(seq), "{again}");
 
-    let desktop = query(&backend.state, None, &latest(&backend.conversation))
-        .await
-        .unwrap();
+    let desktop = query(&backend.state, None, &latest(&direct)).await.unwrap();
     let messages = desktop["answer"]["with"]["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 3, "{desktop}");
     assert_eq!(messages[2]["body"], "Ship that one.");
-    assert_eq!(messages[2]["answers"], json!({ "seq": 1 }));
+    assert_eq!(messages[2]["answers"], json!({ "seq": first_seq }));
 }
 
 /// A phone reads what the desktop reads, and answers as the person. The same
