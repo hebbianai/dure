@@ -154,6 +154,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.messages.link.linking": "그 백엔드에 연결하는 중입니다.",
 	"settings.backends.messages.link.why.other": "실패했습니다",
 	"settings.backends.messages.link.parked": "연결되지 않음: {why}. 몇 분 뒤나 동의가 바뀔 때 다시 시도합니다.",
+	"settings.backends.messages.link.loginDenied": "연결되지 않음: 그 서버가 이 컴퓨터의 SSH 키를 하나도 받지 않았습니다. 한 시간 안에 다시 시도하고, 키나 이 호스트가 바뀌면 바로 시도합니다.",
 	"settings.backends.messages.link.notYet": "아직 연결되지 않았습니다.",
 	"settings.backends.messages.link.reading": "전달 {delivered} · 전달 안 됨 {notDelivered} · 대기 {held}",
 	"settings.backends.messages.link.notLinked": "지금은 연결되지 않음: {why}. 스스로 다시 시도합니다.",

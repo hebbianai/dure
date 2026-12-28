@@ -157,6 +157,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.messages.link.linking": "Linking to that backend.",
 	"settings.backends.messages.link.why.other": "it failed",
 	"settings.backends.messages.link.parked": "Not linked: {why}. It tries again in a few minutes, or when a consent changes.",
+	"settings.backends.messages.link.loginDenied": "Not linked: that server accepted none of this computer's SSH keys. It tries again within an hour, or at once when a key or this Host changes.",
 	"settings.backends.messages.link.notYet": "Not linked yet.",
 	"settings.backends.messages.link.reading": "{delivered} delivered · {notDelivered} not delivered · {held} waiting",
 	"settings.backends.messages.link.notLinked": "Not linked now: {why}. It tries again by itself.",

@@ -97,6 +97,23 @@ describe("readClientLinkConsents", () => {
 		]);
 	});
 
+	it("reads that a server accepted none of this computer's keys", async () => {
+		const denied = { ...link, phase: "parked", lastFailure: "unreachable" };
+		const read = async (extra: object) =>
+			(
+				await readClientLinkConsents(
+					answer({
+						schemaVersion: 1,
+						asks: "presence",
+						keyUsable: true,
+						consents: [{ consent, holds: true, link: { ...denied, ...extra } }],
+					}),
+				)
+			).consents[0].link;
+		await expect(read({ loginDenied: true })).resolves.toEqual({ ...denied, loginDenied: true });
+		await expect(read({})).resolves.toEqual(denied);
+	});
+
 	it("takes nothing it can't read: another way of asking, a scope or a link it doesn't know", async () => {
 		for (const result of [
 			{

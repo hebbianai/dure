@@ -172,7 +172,7 @@ pub(crate) enum Relayed {
     Unsupported,
     /// B couldn't be reached, refused, or answered what this computer
     /// doesn't read: tried again, within the bounds.
-    Failed,
+    Failed(LinkFailure),
 }
 
 /// Where relays go, behind a seam: tests use a fake backend.
@@ -219,12 +219,14 @@ impl RemoteInboxes for SshInboxes {
             let mut link = match link {
                 Ok(link) => link,
                 Err(LinkFailure::Unsupported) => return Relayed::Unsupported,
-                Err(_) => return Relayed::Failed,
+                Err(failure) => return Relayed::Failed(failure),
             };
             match link.exchange(RELAY_DELIVER, request, Duration::ZERO).await {
                 Ok(result) => serde_json::from_value::<RelayAnswerV1>(result)
-                    .map_or(Relayed::Failed, |answer| Relayed::Outcome(answer.outcome)),
-                Err(_) => Relayed::Failed,
+                    .map_or(Relayed::Failed(LinkFailure::Malformed), |answer| {
+                        Relayed::Outcome(answer.outcome)
+                    }),
+                Err(failure) => Relayed::Failed(failure),
             }
         })
     }
@@ -343,6 +345,15 @@ pub(crate) async fn decide(
     if ready > now {
         return wait(ready);
     }
+    let untaken = || Decision::Untaken {
+        recipient: Some(lane.clone()),
+        until: now + RECHECK,
+    };
+    // Check again on the usual cadence for changed credentials or consent,
+    // without spending a relay attempt or dialing during a login pause.
+    if state.client_links.login_wait(&state.home, to).is_some() {
+        return untaken();
+    }
     lock(&budgets).spend_relay(to, now);
     let request = ClientLinkRelayDeliverV1 {
         schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
@@ -353,11 +364,19 @@ pub(crate) async fn decide(
         agent_id: relay.agent_id.clone(),
         text: text.clone(),
     };
-    let decided = match state
+    let started = Instant::now();
+    let answer = state
         .remote_inboxes
         .deliver(&state.home, &relayed.to, &request)
-        .await
-    {
+        .await;
+    match answer {
+        Relayed::Failed(LinkFailure::LoginDenied) => {
+            state.client_links.login_denied(&state.home, to)
+        }
+        Relayed::Outcome(_) => state.client_links.signed_in(to, started),
+        _ => {}
+    }
+    let decided = match answer {
         Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered) => {
             state
                 .client_links
@@ -367,10 +386,7 @@ pub(crate) async fn decide(
         }
         Relayed::Outcome(ClientLinkRelayOutcomeV1::NotHere) => not_delivered().await,
         Relayed::Unsupported => Decision::Settle(ClientOutboxOutcomeV1::Unsupported),
-        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later) | Relayed::Failed => Decision::Untaken {
-            recipient: Some(lane.clone()),
-            until: now + RECHECK,
-        },
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later) | Relayed::Failed(_) => untaken(),
     };
     drop(open);
     decided
