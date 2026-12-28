@@ -794,7 +794,7 @@ async fn a_held_limit_attempt_starts_only_while_claude_stands_at_its_limit() {
         turn_completed_count: None,
         limit_resets_at_ms: None,
         source_credential_generation: None,
-        stopped_at_ms: None,
+        go_on_window: None,
     };
     claude
         .state()

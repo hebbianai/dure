@@ -1706,7 +1706,7 @@ async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
         turn_completed_count: Some(0),
         limit_resets_at_ms: None,
         source_credential_generation: None,
-        stopped_at_ms: None,
+        go_on_window: None,
     };
     let store = &watched.hosts.state.store;
     let attempt_id = store

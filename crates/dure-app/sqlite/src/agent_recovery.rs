@@ -394,9 +394,13 @@ async fn applied_on(
     for operation_id in attempt.runtime_operation_ids() {
         let operation_id = operation_id
             .map_err(|error| corrupt_identifier("recovery operation identity", error))?;
+        // A move to another provider that kept its source stopped nothing.
         if crate::agent_runtime_transition::transition_on(connection, &operation_id)
             .await?
-            .is_some()
+            .is_some_and(|transition| {
+                !transition.intent.moves_provider()
+                    || transition.state != dure_app::AgentRuntimeTransitionStateV1::SourceRetained
+            })
         {
             return Ok(true);
         }
@@ -860,9 +864,10 @@ async fn prepare_native_on(
     // With both switches off only a limit may move the Agent, to another
     // provider, and only one it stopped at since that was allowed.
     let goes_on = cause == AccountRecoveryCauseV1::Limit
-        && native
-            .stopped_at_ms
-            .is_some_and(|at| policy.goes_on_at(AgentInteractionProfileV1::NativeCli, at));
+        && native.go_on_window.is_some_and(|window| {
+            observed_at_ms < window.limit_ends_at_ms
+                && policy.goes_on_at(AgentInteractionProfileV1::NativeCli, window.stopped_at_ms)
+        });
     if terminal_epoch != native.terminal_epoch
         || !(goes_on || policy.active_at(native.observed_at_ms))
     {
@@ -898,6 +903,7 @@ async fn prepare_native_on(
         pinned: kept == Some(AgentRecoveryHoldV1::Pinned),
         unlisted: kept == Some(AgentRecoveryHoldV1::Unlisted),
         resume_at_ms: None,
+        kept_for_text: 0,
         continuation: AgentNativeRecoveryContinuationV1::NotStarted,
         created_at_ms: observed_at_ms,
     }));
@@ -970,6 +976,7 @@ async fn prepare_passing_fault_on(
             .is_none()
             .then_some(AgentRecoveryStopV1::Exhausted),
         resume_at_ms,
+        kept_for_text: 0,
         continuation: AgentNativeRecoveryContinuationV1::NotStarted,
         created_at_ms: observed_at_ms,
     }));
@@ -1491,6 +1498,9 @@ async fn reselect_on(
         }
         _ => None,
     };
+    if let AgentRecoveryAttemptV1::Native(record) = &mut attempt {
+        record.kept_for_text += u32::from(set_aside.kept_for_text);
+    }
     if attempt.target().is_none()
         && !stays
         && let Some(policy) = &policy

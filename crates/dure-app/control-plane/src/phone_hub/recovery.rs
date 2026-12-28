@@ -354,7 +354,7 @@ mod tests {
                 turn_completed_count: None,
                 limit_resets_at_ms: Some(1_000_000),
                 source_credential_generation: None,
-                stopped_at_ms: None,
+                go_on_window: None,
             };
             store
                 .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))

@@ -437,4 +437,20 @@ async fn terminals_go_on_by_their_own_list_which_an_older_client_can_only_shorte
     let again = put(None, both(), 700).await;
     assert_eq!(again.terminals_go_on_since_ms, Some(700));
     assert_eq!(again.activated_at_ms, None);
+
+    // An account that goes on under another name stays allowed.
+    let mut connection = store.pool.acquire().await.unwrap();
+    let claude = ProviderIdV1::new("claude").unwrap();
+    crate::provider_recovery::re_point_account_on(&mut connection, &claude, "work", "office")
+        .await
+        .unwrap();
+    drop(connection);
+    let renamed = store
+        .provider_recovery_policy(&again.provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let named = |account: &ProviderRecoveryAccountV1| account.profile.reference_id.clone();
+    let names: Vec<_> = renamed.terminals_go_on_with.iter().map(named).collect();
+    assert_eq!(names, ["home", "office"]);
 }

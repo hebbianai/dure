@@ -504,7 +504,7 @@ mod tests {
             turn_completed_count: Some(1),
             limit_resets_at_ms: None,
             source_credential_generation: None,
-            stopped_at_ms: None,
+            go_on_window: None,
         };
         hosts
             .state

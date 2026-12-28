@@ -78,6 +78,18 @@ impl ProviderLoginObservationV1 {
         self.usage.limiting_window()?.resets_at_ms
     }
 
+    /// When the limit that stopped an agent at `stopped_at_ms` ended or will
+    /// end, where the reading names no window used up now. One that has reset
+    /// since is taken for that limit: its login can be used again.
+    pub(crate) fn stopped_limit_ends_at_ms(&self, stopped_at_ms: i64) -> Option<i64> {
+        let reset = self.usage.reset_windows.iter();
+        reset
+            .map(|window| window.reset_at_ms)
+            .filter(|reset_at_ms| *reset_at_ms > stopped_at_ms)
+            .min()
+            .or_else(|| self.limit_resets_at_ms())
+    }
+
     /// When the login's used-up limit window resets, if the app's latest
     /// reading found the limiting window used up and its reset is still
     /// ahead. A window short of its limit (Claude also reports a passing
@@ -894,4 +906,37 @@ fn codex_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
 fn grok_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
     fs::metadata(auth).is_ok_and(|auth| auth.is_file())
         && file_written_at_ms(auth).is_some_and(|written| written > check.checked_at_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_provider_profile::login_usage::ResetUsageWindowV1;
+
+    /// An agent that stopped while no backend ran: a window that has reset
+    /// since was its limit, though the reading still names a later one (#2857).
+    #[test]
+    fn a_window_reset_since_the_stop_ends_its_limit() {
+        let reading = ProviderLoginObservationV1 {
+            usage: LoginUsageV1 {
+                weekly: Some(UsageWindowV1 {
+                    used_percent: 60.0,
+                    resets_at_ms: Some(9_000),
+                    captured_at_ms: 100,
+                }),
+                reset_windows: vec![ResetUsageWindowV1 {
+                    kind: ResetWindowKindV1::FiveHour,
+                    name: None,
+                    reset_at_ms: 500,
+                    captured_at_ms: 100,
+                }],
+                ..LoginUsageV1::default()
+            },
+            ..ProviderLoginObservationV1::default()
+        };
+        assert_eq!(reading.stopped_limit_ends_at_ms(400), Some(500));
+        assert_eq!(reading.stopped_limit_ends_at_ms(500), Some(9_000));
+        let nothing = ProviderLoginObservationV1::default();
+        assert_eq!(nothing.stopped_limit_ends_at_ms(400), None);
+    }
 }
