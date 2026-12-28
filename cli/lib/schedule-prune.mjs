@@ -94,7 +94,7 @@ export async function collectSchedulePrune({
     }
     runs.push(row);
   }
-  return { ...base, kind: "dure.schedules.prune", action: "prune", complete: read.complete ?? true,
+  return { ...base, kind: "dure.schedules.prune", action: "prune",
     scheduleId, applied: apply, runs, skipped, ...(guarded ? { messages, leftAlone } : {}) };
 }
 
