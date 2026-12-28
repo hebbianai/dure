@@ -92,8 +92,7 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     } while (Date.now() < until);
     throw new Error("Missing observation: " + label);
   };
-  let release;
-  let quietStarted;
+  const model = {};
   let interrupted = false;
   let gateway;
   const server = chatCompletionServer(providerId, ({ messages }) => {
@@ -104,8 +103,8 @@ export async function checkChatCompletions({ providerId, version, configure, arg
       return { content: "Title" };
     }
     if (prompt === "DURE_QUIET" && messages.at(-1).role !== "tool") {
-      assert(!quietStarted, "the quiet command must run only once");
-      quietStarted = performance.now();
+      assert(!model.quietStarted, "the quiet command must run only once");
+      model.quietStarted = performance.now();
       return { tool: { name: shell, arguments: JSON.stringify({ command: "sleep 35" }) } };
     }
     return { content: "OK", hold(response) {
@@ -113,32 +112,22 @@ export async function checkChatCompletions({ providerId, version, configure, arg
         response.once("close", () => { interrupted = !response.writableEnded; });
       }
       evidence.modelRequests.push(prompt);
-      assert(!release, "the previous model reply is still open");
-      return new Promise((resolve) => { release = resolve; });
+      assert(!model.release, "the previous model reply is still open");
+      return new Promise((resolve) => { model.release = resolve; });
     } };
   }, (error) => { evidence.serverError = String(error); });
   const file = (name) => path.join(cwd, name);
   const advanceModel = async () => {
-    const done = await waitFor(() => release, "model request");
-    release = undefined;
+    const done = await waitFor(() => model.release, "model request");
+    model.release = undefined;
     done();
   };
-  try {
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-    env.OPENAI_BASE_URL = "http://127.0.0.1:" + server.address().port + "/v1";
-    configure(env, binary);
-    if (env.HERMES_HOME) {
-      // Own the disposable gateway so the TUI won't leave a daemon behind.
-      gateway = spawn(binary, ["gateway", "run", "--quiet"], { cwd, env, stdio: "inherit" });
-      await waitFor(() => fs.existsSync(path.join(env.HERMES_HOME, "gateway.sock")), "Hermes gateway");
-    } else {
-      assert.match((await execute(binary, ["--version"], options)).stdout, /\b1\.64\.0\b/u);
-    }
-    const sessionId = "native-" + providerId + "-submit";
+  const start = async (suffix, program) => {
+    const sessionId = "native-" + providerId + "-" + suffix;
     const request = Buffer.from(JSON.stringify({
       schema: "hmux-managed-create-v1", schemaVersion: 1, idempotencyKey: sessionId, sessionId,
       workspaceId: sessionId + "-workspace", providerId, permissionMode: "default",
-      providerCwd: cwd, initialRows: 40, initialColumns: 100, command: ["python3", bridge, binary, ...args],
+      providerCwd: cwd, initialRows: 40, initialColumns: 100, command: program,
     }));
     const frame = Buffer.alloc(4 + request.length);
     frame.writeUInt32BE(request.length);
@@ -156,27 +145,26 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
     const send = (text, wait = "15000") => command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", wait]);
     const screen = async () => (await command(["read", sessionId, "--workspace", session.workspace_id, "--lines", "40"])).lines.join("\n");
-    await waitFor(async () => (await screen()).includes(waitsForEditor ? "> Enter to send" : "❯"), "first editor");
-    const state = async () => (await command(["session", "show", sessionId])).agentRuntimeState;
-    const finishTurn = async (name) => {
-      const before = await state();
-      assert.equal(before.activity, "working");
-      assert.equal(before.program_status?.state, "working");
-      await advanceModel();
-      await waitFor(async () => (await state()).program_status?.state === "done", name + " reported done");
-      const start = performance.now();
-      const finished = await waitFor(async () => {
-        const current = await state();
-        return current.activity === "waiting" && current;
-      }, name + " settled");
-      const elapsed = performance.now() - start;
-      assert(elapsed < 2000, name + " waited " + elapsed + " ms after done");
-      assert.equal(Number(finished.turn_completed_count), Number(before.turn_completed_count ?? 0) + 1);
-      evidence[name + "SettleMs"] = elapsed;
+    // Neither fixture installs activity hooks. Look for the current
+    // editor at the bottom, never an earlier prompt in scrollback.
+    const idleEditor = async () => {
+      const lines = (await screen()).trimEnd().split("\n");
+      return waitsForEditor ? lines.at(-1).trimStart().startsWith("> Enter to send")
+        : lines.at(-2)?.includes("─ ready │") && lines.at(-1).trimStart().startsWith("❯");
     };
+    const editor = async () => (await screen()).includes(waitsForEditor ? "> Enter to send" : "❯");
+    const show = () => command(["session", "show", sessionId]);
+    const stop = () => command(["kill", sessionId, "--workspace", session.workspace_id,
+      "--expected-fence-json", JSON.stringify(fence), "--runtime", runtime]);
+    return { session, fence, target, send, screen, editor, idleEditor, show, stop };
+  };
+  const checkSubmissions = async () => {
+    const { session, fence, target, send, screen, editor, idleEditor } =
+      await start("submit", ["python3", bridge, binary, ...args]);
+    await waitFor(editor, "first editor");
     const first = "DURE_FIRST\n2\n3\n4\n5\n6\n7";
     await send(first);
-    await waitFor(() => release, "first message held open");
+    await waitFor(() => model.release, "first message held open");
     assert.deepEqual(evidence.modelRequests, [first]);
     if (waitsForEditor) {
       await assert.rejects(send("DURE_MUST_NOT_REACH_GOOSE", "0"), (failure) => {
@@ -187,15 +175,7 @@ export async function checkChatCompletions({ providerId, version, configure, arg
       });
       assert(!(await screen()).includes("DURE_MUST_NOT_REACH_GOOSE"));
     }
-    await waitFor(async () => (await state())?.program_status?.state === "working", "first report of work");
-    await finishTurn("first");
-    // Neither fixture installs activity hooks. Look for the current
-    // editor at the bottom, never an earlier prompt in scrollback.
-    const idleEditor = async () => {
-      const lines = (await screen()).trimEnd().split("\n");
-      return waitsForEditor ? lines.at(-1).trimStart().startsWith("> Enter to send")
-        : lines.at(-2)?.includes("─ ready │") && lines.at(-1).trimStart().startsWith("❯");
-    };
+    await advanceModel();
     await waitFor(idleEditor, "empty after first");
     fs.writeFileSync(file("hold-input"), "");
     const three = "DURE_STALLED\nsecond\nthird";
@@ -215,7 +195,7 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     // reply. A normal completion would miss Goose's interrupted hint.
     const before = evidence.modelRequests.length;
     await send("DURE_INTERRUPT");
-    await waitFor(() => release, "stream to interrupt");
+    await waitFor(() => model.release, "stream to interrupt");
     await delay(350);
     await command(["send-keys", ...target, "--literal", "\x03"]);
     await waitFor(() => interrupted, "stream closed by Ctrl+C");
@@ -235,38 +215,92 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     await delay(500);
     assert.deepEqual(evidence.modelRequests.slice(before), ["DURE_INTERRUPT", ...after]);
     assert.equal(evidence.serverError, undefined);
-    await send("DURE_QUIET");
-    await waitFor(() => quietStarted, "quiet shell tool call");
-    await waitFor(async () => {
-      const current = await state();
-      assert.equal(current.activity, "working", "quiet shell still running");
-      if (!release) await delay(225);
-      return release;
-    }, "quiet command returned to the model");
-    evidence.quietMs = performance.now() - quietStarted;
-    assert(evidence.quietMs >= 35_000, "the tool must actually wait for sleep");
-    await finishTurn("quiet");
-    await waitFor(idleEditor, "idle after the quiet command");
-    assert.equal(evidence.serverError, undefined);
-    evidence.passed = true;
-  } finally {
-    release?.();
-    server.close();
-    server.closeAllConnections();
+  };
+
+  try {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    env.OPENAI_BASE_URL = "http://127.0.0.1:" + server.address().port + "/v1";
+    configure(env, binary);
+    if (env.HERMES_HOME) {
+      // Own the disposable gateway so the TUI won't leave a daemon behind.
+      gateway = spawn(binary, ["gateway", "run", "--quiet"], { cwd, env, stdio: "inherit" });
+      await waitFor(() => fs.existsSync(path.join(env.HERMES_HOME, "gateway.sock")), "Hermes gateway");
+    } else {
+      assert.match((await execute(binary, ["--version"], options)).stdout, /\b1\.64\.0\b/u);
+    }
     try {
+      await checkSubmissions();
+    } finally {
       if (fs.existsSync(file("provider-child.json"))) {
         fs.writeFileSync(file("stop-provider"), "");
         await waitFor(() => fs.existsSync(file("provider-exit.json")), "provider reaped", true);
         assert.equal(JSON.parse(fs.readFileSync(file("provider-exit.json"))).waitedPid,
           JSON.parse(fs.readFileSync(file("provider-child.json"))).pid);
       }
-    } finally {
-      if (gateway && gateway.exitCode === null && gateway.signalCode === null) {
-        const stopped = once(gateway, "exit");
-        gateway.kill();
-        await stopped;
-      }
-      fs.writeFileSync(process.env[key + "_EVIDENCE"] ?? path.join(root, "evidence.json"), JSON.stringify(evidence, null, 2));
     }
+    await checkProgramTurns({ start, binary, args, waitFor, model, advanceModel, evidence });
+    evidence.passed = true;
+  } finally {
+    model.release?.();
+    server.close();
+    server.closeAllConnections();
+    if (gateway && gateway.exitCode === null && gateway.signalCode === null) {
+      const stopped = once(gateway, "exit");
+      gateway.kill();
+      await stopped;
+    }
+    fs.writeFileSync(process.env[key + "_EVIDENCE"] ?? path.join(root, "evidence.json"), JSON.stringify(evidence, null, 2));
+  }
+}
+
+// The input bridge owns another PTY. Only a directly launched program
+// exercises the Host's identification and status attribution together.
+export async function checkProgramTurns({ start, binary, args, waitFor, model, advanceModel, evidence }) {
+  const { show, send, editor, idleEditor, stop } = await start("status", [binary, ...args]);
+  try {
+    await waitFor(editor, "direct editor");
+    await waitFor(async () => {
+      const { agentIdentity, agentRuntimeState } = await show();
+      return agentIdentity?.agent === evidence.providerId && agentRuntimeState?.lifecycle === "running";
+    }, "running " + evidence.providerId + " agent before first input");
+    const state = async () => (await show()).agentRuntimeState;
+    const finishTurn = async (name) => {
+      const before = await state();
+      assert.equal(before.activity, "working");
+      assert.equal(before.program_status?.state, "working");
+      await advanceModel();
+      await waitFor(async () => (await state()).program_status?.state === "done", name + " reported done");
+      const reported = performance.now();
+      const finished = await waitFor(async () => {
+        const current = await state();
+        return current.activity === "waiting" && current;
+      }, name + " settled");
+      const elapsed = performance.now() - reported;
+      assert(elapsed < 2000, name + " waited " + elapsed + " ms after done");
+      assert.equal(Number(finished.turn_completed_count), Number(before.turn_completed_count ?? 0) + 1);
+      evidence[name + "SettleMs"] = elapsed;
+    };
+    const before = evidence.modelRequests.length;
+    await send("DURE_FIRST");
+    await waitFor(() => model.release, "direct first message held open");
+    await waitFor(async () => (await state())?.program_status?.state === "working", "first report of work");
+    await finishTurn("first");
+    await waitFor(idleEditor, "empty after direct first turn");
+    await send("DURE_QUIET");
+    await waitFor(() => model.quietStarted, "quiet shell tool call");
+    await waitFor(async () => {
+      const current = await state();
+      assert.equal(current.activity, "working", "quiet shell still running");
+      if (!model.release) await delay(225);
+      return model.release;
+    }, "quiet command returned to the model");
+    evidence.quietMs = performance.now() - model.quietStarted;
+    assert(evidence.quietMs >= 35_000, "the tool must actually wait for sleep");
+    await finishTurn("quiet");
+    await waitFor(idleEditor, "idle after the quiet command");
+    assert.equal(evidence.serverError, undefined);
+    assert.deepEqual(evidence.modelRequests.slice(before), ["DURE_FIRST", "DURE_QUIET"]);
+  } finally {
+    await stop();
   }
 }

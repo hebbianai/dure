@@ -82,6 +82,19 @@ pub(crate) fn classify_agent(command: &str) -> Option<AgentProvider> {
             .find(|entrypoint| !entrypoint.starts_with('-'))
             .and_then(|entrypoint| lookup_executable(entrypoint, Some(command)));
     }
+    // Hermes v1.1.2 installs a Python console script. Only the script
+    // immediately after the interpreter identifies it, never a later argument.
+    if matches!(runtime, "python" | "python3")
+        || runtime.strip_prefix("python3.").is_some_and(|minor| {
+            !minor.is_empty() && minor.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        let script = tokens.next()?;
+        if !script.starts_with('-') {
+            return lookup_executable(script, Some(command))
+                .filter(|provider| *provider == AgentProvider::Hermes);
+        }
+    }
     if matches!(runtime, "sh" | "bash" | "zsh" | "dash") {
         let entrypoint = tokens.next()?;
         if !entrypoint.starts_with('-') {
@@ -115,6 +128,25 @@ fn lookup_executable(executable: &str, command: Option<&str>) -> Option<AgentPro
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn hermes_python_entrypoint_is_an_agent_but_a_python_argument_is_not() {
+        // Linux exposes both the shebang interpreter and the console script.
+        for python in ["python", "python3", "python3.14"] {
+            let command = format!("/opt/env/bin/{python} /opt/env/bin/hermes chat --tui");
+            assert_eq!(classify_agent(&command), Some(AgentProvider::Hermes));
+        }
+        for command in [
+            "python3 /tmp/native-provider-input-bridge.py /opt/env/bin/hermes chat --tui",
+            "python -c hermes",
+            "python -m hermes",
+            "python3 /tmp/other.py hermes",
+            "python3 /tmp/claude",
+            "python3.other /opt/env/bin/hermes",
+        ] {
+            assert_eq!(classify_agent(command), None, "{command}");
+        }
+    }
 
     #[test]
     fn shell_script_entrypoints_are_agents_but_shell_commands_are_not() {
