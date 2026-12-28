@@ -695,9 +695,17 @@ impl AgentRuntimeState {
             }
     }
 
-    fn turn_completed_count(&self) -> u64 {
+    pub(crate) fn turn_completed_count(&self) -> u64 {
         canonical_u64(&self.turn_completed_count)
             .expect("validated Hmux runtime state must retain a canonical completion count")
+    }
+
+    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
+        self.attention_since_unix_ms
+    }
+
+    pub(crate) fn has_background_work(&self) -> bool {
+        self.background_work
     }
 
     pub(crate) fn revision(&self) -> &str {

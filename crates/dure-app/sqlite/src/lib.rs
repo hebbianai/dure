@@ -61,6 +61,7 @@ mod agent_stake;
 mod agent_start_names;
 mod agent_timeline;
 mod agent_turn_stop;
+mod agent_unfinished;
 mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;

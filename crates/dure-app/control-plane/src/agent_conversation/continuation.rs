@@ -485,7 +485,10 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                 Ok(notification) => {
                     if notification.kinds.iter().all(|kind| matches!(kind, AgentConversationNotificationKindV1::LiveText | AgentConversationNotificationKindV1::Goal | AgentConversationNotificationKindV1::Recovery)) { continue; }
                     match state.store.agent_interaction(&notification.interaction_session_id).await {
-                        Ok(Some(binding)) => { pending.insert(binding.agent_id); }
+                        Ok(Some(binding)) => {
+                            state.agent_unfinished.runtime_changed(&binding.agent_id);
+                            pending.insert(binding.agent_id);
+                        }
                         Ok(None) => {}
                         Err(_) => wakes.owe_scan("agent_conversation_store_failed", clock()?),
                     }

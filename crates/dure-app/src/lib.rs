@@ -27,6 +27,7 @@ mod agent_runtime_rehost;
 mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_timeline;
+mod agent_unfinished;
 mod backend_observation;
 mod browser_profile;
 mod child_result_notice;
@@ -151,6 +152,7 @@ pub use agent_spawn::{
     worktree_directory_name,
 };
 pub use agent_timeline::*;
+pub use agent_unfinished::*;
 pub use backend_observation::is_durable_agent_observation;
 pub use browser_profile::{
     BrowserProfileIdV1, BrowserProfileRecordV1, BrowserProfileScopeV1, BrowserProfileSpecV1,

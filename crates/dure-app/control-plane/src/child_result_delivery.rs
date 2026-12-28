@@ -121,6 +121,9 @@ const OLD_RUN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const SUMMARY_BYTES: usize = 512;
 const MAX_PULL_REQUESTS: usize = 8;
 const GITHUB: &str = "https://github.com/";
+/// How often a quiet/resting child is re-evaluated for unreported unfinished
+/// work (#4859), avoiding repeated git worktree probes on every 5-second tick.
+const UNFINISHED_CHECK_INTERVAL_MS: i64 = 5 * 60 * 1_000;
 /// How long one child's settlement may take, so a parent's page of children
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
@@ -243,6 +246,7 @@ impl ChildResultDeliveries {
         let passed = minutes * 60 * 1_000;
         for child in self.children.values_mut() {
             child.retry_at_ms = child.retry_at_ms.saturating_sub(passed);
+            child.unfinished_checked_at_ms = child.unfinished_checked_at_ms.saturating_sub(passed);
             if let Some((_, since)) = &mut child.settling {
                 *since = since
                     .checked_sub(Duration::from_millis(passed.unsigned_abs()))
@@ -389,6 +393,10 @@ struct LinkedChild {
     /// The last exact inspection of the child's terminal Host, kept until the
     /// Host pass reads that Host showing another outcome or cannot read it.
     terminal: Option<TerminalReading>,
+    /// Episode already sent to the parent as an unfinished-rest notice (#4859).
+    unfinished_delivered: Option<String>,
+    /// Last wall-clock ms this child was checked for unreported unfinished work.
+    unfinished_checked_at_ms: i64,
 }
 
 impl LinkedChild {
@@ -778,6 +786,8 @@ async fn refresh_children(
             conversation: None,
             repairs: false,
             terminal: None,
+            unfinished_delivered: None,
+            unfinished_checked_at_ms: 0,
         });
         if let Some(part) = part {
             child.take_in(&part);
@@ -920,15 +930,21 @@ async fn deliver_outcome(
         }
         Observation::Working => {
             child.read = true;
+            maybe_deliver_unfinished(state, operation_id, child, false).await?;
             return Ok(nothing(child));
         }
-        Observation::Gone | Observation::Unknown => return Ok(None),
+        Observation::Gone => return Ok(None),
+        Observation::Unknown => {
+            maybe_deliver_unfinished(state, operation_id, child, true).await?;
+            return Ok(None);
+        }
     };
     let first_reading = !std::mem::replace(&mut child.read, true);
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
     if !observed.outcome.reported_under(notify) {
         child.settled = true;
+        maybe_deliver_unfinished(state, operation_id, child, false).await?;
         return Ok(nothing(child));
     }
     if pending.is_none() && child.delivered.as_deref() == Some(observed.marker.as_str()) {
@@ -1086,6 +1102,20 @@ async fn deliver_outcome(
     if let Some(result) = &observed.cloud_result {
         markdown.push_str(&format!("\n{result}\n"));
     }
+    if observed.wait.is_none()
+        && matches!(
+            observed.outcome,
+            ChildOutcomeV1::Exited
+                | ChildOutcomeV1::SessionEnded
+                | ChildOutcomeV1::Error
+                | ChildOutcomeV1::Stopped
+        )
+        && let Some(summary) = crate::agent_unfinished::worktree_for_agent(state, &child.agent_id)
+            .await
+            .and_then(|worktree| worktree.summary())
+    {
+        markdown.push_str(&format!("\nUnfinished work in its worktree: {summary}.\n"));
+    }
     let binding = match inbox {
         AgentInbox::Conversation(binding) => binding,
         _ if old_news => {
@@ -1145,6 +1175,87 @@ async fn deliver_outcome(
             }),
         },
     }))
+}
+
+/// Sends ONE durable notice to the parent when a child rested >= 1 h (or hit
+/// `RepairRequired`) without finishing and no end/error outcome was delivered.
+/// Explicit stops never send a second message here: they enrich `"was stopped"`
+/// in place above or stay quiet in Work (#4859).
+async fn maybe_deliver_unfinished(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    child: &mut LinkedChild,
+    allow_ended: bool,
+) -> Result<(), BackendDispatchError> {
+    let LinkedParent::Here(parent) = &child.parent else {
+        return Ok(());
+    };
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    if now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
+        || (child.unfinished_checked_at_ms > 0
+            && now.saturating_sub(child.unfinished_checked_at_ms) < UNFINISHED_CHECK_INTERVAL_MS)
+    {
+        return Ok(());
+    }
+    let host = child.terminal.as_ref().map(|reading| &reading.inspection);
+    let Some(unfinished) =
+        crate::agent_unfinished::evaluate(state, &child.agent_id, host, now).await?
+    else {
+        child.unfinished_checked_at_ms = now;
+        return Ok(());
+    };
+    child.unfinished_checked_at_ms = now;
+    let eligible = match unfinished.trigger {
+        dure_app::AgentUnfinishedTriggerV1::Rested => true,
+        dure_app::AgentUnfinishedTriggerV1::Ended => allow_ended,
+        dure_app::AgentUnfinishedTriggerV1::Stopped => false,
+    };
+    if !eligible || child.unfinished_delivered.as_deref() == Some(unfinished.episode.as_str()) {
+        return Ok(());
+    }
+    let (recipient, _) = recipient(state, child, parent).await?;
+    let inbox = match AgentInbox::waking(state, &recipient).await {
+        Ok(Some(AgentInbox::Resting(Resting {
+            has_inbox: false, ..
+        })))
+        | Ok(None)
+        | Err(_) => return Ok(()),
+        Ok(Some(inbox)) => inbox,
+    };
+    let digest = outcome_digest(operation_id, parent, &unfinished.episode);
+    let ids = InboxMessageIds {
+        interaction_id: format!("message.child-unfinished.{digest}"),
+        input_id: format!("child-unfinished-{digest}"),
+    };
+    let title = format!("{} ended without a result", child.name);
+    let mut markdown = format!("Your child Run **{}** ended without a result.\n", child.name);
+    if let Some(summary) = unfinished.worktree.as_ref().and_then(|w| w.summary()) {
+        markdown.push_str(&format!("\nUnfinished work in its worktree: {summary}.\n"));
+    }
+    if let Some(sentence) = unfinished.last_sentence.as_deref() {
+        markdown.push_str(&format!("\nLast line:\n\n> {sentence}\n"));
+    }
+    markdown.push_str(&format!(
+        "\nContinue it with `dure send {} <text>`.\nAgent `{}` · Run `{}`.\n",
+        child.name,
+        child.agent_id.as_str(),
+        operation_id.as_str()
+    ));
+    inbox
+        .deliver(
+            state,
+            InboxMessage {
+                ids,
+                title,
+                markdown,
+                from: None,
+                hearing: Hearing::NextStep,
+                chat_notice: None,
+            },
+        )
+        .await?;
+    child.unfinished_delivered = Some(unfinished.episode);
+    Ok(())
 }
 
 /// Until when the Agent isn't worth a look, by its records alone, while its

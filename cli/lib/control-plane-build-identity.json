@@ -43,6 +43,7 @@
       "agent_mute.v1",
       "agent_name.v1",
       "agent_read.v1",
+      "agent_unfinished.v1",
       "agent_runtime.changes.v1",
       "agent_runtime.hibernate",
       "agent_runtime.hibernate.wake_after_stop.v1",

@@ -175,6 +175,7 @@ impl HostReader for ProviderConversations {
 
     fn read(&mut self, state: &ServiceState, reading: &HostReading) {
         state.compactions.terminal(reading);
+        state.agent_unfinished.observe_terminal(reading);
     }
 
     fn finish(&mut self, _: bool) {}
@@ -893,6 +894,9 @@ fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
         state.host_absences.clear(&target.authority);
     }
     for target in &probed.gone {
+        if !state.host_absences.archives(&target.authority) {
+            state.agent_unfinished.runtime_changed(&target.agent_id);
+        }
         state.host_absences.record(&target.authority);
     }
 }
