@@ -182,6 +182,9 @@ describe("SpacesAddLocationMenu", () => {
 		render(<SharedProjectQuestion path={path} answer={answer} />);
 		expect(screen.getByRole("dialog", { name: t("ipc.dureBackend.sharedProjectWarning") })).toBeTruthy();
 		expect(screen.getByText(path)).toBeTruthy();
+		const [use, choose] = screen.getAllByRole("button");
+		expect(use.textContent).toBe(t("ipc.dureBackend.sharedProjectUse"));
+		expect(document.activeElement).toBe(choose);
 		const name = allow ? t("ipc.dureBackend.sharedProjectUse") : t("ipc.dureBackend.sharedProjectChoose");
 		fireEvent.click(screen.getByRole("button", { name }));
 		expect(answer.mock.calls).toEqual([[allow]]);
