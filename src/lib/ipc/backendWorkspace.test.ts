@@ -146,6 +146,15 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("local")).toMatchObject({ secrets: "onSuccess" });
 	});
 
+	it("keeps values for a project only on a local backend that ends their use", async () => {
+		const features = [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).not.toHaveProperty("keepsSecrets");
+		says({ ...OPEN, features: [...features, "agent_secret.kept.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ keepsSecrets: true });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("keepsSecrets");
+	});
+
 	it("previews a local recipient and sends once to that same conversation", async () => {
 		const key = conversationKey("org-build", "dm-agent");
 		const target = { conversation: "dm-agent", agentId: "agent-1" };

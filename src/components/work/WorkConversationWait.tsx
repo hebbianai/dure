@@ -104,7 +104,7 @@ export function WorkConversationWait({ profile, onAgain }: { profile?: string; o
 			role="status"
 			title={words(wait)}
 			action={
-				<Button type="button" size="sm" variant="outline" onClick={again}>
+				<Button type="button" size="sm" variant="outline" className="text-foreground" onClick={again}>
 					{t("common.retry")}
 				</Button>
 			}

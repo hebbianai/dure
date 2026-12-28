@@ -9,6 +9,7 @@ import {
 	TerminalRowSchema,
 	TerminalTablesSchema,
 } from "@/contracts/terminalStateProtocol";
+import { validateTerminalRows } from "@/lib/terminal/protocol/terminalStateGridValidation";
 import {
 	hitTerminalSelectionPoint,
 	mergeTerminalSelectionDocumentRows,
@@ -101,6 +102,30 @@ describe("structured terminal selection", () => {
 			rows[2]!,
 		];
 		expect(selectedText(reflowed, selection)).toBe("b界cd");
+	});
+
+	// The Host sends no cell for the last column of a row when a wide character
+	// didn't fit there.
+	it("copies a line whole over a wide character that didn't fit", () => {
+		const wrapped = [
+			create(TerminalRowSchema, {
+				...rows[0],
+				logicalCellSpan: 3,
+				cells: [cell(0), cell(1), cell(3)],
+			}),
+			create(TerminalRowSchema, {
+				...rows[1],
+				logicalCellOffset: 3,
+				logicalCellSpan: 3,
+				cells: [cell(2), cell(4)],
+			}),
+		];
+		expect(() => validateTerminalRows(wrapped, 4, tables)).not.toThrow();
+		const anchor = hitTerminalSelectionPoint(wrapped, tables, 0, 1, "start");
+		const focus = hitTerminalSelectionPoint(wrapped, tables, 1, 2, "end");
+		expect(selectedText(wrapped, { anchor: anchor!, focus: focus! })).toBe(
+			"bc界d",
+		);
 	});
 
 	it("preserves hard line breaks across logical lines", () => {

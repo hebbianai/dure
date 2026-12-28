@@ -39,8 +39,10 @@ import { localFolderSuggestions } from "@/lib/spaces/localFolderSuggestions";
 import { selectManagedLocations } from "@/lib/spaces/locationManagement";
 import { LocationActions } from "./LocationActions";
 import { t } from "@/lib/i18n";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { removeProjectAndKept } from "@/lib/team/keptOfProject";
+import { showErrorToast } from "@/lib/toast";
 import {
-	executeProjectRemoval,
 	planProjectRemoval,
 	type ProjectRemovalPlan,
 } from "@/lib/agents/resourceLifecycle";
@@ -149,7 +151,7 @@ export function LocationManagerDialog({
 	const removalQuestion = (plan: ProjectRemovalPlan) => {
 		const base = [t("spaces.locations.removeConfirm", {
 			name: plan.project?.name ?? plan.projectId,
-		}), t("spaces.locations.removeKeepsDisk")].join(" ");
+		}), t("spaces.locations.removeKeepsDisk"), ...(plan.project?.kind === "local" ? [t("spaces.locations.removeForgetsKept")] : [])].join(" ");
 		return plan.agents.length > 0
 			? `${base} ${t("spaces.locations.removeAgentsWarning", {
 					n: plan.agents.length,
@@ -159,7 +161,16 @@ export function LocationManagerDialog({
 	const executeRemoval = async (plan: ProjectRemovalPlan) => {
 		setRemovalBusy(true);
 		try {
-			await executeProjectRemoval(plan);
+			const { keptLeft } = await removeProjectAndKept(plan);
+			if (keptLeft) {
+				showErrorToast(t("spaces.locations.removeKeptLeft"), { action: {
+					label: t("common.openSettings"),
+					run: () => {
+						onOpenChange(false);
+						openSettingsPage("privacy");
+					},
+				} });
+			}
 		} catch (error) {
 			await messageDialog(
 				t("spaces.locations.removeKillFailed", {
@@ -308,6 +319,7 @@ export function LocationManagerDialog({
 									<InlineConfirmRow
 										className="-mx-2 flex-1"
 										question={removalQuestion(confirmingRemoval)}
+										wholeQuestion={project.kind === "local"}
 										confirmLabel={t("spaces.locations.remove")}
 										busy={removalBusy}
 										onConfirm={() => void executeRemoval(confirmingRemoval)}

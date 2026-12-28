@@ -2,7 +2,8 @@
 name = "dure-relay"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# As dure-hub-protocol, whose code uses let chains.
+rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
 description = "Zero-knowledge byte router that introduces a phone to its Dure hub"
