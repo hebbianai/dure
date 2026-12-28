@@ -9,8 +9,8 @@ use crate::agent_runtime_transition_apply::left_work::{self, NONE_RUNS};
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
-    ProviderCredentialProfileStore, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
-    ProviderRecoveryStore,
+    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderRecoveryAccountV1,
+    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
@@ -2965,10 +2965,15 @@ async fn a_terminal_goes_on_in_codexs_terminal_by_itself_uses_real_hmux() {
         ))
         .unwrap();
     controller.send_input(b"ab".to_vec()).unwrap();
+    // The new stop ends the wait for the first one's reset.
+    let _ = agent_recovery::advance(state, agent_id).await;
     for _ in 0..2 {
         let waits = agent_recovery::advance(state, agent_id).await;
         assert!(
-            matches!(waits, Ok(agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_))),
+            matches!(
+                waits,
+                Ok(agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_))
+            ),
             "{waits:?}"
         );
         assert_eq!(held(state, agent_id).await.as_deref(), Some("unsent_text"));
@@ -3018,7 +3023,9 @@ async fn a_permission_taken_back_ends_a_waiting_move_uses_real_hmux() {
         ))
         .unwrap();
     controller.send_input(b"ab".to_vec()).unwrap();
-    let _ = agent_recovery::advance(state, agent_id).await;
+    for _ in 0..2 {
+        let _ = agent_recovery::advance(state, agent_id).await;
+    }
     assert_eq!(held(state, agent_id).await.as_deref(), Some("unsent_text"));
 
     terminals_go_on(&fixture, &ask(), false).await;

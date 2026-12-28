@@ -941,6 +941,7 @@ async fn stopped_at_a_limit_with_codex_allowed(
                     },
                     name: "Codex".into(),
                 }]),
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )

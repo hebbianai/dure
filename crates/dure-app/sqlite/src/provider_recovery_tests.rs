@@ -1,6 +1,6 @@
 use dure_app::{
-    AgentInteractionProfileV1, DomainStore, DomainStoreErrorV1, ProviderCredentialProfileV1, ProviderIdV1,
-    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    AgentInteractionProfileV1, DomainStore, DomainStoreErrorV1, ProviderCredentialProfileV1,
+    ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
 };
 use sqlx::{Connection, SqliteConnection};
 use tempfile::TempDir;

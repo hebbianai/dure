@@ -2762,10 +2762,18 @@ mod native {
             limit_resets_at_ms: Some(5 * 60 * 60 * 1000),
             ..failure(AgentTurnFailureReasonV1::UsageLimit, attention)
         };
-        let earlier = prepare_native(&store, &at(150, "attention-3")).await.unwrap();
+        let earlier = prepare_native(&store, &at(150, "attention-3"))
+            .await
+            .unwrap();
         assert_eq!(earlier.target, None);
         assert!(earlier.resume_at_ms.is_some());
-        let later = prepare_native(&store, &at(190, "attention-4")).await.unwrap();
+        store
+            .stop_agent_recovery(&earlier.attempt_id, &AgentRecoveryStopV1::Exhausted)
+            .await
+            .unwrap();
+        let later = prepare_native(&store, &at(190, "attention-4"))
+            .await
+            .unwrap();
         assert_eq!(later.target.unwrap().profile.provider_id, other_provider());
     }
 
