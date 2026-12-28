@@ -1304,6 +1304,12 @@ where
             .launch_preparer
             .sign_out_profile_directory(&provider_id, &name)
             .await;
+        if let Some(registration) = &registered
+            && let Ok(now) = crate::now_ms()
+        {
+            self.lookup
+                .revoke(&provider_id, &registration.profile.execution_profile(), now);
+        }
         let removed = self
             .launch_preparer
             .remove_profile_directory(&provider_id, &name)?;
@@ -1468,6 +1474,13 @@ where
             }
             Err(error) => return Err(map_store_error(error)),
         };
+        if let Some(prior) = existing.as_ref().or(directory_owner.as_ref())
+            && prior.profile.credential_generation != stored.profile.credential_generation
+            && let Ok(now) = crate::now_ms()
+        {
+            self.lookup
+                .revoke(&provider_id, &prior.profile.execution_profile(), now);
+        }
         publish_profile_generation(
             &observation,
             &provider_id,
@@ -2435,12 +2448,20 @@ where
                 .map(|registered| registered.reference_id.clone())
                 .collect()
         });
-        self.launch_preparer.observe_login(
+        let login = self.launch_preparer.observe_login(
             provider_id,
             resolved.map(|(_, directory)| directory),
             &reference_ids,
             observed_at_ms,
-        )
+        );
+        if login.signed_in == Some(false) {
+            let profile = resolved
+                .map_or(AgentExecutionProfileV1::ProviderDefault, |(profile, _)| {
+                    profile.execution_profile()
+                });
+            self.lookup.revoke(provider_id, &profile, observed_at_ms);
+        }
+        login
     }
 
     /// What this host last recorded about each registered login, once per
@@ -2478,6 +2499,11 @@ where
             .await;
         signed_out.retain(|report| !logins.iter().any(|login| login.supersedes(report)));
         for report in &signed_out {
+            self.lookup.revoke(
+                provider_id,
+                &report.profile.execution_profile(),
+                report.signed_out_at_ms,
+            );
             for login in &mut logins {
                 login.apply_signed_out_report(report);
             }
@@ -2576,8 +2602,6 @@ where
         };
         // A check that found the login signed out needs no question.
         if login.signed_in == Some(false) {
-            self.lookup
-                .revoke(provider_id, &execution_profile, observed_at_ms);
             return Some(observation(&ListedSignIn::signed_out(login.signed_out)));
         }
         let Ok(environment) = native_provider_state_environment(provider_id, Some(&resolved))
@@ -2657,10 +2681,16 @@ where
         else {
             return false;
         };
-        self.launch_preparer
+        let signed_out = self
+            .launch_preparer
             .login_signed_in(provider_id, &prepared.environment, observed_at_ms)
             .await
-            == Some(false)
+            == Some(false);
+        if signed_out {
+            self.lookup
+                .revoke(provider_id, execution_profile, observed_at_ms);
+        }
+        signed_out
     }
 
     /// Prepare one generation-fenced profile at the last boundary before exec.

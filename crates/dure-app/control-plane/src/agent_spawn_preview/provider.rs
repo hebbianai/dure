@@ -225,11 +225,7 @@ async fn check(
         .observe_profile_login(provider, profile, now)
         .await
         .ok_or_else(unconfirmed)?;
-    if login.signed_in == Some(false) || login.signed_out.is_some() {
-        state
-            .credential_profiles
-            .lookup
-            .revoke(provider, profile, now);
+    if login.signed_in == Some(false) {
         return Err(signed_out());
     }
     let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
@@ -264,21 +260,24 @@ async fn check(
                 models,
                 state.structured_runtimes.runtime_version(provider),
             )),
-            Ok(Err(error)) if error.code == "codex_app_server_credential_unavailable" => {
+            Ok(Err(error)) => {
                 state
                     .credential_profiles
                     .lookup
-                    .revoke(provider, profile, now);
-                return Err(signed_out());
+                    .runtime_error(provider, profile, &error);
+                return Err(if error.code == "codex_app_server_credential_unavailable" {
+                    signed_out()
+                } else {
+                    unconfirmed()
+                });
             }
-            Ok(Err(_)) => return Err(unconfirmed()),
             Ok(Ok(None)) | Err(_) => {
                 inconclusive = true;
                 None
             }
         }
     } else {
-        let sign_in = source.probe(now);
+        let sign_in = source.prepare(now);
         let listing = async {
             if needs_catalog {
                 source.catalog().await

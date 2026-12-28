@@ -431,6 +431,13 @@ async fn refuse_unusable_account(
             LOGIN_PROBE,
         )
         .await
+        .inspect_err(|error| {
+            state.credential_profiles.lookup.runtime_error(
+                &request.provider_id,
+                &request.execution_profile,
+                error,
+            )
+        })
         .map(|_| ())
         .map_err(|error| match error.detail {
             Some(detail) => format!("{}: {detail}", error.code),

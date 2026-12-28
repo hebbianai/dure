@@ -1,8 +1,10 @@
 //! A suggestion can use evidence already on this host. Preparation still
 //! verifies its selected login on the ordinary launch path.
 mod memory;
+use crate::codex_structured_connection::SWITCH_LOGIN_PROBE;
+use crate::provider_login_observation::supersedes_report;
 pub(crate) use memory::Memory;
-use memory::{Identity, Login, recent};
+use memory::{Identity, Login};
 
 use super::*;
 use crate::SqliteDomainStore;
@@ -54,6 +56,11 @@ impl Source {
             .suggestion_stamp(&self.provider, &self.profile)
             .await
             .map_err(|_| unknown())?;
+        let renewed = seen
+            .usage
+            .captured_at_ms
+            .max(stored.written_at_ms)
+            .filter(|at| *at <= now);
         let reported = if let AgentExecutionProfileV1::CredentialReference {
             credential_generation: Some(generation),
             ..
@@ -64,12 +71,23 @@ impl Source {
                 .await
                 .map_err(|_| unknown())?
                 .iter()
-                .any(|report| report.profile.credential_generation == *generation)
+                .any(|report| {
+                    report.profile.credential_generation == *generation
+                        && !supersedes_report(generation, renewed, report)
+                })
         } else {
             false
         };
         if seen.signed_in == Some(false)
-            || seen.signed_out.is_some()
+            || seen.signed_out.is_some_and(|detail| {
+                let check = seen
+                    .usage
+                    .last_check
+                    .as_ref()
+                    .map(|check| check.checked_at_ms)
+                    .max(detail.since_ms);
+                renewed.is_none() || check >= renewed
+            })
             || reported
             || stored.present == Some(false)
         {
@@ -183,7 +201,13 @@ impl Source {
         let login = Arc::clone(login);
         let source = self.clone();
         tokio::spawn(async move {
-            let mut result = source.probe(now).await;
+            // The caller still stops at CHECK_TIME. Use the bounded account
+            // switch probe budget for this one shared, read-only check so
+            // Codex can finish even after the last waiter has gone.
+            let mut result =
+                tokio::time::timeout(SWITCH_LOGIN_PROBE, source.probe(now, SWITCH_LOGIN_PROBE))
+                    .await
+                    .unwrap_or_else(|_| Err(unknown()));
             if !source.current(&login).await {
                 result = Err(unknown());
             } else if matches!(result, Ok(true)) {
@@ -192,10 +216,11 @@ impl Source {
                     login.confirm(finished, finished);
                 }
             } else if result.as_ref().is_err_and(|e| e["reason"] == "signed_out") {
-                source
-                    .credentials
-                    .lookup
-                    .revoke(&source.provider, &source.profile, now);
+                source.credentials.lookup.revoke(
+                    &source.provider,
+                    &source.profile,
+                    crate::now_ms().unwrap_or(now),
+                );
             }
             let mut facts = login.lock();
             facts.asking = None;
@@ -214,7 +239,19 @@ impl Source {
         })
     }
 
-    pub(super) async fn probe(&self, now: i64) -> Result<bool, Value> {
+    pub(super) async fn prepare(&self, now: i64) -> Result<bool, Value> {
+        let answer = self.probe(now, super::super::LOGIN_PROBE).await;
+        if answer.as_ref().is_err_and(|e| e["reason"] == "signed_out") {
+            self.credentials.lookup.revoke(
+                &self.provider,
+                &self.profile,
+                crate::now_ms().unwrap_or(now),
+            );
+        }
+        answer
+    }
+
+    async fn probe(&self, now: i64, within: std::time::Duration) -> Result<bool, Value> {
         let (provider, profile) = (&self.provider, &self.profile);
         match self
             .credentials
@@ -229,10 +266,7 @@ impl Source {
                 let Some(runtime) = self.runtimes.resolve(provider) else {
                     return Ok(false);
                 };
-                match runtime
-                    .confirm_login(provider, profile, super::super::LOGIN_PROBE)
-                    .await
-                {
+                match runtime.confirm_login(provider, profile, within).await {
                     Ok(confirmed) => Ok(confirmed),
                     Err(error) if error.code == "codex_app_server_credential_unavailable" => {
                         Err(signed_out())

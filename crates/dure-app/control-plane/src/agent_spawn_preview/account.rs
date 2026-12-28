@@ -411,6 +411,12 @@ pub(crate) async fn candidate(
                 .resolve(provider)?
                 .confirm_login(provider, &target, super::LOGIN_PROBE)
                 .await
+                .inspect_err(|error| {
+                    state
+                        .credential_profiles
+                        .lookup
+                        .runtime_error(provider, &target, error)
+                })
                 .unwrap_or(false),
             None => false,
         };

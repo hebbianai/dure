@@ -35,7 +35,7 @@ impl Identity {
                         ..
                     },
                 ) => a == b,
-                _ => self.profile == *profile,
+                _ => self.profile.reference_id() == profile.reference_id(),
             }
     }
 
@@ -66,6 +66,15 @@ pub(super) struct Login {
 impl Login {
     pub fn lock(&self) -> MutexGuard<'_, Facts> {
         self.facts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Any waiter or late reply still holds this exact entry. Fence it
+    /// before publishing its replacement, including its model list.
+    fn invalidate(&self) {
+        *self.lock() = Facts {
+            invalidated: true,
+            ..Facts::default()
+        };
     }
 
     pub fn accepts(&self, at: i64, now: i64) -> bool {
@@ -129,16 +138,16 @@ impl Memory {
     pub(super) fn bind(&self, identity: Identity, now: i64) -> Arc<Login> {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|entry| {
-            let mut facts = entry.lock();
-            if facts.touched <= now
+            let facts = entry.lock();
+            let expired = facts.touched <= now
                 && !recent(facts.touched, now)
                 && !facts.listing
-                && facts.asking.is_none()
-            {
-                facts.invalidated = true;
-                return false;
+                && facts.asking.is_none();
+            drop(facts);
+            if expired {
+                entry.invalidate();
             }
-            true
+            !expired
         });
         let mut after = None;
         if let Some(index) = entries.iter().position(|old| {
@@ -150,7 +159,7 @@ impl Memory {
                 old.lock().touched = now;
                 return Arc::clone(old);
             }
-            old.lock().invalidated = true;
+            old.invalidate();
             after = Some(now);
             entries.swap_remove(index);
         }
@@ -166,6 +175,21 @@ impl Memory {
         entry
     }
 
+    pub(crate) fn runtime_error(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        error: &crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1,
+    ) {
+        if matches!(
+            error.code.as_str(),
+            "codex_app_server_credential_unavailable" | "codex_app_server_credential_stale"
+        ) && let Ok(now) = crate::now_ms()
+        {
+            self.revoke(provider, profile, now);
+        }
+    }
+
     pub(crate) fn revoke(
         &self,
         provider: &ProviderIdV1,
@@ -179,7 +203,14 @@ impl Memory {
             .filter(|e| e.identity.matches(provider, profile))
         {
             found = true;
-            entry.lock().invalidated = true;
+            // An older report cannot revoke a newer sign-in.
+            if entry.identity.written > Some(now)
+                || entry.lock().confirmed > Some(now)
+                || entry.after > Some(now)
+            {
+                continue;
+            }
+            entry.invalidate();
             *entry = Arc::new(Login {
                 identity: entry.identity.clone(),
                 after: Some(now),

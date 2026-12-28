@@ -13,6 +13,11 @@ struct SlowLogins {
     probes: AtomicUsize,
     signed_out: AtomicBool,
     failed_usage: AtomicBool,
+    refuse: AtomicBool,
+    via_runtime: AtomicBool,
+    captured: std::sync::atomic::AtomicI64,
+    written: std::sync::atomic::AtomicI64,
+    absent: AtomicBool,
 }
 
 impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
@@ -40,7 +45,9 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
             signed_in: (id == "east" && self.signed_out.load(Ordering::SeqCst)).then_some(false),
             ..Default::default()
         };
-        login.usage.captured_at_ms = Some(now);
+        let captured = self.captured.load(Ordering::SeqCst);
+        let captured = if captured == 0 { now } else { captured };
+        login.usage.captured_at_ms = Some(captured);
         login.usage.source = Some(UsageSourceV1::Check);
         login.usage.last_check = Some(UsageCheckV1 {
             checked_at_ms: now,
@@ -50,11 +57,33 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
                 .then(|| "fixture_timeout".into()),
         });
         login.usage.weekly = Some(UsageWindowV1 {
-            captured_at_ms: now,
+            captured_at_ms: captured,
             used_percent: if id == "east" { 10.0 } else { 60.0 },
             resets_at_ms: Some(now + 86_400_000),
         });
         login
+    }
+
+    fn stored_login<'a>(
+        &'a self,
+        _: &'a ProviderIdV1,
+        _: &'a ProviderStateEnvironment,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = crate::provider_login_observation::StoredLoginV1>
+                + Send
+                + 'a,
+        >,
+    > {
+        let written = self.written.load(Ordering::SeqCst);
+        let present = !self.absent.load(Ordering::SeqCst);
+        Box::pin(async move {
+            crate::provider_login_observation::StoredLoginV1 {
+                present: Some(present),
+                written_at_ms: (written > 0).then_some(written),
+                covers_every_store: true,
+            }
+        })
     }
 
     fn login_signed_in<'a>(
@@ -65,6 +94,12 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async move {
             self.probes.fetch_add(1, Ordering::SeqCst);
+            if self.refuse.load(Ordering::SeqCst) {
+                return Some(false);
+            }
+            if self.via_runtime.load(Ordering::SeqCst) {
+                return None;
+            }
             tokio::time::sleep(Duration::from_secs(3)).await;
             Some(true)
         })
@@ -208,4 +243,187 @@ async fn provider_suggestion_rechecks_a_replaced_generation_under_the_same_refer
     let next = dispatch(&state, &wire).await.unwrap();
     assert_eq!(next["executionProfile"]["reference_id"], "west");
     assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
+}
+
+#[derive(Clone)]
+pub(super) enum Probe {
+    SignedOut,
+    Slow(std::path::PathBuf),
+}
+
+impl Probe {
+    pub(super) async fn confirm(
+        &self,
+        within: Duration,
+    ) -> Result<bool, StructuredProviderRuntimeErrorV1> {
+        let Self::Slow(executable) = self else {
+            return Err(crate::codex_structured_connection::signed_out());
+        };
+        let home = executable.parent().unwrap();
+        let environment = ProviderStateEnvironment::new(std::collections::BTreeMap::from([(
+            "CODEX_HOME".into(),
+            home.to_string_lossy().into_owned(),
+        )]))
+        .unwrap();
+        crate::codex_structured_connection::confirm_target_login(
+            executable,
+            &environment,
+            Some(home),
+            within,
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn provider_suggestion_allows_a_late_codex_process_answer_without_extending_the_question() {
+    let (root, mut state, runtime, _) = recovery_pool_fixture(&["east"], &[], |_, _| false).await;
+    let (logins, wire) = install(&mut state);
+    let program = root.path().join("fixture");
+    crate::fixture_executable::write_fixture_executable(
+        &program,
+        r#"#!/bin/sh
+read -r init
+printf '{"id":1,"result":{"codexHome":"%s"}}\n' "$CODEX_HOME"
+read -r notification
+read -r account
+sleep 3
+echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+"#,
+    );
+    *runtime.login_probe.lock().unwrap() = Some(Probe::Slow(program));
+    logins.failed_usage.store(true, Ordering::SeqCst);
+    logins.via_runtime.store(true, Ordering::SeqCst);
+    let first = tokio::time::timeout(Duration::from_millis(2500), dispatch(&state, &wire))
+        .await
+        .unwrap();
+    assert_eq!(first.unwrap_err().code, "agent_spawn_no_provider_room");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let answer = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(answer["providerNotice"]["reason"], "room");
+    assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn provider_suggestion_forgets_a_positive_after_each_preparation_or_listing_reports_sign_out()
+{
+    for source in [
+        "profile",
+        "runtime",
+        "runtime_catalog",
+        "listed",
+        "stored",
+        "usage",
+    ] {
+        let (_root, mut state, runtime, _) =
+            recovery_pool_fixture(&["east"], &[], |_, _| false).await;
+        let (logins, wire) = install(&mut state);
+        let _repo = super::super::child_result_delivery_tests::register_child_project(&state).await;
+        let provider = ProviderIdV1::new("codex").unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        logins.captured.store(now_ms().unwrap(), Ordering::SeqCst);
+        let first = dispatch(&state, &wire).await.unwrap();
+        assert_eq!(first["providerNotice"]["reason"], "room");
+        assert_eq!(logins.probes.load(Ordering::SeqCst), 0);
+        logins.refuse.store(true, Ordering::SeqCst);
+        match source {
+            "listed" => {
+                let profile = state
+                    .store
+                    .provider_recovery_policy(&provider)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .accounts
+                    .remove(0)
+                    .profile;
+                let list = state
+                    .credential_profiles
+                    .observe_registered_logins(&provider, &[profile], None, now_ms().unwrap())
+                    .await;
+                assert_eq!(list[0].signed_in, Some(false));
+            }
+            "stored" | "usage" => {
+                logins.absent.store(source == "stored", Ordering::SeqCst);
+                logins.signed_out.store(source == "usage", Ordering::SeqCst);
+                assert_eq!(
+                    dispatch(&state, &wire).await.unwrap_err().code,
+                    "agent_spawn_no_provider_room"
+                );
+                logins.absent.store(false, Ordering::SeqCst);
+                logins.signed_out.store(false, Ordering::SeqCst);
+            }
+            _ => {
+                if source != "profile" {
+                    logins.refuse.store(false, Ordering::SeqCst);
+                    logins.via_runtime.store(true, Ordering::SeqCst);
+                    *runtime.login_probe.lock().unwrap() = Some(Probe::SignedOut);
+                }
+                let mut start = orchestration_backend_request(&state, "start", "", Value::Null);
+                start.operation = crate::agent_start::OPERATION.into();
+                start.expected.required_capabilities = vec![
+                    crate::agent_start::CAPABILITY.into(),
+                    "agent_spawn.provider_choice.v1".into(),
+                ];
+                start.body = json!({"schemaVersion":1, "idempotencyKey":"preview", "note":"Describe the changes",
+                    "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+                    "worktree":{"kind":"project_root"},"prepareOnly":true});
+                if source == "runtime_catalog" {
+                    start.body["model"] = json!("fixture");
+                }
+                assert_eq!(
+                    dispatch(&state, &start).await.unwrap_err().code,
+                    "agent_spawn_no_provider_room",
+                    "{source}"
+                );
+            }
+        }
+        let before = logins.probes.load(Ordering::SeqCst);
+        logins.refuse.store(true, Ordering::SeqCst);
+        assert_eq!(
+            dispatch(&state, &wire).await.unwrap_err().code,
+            "agent_spawn_no_provider_room",
+            "{source}"
+        );
+        assert_eq!(logins.probes.load(Ordering::SeqCst), before + 1, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn provider_suggestion_observes_a_report_until_a_newer_credential_or_usage_reading() {
+    for credential in [false, true] {
+        let (_root, mut state, _, _) = recovery_pool_fixture(&["east"], &[], |_, _| false).await;
+        let (logins, wire) = install(&mut state);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let at = now_ms().unwrap();
+        logins.captured.store(at, Ordering::SeqCst);
+        let first = dispatch(&state, &wire).await.unwrap();
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT OR REPLACE INTO provider_recovery_usage (provider_id,reference_id,credential_generation,signed_out_at_ms) VALUES ('codex','east',?1,?2)")
+            .bind(first["executionProfile"]["credential_generation"].as_str().unwrap()).bind(at)
+            .execute(&pool).await.unwrap();
+        pool.close().await;
+        assert_eq!(
+            dispatch(&state, &wire).await.unwrap_err().code,
+            "agent_spawn_no_provider_room"
+        );
+        assert_eq!(logins.probes.load(Ordering::SeqCst), 0);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        if credential {
+            logins.written.store(now_ms().unwrap(), Ordering::SeqCst);
+            logins.via_runtime.store(true, Ordering::SeqCst);
+        } else {
+            logins.captured.store(now_ms().unwrap(), Ordering::SeqCst);
+        }
+        let answer = dispatch(&state, &wire).await.unwrap();
+        assert_eq!(answer["providerNotice"]["reason"], "room");
+        assert_eq!(
+            logins.probes.load(Ordering::SeqCst),
+            usize::from(credential)
+        );
+    }
 }
