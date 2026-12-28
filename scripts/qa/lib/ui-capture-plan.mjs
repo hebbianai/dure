@@ -456,6 +456,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
   },
+  "work-heavy-turn": {
+    page: "scripts/qa/work-heavy-turn.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "many", "narrow", "few-ko", "settings-auto", "settings-busy", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting line and Settings › Agents limit for dure turn: empty, few, many, narrow, and Settings Auto/Busy/Limit states",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },
