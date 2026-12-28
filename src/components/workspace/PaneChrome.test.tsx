@@ -152,6 +152,8 @@ vi.mock("@/lib/workspace/dock/terminalOpen", async (importOriginal) => ({
   openTerminalPanel: paneSplitMocks.openTerminalPanel,
 }));
 
+import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
+import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 import { PaneChrome } from "@/components/workspace/PaneChrome";
 import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
 import { PaneRehostBoundary } from "@/components/workspace/PaneRehostBoundary";
@@ -2806,4 +2808,45 @@ it("projects Host progress attention without changing lifecycle or taking focus"
   expect(screen.queryByText(t("agents.progress.unconfirmed"))).toBeNull();
   expect(document.activeElement).toBe(focused);
   expect(useStore.getState().sessionAgentRuntimeState[sessionId].activity).toBe("working");
+});
+
+describe("popout Return action in pane header", () => {
+  it("shows Return in pane actions only when the workspace provides a popout return handler", async () => {
+    const props = paneProps("term:popout", { cwd: "/repo" }, "terminal");
+    const onReturn = vi.fn();
+    const roleStore = new TerminalPresentationRoleStore();
+
+    const { rerender } = render(<PaneChrome {...props} />);
+    expect(
+      screen.queryByRole("button", { name: t("workspace.popout.returnAction") }),
+    ).toBeNull();
+
+    const parentPointerDown = vi.fn();
+    const parentClick = vi.fn();
+    rerender(
+      <WorkspaceRuntimeProvider
+        desktopId="popout-1"
+        active
+        presentationRoleStore={roleStore}
+        commitLayout={() => true}
+        returnPopoutWindow={onReturn}
+      >
+        <div onPointerDown={parentPointerDown} onClick={parentClick}>
+          <PaneChrome {...props} />
+        </div>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    const button = screen.getByRole("button", {
+      name: t("workspace.popout.returnAction"),
+    });
+    expect(await hoverHint(button)).toBe(t("workspace.popout.returnHint"));
+
+    fireEvent.pointerDown(button);
+    fireEvent.click(button);
+
+    expect(onReturn).toHaveBeenCalledOnce();
+    expect(parentPointerDown).not.toHaveBeenCalled();
+    expect(parentClick).not.toHaveBeenCalled();
+  });
 });
