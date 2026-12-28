@@ -231,7 +231,6 @@ describe("dure secret run (#2843)", () => {
   });
 
   it.each([
-    ["win32", "On Windows, only an agent in a terminal pane can run it, for now."],
     ["darwin", "This computer's Dure is older than this command. Update it to use the command from a Chat agent."],
     ["linux", "This computer's Dure is older than this command. Update it to use the command from a Chat agent."],
   ])("explains a terminal-only backend on %s", async (platform, words) => {
@@ -239,6 +238,14 @@ describe("dure secret run (#2843)", () => {
     expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(1);
     expect(output.stderr.trim()).toBe(words);
     expect(runs).toEqual([]);
+  });
+
+  it("asks nobody on Windows, where no command can be given a value yet", async () => {
+    const { call, output, requests, runs } = secretRun({ platform: "win32", answer: () => { throw new Error("never asked"); } });
+    // The person's own shell reads the same: an agent's pane wouldn't help.
+    expect(await call(["run", "KEY=deploy key", "./deploy.sh"], {})).toBe(1);
+    expect(output.stderr.trim()).toBe("On Windows Dure can't give an agent's command a password yet. Nothing was asked.");
+    expect([requests, runs]).toEqual([[], []]);
   });
 
   it("an agent without a verified session is told how to restart it", async () => {

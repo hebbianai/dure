@@ -53,8 +53,8 @@ environment variable NAME. Only the command gets it.
   "$NAME", in its arguments: your own shell expands "$NAME" first.
 
 Run it from the agent's own shell: its terminal pane, or the shell a Chat
-agent runs its commands in (macOS and Linux). A process that has left the
-agent's process tree can't use it.`;
+agent runs its commands in. A process that has left the agent's process
+tree can't use it. On Windows it isn't available yet.`;
 
 /** What a refusal of the card's question means, by the host's reason. */
 const NOT_ASKED = {
@@ -129,6 +129,10 @@ export async function runSecretCommand(args, {
     stderr(`${asked.usage ?? "Name the command to run after NAME=LABEL."}\n\n${SECRET_HELP}\n`);
     return 2;
   }
+  if (platform === "win32") {
+    stderr("On Windows Dure can't give an agent's command a password yet. Nothing was asked.\n");
+    return 1;
+  }
   const agent = callerClaim(environment);
   if (!agent) {
     stderr("dure secret run asks the person for an agent: run it from an agent's pane or the shell a Chat agent runs its commands in (macOS and Linux).\n");
@@ -158,7 +162,7 @@ export async function runSecretCommand(args, {
   try {
     answer = (await request({ run: { agent, name, label, command: line, folder: cwd } })).result;
   } catch (error) {
-    stderr(`${refusedWords(error, platform)}\n`);
+    stderr(`${refusedWords(error)}\n`);
     return 1;
   }
   if (typeof answer?.value === "string") {
@@ -214,16 +218,14 @@ function notAskedWords(receipt) {
 }
 
 /** What the backend refusing means on this computer. */
-function refusedWords(error, platform) {
+function refusedWords(error) {
   const code = backendRefusalCode(error);
   const reason = error?.details?.reasonCode;
   if (code === "backend_operation_unsupported") {
     return "This host's Dure backend can't hold a secret: update Dure on this host. Nothing was asked.";
   }
   if (code === "team_refused" && reason === "not_in_a_terminal") {
-    return platform === "win32"
-      ? "On Windows, only an agent in a terminal pane can run it, for now."
-      : "This computer's Dure is older than this command. Update it to use the command from a Chat agent.";
+    return "This computer's Dure is older than this command. Update it to use the command from a Chat agent.";
   }
   if (code === "team_refused" && REFUSED[reason]) return REFUSED[reason];
   return `Dure's backend did not answer the run (${reason ?? code ?? error?.code ?? "unknown"}). Nothing was asked.`;
