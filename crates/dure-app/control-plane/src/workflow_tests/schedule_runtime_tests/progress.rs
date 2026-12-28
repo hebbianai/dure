@@ -584,6 +584,7 @@ async fn recovery_before_ten_minutes(evidence: &str) {
             "Done",
         )
         .await;
+        state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
         let form = ScheduleForm::of(&["schedule.cleanup_v1".into()]);
         let body = json!({"schemaVersion":1,"idempotencyKey":"run-daily-2","includeRuntime":true});
         let result = schedule_runtime::invoke(&state, form, "schedule.inspect", &body)

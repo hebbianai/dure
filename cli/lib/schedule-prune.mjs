@@ -28,9 +28,9 @@ const reasons = {
   messages: "has unread messages",
   decision: "waiting for a decision",
   renamed: "renamed",
-  history: "complete input history unavailable",
+  history: "restarted, moved or can't be checked",
   worktree: "worktree has uncommitted or untracked changes, commits outside the default branch, or could not be verified",
-  unreadable: "agent state unreadable, run again to include it",
+  unreadable: "agent state unreadable",
   asleep: "asleep without a report",
 };
 
@@ -60,23 +60,30 @@ export async function collectSchedulePrune({
   const messages = occurrences.length > 0 && occurrences.every(item => item.agentId !== undefined);
   const runs = [];
   const skipped = {};
+  let timedOut = 0;
   const leftAlone = [];
   for (const item of occurrences) {
     const { idempotencyKey, operationId, runtime, cleanup } = item;
     const started = item.launchState === "started" && runtime && item.agentId === undefined;
     if (!guarded && !started) continue;
     const runtimeStatus = scheduleRuntimeStatus(runtime);
-    const finished = item.run?.completed || (guarded && runtimeStatus === "asleep" && cleanup?.revision);
+    const finished = item.run?.completed || (guarded && runtimeStatus === "asleep" && !item.blockedReason && cleanup?.revision);
     const row = { idempotencyKey, operationId, runtimeStatus, status: finished ? "Finished" : occurrenceStatus(item) };
     if (guarded) Object.assign(row, { agentId: cleanup?.agentId ?? item.agentId, name: cleanup?.name,
       scheduledForMs: item.trigger.scheduledForMs, blockedReason: item.blockedReason });
     const idle = isScheduleRuntimeIdle(runtime);
     const reason = guarded ? protection(item, runtimeStatus) : !idle;
     if (reason) {
+      const timeout = runtime?.errorCode === "schedule_runtime_observation_timeout";
       if (started && !item.run?.completed && !idle && runtimeStatus !== "stopped") {
         skipped[runtimeStatus] = (skipped[runtimeStatus] ?? 0) + 1;
+        if (!guarded && timeout) timedOut++;
       }
-      if (guarded) leftAlone.push({ ...row, reason, message: reasons[reason] });
+      if (guarded) {
+        const retry = reason === "unreadable" && (timeout || cleanup?.reason === "busy");
+        const message = reasons[reason] + (retry ? ", run again to include it" : "");
+        leftAlone.push({ ...row, reason, message });
+      }
       continue;
     }
     if (guarded && runtime.state === "observed") row.warning = "Dure can't tell whether someone typed in this terminal.";
@@ -96,7 +103,7 @@ export async function collectSchedulePrune({
     runs.push(row);
   }
   return { ...base, kind: "dure.schedules.prune", action: "prune",
-    scheduleId, applied: apply, runs, skipped, ...(guarded ? { messages, leftAlone } : {}) };
+    scheduleId, applied: apply, runs, skipped, ...(guarded ? { messages, leftAlone } : {}), ...(timedOut ? { timedOut } : {}) };
 }
 
 export function schedulePruneExitCode(report) {
@@ -107,7 +114,12 @@ export function schedulePruneExitCode(report) {
 const SKIPPED_LABELS = {
   providerWorking: (count) => `${count} working`,
   asleep: (count) => `${count} asleep after idle`,
-  runtimeUnavailable: (count) => `${count} with no runtime status; run again to include ${count === 1 ? "it" : "them"}`,
+  runtimeUnavailable(count, timedOut = 0) {
+    const groups = [];
+    if (count > timedOut) groups.push(`${count - timedOut} agent state unreadable`);
+    if (timedOut) groups.push(`${timedOut} with no runtime status; run again to include ${timedOut === 1 ? "it" : "them"}`);
+    return groups.join(", ");
+  },
 };
 
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -135,17 +147,17 @@ export function formatSchedulePrune(report) {
       lines.push(`${run.idempotencyKey}\t${agent}${status}${result}`);
     }
   }
-  const skipped = Object.entries(report.skipped).map(([status, count]) => SKIPPED_LABELS[status]?.(count) ??
+  const skipped = Object.entries(report.skipped).map(([status, count]) => SKIPPED_LABELS[status]?.(count, report.timedOut) ??
     `${count} ${status}`);
   if (report.leftAlone) {
     const groups = new Map();
     for (const row of report.leftAlone) {
-      if (!groups.has(row.reason)) groups.set(row.reason, []);
-      groups.get(row.reason).push(row.name ?? row.agentId ?? row.idempotencyKey);
+      if (!groups.has(row.message)) groups.set(row.message, { reason: row.reason, names: [] });
+      groups.get(row.message).names.push(row.name ?? row.agentId ?? row.idempotencyKey);
     }
-    for (const [reason, names] of groups) {
+    for (const [message, { reason, names }] of groups) {
       const detail = reason === "removed" || reason === "failed" ? "" : ` (${names.join(", ")})`;
-      lines.push(`Left alone: ${names.length} ${reasons[reason]}${detail}`);
+      lines.push(`Left alone: ${names.length} ${message}${detail}`);
     }
   } else if (skipped.length > 0) lines.push(`Left alone: ${skipped.join(", ")}.`);
   if (!report.complete) lines.push(OCCURRENCE_LIMIT_NOTICE);

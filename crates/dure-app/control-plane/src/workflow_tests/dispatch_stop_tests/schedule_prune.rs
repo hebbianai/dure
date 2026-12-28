@@ -26,6 +26,7 @@ async fn scheduled() -> (TempDir, ServiceState, DispatchStopSeed, ChatConversati
 }
 
 async fn register_run(state: &ServiceState, seed: &DispatchStopSeed, manual: bool) {
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
     let request: SchedulePutRequestV1 = serde_json::from_value(json!({
         "schemaVersion":1,"scheduleId":"daily","expectedRevision":0,
         "idempotencyKey":"create","name":"Daily","enabled":true,
@@ -328,7 +329,7 @@ async fn the_same_checkout_check_protects_untracked_files_and_unmerged_commits()
     assert_eq!(cleanup(&state).await["reason"], "worktree");
 }
 
-async fn prune(state: &ServiceState, seed: &DispatchStopSeed) {
+async fn guarded_stop(state: &ServiceState, seed: &DispatchStopSeed) -> Value {
     let proof = cleanup(state).await;
     assert!(proof["revision"].is_string(), "{proof}");
     let preview = preview_stop_with_workspace_disposition(
@@ -341,6 +342,11 @@ async fn prune(state: &ServiceState, seed: &DispatchStopSeed) {
     .unwrap();
     let mut body = apply_body(&preview);
     body["cleanup"] = proof["revision"].clone();
+    body
+}
+
+async fn prune(state: &ServiceState, seed: &DispatchStopSeed) {
+    let body = guarded_stop(state, seed).await;
     let result = call_dispatch_stop(state, "confirm", "dispatch.stop.apply", body)
         .await
         .unwrap();
@@ -581,4 +587,129 @@ async fn a_chat_with_its_own_recurring_prompt_stays() {
     )
     .unwrap();
     assert_eq!(cleanup(&state).await["reason"], "unreadable");
+}
+
+async fn personal_run(terminal_run: bool) -> (TempDir, ServiceState, DispatchStopSeed) {
+    if terminal_run {
+        let (root, state, seed, _, _) = terminal().await;
+        return (root, state, seed);
+    }
+    use dure_app::AgentTimelineLifecycleStateV1::{TurnCompleted, TurnStarted};
+    let (root, mut state, seed, mut chat) = scheduled().await;
+    make_fixture_mutation_authority(&mut state);
+    chat.commit(
+        &state,
+        vec![
+            chat.lifecycle("start", TurnStarted),
+            chat.lifecycle("end", TurnCompleted),
+        ],
+    )
+    .await;
+    put_to_rest(&state, &seed.agent_id, "sleep").await;
+    (root, state, seed)
+}
+
+async fn refused_stop(state: &ServiceState, seed: &DispatchStopSeed, body: Value) {
+    let err = call_dispatch_stop(state, "refuse", "dispatch.stop.apply", body)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "agent_dispatch_stop_conflict");
+    assert_eq!(runtime_close_count(state, &seed.agent_id).await, 0);
+}
+
+async fn personal_question(terminal_run: bool) {
+    use crate::phone_hub::notices::{self, Notices};
+    let (root, mut state, seed) = personal_run(terminal_run).await;
+    state.phone_hub.notices = Notices::new(root.path(), true);
+    state.request_slots = Arc::new(tokio::sync::Semaphore::new(crate::MAX_ACTIVE_REQUESTS));
+    let body = guarded_stop(&state, &seed).await;
+    assert!(
+        crate::phone_hub::personal_ops::existing(&state)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let asking = kept_notice_tests::asking(seed.agent_id.as_str(), "Merge or wait?");
+    let answer = notices::dispatch(&state, notices::NOTIFY, &asking)
+        .await
+        .unwrap();
+    let question = &answer["kept"];
+    assert!(question["seq"].is_u64(), "{answer}");
+    let fact = cleanup(&state).await;
+    assert_eq!(fact["reason"], "decision", "{fact}");
+    assert!(fact.get("revision").is_none());
+    refused_stop(&state, &seed, body).await;
+    let choose = json!({
+        "schemaVersion": 1,
+        "command": {
+            "do": "post", "conversation": question["conversation"], "body": "", "clientId": "choose",
+            "answers": { "seq": question["seq"], "value": { "kind": "select", "optionIds": ["2"] } },
+        },
+    });
+    kept_notice_tests::personal(&state, "team.personal_command", choose)
+        .await
+        .unwrap();
+    let messages = kept_notice_tests::timeline(&state, &question["conversation"]).await;
+    let asked = messages
+        .iter()
+        .find(|it| it["seq"] == question["seq"])
+        .unwrap();
+    assert_eq!(asked["ask"]["state"], "answered");
+    if let Some(session) = &seed.current_session {
+        retire_native_runtime(&state, session);
+    }
+    prune(&state, &seed).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sleeping_chat_keeps_its_personal_question_until_answered() {
+    personal_question(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_keeps_its_personal_question_until_answered() {
+    personal_question(true).await;
+}
+
+#[tokio::test]
+async fn an_unreadable_personal_workspace_protects_chat_and_terminal_even_after_preview() {
+    for terminal_run in [false, true] {
+        let (_root, state, seed) = personal_run(terminal_run).await;
+        let body = guarded_stop(&state, &seed).await;
+        state.phone_hub.shutdown().await;
+        assert_eq!(cleanup(&state).await["reason"], "unreadable");
+        refused_stop(&state, &seed, body).await;
+    }
+}
+
+#[tokio::test]
+async fn a_chat_asleep_at_the_usage_limit_can_be_pruned_without_a_completed_turn() {
+    use dure_app::{
+        AgentTimelineLifecycleStateV1::{TurnFailed, TurnStarted},
+        ScheduleBlockReasonV1, ScheduleProgressV1,
+    };
+    let (_root, mut state, seed, mut chat) = scheduled().await;
+    make_fixture_mutation_authority(&mut state);
+    chat.commit(
+        &state,
+        vec![
+            chat.lifecycle("start", TurnStarted),
+            chat.lifecycle("failed", TurnFailed),
+        ],
+    )
+    .await;
+    let (run, _) = state.store.schedule_occurrence(KEY).await.unwrap().unwrap();
+    state
+        .store
+        .record_schedule_progress(
+            &run,
+            ScheduleProgressV1::Blocked {
+                reason: ScheduleBlockReasonV1::UsageLimit,
+                turn: 1,
+            },
+        )
+        .await
+        .unwrap();
+    put_to_rest(&state, &seed.agent_id, "sleep").await;
+    prune(&state, &seed).await;
 }

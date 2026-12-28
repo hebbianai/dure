@@ -1108,6 +1108,59 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     }
 }
 
+#[tokio::test]
+async fn schedule_prune_accepts_a_single_proven_update_but_not_an_unknown_earlier_change() {
+    use crate::agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate_locked};
+    use dispatch_stop_tests::schedule_prune::{cleanup, register_chat};
+    let (root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+    session_started(&state, &binding).await;
+    let agent = &binding.agent_id;
+    register_chat(&root, &state, agent).await;
+    let initial = cleanup(&state).await;
+    assert!(initial["revision"].is_string(), "{initial}");
+    assert!(
+        crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+            .await
+            .unwrap()
+    );
+    assert_eq!(last_start(&state, agent).await.0, "update");
+    let fact = cleanup(&state).await;
+    assert!(fact["revision"].is_string(), "{fact}");
+    assert_ne!(fact["revision"], initial["revision"]);
+
+    // Drive another update without waiting five minutes for the next idle scan.
+    let body: HibernateBodyV1 = serde_json::from_value(json!({
+        "schemaVersion": 1, "agentId": agent, "expectedSourceRevision": 2, "wakeAfterStop": true,
+    }))
+    .unwrap();
+    {
+        let _guard = state.agent_operations.acquire(agent).await;
+        hibernate_locked(
+            &state,
+            "second-update",
+            body,
+            dure_app::AgentStartCauseV1::Update,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(last_start(&state, agent).await.0, "update");
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(agent)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        3
+    );
+    assert_eq!(cleanup(&state).await["reason"], "history");
+}
+
 /// A quiet Chat that an older build's host still runs moves to this build
 /// at once (#2553): stopped and started again in one guarded restart, on
 /// the same conversation, marked as moving while it does. Asked again right after,

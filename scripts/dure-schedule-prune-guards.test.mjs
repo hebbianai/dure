@@ -76,7 +76,7 @@ describe("guarded schedule prune", () => {
     ["unread messages", "messages", /unread messages/i],
     ["untracked work", "worktree", /untracked/i],
     ["unmerged commits", "worktree", /commits/i],
-    ["incomplete history", "history", /input history/i],
+    ["incomplete history", "history", /restarted, moved or can't be checked/i],
     ["future status", "future", /unreadable/i],
   ])("leaves %s alone and explains it", async (_, value, reason) => {
     const fields = typeof value === "string" ? { cleanup: { agentId: "agent-one", name: "review-one", reason: value } } : value;
@@ -88,7 +88,7 @@ describe("guarded schedule prune", () => {
   });
 
   it("accepts a sleeping Chat whose completed turn the backend verified without a terminal report", async () => {
-    const item = occurrence("chat", { runtime: { state: "unavailable", errorCode: "schedule_runtime_sleeping", observedAtMs: 2 } });
+    const item = occurrence("chat", { blockedReason: undefined, runtime: { state: "unavailable", errorCode: "schedule_runtime_sleeping", observedAtMs: 2 } });
     const f = await fixture([item], { apply: true });
     expect(f.text).toMatch(/finished/i);
     expect(f.removeAgent).toHaveBeenCalledTimes(1);
@@ -171,7 +171,7 @@ describe("guarded schedule prune", () => {
     expect(f.removeAgent).not.toHaveBeenCalled();
     expect(f.report.skipped).toEqual({ providerWorking: 1, asleep: 1 });
     expect(f.report.leftAlone.map(row => row.reason)).toEqual(["history", "working", "asleep"]);
-    expect(f.text).toMatch(/input history.*review-done/i);
+    expect(f.text).toMatch(/restarted, moved or can't be checked.*review-done/i);
     expect(f.text).toMatch(/working.*review-working/i);
     expect(f.text).toMatch(/asleep.*review-sleep/i);
   });
@@ -221,6 +221,26 @@ describe("guarded schedule prune", () => {
     } finally {
       Map.groupBy = groupBy;
     }
+  });
+
+  it("offers a blocked sleeping Chat with the recorded reason", async () => {
+    const item = occurrence("limit", { runtime: { state: "unavailable", errorCode: "schedule_runtime_sleeping", observedAtMs: 2 } });
+    const f = await fixture([item], { apply: true });
+    expect(f.report.runs[0].status).toMatch(/blocked.*usage limit/i);
+    expect(f.removeAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("only suggests retrying a busy lock or timeout, even alongside unreadable agents", async () => {
+    const f = await fixture([
+      occurrence("locked", { cleanup: held("locked", "busy") }),
+      occurrence("unknown", { cleanup: held("unknown", "unreadable") }),
+      occurrence("missing", { cleanup: undefined }),
+    ], { apply: true });
+    const messages = f.report.leftAlone.map(row => row.message);
+    expect(messages).toEqual(["agent state unreadable, run again to include it", "agent state unreadable", "agent state unreadable"]);
+    expect(f.text).toContain("1 agent state unreadable, run again to include it (review-locked)");
+    expect(f.text).toContain("2 agent state unreadable (review-unknown, missing)");
+    expect(f.removeAgent).not.toHaveBeenCalled();
   });
 
   it("explains how to include a timed-out row", async () => {

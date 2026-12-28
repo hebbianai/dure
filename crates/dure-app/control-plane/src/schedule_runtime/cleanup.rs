@@ -6,10 +6,12 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::source_background_work::{
     pending_scheduled_prompts, work_records_readable,
 };
+use crate::phone_hub::personal_ops;
 use dure_app::{
     AgentGoalStatusV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
-    AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, AgentTimelineCursorV1, AgentTimelineStore,
-    DomainStore, ScheduleLaunchStateV1, WorkflowSessionGenerationV1,
+    AgentRuntimeTransitionStore, AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1,
+    AgentTimelineCursorV1, AgentTimelineStore, DomainStore, ScheduleLaunchStateV1,
+    WorkflowSessionGenerationV1,
 };
 
 pub(super) async fn inspect(
@@ -26,7 +28,7 @@ pub(super) async fn inspect(
     let mut fact = json!({"agentId":id,"name":name});
     let result = match state.agent_operations.try_acquire(id) {
         Some(_guard) => check(state, run, &spawn, &name).await,
-        None => Err("unreadable"),
+        None => Err("busy"),
     };
     match result {
         Ok((revision, _)) => fact["revision"] = json!(revision),
@@ -87,7 +89,9 @@ async fn check(
     if name != spawn.plan.request.agent_name {
         return Err("renamed");
     }
-    if run.run.as_ref().is_some_and(|r| r.blocked_by.is_some()) {
+    if run.run.as_ref().is_some_and(|r| r.blocked_by.is_some())
+        || has_open_question(state, id).await?
+    {
         return Err("decision");
     }
     let rest = observed.resting_since_ms();
@@ -103,7 +107,7 @@ async fn check(
         _ => return Err("unreadable"),
     };
     if selection.revision != 1 {
-        return Err("history");
+        check_update(state, spawn, selection, authority).await?;
     }
     let stake = crate::agent_runtime_stake::read(state, id)
         .await
@@ -156,6 +160,10 @@ async fn check(
             let page = check_chat(state, spawn, binding, selection, rest.is_some()).await?;
             // Chat has no terminal Dispatch report. Its timeline records completion.
             if rest.is_some()
+                && !matches!(
+                    run.progress,
+                    Some(dure_app::ScheduleProgressV1::Blocked { .. })
+                )
                 && !run.run.as_ref().is_some_and(|r| r.completed)
                 && store
                     .latest_agent_turn_completed(&binding.interaction_session_id)
@@ -192,6 +200,60 @@ async fn check(
         }
     }
     Ok((format!("{:x}", Sha256::digest(snapshot)), cursor))
+}
+
+async fn has_open_question(
+    state: &ServiceState,
+    id: &dure_app::AgentIdV1,
+) -> Result<bool, &'static str> {
+    let Some(workspace) = personal_ops::existing(state).await.map_err(unreadable)? else {
+        return Ok(false);
+    };
+    let home = personal_ops::home_of(state).map_err(unreadable)?;
+    let agent = dure_team::id::AgentRef::new(id.as_str()).map_err(unreadable)?;
+    let questions = workspace
+        .open_questions(&home, &agent)
+        .await
+        .map_err(unreadable)?;
+    Ok(questions.is_some_and(|(_, open)| !open.is_empty()))
+}
+
+/// Only the last start cause is retained. At revision two it can account
+/// for the entire move from the original Chat to the current runtime.
+async fn check_update(
+    state: &ServiceState,
+    spawn: &AgentSpawnJournalReceiptV1,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+) -> Result<(), &'static str> {
+    if selection.revision != 2
+        || !matches!(
+            authority,
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+        )
+        || !conversation::moved_by_update(state, &selection.agent_id, authority).await
+    {
+        return Err("history");
+    }
+    let operation = selection
+        .selected_by_operation_id
+        .as_ref()
+        .ok_or("history")?;
+    let change = state
+        .store
+        .agent_runtime_transition(operation)
+        .await
+        .map_err(unreadable)?
+        .ok_or("history")?;
+    let original = agent_spawn_apply::structured_binding(spawn).map_err(|_| "history")?;
+    match &change.intent.source_authority {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }
+            if original.same_runtime_authority(binding) =>
+        {
+            Ok(())
+        }
+        _ => Err("history"),
+    }
 }
 
 async fn check_chat(
