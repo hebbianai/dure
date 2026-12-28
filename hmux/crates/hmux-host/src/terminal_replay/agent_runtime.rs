@@ -29,7 +29,8 @@ pub(super) enum ProviderStart {
 const GEMINI_START_GRACE: Duration = Duration::from_secs(2);
 
 /// With hooks disabled we have no report to start the shorter grace.
-/// Allow twice the roughly five seconds to launch 0.74.1 in a Linux PTY.
+/// Count only from a finished, nonblank screen. Process startup alone
+/// can take longer than this under load, with no editor to take a brief.
 const GEMINI_SILENT_START_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1921,7 +1922,9 @@ impl TerminalReplay {
     pub(super) fn startup_editor_pending(&self) -> bool {
         if self.is_gemini() {
             return self.provider_start != ProviderStart::Ready
-                && !self.line_view.gemini_editor_settled(Instant::now());
+                && (self.synchronized_update.is_open()
+                    || !self.line_view.gemini_editor_settled(Instant::now())
+                    || self.gemini_holds_input());
         }
         self.provider_conversation_identity
             .as_ref()
@@ -1942,14 +1945,20 @@ impl TerminalReplay {
             let settled = self.line_view.observe_gemini_start(empty, now);
             let overdue = match self.provider_start {
                 ProviderStart::Unreported => {
-                    self.start_hold.waited_for(GEMINI_SILENT_START_GRACE, now)
+                    self.start_held()
+                        && self.line_view.gemini_drawn.seen_for(
+                            !self.screen_contents().trim().is_empty(),
+                            GEMINI_SILENT_START_GRACE,
+                            now,
+                        )
                 }
                 ProviderStart::AwaitingEditor(reported) => {
                     now.saturating_duration_since(reported) >= GEMINI_START_GRACE
                 }
                 ProviderStart::Ready => false,
             };
-            if (settled || (!empty && overdue && !self.gemini_holds_input()))
+            if (settled || (!empty && overdue))
+                && !self.gemini_holds_input()
                 && !self.has_open_provider_prompt()
                 && !self.terminal_dialog_open()
             {

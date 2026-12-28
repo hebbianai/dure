@@ -38,7 +38,7 @@
 //! answer for the person. An Enter the person presses there answers it, as for
 //! a dialog, and the program's rest settles it. Gemini can disable all
 //! hooks after launch. Its settled editor or a bounded wait for an unknown
-//! layout can also end the hold (see `follow_startup_editor`).
+//! layout it has drawn can also end the hold (see `follow_startup_editor`).
 use super::{AgentProvider, TerminalReplay};
 use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource, ProgramStatusState};
 use std::sync::Arc;
@@ -111,7 +111,7 @@ enum Phase {
     #[default]
     Over,
     /// Expected, and the agent has not started yet.
-    Expected(Instant),
+    Expected,
     /// Expected, and the agent started at this time.
     Started(Instant),
 }
@@ -129,11 +129,6 @@ pub(super) struct StartHold {
 impl StartHold {
     pub(super) fn provider(&self) -> Option<AgentProvider> {
         self.expected.as_ref()?.provider
-    }
-
-    pub(super) fn waited_for(&self, grace: Duration, now: Instant) -> bool {
-        matches!(self.phase, Phase::Expected(at) | Phase::Started(at)
-            if now.saturating_duration_since(at) >= grace)
     }
 
     fn due(&self, now: Instant) -> bool {
@@ -185,7 +180,7 @@ impl TerminalReplay {
         self.start_hold = StartHold {
             obstacle: (expected.obstacle)(),
             expected: Some(expected),
-            phase: Phase::Expected(now),
+            phase: Phase::Expected,
             read_at: Some(now),
         };
         if self.past_start() {
@@ -201,7 +196,7 @@ impl TerminalReplay {
 
     /// The agent started: the grace runs from now.
     pub(super) fn start_hold_agent_started(&mut self, now: Instant) {
-        if matches!(self.start_hold.phase, Phase::Expected(_)) {
+        if self.start_hold.phase == Phase::Expected {
             self.start_hold.phase = Phase::Started(now);
         }
     }
@@ -322,7 +317,7 @@ mod tests {
                 read_at: None,
             };
             assert!(!hold(Phase::Over).due(started + grace));
-            assert!(!hold(Phase::Expected(started)).due(started + grace));
+            assert!(!hold(Phase::Expected).due(started + grace));
             let started_hold = hold(Phase::Started(started));
             assert!(!started_hold.due(started + grace - Duration::from_millis(1)));
             assert!(started_hold.due(started + grace));
