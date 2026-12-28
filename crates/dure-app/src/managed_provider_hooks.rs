@@ -322,11 +322,7 @@ pub fn managed_hook_integration_v1(
             "managed-cline-launch.sh",
             format!(
                 "#!/bin/sh\nset -eu\nprovider=$1\nshift\n{}exec \"$provider\" \"$@\"\n",
-                resume_check(
-                    "--id",
-                    "Cline",
-                    r#""$provider" history export "$argument" --output /dev/null"#
-                ),
+                resume_check("--id", "Cline", CLINE_LOOKUP),
             ),
         ),
         (_, Some(launch)) => {
@@ -488,11 +484,7 @@ pub fn managed_hook_integration_v1(
             let (launch, before_launch) = if provider == "opencode" {
                 // OpenCode 2 creates a missing --session on the first turn.
                 // Its export command moved under `session` in 2.x.
-                let check = resume_check(
-                    "--session",
-                    "OpenCode",
-                    r#""$provider" session export "$argument" || "$provider" export "$argument""#,
-                );
+                let check = resume_check("--session", "OpenCode", OPENCODE_LOOKUP);
                 (&OPENCODE_LAUNCH, check)
             } else {
                 (&KILO_LAUNCH, String::new())
@@ -538,18 +530,69 @@ pub fn managed_hook_integration_v1(
     }))
 }
 
-// A missing ID can create a new conversation. Probe through the selected
-// executable and discard the transcript. Only static script fragments enter
-// the launcher here. The actual session ID stays a single quoted argument.
+// Cline 2 only lists history. Cline 3 can export a session, but rendering
+// large histories as HTML is slow. Check the saved messages directly in
+// the standard store. Let Cline resolve other layouts and report errors.
+const CLINE_LOOKUP: &str = r#"read_help history
+    if advertises export; then
+      case "$argument" in
+        ''|*[!A-Za-z0-9_-]*) ;;
+        *)
+          record="${HOME:-}/.cline/data/sessions/$argument/$argument.messages.json"
+          if [ -n "${HOME:-}" ] && [ -z "${CLINE_CONFIG_DIR:-}${CLINE_DATA_DIR:-}${CLINE_SANDBOX:-}" ] &&
+             [ -f "$record" ] && [ -r "$record" ] && [ -s "$record" ]; then
+            break
+          fi
+          ;;
+      esac
+      check history export "$argument" --output /dev/null
+    fi"#;
+
+// A subcommand unknown to OpenCode can name a project directory instead.
+// Only run commands advertised by this executable, never try the other
+// spelling after an error from the one it supports.
+const OPENCODE_LOOKUP: &str = r#"read_help
+    if advertises 'opencode[[:space:]]+export'; then
+      # OpenCode 1 can list IDs without serializing the entire conversation.
+      # Only a positive match suffices. Older or nested sessions may be absent.
+      if advertises 'opencode[[:space:]]+session'; then
+        read_help session list
+        if advertises --format && sessions=$("$provider" session list --format json </dev/null 2>/dev/null) &&
+           printf '%s\n' "$sessions" | awk -F'"' -v id="$argument" '
+             /^[[:space:]]*"id":[[:space:]]*"/ && $4 == id { found = 1 }
+             END { exit !found }'; then
+          break
+        fi
+      fi
+      check export "$argument"
+    elif advertises '(opencode[[:space:]]+)?session'; then
+      read_help session
+      if advertises '(opencode session )?export'; then
+        check session export "$argument"
+      fi
+    fi"#;
+
 fn resume_check(flag: &str, name: &str, lookup: &str) -> String {
     format!(
         r#"previous=
 for argument do
   if [ "$previous" = {flag} ]; then
-    if ! ( {lookup} ) </dev/null >/dev/null 2>&1; then
+    echo "Checking {name} session…" >&2
+    failed() {{
       echo "Could not open the requested {name} session." >&2
+      printf '%s\n' "$1" | awk 'NF {{ last=$0 }} END {{ if (length(last)) print last }}' >&2
       exit 1
-    fi
+    }}
+    read_help() {{
+      help=$("$provider" "$@" --help </dev/null 2>&1) || failed "$help"
+    }}
+    advertises() {{
+      printf '%s\n' "$help" | grep -Eq "^[[:space:]]*$1[[:space:]]"
+    }}
+    check() {{
+      error=$("$provider" "$@" </dev/null 2>&1 >/dev/null) || failed "$error"
+    }}
+    {lookup}
     break
   fi
   [ "$argument" != -- ] || break
