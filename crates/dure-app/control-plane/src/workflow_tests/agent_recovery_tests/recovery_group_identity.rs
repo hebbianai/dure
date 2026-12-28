@@ -506,7 +506,7 @@ fn write_codex_account(
 async fn record_usage_limit_failure(
     state: &Arc<ServiceState>,
     agent_id: &AgentIdV1,
-    sequence: u64,
+    sequence: i64,
 ) {
     let binding = state
         .store
@@ -515,7 +515,7 @@ async fn record_usage_limit_failure(
         .unwrap()
         .unwrap();
     let service = AgentConversationService::new(Arc::clone(&state.store));
-    let failed_at = now_ms().unwrap() + sequence as i64;
+    let failed_at = now_ms().unwrap() + sequence;
     let turn_id = dure_app::AgentTurnIdV1::new(format!("group-limit-turn-{sequence}")).unwrap();
     let client_id =
         dure_app::AgentClientMessageIdV1::new(format!("group-limit-input-{sequence}")).unwrap();
