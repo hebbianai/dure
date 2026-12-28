@@ -17,6 +17,7 @@ import {
   signedOutFromCheckError,
 } from "./contracts/signed-out-detail.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
+import { ageAgo } from "./phrases.mjs";
 import { formatPaceRate, windowPace } from "./usage-pace.mjs";
 
 // The backend observes each registered login on its own host: the usage the
@@ -561,6 +562,21 @@ function policyState(policy) {
   return `${policy.enabled ? "on" : "off"}, revision ${policy.revision}`;
 }
 
+function agentSummary({ name, supersededBy, running, latestTurnAgeMs, model }) {
+  if (supersededBy) return `${name} (superseded by ${holderLabel(supersededBy)})`;
+  if (running === undefined) return name;
+  const state = running === null ? "unknown" : running ? "running" : "not running";
+  const when = latestTurnAgeMs === null ? "last turn unknown" : ageAgo(latestTurnAgeMs);
+  return `${name} (${state}, ${when}${model ? `, ${model}` : ""})`;
+}
+
+function agentNote(agents) {
+  const shown = agents.slice(0, 3).map(agentSummary).join(", ");
+  const rest = agents.slice(3);
+  const running = rest.filter((agent) => agent.running).length;
+  return `Agents: ${shown}` + (rest.length ? ` and ${rest.length} more` : "") + (running ? ` (${running} running)` : "");
+}
+
 /** A row per login, with its notes, as dure accounts list shows them. */
 export function accountRows({ accounts, boundary, providerId }, nowMs) {
   const lines = [];
@@ -581,9 +597,7 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
     const notes = [
       ...(signedOutNote ? [signedOutNote] : []),
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
-      ...(account.agents?.length ? [`Agents: ${account.agents.slice(0, 3).map(({ name, supersededBy }) =>
-        supersededBy ? `${name} (superseded by ${holderLabel(supersededBy)})` : name).join(", ")}` +
-        (account.agents.length > 3 ? ` and ${account.agents.length - 3} more` : "")] : []),
+      ...(account.agents?.length ? [agentNote(account.agents)] : []),
       ...(account.agentRan === false ? [NO_AGENT_RAN] : []),
     ];
     lines.push(...notes.map((note) => `${" ".repeat(idWidth + 4)}${note}`));

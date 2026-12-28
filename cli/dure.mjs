@@ -3572,7 +3572,7 @@ async function main() {
   if (cmd === "accounts" || (cmd === "help" && rest[0] === "accounts")) {
     const { runAccountsCommand } = await import("./lib/accounts-command.mjs");
     try {
-      process.exitCode = await runAccountsCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext }) ? 0 : 2;
+      process.exitCode = await runAccountsCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection }) ? 0 : 2;
     } catch (error) {
       fail(error.message);
     }

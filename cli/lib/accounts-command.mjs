@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { hostSignInLines } from "./accounts-by-hand.mjs";
+import { listAccountAgents, readAccountSessions } from "./accounts-list-agents.mjs";
 import { loginCodex } from "./accounts-login.mjs";
 import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
@@ -22,7 +23,7 @@ export const ACCOUNTS_HELP = `dure accounts — manage provider logins and show 
   dure accounts login codex [--device-auth]
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
   dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
-  dure accounts list [PROVIDER] [--backend ID] [--json]
+  dure accounts list [PROVIDER] [--running] [--backend ID] [--json]
   dure accounts usage [PROVIDER] [--account ID] [--hours N] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
   dure accounts forget PROVIDER --account ID [--backend ID] [--json]
@@ -63,8 +64,17 @@ list --json returns providers, each {providerId, policy, loginsObserved,
 registeredAccounts}, with registeredAccounts as in dure recovery get --json;
 loginsObserved is false when the backend predates sign-in and usage checks.
 
-When available, agents lists {agentId, name} and adds supersededBy with the
-current agent's name and ID when it continues an earlier run's conversation.
+Each login shows its agents, running first, with the age and model of the
+latest turn when known. --running keeps only agents with a confirmed live
+session. The text counts any agents left out because their state is unknown.
+The list covers the selected backend's Host. Agents in a provider's cloud
+or on another Host remain unknown without a confirmed session.
+In --json, each entry in agents keeps agentId and name, adds running
+(true, false or null if unknown), latestTurnAtMs, latestTurnAgeMs and model,
+and adds supersededBy with the current agent's name and ID when another live
+agent continues an earlier run's conversation (a superseded record is marked
+not running and omits the current holder's latest turn). Unknown times and
+models are null.
 
 usage counts calls and tokens in Claude and Codex logs on this backend for
 the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest
@@ -159,18 +169,26 @@ async function registerAccount({ providerId, directory, json }, { backend, reque
 
 /** Shows the logins the backend registered for one provider, or for every
  * provider that has accounts, as the backend observes them on its host. */
-async function listAccounts({ providerId, json }, { backend, requestBackend, output, refuse,
-  environment, homeDirectory, now }) {
-  const listings = await Promise.all((providerId ? [providerId] : ACCOUNT_PROVIDERS).map((id) =>
-    readRegisteredAccounts({ providerId: id, backend, requestBackend, environment, homeDirectory })));
+async function listAccounts({ providerId, json, runningOnly }, { backend, requestBackend, output, refuse,
+  environment, homeDirectory, now, loadRegistry }) {
+  const providers = providerId ? [providerId] : ACCOUNT_PROVIDERS;
+  const [listings, sessions] = await Promise.all([
+    Promise.all(providers.map((id) =>
+      readRegisteredAccounts({ providerId: id, backend, requestBackend, environment, homeDirectory }))),
+    readAccountSessions(backend, requestBackend, loadRegistry?.()),
+  ]);
   if (listings.some(({ accounts }) => !accounts)) {
     return refuse({ code: "accounts_list_response_invalid",
       message: "The backend returned an invalid account list." });
   }
+  const { unknown, timedOut } = await listAccountAgents(listings, { backend, requestBackend, runningOnly, now, sessions });
+  const note = runningOnly && unknown
+    ? `\nLeft out ${unknown} ${unknown === 1 ? "agent" : "agents"} because Dure couldn't tell whether they were running.` : "";
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.list", backend: backend.profile.id,
     providers: listings.map(({ providerId: id, policy, observed, accounts }) =>
       ({ providerId: id, policy, loginsObserved: observed, registeredAccounts: accounts })) })
-    : formatRegisteredAccounts({ backend, listings, nowMs: now(), environment, homeDirectory }));
+    : formatRegisteredAccounts({ backend, listings, nowMs: now(), environment, homeDirectory }) + note +
+      (timedOut ? "\nSome turn times and models are missing. Running the command again usually shows them." : ""));
   return true;
 }
 
@@ -209,7 +227,8 @@ const ACTIONS = {
       signInGuidance(failure, subject, profile) ?? registerGuidance(failure, subject, profile),
   },
   list: {
-    options: ["--backend"], providerRequired: false, fields: () => ({}), run: listAccounts,
+    options: ["--backend", "--running"], providerRequired: false, run: listAccounts,
+    fields: (_, options) => ({ runningOnly: options["--running"] === true }),
     failure: (_, backendId) => `Could not list accounts${backendId ? ` on backend ${backendId}` : ""}`,
   },
   usage: {
@@ -265,16 +284,15 @@ export function parseAccountsCommand(args) {
   }
   const options = {};
   let json = false;
-  for (let index = 0; index < rest.length; index += 2) {
+  for (let index = 0; index < rest.length; index++) {
     const flag = rest[index];
     if (flag === "--json") {
       json = true;
-      index -= 1;
       continue;
     }
-    if (!allowed.includes(flag) || Object.hasOwn(options, flag) ||
-        rest[index + 1] === undefined) throw new Error(ACCOUNTS_HELP);
-    options[flag] = rest[index + 1];
+    if (!allowed.includes(flag) || Object.hasOwn(options, flag)) throw new Error(ACCOUNTS_HELP);
+    options[flag] = flag === "--running" ? true : rest[++index];
+    if (options[flag] === undefined) throw new Error(ACCOUNTS_HELP);
   }
   return { action, providerId, ...fields(providerId, options), backend: options["--backend"], json };
 }
@@ -282,6 +300,7 @@ export function parseAccountsCommand(args) {
 /** Only login runs here. All other actions belong to the selected backend. */
 export async function runAccountsCommand(args, {
   resolveBackend,
+  loadRegistry,
   requestBackend = performBackendProfileRequest,
   output = (text) => process.stdout.write(`${text}\n`),
   errorOutput = (text) => process.stderr.write(`${text}\n`),
@@ -319,7 +338,7 @@ export async function runAccountsCommand(args, {
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
     return await action.run(command, { backend, requestBackend, output, errorOutput, refuse, environment,
-      homeDirectory, now, codeReader, onInterrupt, sleep });
+      homeDirectory, now, codeReader, onInterrupt, sleep, loadRegistry });
   } catch (error) {
     return refuse(backendRequestFailure(error, backend?.profile));
   }

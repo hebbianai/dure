@@ -268,7 +268,8 @@ pub(crate) async fn invoke(
                 let superseded =
                     crate::host_pass::superseded(state, &request.provider_id, None).await;
                 let mut agents = std::collections::BTreeMap::<String, Vec<Value>>::new();
-                for (account, agent_id, name) in state
+                let mut cloud_agent_ids = Vec::new();
+                for (account, agent_id, name, cloud) in state
                     .store
                     .login_agent_names(&request.provider_id)
                     .await
@@ -280,8 +281,12 @@ pub(crate) async fn invoke(
                         agent["supersededBy"] = json!(holder);
                     }
                     agents.entry(account).or_default().push(agent);
+                    if cloud {
+                        cloud_agent_ids.push(agent_id);
+                    }
                 }
                 result["agents"] = json!(agents);
+                result["cloudAgentIds"] = json!(cloud_agent_ids);
             }
             if let Some(logins) = logins {
                 result["logins"] = json!(logins);
