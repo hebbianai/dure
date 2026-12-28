@@ -321,6 +321,29 @@ describe("a computer's rows on a full Host's account", () => {
       on: view.hostLabel,
     }));
 
+  it("keeps both menus when one computer lists two servers with the same session ID", () => {
+    const other = { hubId: "SHA256:other", label: "Other" };
+    const accounts = {
+      ...held,
+      boxes: new Map([["SHA256:laptop", new Map([[BOX, HOST], ["ssh:other", other]])]]),
+    };
+    const a = onBox("s-1", { presentation: offers("a") });
+    const b = onBox("s-1", { box_id: "ssh:other", presentation: offers("b") });
+    for (const sessions of [[a, b], [b, a]]) {
+      const computer = laptop(sessions);
+      const first = host(true, [session("s-1", { session_name: "a" })]);
+      const second = { ...host(true, [session("s-1", { session_name: "b" })]), hubId: other.hubId };
+      const input = { census: [], hubs: [computer, first, second], held: accounts, layout: noLayout };
+      const rows = homeRows(input).rows.map(({ row }) => row);
+      expect(rows.map((row) => row.title).sort()).toEqual(["a", "b"]);
+      for (const row of rows) {
+        const hubs = hubsForRow(input, row);
+        expect(removableAgentOf(hubs, row.sessionId, row.title)).toMatchObject({ hubId: computer.hubId, agentId: row.title });
+        expect(agentSettingActions(hubs, row.sessionId)).toMatchObject([{ hubId: computer.hubId, agentId: row.title }]);
+      }
+    }
+  });
+
   /** One row whichever hub brings it: the Host's while its hub answers, the
    *  computer's in the same place and under the same key while it does not,
    *  and the Host's again on its first answer. */

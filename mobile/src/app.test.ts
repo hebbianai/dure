@@ -8543,6 +8543,66 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(row()).toBeDefined();
   });
 
+  it("keeps placement, reset time and attach errors with the selected Work row", async () => {
+    const { ipc } = await import("./ipc");
+    const server = { ...hubRow(), id: "other", account: { user: "dev", host_key_fingerprints: ["key"] } };
+    hubRows = [hubRow(), server];
+    const reset = Date.now() + 3_600_000;
+    const { recoveryText } = await import("./agentRowText");
+    const limit = recoveryText({ limitResetsAtMs: reset }, Date.now());
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id,
+      layout: id === HUB_ID ? {
+        desktop_order: ["Main"],
+        placements: { shared: { desktop: "Main", project: "Tools", branch: "feature", order: 0 } },
+      } : null,
+      sessions: [{
+        ...remoteSession(), session_id: "shared", session_name: id === HUB_ID ? "Local" : "Copy",
+        box_id: "this-laptop", box_label: "Box",
+        presentation: id === HUB_ID ? { displayState: "error", limitResetsAtMs: reset } : undefined,
+      }],
+    }));
+    try {
+      const root = await openAllSessions();
+      const row = (name: string) => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+        .find((node) => node.textContent?.includes(name));
+      const info = async (name: string) => {
+        await holdRow(row(name));
+        [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+          .find((item) => item.textContent === t("sessionInfo.action"))?.click();
+        await settle();
+        const sheet = pick(root, ".session-info");
+        sheet.click();
+        await settle();
+        return (id: string) => sheet.querySelector(`[data-fact="${id}"] dd`)?.textContent;
+      };
+      const open = async (name: string) => {
+        row(name)?.click();
+        await settle();
+        const detail = pick(root, ".session__detail").textContent;
+        pick(root, ".session__back").click();
+        await settle();
+        return detail;
+      };
+      refuseWritableAttach = true;
+      expect(await open("Local")).toBe(`${limit} · Main · Tools`);
+      const copy = await info("Copy");
+      expect.soft(copy("branch")).toBeUndefined();
+      expect.soft(copy("lastError")).toBeUndefined();
+      refuseWritableAttach = false;
+      const detail = await open("Copy");
+      expect.soft(detail).not.toContain(limit);
+      expect.soft(detail).not.toContain("Tools");
+      expect.soft(detail).not.toContain("feature");
+      const local = await info("Local");
+      expect(local("branch")).toBe("feature");
+      expect(local("lastError")).toContain("Another client controls");
+    } finally {
+      refuseWritableAttach = false;
+      probe.mockRestore();
+    }
+  });
+
   it("shows why the last attach was refused until a controlling attach succeeds", async () => {
     pairedLaptop();
     refuseWritableAttach = true;
