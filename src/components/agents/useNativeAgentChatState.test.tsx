@@ -117,7 +117,7 @@ describe("useNativeAgentChatState", () => {
 			entries: [{ role: "agent" as const, text }],
 			size: { textBytes: text.length, toolBytes: 0 },
 		});
-		read.mockResolvedValueOnce(answer("before")).mockResolvedValueOnce(answer("after"));
+		read.mockResolvedValueOnce(answer("before")).mockResolvedValue(answer("after"));
 		const atRest = { idle: true, turnCompletedCount: "1" };
 		const pane = renderHook(({ rest }) => useNativeAgentChatState("cancelled", rest), {
 			initialProps: { rest: atRest },
@@ -140,6 +140,14 @@ describe("useNativeAgentChatState", () => {
 		pane.rerender({ rest: atRest });
 		await showConversation();
 		expect(pane.result.current.snapshot?.transcript.entries[0]?.text).toBe("after");
+
+		// Another surface that comes while the agent works reads nothing anew.
+		pane.rerender({ rest });
+		await showConversation();
+		expect(read).toHaveBeenCalledTimes(3);
+		renderHook(() => useNativeAgentChatState("cancelled", rest));
+		await showConversation();
+		expect(read).toHaveBeenCalledTimes(3);
 	});
 
 	it("keeps each surface's own answer to a request", () => {

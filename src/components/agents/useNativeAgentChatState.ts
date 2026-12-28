@@ -116,13 +116,13 @@ export function useNativeAgentChatState(
 	// nothing of a prompt queued since, which the others still wait for.
 	const { idleSinceMs } = owned;
 	useEffect(() => {
-		if (!idle) nativeTranscriptReads.workBegan(ownerKey);
-	}, [idle, ownerKey]);
-	useEffect(() => {
-		if (!idle) setOwned({ idleSinceMs: undefined });
-		else if (nativeAgentChatOwnedStates.read(ownerKey).idleSinceMs === undefined) {
-			setOwned({ idleSinceMs: Date.now() });
-		}
+		const rested = nativeAgentChatOwnedStates.read(ownerKey).idleSinceMs !== undefined;
+		if (!idle) {
+			// Only the end of a rest: a surface that comes while the agent
+			// works says nothing new of the kept read.
+			if (rested) nativeTranscriptReads.workBegan(ownerKey);
+			setOwned({ idleSinceMs: undefined });
+		} else if (!rested) setOwned({ idleSinceMs: Date.now() });
 	}, [idle, ownerKey, setOwned]);
 
 	// A queued prompt no read showed is no longer queued once the Host reports
