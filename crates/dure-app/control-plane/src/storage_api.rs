@@ -159,7 +159,7 @@ fn by_repository<T>(
 /// callers that did not opt in: checkouts whose build-output walk did not
 /// finish move into `unmeasured` (with `build_output_at_least_bytes`) and
 /// `build_output_incomplete` is never serialized on `checkouts`.
-fn adapt_storage_for_caller(
+pub(crate) fn adapt_storage_for_caller(
     mut storage: GitCheckoutStorage,
     partial_build_output: bool,
 ) -> GitCheckoutStorage {
@@ -476,125 +476,5 @@ mod tests {
             ],
             "a folder outside any repository is never merged with another"
         );
-    }
-
-    #[test]
-    fn stopped_phase_two_walk_adapts_shape_for_legacy_and_opt_in_callers() {
-        use std::sync::atomic::AtomicUsize;
-
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("repo");
-        std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
-        let run_git = |dir: &Path, args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?}");
-        };
-        run_git(&root, &["init", "-b", "main"]);
-        run_git(&root, &["config", "user.name", "Dure Test"]);
-        run_git(&root, &["config", "user.email", "test@example.com"]);
-        std::fs::write(root.join("README.md"), "hello\n").unwrap();
-        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
-        run_git(&root, &["add", "README.md", ".gitignore"]);
-        run_git(&root, &["commit", "-m", "initial"]);
-
-        // Create build output on main so Phase 2c has work to stop on.
-        let main_target = root.join("target");
-        std::fs::create_dir_all(&main_target).unwrap();
-        for index in 0..16 {
-            std::fs::write(
-                main_target.join(format!("obj-{index}.bin")),
-                vec![1_u8; 512],
-            )
-            .unwrap();
-        }
-        // Create a Dure-owned finished worktree.
-        std::fs::create_dir_all(root.join(".worktrees")).unwrap();
-        let wt = root.join(".worktrees/clean");
-        let spawn = OperationIdV1::new("spawn-clean").unwrap();
-        let creation =
-            dure_git_checkout::prepare_git_checkout_creation(&root, &wt, &spawn, &["HEAD"])
-                .unwrap()
-                .unwrap()
-                .admit()
-                .unwrap();
-        run_git(
-            &root,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "clean",
-                wt.to_str().unwrap(),
-                "HEAD",
-            ],
-        );
-        creation.activate().unwrap();
-        dure_git_checkout::release_git_checkout_registration(
-            &dure_git_checkout::capture_git_checkout_registration(&wt)
-                .unwrap()
-                .unwrap(),
-            &spawn,
-            &OperationIdV1::new("release-clean").unwrap(),
-        )
-        .unwrap();
-
-        // Find a stop limit where Phase 1 finishes (unmeasured is empty) and at
-        // least one checkout's build-output walk is incomplete.
-        let listing = list_checkouts(&root, &[]).unwrap();
-        let stopped_walk = (1..120usize)
-            .find_map(|limit| {
-                let calls = AtomicUsize::new(0);
-                let measured = listing.measure(|| calls.fetch_add(1, Ordering::Relaxed) >= limit);
-                (measured.unmeasured.is_empty()
-                    && measured
-                        .checkouts
-                        .iter()
-                        .any(|entry| entry.build_output_incomplete))
-                .then_some(measured)
-            })
-            .expect(
-                "expected a Phase 2 stop where unmeasured is empty and build_output_incomplete is true",
-            );
-
-        // Opt-in caller (`storage.partial_build_output.v1`): keeps checked
-        // worktrees in `checkouts` with `buildOutputIncomplete: true` and empty `unmeasured`.
-        let opt_in =
-            serde_json::to_value(adapt_storage_for_caller(stopped_walk.clone(), true)).unwrap();
-        assert_eq!(opt_in["unmeasured"], Value::Null, "{opt_in}");
-        let opt_in_checkouts = opt_in["checkouts"].as_array().unwrap();
-        assert_eq!(opt_in_checkouts.len(), 2, "{opt_in}");
-        assert!(
-            opt_in_checkouts
-                .iter()
-                .any(|entry| entry["buildOutputIncomplete"] == Value::Bool(true)),
-            "opt-in response must carry buildOutputIncomplete: {opt_in}"
-        );
-
-        // Legacy caller (without opt-in): incomplete entries move to `unmeasured`
-        // and no entry in `checkouts` serializes `buildOutputIncomplete`.
-        let legacy = serde_json::to_value(adapt_storage_for_caller(stopped_walk, false)).unwrap();
-        let legacy_unmeasured = legacy["unmeasured"].as_array().unwrap();
-        assert!(
-            !legacy_unmeasured.is_empty(),
-            "legacy response must move incomplete checkouts to unmeasured: {legacy}"
-        );
-        let legacy_checkouts = legacy["checkouts"].as_array().unwrap();
-        assert_eq!(
-            legacy_checkouts.len() + legacy_unmeasured.len(),
-            2,
-            "no checkout may be dropped: {legacy}"
-        );
-        for entry in legacy_checkouts {
-            assert!(
-                entry.get("buildOutputIncomplete").is_none(),
-                "legacy response must never serialize buildOutputIncomplete: {legacy}"
-            );
-        }
     }
 }
