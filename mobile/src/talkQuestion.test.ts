@@ -6,7 +6,8 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { t } from "./i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "./personalCommands";
 import type { QuestionDraft } from "./talkQuestion";
-import { createTalkView, type TalkController } from "./talkView";
+import { createTalkView } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 import type { TalkViewOptions } from "./talkViewOptions";
 
 const AT = new Date(2026, 11, 22, 9, 30).getTime();

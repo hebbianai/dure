@@ -40,7 +40,8 @@ import { createTalkCloud } from "./talkCloud";
 import { seenPictures } from "./talkFiles";
 import type { QuestionDraft } from "./talkQuestion";
 import { secretPort } from "./secretCards";
-import { createTalkView, type TalkController } from "./talkView";
+import { createTalkView } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 
 /** The computer's row a chat-only screen opened from. */
 interface SessionChat {

@@ -19,7 +19,7 @@ import type { HomeRow } from "./homeProjection";
 import { t } from "./i18n";
 import type { ipc } from "./ipc";
 import { createRequestPresses } from "./requestPress";
-import type { TalkController } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 
 /** The newest rows are enough: the question stands on the last ones. */
 const ROWS = 10;

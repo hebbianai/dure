@@ -6,7 +6,7 @@ import { createChatOnlyScreens } from "./chatOnlyScreen";
 import type { agentWay } from "./homeListing";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
-import type { TalkController } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 
 const made = vi.hoisted(() => ({
 	views: [] as { row: string; view: TalkController; end: () => void; asks?: () => HTMLElement | undefined }[],

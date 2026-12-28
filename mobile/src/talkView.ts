@@ -51,34 +51,12 @@ import { createTalkQuestions } from "./talkQuestion";
 import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
 import { createTalkVersions } from "./talkVersions";
-import type { TalkViewOptions } from "./talkViewOptions";
+import type { TalkController, TalkViewOptions } from "./talkViewOptions";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
 /** How many files an answer carries (the core's `MAX_ATTACHMENTS`). */
 const MOST_FILES = 10;
-
-export interface TalkController {
-	giveFirst?(): void;
-	mount(container: HTMLElement): void;
-	/** Reads, and marks as read, only while shown. */
-	setVisible(visible: boolean): void;
-	/** Its computer told of a change, or can be reached again, or no longer. */
-	told(): void;
-	/** The terminal or the agent's request may have changed. */
-	listed(): void;
-	/** What its agent asks, or whether its computer takes answers, may have
-	 * changed (`asks`, `unanswered`). */
-	asked(): void;
-	/** Whether its agent works now, as home's row for it says. */
-	agentWorks(works: boolean | LiveTurn): void;
-	/** Posts `body` as the person's message, named `clientId`, and leaves the
-	 * box as it is. Why it didn't go, or none: `unsure`, it may have. */
-	post(body: string, clientId: string): Promise<{ readonly why: string; readonly unsure: boolean } | undefined>;
-	/** Settles once the answers on their way went, or didn't. None: none is. */
-	sent(): Promise<void> | undefined;
-	dispose(): void;
-}
 
 export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
