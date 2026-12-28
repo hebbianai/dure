@@ -475,8 +475,8 @@ mod tests {
             assert!(prepared.initial_prompt_accepted);
             let line = prepared.request.command().last().unwrap();
             // The start of the line sets the PATH, which only a shell can split.
-            let end = format!(" {}", crate::shell_words::join(last));
-            assert!(line.ends_with(&end), "{line}");
+            let message = line.rfind("--prompt-interactive").unwrap();
+            assert_eq!(crate::shell_words::split(&line[message..]).unwrap(), last);
         }
     }
 
