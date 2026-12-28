@@ -277,7 +277,9 @@ function UnconfirmedMessage({
 							if (meant(event)) void resend();
 						}}
 					>
-						{t("agents.handover.resend")}
+						{state === "uncertain"
+							? t("agents.handover.resend")
+							: t("agents.chat.send")}
 					</LineAction>
 				)}
 			</div>

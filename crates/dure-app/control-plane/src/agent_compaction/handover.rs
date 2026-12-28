@@ -1179,24 +1179,44 @@ async fn place(state: &ServiceState, id: &AgentIdV1) -> Result<Option<Place>> {
     }))
 }
 
+/// Whether messages for the conversation `meant` would reach another one in
+/// the agent's place, which runs `runs`. `None` while nobody can say. A
+/// conversation the person chose wins over the provider: they may send a
+/// message to the one the agent goes on in after a move.
+fn runs_elsewhere(
+    meant: Option<&str>,
+    runs: Option<&str>,
+    same_provider: bool,
+    got_handover: bool,
+) -> Option<bool> {
+    match (meant, runs) {
+        (Some(meant), Some(runs)) if meant == runs => Some(false),
+        _ if !same_provider => Some(true),
+        (_, None) => None,
+        (Some(_), Some(_)) => Some(true),
+        // Nobody has seen the conversation yet. The terminal that got the
+        // handover runs it, and no other one can be taken for it.
+        (None, Some(_)) => Some(!got_handover),
+    }
+}
+
 /// Lets the waiting messages go on only in the conversation they are for.
 /// Answers whether that one runs here; `false` also while nobody can say.
 /// Those for another conversation are set aside together, for the person to
 /// send here or to dismiss (#4782).
 fn settle_place(job: &mut Action, now: &Place) -> bool {
-    let elsewhere = match (job.meant_for(), now.conversation.as_deref()) {
-        _ if !now.same_provider => true,
-        (_, None) => return false,
-        (Some(meant), Some(runs)) => meant != runs,
-        // Nobody has seen the conversation yet. The terminal that got the
-        // handover runs it, and no other one can be taken for it.
-        (None, Some(_)) => {
-            Some(now.session.as_str())
-                != job
-                    .terminal
-                    .as_deref()
-                    .or(job.chat.as_ref().map(|chat| chat.as_str()))
-        }
+    let got_handover = Some(now.session.as_str())
+        == job
+            .terminal
+            .as_deref()
+            .or(job.chat.as_ref().map(|chat| chat.as_str()));
+    let Some(elsewhere) = runs_elsewhere(
+        job.meant_for(),
+        now.conversation.as_deref(),
+        now.same_provider,
+        got_handover,
+    ) else {
+        return false;
     };
     if !elsewhere {
         job.earlier.meant_for.clone_from(&now.conversation);
@@ -1215,8 +1235,11 @@ fn settle_place(job: &mut Action, now: &Place) -> bool {
     false
 }
 
+const SENT_AGAIN: &str = "message-again";
+
 /// The person sends one message again, into the conversation that runs now.
-/// It goes before those that still wait, as they wrote it first. The caller
+/// It goes before those that still wait, as they wrote it first, and after
+/// others they sent again. The caller
 /// holds the agent operation lock, so nothing types it now.
 async fn send_again(state: &ServiceState, job: &mut Action, at: usize) -> Result<()> {
     let runs = matches!(
@@ -1247,8 +1270,13 @@ async fn send_again(state: &ServiceState, job: &mut Action, at: usize) -> Result
         job.earlier.meant_for = Some(conversation);
     }
     let message = job.earlier.unconfirmed.remove(at);
+    let after = job
+        .messages
+        .iter()
+        .take_while(|(id, _)| id.starts_with(SENT_AGAIN))
+        .count();
     // The old ID stands for the attempt that may have arrived.
-    job.messages.push_front((key("message")?, message.text));
+    job.messages.insert(after, (key(SENT_AGAIN)?, message.text));
     keep(state, job).await?;
     state.compactions.watch_action(&job.agent, true);
     Ok(())
@@ -1394,6 +1422,28 @@ async fn drain(state: &ServiceState, job: &mut Action) -> Result<()> {
         state.compactions.watch_action(&job.agent, false);
     }
     Ok(())
+}
+
+#[test]
+fn a_message_goes_only_where_it_is_meant_for_or_the_person_sends_it() {
+    for (meant, runs, same_provider, got_handover, elsewhere) in [
+        (Some("a"), Some("a"), true, false, Some(false)),
+        (Some("a"), Some("b"), true, true, Some(true)),
+        (Some("a"), None, true, true, None),
+        (None, Some("a"), true, true, Some(false)),
+        (None, Some("a"), true, false, Some(true)),
+        // The agent moved to another provider, and the person then sent the
+        // message into the conversation there.
+        (Some("a"), Some("b"), false, true, Some(true)),
+        (None, None, false, true, Some(true)),
+        (Some("b"), Some("b"), false, false, Some(false)),
+    ] {
+        assert_eq!(
+            runs_elsewhere(meant, runs, same_provider, got_handover),
+            elsewhere,
+            "{meant:?} {runs:?} {same_provider} {got_handover}"
+        );
+    }
 }
 
 #[test]

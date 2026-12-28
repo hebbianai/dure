@@ -828,14 +828,15 @@ it("adds the count to the handover's own line", async () => {
 });
 
 it.each([
-	["uncertain", "A message may not have arrived."],
+	["uncertain", "A message may not have arrived.", "Send it again"],
 	[
 		"other_conversation",
 		"A message for the earlier conversation wasn't sent.",
+		"Send",
 	],
 ] as const)(
 	"shows the whole %s message and sends it only on request",
-	async (state, words) => {
+	async (state, words, action) => {
 		vi.mocked(readAgentLoad)
 			.mockResolvedValueOnce({
 				...quiet,
@@ -849,7 +850,7 @@ it.each([
 		expect(text.textContent).toBe(unconfirmed.text);
 		expect(text.tabIndex).toBe(0);
 		expect(reduceAgentContext).not.toHaveBeenCalled();
-		fireEvent.click(screen.getByText("Send it again"));
+		fireEvent.click(screen.getByText(action));
 		await waitFor(() => expect(screen.queryByText(words)).toBeNull());
 		expect(reduceAgentContext).toHaveBeenCalledExactlyOnceWith(
 			"agent-1",

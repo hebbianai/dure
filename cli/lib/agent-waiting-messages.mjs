@@ -39,8 +39,9 @@ export function formatWaitingMessages(messages) {
   const { waiting, unconfirmed } = messages;
   return [
     ...(waiting ? [`Messages: ${waiting} ${waiting === 1 ? "is" : "are"} waiting for this Agent.`] : []),
-    ...(unconfirmed ? [`Messages: ${unconfirmed.count} ${unconfirmed.state === "other_conversation"
-      ? `for the earlier conversation ${unconfirmed.count === 1 ? "wasn't" : "weren't"} sent`
-      : "may not have arrived"}. Read, send again or hide ${unconfirmed.count === 1 ? "it" : "them"} above the message box in Dure.`] : []),
+    // The state is the first one's: the others can differ.
+    ...(unconfirmed ? [`Messages: ${unconfirmed.count === 1 ? "1" : `${unconfirmed.count} need a person. The first one`} ${
+      unconfirmed.state === "other_conversation" ? "for the earlier conversation wasn't sent" : "may not have arrived"
+    }. Read, send or hide ${unconfirmed.count === 1 ? "it" : "them"} above the message box in Dure.`] : []),
   ];
 }

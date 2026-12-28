@@ -268,3 +268,24 @@ async fn messages_meant_for_another_conversation_wait_for_the_persons_choice() {
     let shown = load(&state, &id, None).await["messages"].clone();
     assert_eq!(shown["unconfirmed"]["text"], "Two");
 }
+
+#[tokio::test]
+async fn messages_sent_again_one_after_another_keep_their_order() {
+    let (_roots, mut state, deliverer, id) = left_waiting(
+        &["One", "Two"],
+        std::iter::repeat_with(|| DeliveryOutcome::Succeed).take(2),
+    )
+    .await;
+    new_terminal(&mut state, FRESH).await;
+    advance(&state, &id).await.unwrap();
+    for text in ["One", "Two"] {
+        let shown = load(&state, &id, None).await["messages"]["unconfirmed"].clone();
+        assert_eq!(shown["text"], text);
+        ask(&state, &resend(&id, &shown["episode"])).await.unwrap();
+    }
+    for _ in 0..3 {
+        advance(&state, &id).await.unwrap();
+    }
+    assert_eq!(typed(&deliverer), ["One", "Two"]);
+    assert_eq!(load(&state, &id, None).await, Value::Null);
+}

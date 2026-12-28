@@ -52,7 +52,7 @@ describe("dure runs show says what waits behind a handover (#4782)", () => {
   it("names messages of the earlier conversation, and one that waits", () => {
     expect(formatWaitingMessages({ waiting: 1, unconfirmed: { count: 3, state: "other_conversation" } })).toEqual([
       "Messages: 1 is waiting for this Agent.",
-      "Messages: 3 for the earlier conversation weren't sent. Read, send again or hide them above the message box in Dure.",
+      "Messages: 3 need a person. The first one for the earlier conversation wasn't sent. Read, send or hide them above the message box in Dure.",
     ]);
   });
 
