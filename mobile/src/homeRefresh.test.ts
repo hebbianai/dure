@@ -16,6 +16,8 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 }));
 
 import { startApp } from "./app";
+import { HOLD_DELAY_MS } from "./pressHold";
+import workStyles from "./workList.css?raw";
 
 const hub = { id: "qa-hub", box_label: "QA computer", endpoint: "qa", relay_offered: true };
 function session(id: string, boxId = "local"): HubProbeSession {
@@ -179,6 +181,34 @@ it.each(["local", "ssh-tail"])("shows a desktop-created %s agent on visible Home
   expect(root.textContent).toContain("desktop-created");
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
   expect(root.querySelector(".home__pull--busy")).toBeNull();
+});
+
+it.each([".work-row__open", ".work-fold"])("guards %s against native selection while allowing scrolling", (selector) => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(workStyles);
+  const rules = [...sheet.cssRules].filter((rule): rule is CSSStyleRule =>
+    rule instanceof CSSStyleRule && rule.selectorText.split(",").some((part) => part.trim() === selector));
+  for (const property of ["user-select", "-webkit-user-select", "-webkit-touch-callout", "touch-action"]) {
+    expect(rules.map((rule) => rule.style.getPropertyValue(property)), property).toContain(property === "touch-action" ? "pan-y" : "none");
+  }
+});
+
+it.each(["hold", "pointerup", "pointercancel"])("keeps a Work row through a refresh until %s", async (end) => {
+  await launch();
+  const release = holdHub();
+  await vi.advanceTimersByTimeAsync(2_000);
+  const row = button(".work-row__open");
+  const pointer = { pointerType: "touch", pointerId: 1, bubbles: true };
+  row.dispatchEvent(new PointerEvent("pointerdown", pointer));
+  await vi.advanceTimersByTimeAsync(300);
+  release();
+  await settle();
+  expect(row.isConnected).toBe(true);
+  expect(root.textContent).not.toContain("desktop-created");
+  if (end !== "hold") row.dispatchEvent(new PointerEvent(end, pointer));
+  await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS - 300);
+  expect(root.querySelectorAll(".row-menu")).toHaveLength(end === "hold" ? 1 : 0);
+  expect(root.textContent).toContain("desktop-created");
 });
 
 it("keeps unchanged Home nodes and focus, and preserves row identity when another row is inserted", async () => {
