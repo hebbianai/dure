@@ -54,6 +54,11 @@
  *   computer queued it again (#3633): it shows once, among the queued ones.
  *   `&withdrawn`: its person took it back out of the queue, so the turn that
  *   was cut shows again, with its failure.
+ * - `notice-withdrawn`: Dure withdrew its notice of a cut turn, as it could
+ *   not go on without a message its sender deleted (#5068): the turn shows
+ *   with its failure, and each message that is left says that its delivery
+ *   could not be confirmed. The computer's session is ready again, so it
+ *   names no failure to act on.
  * - `running`: a turn runs. `&cannot-stop`: its provider has no Stop (#4082).
  * - `stopped`: its person had pressed Stop in the turn the agent's provider
  *   ended on, so the computer ended the turn as stopped and queued nothing.
@@ -327,6 +332,22 @@ if (shown === "notices" || shown === "diff") {
   };
   // While the message waits again, the computer sends the session's end alone.
   items.push(...(query.has("withdrawn") ? [message, ended, failed] : [ended]));
+} else if (shown === "notice-withdrawn") {
+  const unconfirmed = (client_message_id: string): AgentChatItem => ({
+    kind: "error",
+    sequence: ++sequence,
+    code: "agent_conversation_turn_unconfirmed",
+    message: "Message delivery could not be confirmed. Check the conversation before sending again.",
+    client_message_id,
+  });
+  items.push(
+    said("user", "Run the login suite now.", "prompt-2"),
+    said("user", "Also run the signup suite.", "steered"),
+    said("user", "And send me the numbers.", "later"),
+    { kind: "status", sequence: ++sequence, state: "turn_failed", reason: "runtime_replaced", client_message_id: "prompt-2" },
+    unconfirmed("prompt-2"),
+    unconfirmed("later"),
+  );
 } else if (shown === "unconfirmed" && query.has("start")) {
   items.push(...turn("prompt-2", "Run the login suite now.", {
     reason: "provider_error",
@@ -395,7 +416,8 @@ if (shown === "cloud-changes") {
   });
 }
 const wentOn = shown === "cut-off" && query.get("state") === "went";
-const last = wentOn ? undefined : [...items].reverse().find((item) => item.kind === "status");
+const last =
+  wentOn || shown === "notice-withdrawn" ? undefined : [...items].reverse().find((item) => item.kind === "status");
 const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
 const timeline: AgentChatTimeline = {
   provider_id: cloud || shown === "cloud-changes" || shown === "diff" ? "codex" : "claude",
