@@ -1383,10 +1383,10 @@ mod tests {
                     request => {
                         let (name, bytes) = answer(request);
                         asked.push(name);
-                        tls.write_all(&bytes).unwrap();
+                        let _ = tls.write_all(&bytes).and_then(|()| tls.flush());
                     }
                 }
-                tls.flush().unwrap();
+                let _ = tls.flush();
             }
             asked
         });
@@ -1745,6 +1745,318 @@ mod tests {
     #[test]
     fn chat_details_off_leaves_the_connection_for_when_enabled() {
         chat_alert("done", timeline(finished("Private.")), Some("Private."));
+    }
+
+    fn unconfirmed_page() -> Value {
+        json!({
+            "items": [
+                {"sequence": 4, "kind": "message", "role": "user", "text": "Fix the login", "client_message_id": "m-1"},
+                {
+                    "sequence": 5,
+                    "kind": "error",
+                    "code": "agent_conversation_turn_unconfirmed",
+                    "message": "Message delivery could not be confirmed. Check the conversation before sending again.",
+                    "client_message_id": "m-1",
+                },
+                {"sequence": 6, "kind": "status", "state": "turn_failed", "reason": "provider_error", "client_message_id": "m-1"},
+            ],
+            "latest_failure": {"sequence": 6, "user_input": "Fix the login"},
+        })
+    }
+
+    fn write_failure_copy(root: &Path, turn_failed: &str, delivery_unconfirmed: &str) {
+        let path = AlertActions::path_in(root);
+        let mut actions = AlertActions::load(&path).unwrap();
+        actions.turn_failed = turn_failed.into();
+        actions.delivery_unconfirmed = delivery_unconfirmed.into();
+        std::fs::write(path, serde_json::to_vec(&actions).unwrap()).unwrap();
+    }
+
+    fn check_chat_failure(
+        answer: Vec<u8>,
+        expected: &str,
+        delay: Duration,
+        catalog_state: &str,
+        copy: (&str, &str, &str),
+    ) {
+        let (generic, turn_failed, delivery_unconfirmed) = copy;
+        let (send, asked) = std::sync::mpsc::channel();
+        let (relay, hub, served) = serve(chat_catalog(catalog_state), 2, move |request| {
+            send.send(request).unwrap();
+            std::thread::sleep(delay);
+            ("timeline".into(), answer.clone())
+        });
+        let payload = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+            "dure": { "session": "agent-1", "kind": "failure", "hub": hub },
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, false);
+        write_failure_copy(root.path(), turn_failed, delivery_unconfirmed);
+        assert_eq!(read(&payload, root.path()), None);
+        paired_with(root.path(), &relay, &hub, true);
+        write_failure_copy(root.path(), turn_failed, delivery_unconfirmed);
+        let before = snapshot(root.path());
+        let started = Instant::now();
+        let text = if delay.is_zero() {
+            read(&payload, root.path())
+        } else {
+            read_before(&payload, root.path(), started + Duration::from_secs(2))
+        }
+        .expect("a named Chat agent");
+        if !delay.is_zero() {
+            assert!(started.elapsed() < delay, "waited for a late answer");
+        }
+        assert_eq!(text.title, "Fix the login · dure");
+        assert_eq!(text.body, expected);
+        assert_eq!(
+            (text.subtitle, text.category, text.thread),
+            (None, None, None)
+        );
+        assert_eq!(snapshot(root.path()), before);
+        let HubRequest::AgentChatTimelineV1 {
+            box_id,
+            agent_id,
+            before: None,
+            limit: Some(1..=8),
+        } = asked.try_recv().expect("one bounded timeline read")
+        else {
+            panic!("expected the newest page of the Chat timeline");
+        };
+        assert_eq!(
+            (box_id.as_str(), agent_id.as_str()),
+            ("this-laptop", "agent-1")
+        );
+        assert_eq!(served.join().unwrap(), ["catalog", "timeline"]);
+    }
+
+    #[test]
+    fn chat_unconfirmed_delivery_says_so_in_english_and_korean() {
+        for (generic, turn_failed, unconfirmed) in [
+            (
+                "An agent's turn failed.",
+                "Turn failed",
+                "Delivery not confirmed",
+            ),
+            ("에이전트의 작업이 실패했습니다.", "응답 실패", "전달 확인 안 됨"),
+        ] {
+            check_chat_failure(
+                timeline(unconfirmed_page()),
+                unconfirmed,
+                Duration::ZERO,
+                "error",
+                (generic, turn_failed, unconfirmed),
+            );
+        }
+        // Trailing summary, skipped hooks or session exit do not hide the end.
+        let mut exited = unconfirmed_page();
+        exited["items"].as_array_mut().unwrap().extend([
+            json!({"sequence": 7, "kind": "conversation_summary", "text": "History"}),
+            json!({"sequence": 8, "kind": "skipped_hooks", "count": 0}),
+            json!({"sequence": 9, "kind": "status", "state": "session_exited"}),
+        ]);
+        check_chat_failure(
+            timeline(exited),
+            "Delivery not confirmed",
+            Duration::ZERO,
+            "exited",
+            (
+                "An agent's turn failed.",
+                "Turn failed",
+                "Delivery not confirmed",
+            ),
+        );
+    }
+
+    #[test]
+    fn chat_real_failures_and_cloud_words_keep_turn_failed() {
+        let en = (
+            "An agent's turn failed.",
+            "Turn failed",
+            "Delivery not confirmed",
+        );
+        // Real provider_error without an unconfirmed row.
+        let plain_failure = json!({
+            "items": [
+                {"sequence": 4, "kind": "message", "role": "user", "text": "Fix the login", "client_message_id": "m-1"},
+                {"sequence": 6, "kind": "status", "state": "turn_failed", "reason": "provider_error", "client_message_id": "m-1"},
+            ],
+            "latest_failure": {"sequence": 6},
+        });
+        // Another reason (e.g. usage limit), even with an unconfirmed row.
+        let mut usage_limit = unconfirmed_page();
+        usage_limit["items"][2]["reason"] = "usage_limit".into();
+        // Provider failure cause alongside the unconfirmed row.
+        let mut with_cause = unconfirmed_page();
+        with_cause["items"].as_array_mut().unwrap().insert(
+            2,
+            json!({"sequence": 5, "kind": "turn_failure_cause", "client_message_id": "m-1", "error": "server_error", "status": 500}),
+        );
+        let mut with_provider_error = unconfirmed_page();
+        with_provider_error["items"].as_array_mut().unwrap().insert(
+            2,
+            json!({"sequence": 5, "kind": "error", "code": "provider_assistant_error", "message": "Overloaded", "client_message_id": "m-1"}),
+        );
+        // Unconfirmed row for a different message.
+        let mut other_message = unconfirmed_page();
+        other_message["items"][1]["client_message_id"] = "m-0".into();
+        // Missing message id on the unconfirmed row or turn end.
+        let mut no_id_on_error = unconfirmed_page();
+        no_id_on_error["items"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("client_message_id");
+        let mut no_id_on_status = unconfirmed_page();
+        no_id_on_status["items"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("client_message_id");
+        // Cloud's own words on the same code.
+        let mut codex_cloud = unconfirmed_page();
+        codex_cloud["items"][1]["message"] = "Codex Cloud did not confirm the turn.".into();
+        let mut claude_cloud = unconfirmed_page();
+        claude_cloud["items"][1]["message"] =
+            "Claude did not confirm delivery. Check Claude before sending again.".into();
+        for page in [
+            plain_failure,
+            usage_limit,
+            with_cause,
+            with_provider_error,
+            other_message,
+            no_id_on_error,
+            no_id_on_status,
+            codex_cloud,
+            claude_cloud,
+        ] {
+            check_chat_failure(timeline(page), "Turn failed", Duration::ZERO, "error", en);
+        }
+        // Refusal (even carrying a timeline), silent close, and wrong provider.
+        let mut refused =
+            HubAgentChatTimelineResult::refused(AgentChatRefusal::Rejected, "Private");
+        refused.timeline =
+            agent_chat::read_timeline(&mut timeline(unconfirmed_page()).as_slice())
+                .unwrap()
+                .timeline;
+        let mut wrong_provider =
+            agent_chat::read_timeline(&mut timeline(unconfirmed_page()).as_slice()).unwrap();
+        wrong_provider.timeline.as_mut().unwrap().provider_id = "claude".into();
+        for answer in [
+            agent_chat::encode_timeline(&refused).unwrap(),
+            Vec::new(),
+            agent_chat::encode_timeline(&wrong_provider).unwrap(),
+        ] {
+            check_chat_failure(answer, "Turn failed", Duration::ZERO, "error", en);
+        }
+    }
+
+    #[test]
+    fn chat_unconfirmed_delivery_must_be_the_newest_turn_end() {
+        let en = (
+            "An agent's turn failed.",
+            "Turn failed",
+            "Delivery not confirmed",
+        );
+        for (field, value) in [
+            ("turn", json!({"turn_id": "newer"})),
+            ("live_text", json!("Still typing")),
+            ("queued", json!([{"preview": "Next"}])),
+            (
+                "pending",
+                json!([{"request_id": "new", "kind": "permission"}]),
+            ),
+            ("latest_failure", Value::Null),
+            ("latest_failure", json!({"sequence": 9})),
+        ] {
+            let mut page = unconfirmed_page();
+            page[field] = value;
+            check_chat_failure(timeline(page), "Turn failed", Duration::ZERO, "error", en);
+        }
+        for mut item in [
+            json!({"kind": "message", "role": "user", "text": "Newer"}),
+            json!({"kind": "message", "role": "agent", "text": "Done."}),
+            json!({"kind": "tool", "name": "Read", "state": "running"}),
+            json!({"kind": "status", "state": "turn_canceled"}),
+            json!({"kind": "status", "state": "session_failed"}),
+            json!({"kind": "error", "message": "Later error"}),
+        ] {
+            let mut page = unconfirmed_page();
+            item["sequence"] = 7.into();
+            page["items"].as_array_mut().unwrap().push(item);
+            check_chat_failure(timeline(page), "Turn failed", Duration::ZERO, "error", en);
+        }
+        // Catalog already saw a non-failure state: keep "Turn failed" without reading the timeline.
+        for state in ["working", "waiting", "blocked", "input", "connecting"] {
+            let (relay, hub, served) =
+                serve(chat_catalog(state), 1, |_| ("other".into(), Vec::new()));
+            let payload = serde_json::to_vec(&json!({
+                "aps": { "alert": { "title": "Dure", "body": en.0 }, "mutable-content": 1 },
+                "dure": { "session": "agent-1", "kind": "failure", "hub": hub },
+            }))
+            .unwrap();
+            let root = tempfile::tempdir().unwrap();
+            paired_with(root.path(), &relay, &hub, true);
+            write_failure_copy(root.path(), en.1, en.2);
+            let text = read(&payload, root.path()).unwrap();
+            assert_eq!(text.body, "Turn failed", "{state}");
+            assert_eq!(text.subtitle, None);
+            assert_eq!(served.join().unwrap(), ["catalog"]);
+        }
+    }
+
+    #[test]
+    fn chat_failure_keeps_turn_failed_when_computer_answers_too_late() {
+        check_chat_failure(
+            timeline(unconfirmed_page()),
+            "Turn failed",
+            Duration::from_secs(4),
+            "error",
+            (
+                "An agent's turn failed.",
+                "Turn failed",
+                "Delivery not confirmed",
+            ),
+        );
+    }
+
+    #[test]
+    fn chat_failure_without_delivery_unconfirmed_copy_or_on_terminal_keeps_turn_failed() {
+        // Older mirror with turnFailed but without deliveryUnconfirmed.
+        let (relay, hub, served) =
+            serve(chat_catalog("error"), 1, |_| ("other".into(), Vec::new()));
+        let payload = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": "An agent's turn failed." }, "mutable-content": 1 },
+            "dure": { "session": "agent-1", "kind": "failure", "hub": hub },
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, true);
+        write_failure_copy(root.path(), "Turn failed", "");
+        let text = read(&payload, root.path()).unwrap();
+        assert_eq!(text.title, "Fix the login · dure");
+        assert_eq!(text.body, "Turn failed");
+        assert_eq!(text.subtitle, None);
+        assert_eq!(served.join().unwrap(), ["catalog"]);
+
+        // Terminal agent with both strings in the mirror: timeline is never asked.
+        let (relay, hub, served) = computer_behind_a_relay(
+            catalog_asking(Value::Null),
+            HubNoticeAnswer::gone(),
+            1,
+        );
+        let payload = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": "An agent's turn failed." }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "failure", "hub": hub },
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, true);
+        write_failure_copy(root.path(), "Turn failed", "Delivery not confirmed");
+        let text = read(&payload, root.path()).unwrap();
+        assert_eq!(text.title, "Fix the login · dure");
+        assert_eq!(text.body, "Turn failed");
+        assert_eq!(text.subtitle, None);
+        assert_eq!(served.join().unwrap(), ["catalog"]);
     }
 
     /// The alert of a message from a command on a server asks its computer
