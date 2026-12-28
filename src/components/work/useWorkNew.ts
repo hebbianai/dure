@@ -17,6 +17,7 @@ import {
 } from "@/lib/agents/agentInstalls";
 import { firstLocalChatDownloadNoticeKey } from "@/lib/agents/agentSpawnRuntime";
 import { resolveDefaultProvider } from "@/lib/agents/defaultProvider";
+import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
 import { useHostBackend } from "@/components/agents/addAgent/useHostBackend";
 import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
@@ -53,7 +54,11 @@ export function useWorkNew(observe = true) {
 	const available = useAvailableProviders();
 	const providers = useVisibleProviders();
 	const conversations = useWorkConversations();
-	const provider = resolveDefaultProvider(preferred, available, installed);
+	const provider = resolveDefaultProvider(
+		preferred && cannotRunHere(preferred, { hostId: null }) ? undefined : preferred,
+		available,
+		installed.filter((id) => !cannotRunHere(id, { hostId: null })),
+	);
 	const initialProject =
 		projects.find(
 			(project) => project.id === conversations.selected?.agent?.app.projectId,

@@ -288,6 +288,42 @@ describe("WorkSideTeam", () => {
 		expect(waits?.contains(row ?? null)).toBe(true);
 	});
 
+	it("leaves a stopped worker with such a message out of what waits for the person (#4301)", async () => {
+		mocks.readWorkClaims.mockResolvedValue({ claims: [], complete: true });
+		mocks.ghIssueSummaries.mockResolvedValue(new Map());
+		mocks.agentPullRequest.mockResolvedValue({ kind: "none" });
+		act(() => useAgentAttention.setState({ displayStates: { [workerA.id]: "input", [workerB.id]: "exited", [workerDone.id]: "exited" } }));
+		direct.rows = [
+			{
+				key: `${LOCAL_BACKEND_PROFILE}\n${workerB.id}`,
+				source: { profile: LOCAL_BACKEND_PROFILE },
+				conversation: "cnv-bench",
+				kind: "dm",
+				with: [{ principal: "prn-bench", kind: "agent", agentId: workerB.id, name: workerB.name }],
+				newest: { seq: 2, atMs: Date.now() - 60_000, author: "prn-reader", text: "Run the benchmark again.", files: 0 },
+				unread: 0,
+				asking: 0,
+				lastReadSeq: 2,
+				messagesUnconfirmed: true,
+			},
+		];
+		render(
+			<TooltipProvider>
+				<WorkSideTeam agent={lead} />
+			</TooltipProvider>,
+		);
+		await act(async () => {});
+		// It takes nothing until someone resumes it: the worker that asks still waits, it doesn't.
+		const waits = screen.getByText(t("work.side.team.waitsForYou")).closest("section");
+		expect(waits?.textContent).toContain(workerA.name);
+		expect(waits?.textContent).not.toContain(workerB.name);
+		// Its job is among the finished ones, and says so there.
+		expect(screen.queryByText(t("work.conversations.deliveryUnconfirmed"))).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("work.side.team.finished", { count: 2 }) }));
+		const words = await screen.findByText(t("work.conversations.deliveryUnconfirmed"));
+		expect(words.closest("li")?.textContent).toContain(workerB.name);
+	});
+
 	it("reads the claims again once this computer's backend is up (#4418)", async () => {
 		const tell = (start: "starting" | "up" | null) =>
 			act(async () => usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start } }));

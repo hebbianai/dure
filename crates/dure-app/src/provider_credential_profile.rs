@@ -194,6 +194,15 @@ impl ProviderCredentialProfileV1 {
         .validate()
     }
 
+    /// The execution profile that selects this registered login.
+    #[must_use]
+    pub fn execution_profile(&self) -> AgentExecutionProfileV1 {
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: self.reference_id.clone(),
+            credential_generation: Some(self.credential_generation.clone()),
+        }
+    }
+
     /// Whether an Agent on `login` runs on this account: by its account ID,
     /// or by another ID registered for the same login. The provider's own
     /// login is never a registered account.

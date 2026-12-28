@@ -195,6 +195,13 @@ impl Delivery {
     }
 }
 
+pub(super) fn manager_notice(id: &AgentIdV1, seconds: i64) -> String {
+    format!(
+        "This agent spent {} of the last 3 hours compacting its conversation instead of working.\n\nTo start fresh with a handover, run `dure runs handover {id}` or use `dure runs compact {id}` for a short summary. Both wait for the current turn to end.",
+        duration(seconds)
+    )
+}
+
 #[cfg(test)]
 mod notice_tests {
     use super::*;

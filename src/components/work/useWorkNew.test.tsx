@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWorkNew } from "@/components/work/useWorkNew";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -91,6 +92,13 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 		expect(result.current.initial.provider).toBe("codex");
 		expect(result.current.installed).toEqual(["codex"]);
 		expect(result.current.installedDetected).toBe(true);
+	});
+
+	it("passes over Codex on a Windows computer, where it can't run yet (#1954)", () => {
+		setDesktopPlatform("windows");
+		useStore.getState().setInstalledAgents(["codex"]);
+		const { result } = renderHook(() => useWorkNew(false));
+		expect(result.current.initial.provider).toBe("claude");
 	});
 
 	it("updates Auto provider when local detection resolves after Work + New opens", () => {

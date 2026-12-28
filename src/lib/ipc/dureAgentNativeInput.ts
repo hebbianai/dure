@@ -1,9 +1,11 @@
 import { type DureBackendRouteAuthorityV1, sameDureBackendRouteAuthority } from "./dureBackendRoute";
 import { t } from "@/lib/i18n";
+import { REDUCE_CONTEXT } from "./dureAgentContext";
 import { createDureAgentRuntimeClient } from "./dureAgentRuntime";
 import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
+	dureBackendCapabilityMissing,
 	DureBackendRequestError,
 } from "./dureBackend";
 import {
@@ -98,25 +100,32 @@ export async function sendNativeAgentPrompt(
 		requestFailedCode: "agent_runtime_native_input_failed",
 		requestFailedMessage: "agents.nativeChat.error.refused",
 	});
-	const response = await request(
-		"agent_runtime.native.input",
-		{
-			schemaVersion: 1,
-			agentId: target.agentId,
-			expectedSelectionRevision: projection.selectionRevision,
-			expectedTerminalEpoch: target.expectedTerminalEpoch,
-			...(typeof input === "string"
-				? { text: input }
-				: { retryScheduleNoticeRevision: input.retryScheduleNoticeRevision }),
-		},
-		{ kind: "exact", authority: projection.routeAuthority },
-	);
+	const send = (content: Record<string, unknown>) =>
+		request(
+			"agent_runtime.native.input",
+			{
+				schemaVersion: 1,
+				agentId: target.agentId,
+				expectedSelectionRevision: projection.selectionRevision,
+				expectedTerminalEpoch: target.expectedTerminalEpoch,
+				...content,
+			},
+			{ kind: "exact", authority: projection.routeAuthority },
+		);
+	const response = await (typeof input === "string"
+		? // Says that this app reads `kept_in_inbox`. A backend without
+			// handovers refuses the field before anything is written.
+			send({ text: input, keepDuringHandover: true }).catch((error) => {
+				if (!dureBackendCapabilityMissing(error, REDUCE_CONTEXT)) throw error;
+				return send({ text: input });
+			})
+		: send({ retryScheduleNoticeRevision: input.retryScheduleNoticeRevision }));
 	const result = record(response.result);
 	const receipt = record(result?.receipt);
 	if (
 		result?.schemaVersion !== 1 ||
 		receipt?.terminalEpoch !== target.expectedTerminalEpoch ||
-		receipt.state !== "written_to_pty"
+		(receipt.state !== "written_to_pty" && receipt.state !== "kept_in_inbox")
 	) {
 		throw refused(
 			"agent_runtime_native_input_unconfirmed",

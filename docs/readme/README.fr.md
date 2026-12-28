@@ -6,14 +6,12 @@
 
 # Dure
 
-### Vous donnez le cap.<br>Vos agents vous rendent compte.
+### Tous vos agents IA.<br>Une seule application.
 
-Claude Code, Codex, Gemini CLI et d'autres, avec tous vos comptes, au même endroit.<br>
-Confiez du travail à un agent comme vous écririez à une personne, dans un chat.<br>
-Des agents gèrent des agents, et vous parlez à l'agent chef.<br>
-Depuis votre téléphone ou votre ordinateur, vers des agents sur cette machine et sur vos serveurs.
+Claude Code, Codex, Antigravity, Gemini, Cursor, Grok Build et tous vos comptes au même endroit.<br>
+Confiez vos tâches par chat, déléguez à un agent chef et restez connecté depuis ordinateur, serveurs et iPhone.
 
-**[Télécharger pour macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Site web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation (anglais)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[Télécharger pour macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Site web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation (anglais)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [Guide pour agents](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux bêta · App iPhone · Gardez vos outils de programmation en ligne de commande et vos comptes</sub>
 
@@ -175,7 +173,7 @@ Consultez le [guide de contribution](../../CONTRIBUTING.md) et le [code de condu
 
 <div align="center">
 
-**Vous donnez le cap. Vos agents vous rendent compte.**
+**Tous vos agents IA. Une seule application.**
 
 [Télécharger Dure](https://www.dureai.dev/download/mac/) · [Lire la documentation](https://docs.dureai.dev/en/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 

@@ -13,7 +13,7 @@ import { Titled } from "@/components/ui/tooltip";
 import { accountChoiceLabel, accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { recoveryMovesAccounts, supportsLimitResetContinuation } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
-import { accountSignedOutText } from "@/lib/usage/usageLabels";
+import { accountSignInExpiryText, accountSignedOutText } from "@/lib/usage/usageLabels";
 import { cn } from "@/lib/utils";
 import { type Agent, PROVIDERS } from "@/types";
 
@@ -124,6 +124,10 @@ export function RecoveryRule({ state, expanded }: {
 					{observations.map((observation) => {
 						const { choice, runningAgents } = observation;
 						const signInAgain = signIn.actions?.again(choice);
+						const expiryText =
+							observation.signedIn !== false
+								? accountSignInExpiryText(choice.reading?.loginExpiresAtMs)
+								: null;
 						const named = accountChoiceName(choice);
 						// Unnamed logins differ by their IDs, also to a screen reader.
 						const account = {
@@ -182,6 +186,11 @@ export function RecoveryRule({ state, expanded }: {
 											)}
 										</span>
 									</div>
+									{expiryText && (
+										<span data-slot="recovery-account-expiry" className="pl-5 text-meta text-status-warn">
+											{expiryText}
+										</span>
+									)}
 									{state.remote && !canRecover && observation.signedIn !== false && choice.reading?.firstSetupOpen && (
 										<span className="text-meta text-muted-foreground">{t("settings.accounts.antigravitySetupServer")}</span>
 									)}

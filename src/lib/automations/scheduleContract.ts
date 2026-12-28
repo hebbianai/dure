@@ -56,6 +56,7 @@ interface ScheduleFacts {
 	timezone: string;
 	createdAtMs: number;
 	updatedAtMs: number;
+	autoPause?: { reason: string; atMs: number };
 	deletedAtMs?: number;
 }
 
@@ -74,6 +75,7 @@ export type AgentPromptDraft = Extract<
 >;
 
 export interface ScheduleOccurrence {
+	blockedReason?: string;
 	runtime?: ScheduleRuntime;
 	schemaVersion: 2;
 	scheduleId: string;
@@ -162,6 +164,11 @@ function validAgentPrompt(value: unknown): boolean {
 	return !!sent && text(sent.agentId) && text(sent.prompt);
 }
 
+// Newer backends may name a reason this version does not know yet.
+function validReason(value: unknown): boolean {
+	return typeof value === "string" && /^[a-z_]{1,64}$/.test(value);
+}
+
 export function parseSchedule(value: unknown): AutomationSchedule {
 	const record = asRecord(value);
 	if (
@@ -180,6 +187,20 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 			: record.runTemplate === undefined && validAgentPrompt(record.agentPrompt))
 	)
 		scheduleContractError();
+	// An unreadable optional observation must not hide the whole schedule list.
+	if (record.autoPause !== undefined) {
+		const pause = asRecord(record.autoPause);
+		if (
+			record.enabled ||
+			!pause ||
+			!validReason(pause.reason) ||
+			!integer(pause.atMs) ||
+			pause.atMs > 8.64e15
+		) {
+			const { autoPause: _invalid, ...schedule } = record;
+			return schedule as unknown as AutomationSchedule;
+		}
+	}
 	// Preserve optional execution identity and worktree fields on every edit.
 	return record as unknown as AutomationSchedule;
 }
@@ -220,6 +241,13 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 				(run.blockedBy !== undefined && !text(run.blockedBy))))
 	)
 		scheduleContractError();
+	if (
+		record.blockedReason !== undefined &&
+		(record.agentId !== undefined || !validReason(record.blockedReason))
+	) {
+		const { blockedReason: _invalid, ...occurrence } = record;
+		return occurrence as unknown as ScheduleOccurrence;
+	}
 	return record as unknown as ScheduleOccurrence;
 }
 
@@ -275,16 +303,34 @@ function promptStatus({ launchState, errorCode, runtime }: ScheduleOccurrence): 
 
 /** Whether the run's status already says in words why it didn't start, or
  * why its prompt was not sent. */
-export function saysWhyNotStarted({ launchState, errorCode, agentId }: ScheduleOccurrence): boolean {
+export function saysWhyNotStarted({
+	launchState,
+	errorCode,
+	agentId,
+	blockedReason,
+}: ScheduleOccurrence): boolean {
+	if (launchState !== "failed" || !errorCode) return false;
 	const said = agentId === undefined ? START_FAILURES : PROMPT_FAILURES;
-	return launchState === "failed" && errorCode !== undefined && errorCode in said;
+	if (typeof said[errorCode] === "string") return true;
+	// A previous folder hold does not explain a failure after it was released.
+	return (
+		blockedReason !== undefined &&
+		blockedReason !== "start_failed" &&
+		blockedReason !== "folder_trust" &&
+		BLOCKED.has(blockedReason)
+	);
 }
 
 /** What a run that has no report shows in its place. One that failed says
  * why in its status. */
-export function withoutReport({ launchState, agentId }: ScheduleOccurrence): string | undefined {
+export function withoutReport(occurrence: ScheduleOccurrence): string | undefined {
+	const { launchState, agentId, blockedReason, run } = occurrence;
 	if (launchState === "failed") return undefined;
-	if (agentId === undefined) return t("automations.noReport");
+	if (agentId === undefined) {
+		const ended =
+			launchState === "started" && blockedReason && !run?.blockedBy && !goesOn(occurrence);
+		return t(ended ? "automations.stoppedBeforeReport" : "automations.noReport");
+	}
 	return t(
 		launchState === "started"
 			? "automations.agentPrompt.answersThere"
@@ -292,16 +338,86 @@ export function withoutReport({ launchState, agentId }: ScheduleOccurrence): str
 	);
 }
 
+// The three runs can have different blockers. The pause names the last one.
+const BLOCKED: ReadonlyMap<string, { run: string; last: string }> = new Map([
+	["no_turn", { run: "automations.blocked.noTurn", last: "noTurn" }],
+	["sign_in", { run: "automations.blocked.signIn", last: "signIn" }],
+	["usage_limit", { run: "work.conversations.failed.usageLimit", last: "usageLimit" }],
+	["question", { run: "automations.blocked.question", last: "question" }],
+	["folder_trust", { run: "automations.blocked.folderTrust", last: "folderTrust" }],
+	["start_failed", { run: "automations.startFailed", last: "startFailed" }],
+]);
+
+/** Why Dure paused a schedule, in the editor's full sentences. */
+export function automaticPauseText(reason: string, time: string): string {
+	const last = BLOCKED.get(reason)?.last;
+	return t("automations.autoPause", {
+		time,
+		last: last ? t(`automations.autoPause.${last}`) : "",
+	}).trimEnd();
+}
+
+/** The last blocker in a few words, for a schedule's row. */
+export function lastBlocker(reason: string): string | undefined {
+	const last = BLOCKED.get(reason)?.last;
+	return last && t(`automations.autoPause.row.${last}`);
+}
+
+/** What a blocked run's agent does now where that says more than the blocker:
+ * what the person can act on, or work that goes on. */
+function goesOn({ launchState, runtime, blockedReason }: ScheduleOccurrence): string | undefined {
+	if (launchState !== "started") return undefined;
+	switch (scheduleRuntimeStatus(runtime)) {
+		case "signedOut":
+			return t("agents.status.signedOut");
+		case "approvalRequired":
+			return t("agents.status.approvalRequired");
+		case "inputRequired":
+			return blockedReason === "usage_limit" ? undefined : t("agents.update.state.attention");
+		case "providerWorking":
+			return t("automations.providerWorking");
+		default:
+			return undefined;
+	}
+}
+
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.agentId !== undefined) return promptStatus(occurrence);
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
-	if (occurrence.launchState === "failed")
-		return t(START_FAILURES[occurrence.errorCode ?? ""] ?? "automations.startFailed");
+	const { launchState, errorCode, blockedReason } = occurrence;
+	// A declined folder or a skipped run says more than "folder trust".
+	if (
+		launchState === "failed" &&
+		errorCode &&
+		typeof START_FAILURES[errorCode] === "string"
+	)
+		return t(START_FAILURES[errorCode]);
 	const status = scheduleRuntimeStatus(occurrence.runtime);
-	if (occurrence.launchState === "pending")
-		return t(status === "folderWaits" ? "automations.folderWaits" : "automations.queued");
-	if (status) return t(`automations.${status}`);
+	if (launchState === "pending" && status === "folderWaits") return t("automations.folderWaits");
+	if (blockedReason) {
+		const now = goesOn(occurrence);
+		if (now) return now;
+		// The blocker says why a turn failed or an agent stopped. After a folder
+		// hold the run went on, and ended for another reason.
+		if (launchState === "started" && blockedReason === "folder_trust") {
+			switch (status) {
+				case "asleep":
+				case "stopped":
+				case "exitedWithoutReport":
+				case "turnFailed":
+				case "providerError":
+					return t(`automations.${status}`);
+			}
+		}
+		const reason = t(BLOCKED.get(blockedReason)?.run ?? "automations.blocked.unknown");
+		if (launchState === "failed" && blockedReason === "folder_trust")
+			return `${t("automations.startFailed")} · ${reason}`;
+		return reason;
+	}
+	if (launchState === "failed") return t("automations.startFailed");
+	if (launchState === "pending") return t("automations.queued");
+	if (status && status !== "folderWaits") return t(`automations.${status}`);
 	return t("automations.awaitingReport");
 }
 

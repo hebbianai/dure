@@ -24,8 +24,48 @@ const waits = state === "waits" || state === "cancelling";
 const now = new Date();
 const todayAt = (hour: number, minute: number) =>
 	new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0).getTime();
+const inDays = (days: number) => now.getTime() + days * 24 * 60 * 60 * 1000;
 const home: SessionAccountChoice = { account_id: "acct-home", label: "home", current: false, pending: waits, agent_ran: true };
-const accounts: SessionAccountChoice[] = state === "signedOut"
+const accounts: SessionAccountChoice[] = state === "expiring"
+	? [
+			{ current: false, pending: false },
+			{
+				account_id: "acct-work",
+				label: "work",
+				current: true,
+				pending: false,
+				usage: { used_percent: 40, window: "weekly", resets_in: "2d 4h" },
+				login_expires_at_ms: inDays(1),
+				agent_ran: true,
+			},
+			{
+				account_id: "acct-personal",
+				label: "personal",
+				current: false,
+				pending: false,
+				usage: { used_percent: 28, window: "five_hour", resets_in: "2h 15m" },
+				login_expires_at_ms: inDays(5),
+				agent_ran: true,
+			},
+			{
+				account_id: "acct-fresh",
+				label: "fresh",
+				current: false,
+				pending: false,
+				usage: { used_percent: 5, window: "weekly", resets_in: "6d 12h" },
+				login_expires_at_ms: inDays(12),
+				agent_ran: true,
+			},
+			{
+				account_id: "acct-spare",
+				label: "spare",
+				current: false,
+				pending: false,
+				signed_out: { since_ms: todayAt(9, 15), last_seen: "login_expired" },
+				agent_ran: true,
+			},
+		]
+	: state === "signedOut"
 	? [
 			{ current: false, pending: false },
 			{
@@ -79,12 +119,13 @@ const said = (outcome: SessionAccountOutcome["outcome"], waiting: boolean) => {
 };
 
 const nothing = () => {};
+const isClaude = state === "signedOut" || state === "expiring";
 document.querySelector("#root")?.replaceChildren(
 	renderAccountSheet(
 		{
-			session: state === "signedOut" ? "claude-review" : "agy-review",
+			session: isClaude ? "claude-review" : "agy-review",
 			computer: "MacBook Pro",
-			provider: state === "signedOut" ? "claude" : "antigravity",
+			provider: isClaude ? "claude" : "antigravity",
 			stage: {
 				kind: "ready",
 				accounts,

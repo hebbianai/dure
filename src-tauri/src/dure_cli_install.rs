@@ -3,9 +3,8 @@ mod commands;
 pub(crate) mod previous_backend;
 
 pub(crate) use commands::resolve_channel_dure_payload;
-#[cfg(unix)]
 pub(crate) use commands::resolve_control_plane_companion;
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(any(windows, all(target_os = "linux", not(test))))]
 pub(crate) use commands::installed_companion;
 pub(crate) use dure_provider_adapter::cli_channel::DureChannelCommand;
 
@@ -15,7 +14,6 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::Manager;
 
 const MAX_INSTALL_METADATA_BYTES: u64 = 16 * 1024;
 const MAX_INSTALL_OUTPUT_BYTES: usize = 64 * 1024;
@@ -152,9 +150,7 @@ pub(crate) async fn dure_cli_install_status() -> Result<DureCliInstallStatus, St
 
 #[tauri::command(async)]
 pub(crate) async fn install_dure_cli(app: tauri::AppHandle) -> Result<(), String> {
-    let resource_dir = app
-        .path()
-        .resource_dir()
+    let resource_dir = crate::app_resources::resource_dir(&app)
         .map_err(|error| format!("resolve Dure CLI bundle resources failed: {error}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         let instance = crate::app_instance::current()?;
@@ -182,7 +178,9 @@ fn install_for_channel(channel: &str, home: &Path, resource_dir: &Path) -> Resul
     let Some(bundle) = commands::startup_bundle(channel, resource_dir) else {
         return install_channel_cli(channel, home);
     };
-    let node = bundle.join("bin/node");
+    let node = bundle
+        .join("bin")
+        .join(format!("node{}", std::env::consts::EXE_SUFFIX));
     validate_executable_file(&node, "bundled Dure Node runtime")?;
     let mut command = CommandSpec::new(node);
     command.arg(bundle.join("bin/lib/dure-cli-bootstrap.mjs"));
@@ -374,7 +372,10 @@ fn backend_reconcile_command(
         }
         command.args(["--backend", profile_id]);
     }
-    command.arg("--json").capture_stderr(true);
+    command
+        .arg("--json")
+        .capture_stderr(true)
+        .leaves_a_service(true);
     command
         .env(crate::app_channel::APP_CHANNEL_ENV, channel)
         // On a Mac a backend goes with the app process that started it
@@ -496,7 +497,7 @@ fn channel_install_root(channel: &str, home: &Path) -> PathBuf {
 }
 
 fn canonicalize_optional(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
-    match path.canonicalize() {
+    match dunce::canonicalize(path) {
         Ok(path) => Ok(Some(path)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("resolve {label} failed: {error}")),
@@ -811,8 +812,10 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     const RECONCILE_EXITED: &str = "Dure backend reconciliation exited with exit status: 2";
 
+    #[cfg(unix)]
     fn reconcile_error_receipt(code: &str, message: &str) -> String {
         serde_json::json!({
             "schemaVersion": 1,

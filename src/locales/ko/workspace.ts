@@ -90,8 +90,6 @@ export const workspace: Record<string, string> = {
 	"workspace.backendSkew.outdated": "백엔드 구버전",
 	"workspace.backendSkew.replaced": "백엔드 교체됨",
 	"workspace.backendSkew.incompatible": "백엔드 비호환",
-	"workspace.windowsPreview.label": "Windows 프리뷰",
-	"workspace.windowsPreview.detail": "로컬 파일·Git·SSH 도구를 사용할 수 있습니다. 로컬 에이전트 터미널은 Windows용 네이티브 터미널 런타임이 필요해 이 프리뷰에서는 비활성화되어 있습니다.",
 	"workspace.health.recovering": "복구 중",
 	"workspace.popout.detachedPane": "분리된 pane",
 	"workspace.popout.noDetachedDesktop": "분리된 데스크탑이 없습니다",
