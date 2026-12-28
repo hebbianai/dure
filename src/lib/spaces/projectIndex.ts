@@ -7,8 +7,7 @@
 // re-derivation storm costs O(rows) map hits instead of repeated sorts.
 //
 // The index is cached by the identity of the `projects` array (WeakMap), so
-// every consumer in the same render tree (useSpaces rows, the unopened-agent
-// list) shares one build without prop threading. Zustand replaces the array
+// every consumer shares one build. Zustand replaces the array
 // on any project change, which invalidates the cache entry naturally.
 
 export interface ProjectPathRecord {

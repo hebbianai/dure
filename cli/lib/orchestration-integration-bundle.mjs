@@ -61,6 +61,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-capabilities.mjs",
   "backend-capability-limit.json",
   "backend-profiles.mjs",
+  "profile-file-staging.mjs",
   "backend-ssh-references.mjs",
   "backend-ssh-material.mjs",
   "backend-ssh-stdio.mjs",

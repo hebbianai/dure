@@ -1,5 +1,22 @@
-import { useEffect, useState } from "react";
-import { resolveProjectBackend } from "@/lib/agents/projectBackend";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+import {
+	listDureBackendProfilesIfAny,
+	resolveSshHostDureBackendRouteAuthority,
+} from "@/lib/ipc/dureBackendProfiles";
+import {
+	type BackendActionRun,
+	hostRunKey,
+	shownBackendAction,
+	useBackendActionStore,
+} from "@/lib/platform/backendActions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import {
+	type BackendCatalog,
+	type BackendHostRow,
+	backendHostRows,
+} from "@/lib/platform/backendHostRows";
+import { useStore } from "@/store";
 
 /** The backend that runs the agents started on the chosen machine. */
 export interface HostBackend {
@@ -13,32 +30,92 @@ export interface HostBackend {
 	/** An SSH Host's backend profile, when the Host has one that answers:
 	 * new agents there start on its own logins (#1432). */
 	readonly profileId?: string;
+	readonly row?: BackendHostRow;
+	readonly run?: BackendActionRun;
 }
 
 export function useHostBackend(hostId: string | null): HostBackend {
+	const hosts = useStore((state) => state.sshHosts);
+	const backends = useBackendCompatibilityStore((state) => state.backends);
+	const local = useBackendCompatibilityStore(
+		(state) => state.localBackend?.profileId,
+	);
+	const runs = useBackendActionStore((state) => state.runs);
+	const run =
+		hostId === null
+			? undefined
+			: shownBackendAction(undefined, runs[hostRunKey(hostId)]);
+	const selection = useMemo(() => ({ hostId, hosts }), [hostId, hosts]);
 	const [request, setRequest] = useState(0);
-	const retry = () => setRequest((value) => value + 1);
-	const [answer, setAnswer] = useState<
-		Omit<HostBackend, "known" | "retry"> & { hostId: string }
-	>();
+	const retry = useCallback(() => setRequest((value) => value + 1), []);
+	const [answer, setAnswer] = useState<{
+		selection: typeof selection;
+		run?: BackendActionRun;
+		catalog: BackendCatalog;
+		runs: boolean;
+		profileId?: string;
+	}>();
 	useEffect(() => {
 		if (hostId === null) return;
 		let disposed = false;
-		void resolveProjectBackend({ kind: "ssh", sshHostId: hostId })
-			.then(
-				(route) =>
-					route ? { runs: true, profileId: route.profileId } : { runs: false },
-				() => ({ runs: true }),
-			)
-			.then((backend) => {
-				if (!disposed) setAnswer({ hostId, ...backend });
-			});
+		// The route and the setup offer must describe the same catalog read.
+		// A rejected route alone cannot distinguish a moved Host from an offline one.
+		void (async () => {
+			let catalog: BackendCatalog = { kind: "unreadable" };
+			try {
+				const profiles = await listDureBackendProfilesIfAny();
+				if (disposed) return;
+				catalog = { kind: "read", profiles };
+				const route = await resolveSshHostDureBackendRouteAuthority(
+					hostId,
+					hosts,
+					{
+						profiles: async () => profiles,
+						resolve: resolveSelectedDureBackendRouteAuthority,
+					},
+				);
+				if (!disposed)
+					setAnswer({
+						selection,
+						run,
+						catalog,
+						runs: !!route,
+						profileId: route?.profileId,
+					});
+			} catch {
+				if (!disposed) setAnswer({ selection, run, catalog, runs: true });
+			}
+		})();
 		return () => {
 			disposed = true;
 		};
-	}, [hostId, request]);
+	}, [selection, request, backends]);
+	const row = useMemo(() => {
+		if (answer?.selection !== selection) return;
+		return backendHostRows(
+			backends,
+			answer.catalog,
+			hosts,
+			local === undefined ? [] : [local],
+			(id) => {
+				const phase = runs[hostRunKey(id)]?.phase;
+				return phase === "running" || phase === "done";
+			},
+		).find((candidate) => candidate.host?.id === hostId);
+	}, [answer, selection, backends, hosts, local, runs]);
 	if (hostId === null) return { known: true, runs: true, retry };
-	return answer?.hostId === hostId
-		? { known: true, ...answer, retry }
-		: { known: false, runs: false, retry };
+	// Even a readable profile from before setup may point to the old backend.
+	if (
+		answer?.selection !== selection ||
+		(run?.phase === "done" && answer.run !== run)
+	)
+		return { known: false, runs: false, retry, row, run };
+	return {
+		known: true,
+		runs: answer.runs,
+		profileId: answer.profileId,
+		retry,
+		row,
+		run,
+	};
 }

@@ -1,11 +1,15 @@
 //! A completed turn answers its person's stretch once. The guard and the
 //! post share the store's transaction with ordinary agent messages.
 
+use std::collections::BTreeSet;
+
 use dure_team::ask::Question;
 use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::home::outgoing;
-use dure_team::host::{Among, Command, HostFacts, Reply, Served, serve_command};
-use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
+use dure_team::host::{Among, Change, Command, HostFacts, Reply, Served, serve_command};
+use dure_team::id::{
+    AgentRef, AttachmentId, ClientId, DeliveryId, HomeId, PrincipalId, ResourceId,
+};
 
 use super::{Decided, Opened, PersonalError, Who};
 
@@ -45,6 +49,26 @@ pub(crate) struct ReplyStatus {
     /// The agent's newest post, an answer or not. 0 when it wrote none.
     pub posted: u64,
     pub read: u64,
+    // Keep each post together with the last input its turn actually covered.
+    cutoffs: Vec<(u64, u64)>,
+}
+
+impl ReplyStatus {
+    pub(crate) fn answers(
+        &self,
+        seq: u64,
+        current: Option<&dure_team::conversation::Delivery>,
+    ) -> bool {
+        let Some(delivery) = current.filter(|d| d.update.is_some()) else {
+            return seq <= self.answered;
+        };
+        delivery.state == dure_team::conversation::DeliveryState::Taken
+            && delivery.update.as_ref().is_some_and(|update| {
+                self.cutoffs
+                    .iter()
+                    .any(|&(posted, through)| posted > update.after && through >= seq)
+            })
+    }
 }
 
 impl Opened {
@@ -83,12 +107,13 @@ impl Opened {
             .map_err(PersonalError::Store)?;
         let mut answered = last.as_ref().map_or(0, answered_through);
         let posted = last.as_ref().map_or(0, |message| message.seq);
+        let mut cutoffs = vec![(posted, answered)];
         // An older answer appended after a notice must not move the
         // conversation's high water mark backwards.
         if let Some(last) = last
             && answered + 1 < last.seq
         {
-            answered = self
+            let earlier = self
                 .look(move |facts| {
                     facts
                         .messages(&conversation, Among::All, Range::Before(last.seq), 200)
@@ -96,16 +121,22 @@ impl Opened {
                         .rev()
                         .take_while(|m| m.seq > answered)
                         .filter(|m| m.author == principal)
-                        .map(answered_through)
-                        .fold(answered, u64::max)
+                        .map(|m| (m.seq, answered_through(m)))
+                        .collect::<Vec<_>>()
                 })
                 .await?;
+            answered = earlier
+                .iter()
+                .map(|&(_, through)| through)
+                .fold(answered, u64::max);
+            cutoffs.extend(earlier);
         }
         Ok(Some(ReplyStatus {
             agent,
             read,
             answered,
             posted,
+            cutoffs,
         }))
     }
 
@@ -132,15 +163,55 @@ impl Opened {
             let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
                 return Vec::new();
             };
-            let mut page = facts.messages(&conversation, Among::All, Range::Latest, 200);
+            let page = facts.messages(&conversation, Among::All, Range::Latest, 200);
             let answered = page
                 .iter()
                 .filter(|m| m.author == principal && covers(m, next_start))
                 .map(answered_through)
                 .max()
                 .unwrap_or(0);
-            page.retain(|m| m.author == person && m.seq > answered && m.deleted_at_ms.is_none());
-            page
+            let mut waiting = Vec::new();
+            for m in &page {
+                if m.author != person {
+                    continue;
+                }
+                if m.deleted_at_ms.is_some() {
+                    // Include a pending acknowledgement in the same recovery
+                    // window. A retraction never solicits a reply or a nudge.
+                    if facts
+                        .message_deliveries(&conversation, m.seq)
+                        .iter()
+                        .any(|d| {
+                            d.principal == principal
+                                && d.state == dure_team::conversation::DeliveryState::Taken
+                                && d.update.as_ref().is_some_and(|u| u.retracted && !u.read)
+                        })
+                    {
+                        waiting.push(m.clone());
+                    }
+                    continue;
+                }
+                if m.seq > answered
+                    || (m.edited_at_ms.is_some()
+                        && facts
+                            .message_deliveries(&conversation, m.seq)
+                            .iter()
+                            .any(|delivery| {
+                                delivery.principal == principal
+                                    && delivery.update.as_ref().is_some_and(|update| {
+                                        !page.iter().any(|reply| {
+                                            reply.author == principal
+                                                && reply.seq > update.after
+                                                && covers(reply, next_start)
+                                                && answered_through(reply) >= m.seq
+                                        })
+                                    })
+                            }))
+                {
+                    waiting.push(m.clone());
+                }
+            }
+            waiting
         })
         .await
     }
@@ -153,22 +224,9 @@ impl Opened {
         home: HomeId,
         agent: AgentRef,
     ) -> Result<Vec<dure_team::conversation::Message>, PersonalError> {
-        let owner = self.person.clone();
-        let conversation = self
-            .look(move |facts| {
-                let principal = facts.agent_principal(&home, &agent)?;
-                facts.dm_between(&dm_parties(&owner, &principal))
-            })
-            .await?;
-        let Some(conversation) = conversation else {
-            return Ok(Vec::new());
-        };
-        let answered = self
-            .reply_status(conversation.clone())
-            .await?
-            .map_or(0, |status| status.answered);
-        self.reply_inputs(conversation, answered, Range::Latest, 200)
-            .await
+        let mut waiting = self.reply_window(home, agent, None).await?;
+        waiting.retain(|m| m.deleted_at_ms.is_none());
+        Ok(waiting)
     }
 
     /// Whether the message `seq` is still there: nobody deleted it.
@@ -188,7 +246,7 @@ impl Opened {
     /// The numbers of the person's messages after `answered` in one page:
     /// those that stand, then those they deleted. A list reads both, since
     /// a deleted one can still be on its way to the agent. A reply reads
-    /// [`Self::reply_inputs`], to which a deleted message is nothing.
+    /// [`Self::reply_window`], to which a deleted message is nothing.
     pub(crate) async fn inputs_and_deleted(
         &self,
         conversation: ResourceId,
@@ -209,30 +267,6 @@ impl Opened {
                 }
             }
             (standing, deleted)
-        })
-        .await
-    }
-
-    /// The person's unanswered messages in one page. A partial automatic
-    /// reply can itself fall after the cutoff, so skip the agent's posts.
-    pub(crate) async fn reply_inputs(
-        &self,
-        conversation: ResourceId,
-        answered: u64,
-        range: Range,
-        limit: usize,
-    ) -> Result<Vec<Message>, PersonalError> {
-        let person = self.person.clone();
-        self.look(move |facts| {
-            facts
-                .messages(&conversation, Among::All, range, limit)
-                .into_iter()
-                .filter(|message| {
-                    message.author == person
-                        && message.seq > answered
-                        && message.deleted_at_ms.is_none()
-                })
-                .collect()
         })
         .await
     }
@@ -268,6 +302,33 @@ impl Opened {
                         && automatic_reply_to(&message.client_id).is_none()
                 })
         })
+        .await
+    }
+
+    /// Explicit MarkRead covers a whole page. A recovered turn can only
+    /// vouch for the versions its inputs identify, even below its cursor.
+    pub(crate) async fn read_turn(
+        &self,
+        home: &HomeId,
+        agent: AgentRef,
+        conversation: ResourceId,
+        seq: u64,
+        inputs: BTreeSet<DeliveryId>,
+    ) -> Result<Decided<Reply>, PersonalError> {
+        self.serve_as(
+            home,
+            &Who::Agent(agent),
+            move |host, caller, ids| {
+                let mut served =
+                    serve_command(host, ids, caller, &Command::MarkRead { conversation, seq });
+                served.changes.retain(|change| match change {
+                    Change::ReviseDelivery(delivery) => inputs.contains(&delivery.id),
+                    _ => true,
+                });
+                served
+            },
+            Vec::new(),
+        )
         .await
     }
 
@@ -317,7 +378,10 @@ impl Opened {
                         effects: Vec::new(),
                     };
                 }
-                let served = serve_command(host, ids, caller, &post);
+                let mut served = serve_command(host, ids, caller, &post);
+                if let Ok(Reply::Posted { seq, .. }) = &served.answer {
+                    turn.exclude_unseen_edits(host.facts, &person, *seq, &mut served.changes);
+                }
                 Served {
                     answer: served.answer.map(|reply| match reply {
                         Reply::Posted { seq, .. } => Some(seq),
@@ -349,12 +413,52 @@ pub(crate) struct EndedTurn {
     pub(crate) agent: AgentRef,
     pub(crate) conversation: ResourceId,
     pub(crate) received_seq: u64,
+    pub(crate) delivery: Option<DeliveryId>,
+    pub(crate) inputs: BTreeSet<DeliveryId>,
     /// The ID its answer is kept under, the same whenever it is read.
     pub(crate) client_id: ClientId,
     pub(crate) next_start: Option<i64>,
 }
 
 impl EndedTurn {
+    /// An answer through a newer sequence does not cover an older edit
+    /// absent from this turn. Move that revision's cutoff past this post
+    /// atomically, so every reader (including after restart) agrees.
+    fn exclude_unseen_edits(
+        &self,
+        facts: &dyn HostFacts,
+        person: &PrincipalId,
+        posted: u64,
+        changes: &mut Vec<Change>,
+    ) {
+        let Some(principal) = facts.agent_principal(&self.home, &self.agent) else {
+            return;
+        };
+        let page = facts.messages(&self.conversation, Among::All, Range::Latest, 200);
+        for input in page.iter().filter(|m| {
+            m.author == *person
+                && m.seq < self.received_seq
+                && m.edited_at_ms.is_some()
+                && m.deleted_at_ms.is_none()
+        }) {
+            for mut delivery in facts.message_deliveries(&self.conversation, input.seq) {
+                if delivery.principal != principal || self.inputs.contains(&delivery.id) {
+                    continue;
+                }
+                if let Some(update) = &mut delivery.update
+                    && !page.iter().any(|reply| {
+                        reply.author == principal
+                            && reply.seq > update.after
+                            && answered_through(reply) >= input.seq
+                    })
+                {
+                    update.after = posted;
+                    changes.push(Change::ReviseDelivery(delivery));
+                }
+            }
+        }
+    }
+
     /// Whether the message it received still waits for its answer.
     fn waits(&self, facts: &dyn HostFacts, person: &PrincipalId) -> bool {
         let Some(principal) = facts.agent_principal(&self.home, &self.agent) else {
@@ -374,18 +478,28 @@ impl EndedTurn {
         if received.author != *person || received.deleted_at_ms.is_some() {
             return false;
         }
+        let current = facts
+            .message_deliveries(&self.conversation, self.received_seq)
+            .into_iter()
+            .find(|d| d.principal == principal);
+        if current.as_ref().map(|d| &d.id) != self.delivery.as_ref() {
+            return false;
+        }
+        let after = current
+            .and_then(|d| d.update)
+            .map_or(self.received_seq, |u| u.after);
         let mut range = Range::Latest;
         for _ in 0..16 {
             let page = facts.messages(&self.conversation, Among::All, range, 200);
             for message in page.iter().rev() {
+                if message.seq <= after {
+                    return true;
+                }
                 if message.author == principal
                     && covers(message, self.next_start)
                     && answered_through(message) >= self.received_seq
                 {
                     return false;
-                }
-                if message.seq <= self.received_seq {
-                    return true;
                 }
             }
             if page.len() < 200 {
