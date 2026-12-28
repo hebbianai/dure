@@ -876,6 +876,13 @@ impl PhoneHubService {
             .unwrap_or_default()
     }
 
+    /// Whether any watched terminal row currently shows an expired sign-in
+    /// ([`WatchedRows::has_signed_out`]).
+    pub(super) fn has_signed_out_terminal(&self) -> bool {
+        self.alerting()
+            .is_some_and(|alerting| alerting.rows.has_signed_out())
+    }
+
     /// The name the person knows one of this backend's Agents by (#3088),
     /// wherever the hub names it to them: the title the desktop's sidebar
     /// shows for it, as the attached screen published it to this hosting. With
