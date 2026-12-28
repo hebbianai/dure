@@ -7,7 +7,9 @@ import { createAccountRecoveryClient, type LimitMove } from "@/lib/ipc/dureAccou
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkRecoveryRisks } from "@/components/work/useWorkRecoveryRisks";
-import { t } from "@/lib/i18n";
+import type { AccountRecoveryRisk } from "@/lib/agents/accountRecoveryOverview";
+import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import { fmtReset } from "@/lib/usage/usageMeter";
 import { type Agent, PROVIDERS } from "@/types";
@@ -89,14 +91,66 @@ export function WorkRecoveryRiskBanner() {
 	return <ProactiveBanner />;
 }
 
-/** Quiet, grouped proactive banner in Work when a server login running live
- * agents nears or reaches its limit without automatic account recovery. */
 function ProactiveBanner() {
-	const { risks, busyId, error, quickEnable, dismiss, openSettings } =
-		useWorkRecoveryRisks();
-	const primary = risks[0];
-	if (!primary) return null;
+	const state = useWorkRecoveryRisks();
+	if (!state.risks.length) return null;
+	const warnings = state.risks.filter((risk) => risk.reason !== "no_healthy_target");
+	return (
+		<Banner>
+			{warnings.length > 0 && <ConfigurationWarning {...state} risks={warnings} />}
+			{state.risks.map((risk) => risk.reason === "no_healthy_target" && (
+				<LoginRecovery key={risk.id} risk={risk} />
+			))}
+		</Banner>
+	);
+}
 
+function LoginRecovery({ risk }: { risk: AccountRecoveryRisk }) {
+	const { agents, planned } = risk;
+	const login = {
+		server: risk.backendName,
+		provider: PROVIDERS[risk.provider].label,
+		login: risk.loginName,
+	};
+	if (!planned && !agents.length) {
+		return (
+			<p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+				{t("work.recoveryRisk.noSpare", {
+					...login,
+					window: t(risk.window === "weekly" ? "usage.window.weekly" : "usage.window.fiveHour"),
+					pct: Math.round(risk.usedPercent),
+				})}
+				{risk.continueAfterReset && risk.resetsAtMs !== null && <> {t("work.recoveryRisk.retrySetting")}</>}
+			</p>
+		);
+	}
+	return (
+		<>
+			{agents.length > 0 && (
+				<div className="flex min-w-0 items-center gap-2">
+					<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-warn" />
+					<span className="min-w-0 text-foreground [overflow-wrap:anywhere]">
+						{t(agents.length === 1 ? "work.recoveryRisk.stoppedOne" : "work.recoveryRisk.stoppedMany", {
+							...login, count: agents.length, names: formatAgents(agents),
+						})}
+					</span>
+				</div>
+			)}
+			{planned && (
+				<p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+					{t(planned.count === 1 ? "work.recoveryRisk.plannedOne" : "work.recoveryRisk.plannedMany", {
+						...login, count: planned.count, time: clockTimeLabel(planned.firstAtMs, currentLang()),
+					})}
+				</p>
+			)}
+		</>
+	);
+}
+
+function ConfigurationWarning({
+	risks, busyId, error, quickEnable, dismiss, openSettings,
+}: ReturnType<typeof useWorkRecoveryRisks>) {
+	const primary = risks[0];
 	const nowSec = Date.now() / 1000;
 	const reset = primary.resetsAtMs
 		? usageDurationLabel(fmtReset(primary.resetsAtMs / 1000, nowSec))
@@ -125,7 +179,7 @@ function ProactiveBanner() {
 	const remaining = risks.length - 1;
 
 	return (
-		<Banner>
+		<>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex min-w-0 flex-1 items-center gap-2">
 					<TriangleAlert
@@ -179,7 +233,7 @@ function ProactiveBanner() {
 					{error.message}
 				</p>
 			)}
-		</Banner>
+		</>
 	);
 }
 

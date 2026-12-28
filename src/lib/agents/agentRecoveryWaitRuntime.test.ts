@@ -80,7 +80,7 @@ function report(
 	reported: RecoveryWaits & Pick<BackendAgentLists, "resting">,
 	covers: readonly string[],
 ): BackendRecoveryReport {
-	return { lists: reported, covers: new Set(covers), failures: 0 };
+	return { lists: reported, covers: new Map(covers.map((id) => [id, undefined])), failures: 0 };
 }
 
 function last<T>(values: readonly T[]): T | undefined {
@@ -141,6 +141,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: { a: 10, c: 30 },
+			limitRecovery: { a: { local: 10 }, b: { team: null }, c: { team: 30 } },
 			restingSince: { b: 7 },
 			restingAfterFailure: { b: true },
 			signedOutSwitches: { a: move("a"), b: move("b") },
@@ -187,6 +188,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: { a: 10, c: 30 },
+			limitRecovery: { a: { local: 10 }, b: { team: null }, c: { team: 30 } },
 			signedOutSwitches: {},
 			unknown: {},
 			held: { a: "pinned", c: "other_organization" },
@@ -214,6 +216,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: {},
+			limitRecovery: { a: { local: null }, b: { local: null }, c: { team: null } },
 			signedOutSwitches: {},
 			unknown: {},
 			kept: { a: true, b: false },
@@ -289,6 +292,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: {},
+			limitRecovery: { a: { local: "stopped" }, b: { team: null } },
 			signedOutSwitches: {},
 			unknown: {},
 			limitsReached: { a: limit("a", 50) },
@@ -363,6 +367,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: {},
+			limitRecovery: { a: { local: null } },
 			signedOutSwitches: { a: move("a") },
 			unknown: { b: true, c: true },
 		});
@@ -374,11 +379,11 @@ describe("recovery waits", () => {
 					[
 						"local",
 						{
-							covers: new Set<string>(),
+							covers: new Map<string, string>(),
 							failures: RECOVERY_FAILED_READS_KEPT + 1,
 						},
 					],
-					["team", { covers: new Set<string>(), failures: 1 }],
+					["team", { covers: new Map<string, string>(), failures: 1 }],
 				]),
 			),
 		).toEqual({ waits: {}, signedOutSwitches: {}, unknown: { c: true } });
@@ -424,6 +429,58 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		};
 	}
 
+	it("keeps equal IDs on two servers distinct and drops stale evidence on a failed refresh", async () => {
+		const run = harness({ agents: [chat("a", "local"), chat("a", "team")], projects: [project] });
+		run.readWaits.mockImplementation(async (profile) =>
+			profile === "local" ? lists([wait("a", 10)]) : {
+				...lists([]),
+				chatLimitsReached: [{ agentId: "a", terminalEpoch: "epoch", attentionId: "turn", resetsAtMs: 30 }],
+			},
+		);
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		try {
+			await settle();
+			expect(run.readWaits.mock.calls).toEqual([["local"], ["team"]]);
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { local: 10, team: "stopped" } });
+			run.readWaits.mockRejectedValueOnce(new Error("offline"));
+			run.refresh("local");
+			await settle();
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { team: "stopped" } });
+		} finally {
+			stop();
+		}
+	});
+
+	it("does not combine unscoped facts from different servers", () => {
+		const facts = mergeRecoveryWaits(
+			{ agents: [chat("a", "local"), chat("a", "team")], projects: [project] },
+			new Map([
+				["local", report(lists([wait("a", 20)]), ["a"])],
+				["team", report(lists([]), ["a"])],
+			]),
+		);
+		expect(facts.limitRecovery).toEqual({ a: { local: 20, team: null } });
+		expect(facts.waits).toEqual({});
+	});
+
+	it("reads the new login before attributing a wait to a manually moved agent", async () => {
+		const agent = chat("a", "team");
+		const run = harness({ agents: [agent], projects: [project] });
+		run.readWaits.mockResolvedValueOnce(lists([wait("a", 10)])).mockResolvedValue(lists([]));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		try {
+			await settle();
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { team: 10 } });
+			run.change({ agents: [{ ...agent, credentialId: "other" }], projects: [project] });
+			expect(last(run.published)?.limitRecovery).toBeUndefined();
+			await settle();
+			expect(run.readWaits.mock.calls).toEqual([["team"], ["team"]]);
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { team: null } });
+		} finally {
+			stop();
+		}
+	});
+
 	it("publishes every backend's waits and follows them as they end", async () => {
 		vi.useFakeTimers();
 		const run = harness({
@@ -445,6 +502,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		await settle();
 		expect(last(run.published)).toEqual({
 			waits: { a: 10, c: 30 },
+			limitRecovery: { a: { local: 10 }, c: { team: 30 } },
 			signedOutSwitches: { a: move("a") },
 			unknown: {},
 		});
@@ -456,6 +514,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
 		expect(last(run.published)).toEqual({
 			waits: { c: 30 },
+			limitRecovery: { a: { local: null }, c: { team: 30 } },
 			signedOutSwitches: {},
 			unknown: {},
 		});
@@ -484,7 +543,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			signedOutSwitches: { a: move("a") },
 			unknown: {},
 		};
-		expect(last(run.published)).toEqual(reported);
+		expect(last(run.published)).toEqual({ ...reported, limitRecovery: { a: { local: 10 } } });
 		run.readWaits.mockRejectedValue(new Error("recovering"));
 		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT; read += 1) {
 			await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
@@ -579,6 +638,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		await settle();
 		expect(last(run.published)).toEqual({
 			waits: { a: 10 },
+			limitRecovery: { a: { local: 10 }, b: { local: null } },
 			signedOutSwitches: { b: move("b") },
 			unknown: {},
 		});
@@ -667,7 +727,7 @@ it("offers server groups absent from this window only on a fresh read", () => {
 		authority: testDureBackendRouteAuthority("server", "process-1", "server"),
 		limit: { count: 3, account: "Work", window: "weekly" as const, resetsAtMs: Date.now() + 60000 },
 	}] };
-	const report = { lists, failures: 0, covers: new Set<string>() };
+	const report = { lists, failures: 0, covers: new Map<string, string>() };
 	const facts = () => mergeRecoveryWaits(state, new Map([["server", report]]));
 	expect(recoveryWaitProfiles(state)).toEqual(["server"]);
 	expect(facts().limitMoves).toEqual(lists.limitMoves);

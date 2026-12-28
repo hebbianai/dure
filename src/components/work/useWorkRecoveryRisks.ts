@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNowTick } from "@/components/spaces/useNowTick";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import {
 	type AccountRecoveryRisk,
@@ -9,11 +10,13 @@ import {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
-import { t } from "@/lib/i18n";
 import {
-	createAccountRecoveryClient,
-	type RecoverySettingsSnapshot,
-} from "@/lib/ipc/dureAccountRecovery";
+	publishRecoverySettings,
+	refreshBackendLogins,
+	useBackendLoginSnapshotsForProviders,
+} from "@/lib/agents/backendLoginRegistry";
+import { t } from "@/lib/i18n";
+import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import {
 	type DureBackendProfileSummary,
 	listDureBackendProfiles,
@@ -23,6 +26,7 @@ import { providerAccountMeter } from "@/lib/usage/accountUsageMeter";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
+const PROVIDERS = recoveryProviders();
 const OBSERVE_POLL_MS = 5 * 60_000;
 
 interface Pair {
@@ -42,13 +46,14 @@ export function useWorkRecoveryRisks() {
 	const agentActivity = useStore((state) => state.agentActivity);
 	const sshHosts = useStore((state) => state.sshHosts);
 	const displayStates = useAgentAttention((state) => state.displayStates);
+	const limitRecovery = useAgentAttention((state) => state.limitRecovery);
 	const { u5 } = useRecentUsage(accounts);
 
-	const supported = useMemo(() => new Set(recoveryProviders()), []);
+	const snapshots = useBackendLoginSnapshotsForProviders(PROVIDERS);
 	const activePairs = useMemo<Pair[]>(() => {
 		const seen = new Map<string, Pair>();
 		for (const agent of agents) {
-			if (!supported.has(agent.provider)) continue;
+			if (!PROVIDERS.includes(agent.provider)) continue;
 			const state = presentedAgentDisplayState(
 				displayStates[agent.id],
 				agentActivity[agent.id],
@@ -61,13 +66,11 @@ export function useWorkRecoveryRisks() {
 			seen.set(pairKey(pair), pair);
 		}
 		return [...seen.values()];
-	}, [agents, agentActivity, displayStates, supported]);
+	}, [agents, agentActivity, displayStates]);
 	const pairsSignature = activePairs.map(pairKey).sort().join("\n");
 
 	const [profiles, setProfiles] = useState<DureBackendProfileSummary[]>([]);
-	const [snapshots, setSnapshots] = useState<
-		ReadonlyMap<string, RecoverySettingsSnapshot>
-	>(() => new Map());
+	const nowMs = useNowTick(activePairs.length > 0);
 	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(
 		() => new Set(),
 	);
@@ -76,7 +79,6 @@ export function useWorkRecoveryRisks() {
 		readonly id: string;
 		readonly message: string;
 	} | null>(null);
-	const [tick, setTick] = useState(0);
 
 	useEffect(() => {
 		if (activePairs.length === 0) return;
@@ -92,48 +94,29 @@ export function useWorkRecoveryRisks() {
 	}, [activePairs.length > 0]);
 
 	useEffect(() => {
-		if (activePairs.length === 0) {
-			setSnapshots(new Map());
-			return;
-		}
-		let current = true;
+		if (activePairs.length === 0) return;
+		// Settings publishes edits to the same registry. Poll only as a
+		// backstop for provider usage and changes made outside this window.
 		const load = () => {
-			for (const pair of activePairs) {
-				const key = pairKey(pair);
-				void createAccountRecoveryClient(pair.backendProfileId)
-					.get(pair.provider, undefined, { observeLogins: true })
-					.then(
-						(snapshot) => {
-							if (!current) return;
-							setSnapshots((prev) => {
-								const next = new Map(prev);
-								next.set(key, snapshot);
-								return next;
-							});
-						},
-						() => {
-							// Unreachable or legacy servers stay quiet rather than nagging.
-						},
-					);
-			}
+			for (const pair of activePairs)
+				void refreshBackendLogins(pair.backendProfileId, pair.provider);
 		};
 		load();
 		const timer = window.setInterval(load, OBSERVE_POLL_MS);
-		return () => {
-			current = false;
-			window.clearInterval(timer);
-		};
+		return () => window.clearInterval(timer);
 		// `pairsSignature` captures exact membership of `activePairs`.
-	}, [pairsSignature, tick]);
+	}, [pairsSignature]);
 
 	const risks = useMemo<AccountRecoveryRisk[]>(() => {
-		if (activePairs.length === 0 || snapshots.size === 0) return [];
-		const nowSec = Date.now() / 1000;
+		if (activePairs.length === 0 || snapshots.length === 0) return [];
+		const nowSec = nowMs / 1000;
 		const thisComputer = t("common.backend.thisComputer");
 		const defaultLoginLabel = t("common.systemDefault");
 		const collected: AccountRecoveryRisk[] = [];
 		for (const pair of activePairs) {
-			const snapshot = snapshots.get(pairKey(pair));
+			const snapshot = snapshots.find(({ profileId, provider, failed }) =>
+				!failed && profileId === pair.backendProfileId && provider === pair.provider,
+			)?.snapshot;
 			if (!snapshot) continue;
 			const profile = profiles.find((p) => p.id === pair.backendProfileId) ?? {
 				id: pair.backendProfileId,
@@ -158,6 +141,7 @@ export function useWorkRecoveryRisks() {
 					agents,
 					displayStates,
 					agentActivity,
+					limitRecovery,
 					localAccounts: pair.backendProfileId === "local" ? accounts : [],
 					localDefaultMeter,
 					defaultLoginLabel,
@@ -167,7 +151,7 @@ export function useWorkRecoveryRisks() {
 		}
 		return collected
 			.filter(
-				(risk) => !dismissed.has(`${risk.id}\0${risk.resetsAtMs ?? "none"}`),
+				(risk) => risk.reason === "no_healthy_target" || !dismissed.has(`${risk.id}\0${risk.resetsAtMs ?? "none"}`),
 			)
 			.sort(
 				(a, b) =>
@@ -180,6 +164,8 @@ export function useWorkRecoveryRisks() {
 		agents,
 		dismissed,
 		displayStates,
+		limitRecovery,
+		nowMs,
 		profiles,
 		snapshots,
 		sshHosts,
@@ -204,24 +190,16 @@ export function useWorkRecoveryRisks() {
 				},
 				risk.routeAuthority,
 			);
-			const key = pairKey({
-				backendProfileId: risk.backendProfileId,
-				provider: risk.provider,
-			});
-			setSnapshots((prev) => {
-				const existing = prev.get(key);
-				if (!existing) return prev;
-				const next = new Map(prev);
-				next.set(key, { ...existing, policy });
-				return next;
-			});
-			setTick((value) => value + 1);
+			const entry = snapshots.find(({ profileId, provider }) =>
+				profileId === risk.backendProfileId && provider === risk.provider,
+			);
+			if (entry) publishRecoverySettings(risk.provider, entry.snapshot, { ...entry.snapshot, policy });
 		} catch (reason) {
 			setError({ id: risk.id, message: String(reason) });
 		} finally {
 			setBusyId(null);
 		}
-	}, []);
+	}, [snapshots]);
 
 	const dismiss = useCallback((risk: AccountRecoveryRisk) => {
 		setDismissed((prev) => {

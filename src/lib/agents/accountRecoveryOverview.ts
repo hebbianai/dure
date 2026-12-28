@@ -4,6 +4,7 @@ import type {
 	RecoveryPolicy,
 	RecoveryProfile,
 } from "@/lib/agents/accountRecoveryContract";
+import type { AgentRecoveryFacts } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
@@ -237,7 +238,9 @@ export interface AccountRecoveryRisk {
 	readonly loginKey: string;
 	readonly loginName: string;
 	readonly isDefaultLogin: boolean;
+	/** Agents needing a person. Scheduled agents are counted separately. */
 	readonly agents: readonly Agent[];
+	readonly planned?: { count: number; firstAtMs: number };
 	readonly usedPercent: number;
 	readonly window: "5h" | "weekly";
 	readonly resetsAtMs: number | null;
@@ -268,8 +271,8 @@ function profileForChoice(
 }
 
 /** Finds logins on `(backendProfileId, provider)` that have live agents, are
- * at or above `thresholdPercent` usage, and are NOT currently protected by
- * automatic account recovery. Matches backend `ProviderRecoveryPolicyV1::shares`
+ * at or above `thresholdPercent` usage, and have no immediate failover.
+ * Matches backend `ProviderRecoveryPolicyV1::shares`
  * rules: `ProviderDefault` is always shared when enabled; registered logins
  * require membership in `policy.accounts`. */
 export function findAccountRecoveryRisks({
@@ -280,6 +283,7 @@ export function findAccountRecoveryRisks({
 	agents,
 	displayStates,
 	agentActivity,
+	limitRecovery,
 	localAccounts = [],
 	localDefaultMeter = null,
 	defaultLoginLabel,
@@ -293,6 +297,7 @@ export function findAccountRecoveryRisks({
 	agents: readonly Agent[];
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>;
 	agentActivity: Readonly<Record<string, AgentActivity | undefined>>;
+	limitRecovery?: AgentRecoveryFacts["limitRecovery"];
 	localAccounts?: readonly AccountProfile[];
 	localDefaultMeter?: AccountUsageMeter | null;
 	defaultLoginLabel: string;
@@ -367,6 +372,34 @@ export function findAccountRecoveryRisks({
 				? "source_unlisted"
 				: "no_healthy_target";
 
+		let affected = runningAgents;
+		let planned: AccountRecoveryRisk["planned"];
+		if (reason === "no_healthy_target") {
+			const stopped: Agent[] = [];
+			let reported = false;
+			for (const agent of runningAgents) {
+				const recovery = limitRecovery?.[agent.id]?.[backendProfileId];
+				if (recovery === undefined) continue;
+				reported = true;
+				if (typeof recovery === "number") {
+					planned = {
+						count: (planned?.count ?? 0) + 1,
+						firstAtMs: Math.min(planned?.firstAtMs ?? recovery, recovery),
+					};
+				} else if (
+					recovery === "stopped" ||
+					// Display state is keyed only by id. A duplicate needs a
+					// limit reported by this server, even when the other is down.
+					(displayStates[agent.id] === "limit" &&
+						!agents.some((other) => other !== agent && other.id === agent.id))
+				) {
+					stopped.push(agent);
+				}
+			}
+			if (!reported) return undefined;
+			affected = stopped;
+		}
+
 		// Registered healthy alternatives on this backend (excluding the source).
 		const alternatives: RecoveryAlternative[] = observed
 			.filter(
@@ -413,6 +446,7 @@ export function findAccountRecoveryRisks({
 			existingIds.add(singleAlternative.id);
 		}
 		const canQuickEnable =
+			reason !== "no_healthy_target" &&
 			(isDefaultLogin || sourceProfile !== undefined) &&
 			(alreadyHasTarget || singleAlternative !== undefined) &&
 			quickEnableAccounts.length > 0;
@@ -425,7 +459,8 @@ export function findAccountRecoveryRisks({
 			loginKey,
 			loginName,
 			isDefaultLogin,
-			agents: runningAgents,
+			agents: affected,
+			planned,
 			usedPercent: tightest.usedPercent,
 			window: tightest.window,
 			resetsAtMs: tightest.resetsAtMs,
