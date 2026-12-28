@@ -56,7 +56,8 @@ Codex starts from what's pushed to GitHub. When the project's repository on GitH
 Dure asks the agent to push its changes to a branch that Dure names, unless the task says not
 to publish. Otherwise, also when Dure can't tell, it asks for a push only if the task does.
 For Codex, choosing Always for a repository in the app counts as private does.
---push adds a request to push to the task, --no-push one not to publish.
+--push adds a request to push to the task, --no-push one not to publish. A push to a public
+repository can't be taken back: pass --push there only when your own task calls for it.
 Dure brings the pushed branch into the project when the turn
 ends, without changing its checkout. Otherwise the changes stay in the cloud. --json says what
 Dure asked in summary.cloud.pushRequest, or null when it couldn't read that back. Dure sees

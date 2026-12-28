@@ -12,17 +12,18 @@ command wants. A command that was given the wrong kind refuses and says which
 it takes.
 
 - **Agent name** (`worker`, or `project/worker` when names repeat): what
-  `read`, `send`, `send-keys`, `wait`, `logs`, `enter`, `stop`, `remove`
-  and `runs` take. A name that agents in several projects share selects the
-  one in your own project (not for `stop` and `remove`). One that still fits
-  several is refused with each of them, and nothing is done.
+  `read`, `send`, `send-keys`, `wait`, `inspect`, `logs`, `enter`, `stop`,
+  `remove` and `runs` take. A name that agents in several projects share
+  selects the one in your own project (not for `stop`, `remove` and `runs`).
+  One that still fits several is refused with each of them, and nothing is
+  done.
 - **Agent ID** (`agent-…`): goes wherever a name goes, and is exact. It is
   what a message in your inbox names as its sender, so answer with
   `dure send AGENT_ID`. `dure runs show NAME` gives it.
 - **Session ID with its workspace ID**, as `dure ls` prints them: the pair
-  that needs no app. `read`, `send`, `send-keys` and `wait` take the
-  Session with `--workspace ID` in place of a name, and `inspect` takes the
-  Session alone. `attach` needs both, and so does `read` with `--backend`.
+  that needs no app. `read`, `send`, `send-keys`, `wait` and `inspect` take
+  the Session with `--workspace ID` in place of a name; `inspect` also takes
+  it alone. `attach` needs both.
 - **Host ID** (`host-…`) and **backend profile**: two names for one server.
   `dure client host add` prints the host ID, which `--host` takes.
   `--backend` takes the profile that `dure profiles add` or
@@ -49,8 +50,8 @@ thereby down: the table's last line says whether live ones were left out.
 
 ## Where the rest is
 
-- Start an agent, where its files land, a start that waits for the person:
-  `dure skills get dure run`.
+- Start an agent, a start that waits for the person:
+  `dure skills get dure run`. `dure run --help` says where its files land.
 - Wait for the agents you started: `dure skills get dure children`.
 - Read an agent, send to it, follow a message, send keys:
   `dure skills get dure send`.

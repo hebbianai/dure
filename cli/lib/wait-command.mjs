@@ -47,7 +47,9 @@ when the condition already holds, otherwise 124 with the observation.
 
 Response: waits for the next Host-reported completed-turn count after the initial
 snapshot. For a fast response or resuming a wait, use --after-turn and --terminal-epoch
-from an earlier 'dure inspect <session> --workspace ID --json' or wait result.
+from an earlier 'dure inspect <session> --workspace ID --json'
+(session.runtime.agentRuntimeState.turnCompletedCount and
+session.runtime.generation.terminalEpoch) or wait result.
 Names resolve once, to the agent that runs now. A session ID works alone, whole or
 shortened as dure ls prints it; with --workspace it needs no app registry.
 One a chat-runtime agent runs in waits for that agent, as its Agent ID does.

@@ -107,12 +107,17 @@ held_prompts or start_held. start_held is an agent that has reported nothing for
 seconds after its start: something in its terminal keeps it from starting, and it reads
 nothing until a person sees to it. Where the account is not signed in, ACTIVITY shows
 signed_out instead.
-runtime.agentRuntimeState.progress is the provider's last activity and its phase (a
-tool, thinking), with progress_unconfirmed after five quiet minutes of thinking: a
-reason to look, not an exit or a failure. runtime.agentRuntimeState.programStatus
-({state, blockedKind, app, message}) is what the program in the terminal reports of
-itself, not what the Host saw; its message is text that program chose, and the table
-leaves it out. Older Hosts and some providers report neither.`,
+PROGRESS and runtime.agentRuntimeState.progress are the provider's last activity and
+its phase (a tool, thinking), with progress_unconfirmed after five quiet minutes of
+thinking: a reason to look, not an exit or a failure. PROGRESS shows unknown where none
+is reported. runtime.agentRuntimeState.backgroundWork true beside activity working
+means that the turn ended and the prompt takes a message, while work the provider
+started still runs; turnCompletedCount, which dure wait follows, rises on a stop that
+is done, not on a turn that ended with background work.
+runtime.agentRuntimeState.programStatus ({state, blockedKind, app, message}) is what
+the program in the terminal reports of itself, not what the Host saw; its message is
+text that program chose, and the table shows none of it. Older Hosts and some
+providers report neither.`,
     },
     {
       about: ["list", "show"],
