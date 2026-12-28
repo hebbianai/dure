@@ -1,0 +1,499 @@
+// @vitest-environment jsdom
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setLang, t } from "@/lib/i18n";
+import {
+	type BackendActionOutcome,
+	checkDureBackendSetup,
+	setupDureBackend,
+} from "@/lib/ipc/dureBackendActions";
+import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
+import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+import { readProviderCatalog } from "@/lib/ipc/providerCatalog";
+import {
+	startBackendSetup,
+	useBackendActionStore,
+} from "@/lib/platform/backendActions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { askOnSshKeyCard } from "@/lib/ssh/sshHostTrust";
+import { draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
+import {
+	NEW_AGENT_DRAFT,
+	type NewAgentChoices,
+} from "@/lib/work/newAgentDraft";
+import { NewAgentNotStarted } from "@/lib/work/startNewAgent";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
+import {
+	testDureBackendProfile,
+	testDureBackendRouteAuthority,
+} from "@/test/dureBackendRouteFixtures";
+import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
+import type { SshHostConfig } from "@/types";
+import { WorkNewComposer } from "./WorkNewComposer";
+
+vi.mock("./useWorkConversations", () => ({
+	useWorkConversations: () => ({ rows: [] }),
+	useRowName: () => "",
+}));
+vi.mock("./useNewAgentName", () => ({ useNewAgentName: () => "Check logs" }));
+vi.mock("./WorkNewRecovery", () => ({ WorkNewRecovery: () => null }));
+vi.mock("@/lib/ipc/dureBackendActions", () => ({
+	checkDureBackendSetup: vi.fn(),
+	setupDureBackend: vi.fn(),
+}));
+vi.mock("@/lib/ssh/sshHostTrust", async (original) => ({
+	...(await original<typeof import("@/lib/ssh/sshHostTrust")>()),
+	askOnSshKeyCard: vi.fn(),
+}));
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: vi.fn(),
+}));
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureBackend")>()),
+	resolveSelectedDureBackendRouteAuthority: vi.fn(),
+}));
+const logins = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureAccountRecovery", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureAccountRecovery")>()),
+	createAccountRecoveryClient: (profile: string) => ({
+		get: async (provider: string) => logins(profile, provider),
+	}),
+}));
+vi.mock("@/lib/ipc/providerCatalog", () => ({ readProviderCatalog: vi.fn() }));
+
+const build: SshHostConfig = {
+	id: "ssh-build",
+	name: "Build box",
+	host: "backend.example.test",
+	user: "dure",
+	port: 22,
+	auth: "auto",
+};
+const other = { ...build, id: "ssh-lab", name: "Lab", host: "lab.test" };
+const profile = testDureBackendProfile("build-box-2", "ssh");
+const project = {
+	id: "project",
+	name: "Cedar",
+	path: "/repo",
+	sshHostId: build.id,
+	kind: "ssh" as const,
+	isRepo: true,
+};
+const choices: NewAgentChoices = {
+	projectId: project.id,
+	hostId: build.id,
+	provider: "codex",
+	accountId: null,
+	accountChoice: "app_selected",
+	model: codexModelCatalog[0].value,
+	effort: "high",
+	permission: "inherit",
+	name: "Check logs",
+	reportsTo: "lead",
+	checkouts: { project: { kind: "own" } },
+};
+const note = {
+	body: "Check the logs",
+	files: [
+		{ fileName: "log.txt", dataB64: "YQ==", bytes: 1, mediaType: "text/plain" },
+	],
+};
+const ready = {
+	kind: "checked",
+	neededBytes: 500,
+	freeBytes: 1000,
+	stopsAtLogout: false,
+	refusal: null,
+} as const;
+const done = { kind: "done", version: "0.2.123" } as const;
+const launch = vi.fn();
+const line = () =>
+	document.querySelector('[data-slot="work-new-missing-backend"]');
+const box = () =>
+	screen.getByRole<HTMLTextAreaElement>("textbox", {
+		name: t("agents.chat.composerLabel"),
+	});
+const send = () =>
+	screen.getByRole<HTMLButtonElement>("button", {
+		name: t("agents.chat.send"),
+	});
+const button = (name: string) =>
+	screen.getByRole<HTMLButtonElement>("button", { name });
+const read = vi.mocked(listDureBackendProfilesIfAny);
+const setup = vi.mocked(setupDureBackend);
+const check = vi.mocked(checkDureBackendSetup);
+const route = vi.mocked(resolveSelectedDureBackendRouteAuthority);
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((finish) => {
+		resolve = finish;
+	});
+	return { promise, resolve };
+}
+
+beforeEach(() => {
+	setLang("en");
+	localStorage.clear();
+	vi.resetAllMocks();
+	read.mockResolvedValue([]);
+	route.mockResolvedValue(
+		testDureBackendRouteAuthority("build", "generation", profile.id),
+	);
+	logins.mockResolvedValue({ profiles: [], policy: null, logins: null });
+	vi.mocked(readProviderCatalog).mockResolvedValue({
+		models: codexModelCatalog,
+	});
+	check.mockResolvedValue(ready);
+	useStore.setState({
+		sshHosts: [build, other],
+		projects: [project],
+		agents: [],
+		accounts: [],
+	});
+	useBackendCompatibilityStore.setState({
+		backends: [],
+		localBackend: { kind: "checking", remote: null, profileId: "build-box" },
+	});
+	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
+	useWorkNewStore.setState({
+		open: true,
+		choices,
+		attempt: null,
+		started: null,
+	});
+	useComposerDrafts.setState({ drafts: new Map() });
+	useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => note);
+});
+afterEach(cleanup);
+
+async function show() {
+	const view = render(<WorkNewComposer launch={launch} />);
+	await act(async () => {});
+	return view;
+}
+
+function kept() {
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(box().value).toBe(note.body);
+	expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT)).toMatchObject({
+		...note,
+		sending: false,
+	});
+	expect(useWorkNewStore.getState()).toMatchObject({
+		open: true,
+		attempt: null,
+	});
+	expect(useWorkNewStore.getState().choices).toEqual(choices);
+	expect(screen.getByText(project.name)).toBeTruthy();
+	expect(launch).not.toHaveBeenCalled();
+}
+
+async function openSetup(profileId = profile.id) {
+	await show();
+	expect(line()?.textContent).toContain(
+		"Build box needs a Dure backend before agents can run there.",
+	);
+	await act(async () => void fireEvent.click(button("Set up…")));
+	expect(check).toHaveBeenCalledExactlyOnceWith(build.id, profileId);
+	expect(setup).not.toHaveBeenCalled();
+	return screen.getByRole("dialog");
+}
+
+function blocked() {
+	expect(send().getAttribute("aria-disabled")).toBe("true");
+	fireEvent.click(send());
+	fireEvent.keyDown(box(), { key: "Enter" });
+	fireEvent.submit(box().closest("form")!);
+	expect(launch).not.toHaveBeenCalled();
+	expect(document.body.textContent).not.toContain(
+		t("work.new.backendRequired"),
+	);
+}
+
+it("blocks sends before and during setup, then reads this server's logins and models and focuses the draft", async () => {
+	const install = deferred<BackendActionOutcome>();
+	setup.mockReturnValue(install.promise);
+	await show();
+	blocked();
+	await act(async () => void fireEvent.click(button("Set up…")));
+	expect(setup).not.toHaveBeenCalled();
+	fireEvent.click(button("Set up"));
+	expect(setup).toHaveBeenCalledExactlyOnceWith(
+		build.id,
+		profile.id,
+		expect.any(Function),
+	);
+	expect(line()?.textContent).toBe(t("settings.backends.setup.starting"));
+	expect(line()?.querySelector(".dure-loader")).toBeTruthy();
+	expect(line()?.querySelector("button")).toBeNull();
+	act(() => setup.mock.calls[0][2]({ stage: "download", name: "Dure.deb" }));
+	expect(line()?.textContent).toBe("Downloading and verifying Dure.deb…");
+	blocked();
+	button(t("work.new.runSettings")).focus();
+	expect(logins).not.toHaveBeenCalled();
+	read.mockResolvedValue([profile]);
+	await act(async () => install.resolve(done));
+	expect(route).toHaveBeenCalledWith(profile.id);
+	expect(logins).toHaveBeenCalledWith(profile.id, choices.provider);
+	expect(readProviderCatalog).toHaveBeenCalledWith({
+		profileId: profile.id,
+		providerId: choices.provider,
+	});
+	expect(button(t("work.new.runSettings")).textContent).toContain(
+		codexModelCatalog[0].displayName,
+	);
+	expect(line()).toBeNull();
+	expect(send().hasAttribute("aria-disabled")).toBe(false);
+	expect(send().disabled).toBe(false);
+	expect(document.activeElement).toBe(box());
+	kept();
+});
+
+it("keeps the check's refusal and offers another check", async () => {
+	check.mockResolvedValue({
+		...ready,
+		refusal: { code: "backend_install_disk_insufficient", message: "full" },
+	});
+	const dialog = await openSetup();
+	expect(
+		within(dialog)
+			.getByRole("button", { name: "Set up" })
+			.hasAttribute("disabled"),
+	).toBe(true);
+	fireEvent.click(button("Cancel"));
+	expect(line()?.textContent).toContain(
+		t("settings.backends.setup.failed.room"),
+	);
+	expect(button("Set up…")).toBeTruthy();
+	blocked();
+	kept();
+});
+
+it("keeps the failure from an install after leaving New and coming back", async () => {
+	const install = deferred<BackendActionOutcome>();
+	setup.mockReturnValue(install.promise);
+	await openSetup();
+	fireEvent.click(button("Set up"));
+	cleanup();
+	await act(async () =>
+		install.resolve({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: "lost",
+		}),
+	);
+	await show();
+	expect(line()?.textContent).toContain(
+		t("settings.backends.setup.failed.connection"),
+	);
+	expect(button("Set up…")).toBeTruthy();
+	blocked();
+	kept();
+});
+
+it("returns from Cancel without installing", async () => {
+	await openSetup();
+	fireEvent.click(button("Cancel"));
+	expect(setup).not.toHaveBeenCalled();
+	expect(button("Set up…")).toBeTruthy();
+	kept();
+});
+
+it("makes way for the host key card without closing New", async () => {
+	check.mockResolvedValue({
+		kind: "refused",
+		code: "backend_profiles_add_host_key_unknown",
+		message: "unknown",
+	});
+	vi.mocked(askOnSshKeyCard).mockResolvedValue({
+		state: "waiting",
+		fingerprint: "SHA256:build",
+	});
+	await openSetup();
+	await act(async () => void fireEvent.click(button("Connect")));
+	expect(askOnSshKeyCard).toHaveBeenCalledWith(build);
+	expect(setup).not.toHaveBeenCalled();
+	kept();
+});
+
+it("follows a setup started elsewhere only on its server, and reads it again on return", async () => {
+	const install = deferred<BackendActionOutcome>();
+	setup.mockReturnValue(install.promise);
+	const running = startBackendSetup(build.id, profile.id);
+	await show();
+	act(() => setup.mock.calls[0][2]({ stage: "install" }));
+	expect(line()?.textContent).toBe(t("settings.backends.setup.stage.install"));
+	await act(async () =>
+		useWorkNewStore.getState().change({ hostId: other.id }),
+	);
+	const lab = line()?.textContent;
+	expect(lab).toContain("Lab needs a Dure backend");
+	button(t("work.new.runSettings")).focus();
+	read.mockResolvedValue([profile]);
+	await act(async () => {
+		install.resolve(done);
+		await running;
+	});
+	expect(line()?.textContent).toBe(lab);
+	expect(route).not.toHaveBeenCalled();
+	expect(document.activeElement).toBe(button(t("work.new.runSettings")));
+	await act(async () =>
+		useWorkNewStore.getState().change({ hostId: build.id }),
+	);
+	expect(line()).toBeNull();
+	expect(logins).toHaveBeenCalledWith(profile.id, choices.provider);
+	expect(launch).not.toHaveBeenCalled();
+});
+
+it("ignores a late lookup after another server was chosen", async () => {
+	const delayed = deferred<(typeof profile)[]>();
+	read.mockReturnValueOnce(delayed.promise);
+	await show();
+	expect(line()).toBeNull();
+	await act(async () =>
+		useWorkNewStore.getState().change({ hostId: other.id }),
+	);
+	expect(line()?.textContent).toContain("Lab needs a Dure backend");
+	await act(async () => delayed.resolve([profile]));
+	expect(line()?.textContent).toContain("Lab needs a Dure backend");
+	expect(logins).not.toHaveBeenCalled();
+});
+
+it("does not race a pending lookup with a send that could ask for an update", async () => {
+	const delayed = deferred<(typeof profile)[]>();
+	read.mockReturnValueOnce(delayed.promise);
+	await show();
+	expect(line()).toBeNull();
+	blocked();
+	await act(async () => delayed.resolve([]));
+	expect(line()?.textContent).toContain("Build box needs a Dure backend");
+	kept();
+});
+
+it.each(["password", "windows"] as const)(
+	"explains %s with no setup button",
+	async (why) => {
+		if (why === "windows") setDesktopPlatform("windows");
+		else useStore.setState({ sshHosts: [{ ...build, auth: "password" }] });
+		await show();
+		expect(line()?.textContent).toBe(
+			t(
+				why === "windows"
+					? "work.new.backendWindows"
+					: "work.new.backendPassword",
+				{ host: build.name },
+			),
+		);
+		expect(line()?.querySelector("button")).toBeNull();
+		blocked();
+		kept();
+	},
+);
+
+it.each(["unreadable", "offline"] as const)(
+	"keeps the offline message and Reconnect when %s",
+	async (why) => {
+		if (why === "unreadable") read.mockRejectedValue(new Error("unreadable"));
+		else {
+			read.mockResolvedValue([profile]);
+			route.mockRejectedValue(new Error("offline"));
+			useBackendCompatibilityStore.setState({
+				backends: [
+					{ kind: "unreachable", remote: null, profileId: profile.id },
+				],
+			});
+		}
+		await show();
+		expect(line()).toBeNull();
+		expect(button(t("work.new.runSettings")).textContent).toBe(
+			"Build box is offline · Reconnect",
+		);
+		blocked();
+	},
+);
+
+it("offers the gone backend's existing profile even if its route no longer answers", async () => {
+	const pinned = testDureBackendProfile("pinned", "ssh");
+	read.mockResolvedValue([pinned]);
+	route.mockRejectedValue(new Error("gone"));
+	useBackendCompatibilityStore.setState({
+		backends: [{ kind: "gone", remote: null, profileId: pinned.id }],
+	});
+	await openSetup(pinned.id);
+	expect(document.body.textContent).not.toContain("Build box is offline");
+});
+
+it("waits for a new route after setup even if the old profile was still readable", async () => {
+	read.mockResolvedValue([profile]);
+	useBackendCompatibilityStore.setState({
+		backends: [{ kind: "gone", remote: null, profileId: profile.id }],
+	});
+	setup.mockResolvedValue(done);
+	await openSetup();
+	const fresh = deferred<(typeof profile)[]>();
+	read.mockReturnValueOnce(fresh.promise);
+	await act(async () => void fireEvent.click(button("Set up")));
+	blocked();
+	expect(logins).not.toHaveBeenCalled();
+	await act(async () => fresh.resolve([profile]));
+	expect(line()).toBeNull();
+	expect(logins).toHaveBeenCalledWith(profile.id, choices.provider);
+	kept();
+});
+
+it("still asks for an update if an existing backend cannot start an agent from a note", async () => {
+	read.mockResolvedValue([profile]);
+	launch.mockRejectedValueOnce(
+		new NewAgentNotStarted(new Error(t("work.new.backendRequired"))),
+	);
+	await show();
+	expect(line()).toBeNull();
+	await act(async () => void fireEvent.keyDown(box(), { key: "Enter" }));
+	expect(launch).toHaveBeenCalledOnce();
+	expect(button(t("work.new.runSettings")).textContent).toContain(
+		t("work.new.backendRequired"),
+	);
+});
+
+it.each(["shared", "moved", "ambiguous"])(
+	"offers setup for a %s host instead of Reconnect",
+	async (reason) => {
+		const { host, user, port } = build;
+		if (reason === "shared")
+			useStore.setState({ sshHosts: [build, { ...other, host }] });
+		read.mockResolvedValue(
+			reason === "ambiguous"
+				? [
+						testDureBackendProfile("first", "ssh"),
+						testDureBackendProfile("second", "ssh"),
+					]
+				: [
+						testDureBackendProfile("pinned", "ssh", {
+							target: {
+								source: "ssh",
+								hostId: "pinned",
+								appHostId: reason === "shared" ? other.id : build.id,
+								remote: {
+									host: reason === "shared" ? host : "old.test",
+									user,
+									port,
+								},
+							},
+						}),
+					],
+		);
+		await openSetup();
+		expect(document.body.textContent).not.toContain("Build box is offline");
+	},
+);
