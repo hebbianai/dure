@@ -773,6 +773,7 @@ async fn a_stop_deletes_the_change_once_it_stopped_the_agent_and_not_before() {
         let root = TempDir::new().unwrap();
         let store = store_keeping(&root, "first").await;
         let first = change("first");
+        record_drop(&store, &first).await;
         let admitted = store
             .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
                 schema_version: 1,
@@ -810,6 +811,15 @@ async fn a_stop_deletes_the_change_once_it_stopped_the_agent_and_not_before() {
             .unwrap();
         // A stop that was refused left the Agent running, with its change.
         assert_eq!(held(&store).await, (!stops).then_some(first.clone()));
+        assert_eq!(
+            store
+                .restart_outcomes(&first.change_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_empty(),
+            stops
+        );
         assert_eq!(
             store
                 .put_agent_runtime_at_rest_change(&put("second", Some(&first)))
@@ -976,4 +986,185 @@ async fn an_agent_the_store_does_not_know_takes_no_change() {
         store.put_agent_runtime_at_rest_change(&unknown).await,
         Err(DomainStoreErrorV1::NotFound { .. })
     ));
+}
+
+#[tokio::test]
+async fn restart_outcomes_survive_the_wait_without_changing_the_original_answer() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    let key = &first.change_id;
+    let original = store.agent_runtime_request_receipt(key).await.unwrap();
+    let outcomes = "SELECT restart_outcomes_json FROM agent_runtime_transition_requests WHERE idempotency_key = ?1";
+    let initial: Option<String> = sqlx::query_scalar(outcomes)
+        .bind(key)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(initial, None);
+    let operation = dure_app::OperationIdV1::new("drop").unwrap();
+    store
+        .record_restart_outcome(
+            &first.agent_id,
+            &operation,
+            first.asked_at_ms,
+            None,
+            Some(vec![crate::RestartProcess {
+                pid: 42,
+                start_time: 12,
+                stopped: Some("sleep".into()),
+            }]),
+        )
+        .await
+        .unwrap();
+    store
+        .record_restart_outcome(&first.agent_id, &operation, first.asked_at_ms, None, None)
+        .await
+        .unwrap();
+    assert!(store.settled_restart_changes().await.unwrap().is_empty());
+    store
+        .remove_agent_runtime_at_rest_change(&first.agent_id, key)
+        .await
+        .unwrap();
+    store.close().await;
+    let reopened = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    assert_eq!(
+        reopened.agent_runtime_request_receipt(key).await.unwrap(),
+        original
+    );
+    let kept: String = sqlx::query_scalar(outcomes)
+        .bind(key)
+        .fetch_one(&reopened.pool)
+        .await
+        .unwrap();
+    assert!(kept.contains("sleep"));
+    assert_eq!(
+        reopened.settled_restart_changes().await.unwrap(),
+        std::slice::from_ref(&first)
+    );
+    reopened.consume_restart_outcomes(key).await.unwrap();
+    assert!(
+        reopened
+            .restart_outcomes(key)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(reopened.settled_restart_changes().await.unwrap().is_empty());
+}
+
+async fn record_drop(store: &SqliteDomainStore, change: &AgentRuntimeAtRestChangeV1) {
+    store
+        .record_restart_outcome(
+            &change.agent_id,
+            &OperationIdV1::new("drop").unwrap(),
+            change.asked_at_ms,
+            None,
+            Some(Vec::new()),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_replacement_that_still_switches_accounts_inherits_the_restart_once() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    record_drop(&store, &first).await;
+    let next = put("second", Some(&first));
+    for _ in 0..2 {
+        store.put_agent_runtime_at_rest_change(&next).await.unwrap();
+        assert!(store.settled_restart_changes().await.unwrap().is_empty());
+        let outcomes = store
+            .restart_outcomes(&next.change.change_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert!(outcomes.contains_key(&OperationIdV1::new("drop").unwrap()));
+    }
+}
+
+#[tokio::test]
+async fn a_switch_made_after_its_change_ended_still_joins_the_restart_report() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    record_drop(&store, &first).await;
+    sqlx::query("UPDATE agent_runtime_at_rest_changes SET cause = 'target_failed'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let ended = first.change_id.as_str();
+    for (operation, switching) in [("later-drop", None), ("switch", Some(ended))] {
+        store
+            .record_restart_outcome(
+                &first.agent_id,
+                &OperationIdV1::new(operation).unwrap(),
+                first.asked_at_ms,
+                switching,
+                Some(Vec::new()),
+            )
+            .await
+            .unwrap();
+    }
+    let outcomes = store.restart_outcomes(ended).await.unwrap().unwrap();
+    let operations: Vec<_> = outcomes.keys().map(OperationIdV1::as_str).collect();
+    assert_eq!(operations, ["drop", "switch"]);
+}
+
+#[tokio::test]
+async fn an_unreadable_restart_request_does_not_hide_another_agents_change() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    record_drop(&store, &first).await;
+    store
+        .remove_agent_runtime_at_rest_change(&first.agent_id, &first.change_id)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO agents (agent_id, workspace_id, provider_id, display_name, created_at_ms, updated_at_ms)
+                 VALUES ('agent-0', 'workspace-1', 'claude', 'Other', 1, 1)")
+        .execute(&store.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_transition_requests
+        (idempotency_key, agent_id, fingerprint, outcome_json, restart_outcomes_json)
+        VALUES ('unreadable', 'agent-0', 'future', 'not-json', '{\"drop\":null}')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(store.settled_restart_changes().await.unwrap(), [first]);
+    let dropped = store.restart_outcomes("unreadable").await.unwrap();
+    assert!(
+        dropped.unwrap().is_empty(),
+        "it is reported in the log once"
+    );
+}
+
+#[tokio::test]
+async fn removal_drops_even_a_restart_whose_change_was_already_withdrawn() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    record_drop(&store, &first).await;
+    store
+        .remove_agent_runtime_at_rest_change(&first.agent_id, &first.change_id)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+        journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+        VALUES ('remove', 'remove', 'agent-1', 'stopped', 2, '{}', '{}', 1, 1)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store
+        .finish_agent_runtime_removal(&OperationIdV1::new("remove").unwrap(), 30)
+        .await
+        .unwrap();
+    assert!(store.settled_restart_changes().await.unwrap().is_empty());
 }

@@ -51,8 +51,8 @@ export function FileViewerPanel(
 ) {
   const { source } = props.params;
   const readOnly = props.readOnly === true;
-  const { autoSaveDelayMs, autoSaveEnabled, minimap } = useFileViewerPanelState();
-  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs, readOnly);
+  const { autoSaveEnabled, minimap } = useFileViewerPanelState();
+  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, readOnly);
   const dirty = documentIsDirty({ file, draft });
   // Markdown and HTML open rendered; this toggles them to their source.
   const [sourceMode, setSourceMode] = useState(false);
