@@ -42,6 +42,7 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     throw new Error("Missing observation: " + label);
   };
   let release;
+  let interrupted = false;
   let gateway;
   const server = http.createServer(async (request, response) => {
     try {
@@ -65,6 +66,9 @@ export async function checkChatCompletions({ providerId, version, configure, arg
           choices: [{ index: 0, delta: reply, finish_reason: null }] }) + "\n\n");
       }
       if (!auxiliary) {
+        if (prompt === "DURE_INTERRUPT") {
+          response.once("close", () => { interrupted = !response.writableEnded; });
+        }
         evidence.modelRequests.push(prompt);
         assert(!release, "the previous model reply is still open");
         await new Promise((resolve) => { release = resolve; });
@@ -156,8 +160,31 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     assert.deepEqual(evidence.modelRequests, [first, three]);
     await checkSubmittedMessages({ command, session, fence, waitFor, modelRequests: evidence.modelRequests,
       prompt: (text) => text, advanceModel, waitsForEditor, idleEditor });
-    await delay(500);
     assert.equal(evidence.modelRequests.length, 11);
+
+    // Confirm cancellation at the streaming model before releasing the
+    // reply. A normal completion would miss Goose's interrupted hint.
+    const before = evidence.modelRequests.length;
+    await send("DURE_INTERRUPT");
+    await waitFor(() => release, "stream to interrupt");
+    await delay(350);
+    await command(["send-keys", ...target, "--literal", "\x03"]);
+    await waitFor(() => interrupted, "stream closed by Ctrl+C");
+    await advanceModel();
+    if (waitsForEditor) {
+      await waitFor(async () => (await screen()).includes("> Interrupted,"), "interrupted readline");
+    } else {
+      await waitFor(idleEditor, "empty after interrupt");
+    }
+    const after = ["DURE_AFTER_INTERRUPT"];
+    if (providerId === "hermes") after.push("DURE_SPACE \nsecond\tcolumn");
+    for (const text of after) {
+      await send(text);
+      await advanceModel();
+      await waitFor(idleEditor, "idle after " + text);
+    }
+    await delay(500);
+    assert.deepEqual(evidence.modelRequests.slice(before), ["DURE_INTERRUPT", ...after]);
     assert.equal(evidence.serverError, undefined);
     evidence.passed = true;
   } finally {

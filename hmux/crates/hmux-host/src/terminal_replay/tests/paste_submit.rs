@@ -635,6 +635,11 @@ fn hermes_frame(status: &str, body: &str, hint: bool) -> Vec<u8> {
         format!("\x1b[?25h\x1b[{last};{column}H")
     };
     let body = body.replace('\n', "\r\n   ");
+    let body = if cursor.starts_with("\x1b[?25l") {
+        format!("\x1b[2m{body}\x1b[22m")
+    } else {
+        body
+    };
     let footer = if hint {
         format!("\r\n{HINT}")
     } else {
@@ -879,4 +884,264 @@ fn a_reported_question_over_the_same_hermes_editor_forbids_enter() {
         Some(true)
     );
     assert!(!replay.claim_resubmit(Instant::now() + LATER));
+}
+
+#[test]
+fn goose_uses_the_readline_hint_after_an_interrupt_even_with_a_cost_report() {
+    for width in [40, 100] {
+        for hint in [
+            "Interrupted, what should goose work on instead?",
+            "Press Ctrl+C again to exit, or type new instructions to continue",
+            "A different hint",
+        ] {
+            let mut replay = ready("goose", width, false);
+            let screen = format!(
+                "\x1b[?2004h  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ 0% 22/128k\r\nCost: $0.0001 USD (22 tokens: in 20, out 2)\r\n> \x1b7\x1b[2m{hint}\x1b[0m\x1b8"
+            );
+            draws(&mut replay, screen.as_bytes());
+            assert!(!replay.startup_editor_pending(), "{width} {hint}");
+            draws(&mut replay, b"\x1b[?2004l");
+            assert!(replay.startup_editor_pending());
+        }
+    }
+    for line in [
+        "> a person's draft",
+        "> ",
+        "  \x1b[2mchoice",
+        "> \x1b[2mfirst\x1b[0m second",
+    ] {
+        let mut replay = ready("goose", 40, false);
+        draws(
+            &mut replay,
+            format!("\x1b[?2004h{line}\r\x1b[2C").as_bytes(),
+        );
+        assert!(replay.startup_editor_pending());
+    }
+}
+
+// Hermes composerHint and hintCursorCell. The colored first cell is the
+// synthetic cursor, the remaining text uses its background as foreground.
+fn ghost(hint: &str) -> String {
+    let mut chars = hint.chars();
+    let first = chars.next().unwrap();
+    format!(
+        "\x1b[48;5;136m\x1b[38;5;15m{first}\x1b[49m\x1b[38;5;136m{}\x1b[0m",
+        chars.as_str()
+    )
+}
+
+fn composer(marker: &str, body: &str, above: &str, below: &str, cursor: &str) -> Vec<u8> {
+    let row = 40 - body.matches('\n').count() - below.matches('\n').count();
+    format!("\x1b[?2004h\x1b[H\x1b[2J\x1b[{};1H{above}\r\n \x1b[1m{marker}\x1b[22m {body}{below}{cursor}", row - 1).into_bytes()
+}
+
+const PARKED: &str = "\x1b[?25l\x1b[40;1H";
+
+#[test]
+fn hermes_reads_the_composer_across_profiles_skins_languages_and_status_positions() {
+    for (marker, above, below, hint) in [
+        (
+            "work ❯",
+            " ─ 🔋 87% │ prêt │ gpt 4o",
+            "",
+            "Add a regression test  ⇥ Tab",
+        ),
+        ("Ψ", "", "\r\n ─ ⠏ · 1s │ gpt 4o", "중단하려면 Ctrl+C…"),
+        ("✦", " ─ 更新があります │ gpt 4o", "", "次の手順を説明して"),
+        ("◉", "", "", "Probiere diese Eingabe"),
+        ("❯", " ─ ⠙ │ gpt 4o", "", "Ctrl+C para interrumpir…"),
+    ] {
+        let mut replay = ready("hermes", 100, false);
+        let frame = composer(marker, &ghost(hint), above, below, PARKED);
+        draws(&mut replay, &frame);
+        assert!(
+            !replay.input_reserved_within(DraftGuardScope::OverDraft),
+            "{marker} {hint}"
+        );
+        let paste = replay.deferred_paste("hello").unwrap();
+        let id = replay.record_deferred_paste(paste).unwrap();
+        let cursor = format!(
+            "\x1b[?25h\x1b[{};{}H",
+            if below.is_empty() { 40 } else { 39 },
+            marker.chars().count() + 8
+        );
+        draws(
+            &mut replay,
+            &composer(marker, "hello", above, below, &cursor),
+        );
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + LATER),
+            Some(true),
+            "{marker} {hint}"
+        );
+    }
+}
+
+#[test]
+fn hermes_rejects_a_picker_a_dialog_and_a_draft_even_when_the_cursor_is_parked() {
+    for frame in [
+        composer("Allow?", "", "", "", PARKED),
+        composer(
+            "❯",
+            &ghost("pending"),
+            " ─ ⚡ 35% │ starting │  │ voice off",
+            "",
+            PARKED,
+        ),
+        composer("$", &ghost("shell command"), READY, "", PARKED),
+        composer("❯", "❯", READY, "", PARKED),
+        composer("❯", "❯", READY, "", "\x1b[?25h\x1b[40;6H"),
+        composer("❯", "\x1b[48;5;136mX\x1b[49mmy draft", READY, "", PARKED),
+        composer("❯", "my draft", READY, "", PARKED),
+        composer("❯", "/model", READY, "", PARKED),
+        composer("❯", "\x1b[2msuggestion\x1b[0m mine", READY, "", PARKED),
+        composer("❯", &ghost("choose one"), READY, "\r\n   2. Cancel", PARKED),
+        composer("❯", &ghost("draft"), READY, "", "\x1b[?25h\x1b[40;4H"),
+        composer(
+            "❯",
+            &ghost("hello"),
+            " ─ summoning hermes… │  │ voice off",
+            "",
+            PARKED,
+        ),
+        composer(
+            "❯",
+            &ghost("hello"),
+            " ─ summoning hermes… │         ─ ~/room",
+            "",
+            PARKED,
+        ),
+        DIALOG.to_vec(),
+    ] {
+        let mut replay = ready("hermes", 100, false);
+        draws(&mut replay, &frame);
+        assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    }
+}
+
+#[test]
+fn hermes_matches_translated_line_counts_only_with_the_expansion_hint() {
+    for unit in [
+        " líneas",
+        " Zeilen",
+        " 行",
+        "줄",
+        " строк",
+        " سطر",
+        " lignes",
+        " righe",
+        " satır",
+        " sor",
+        " linhas",
+        " líne",
+        " reëls",
+        " рядків",
+    ] {
+        let mut replay = ready("hermes", 100, false);
+        draws(&mut replay, &hermes_frame(READY, "", false));
+        let id = replay
+            .record_deferred_paste(replay.deferred_paste(SEVEN).unwrap())
+            .unwrap();
+        let label = format!("[[ 1 2 3 4 5 6 7 [7{unit}] ]]");
+        let width = label.chars().count() + usize::from(matches!(unit, " 行" | "줄"));
+        let cursor = format!("\x1b[?25h\x1b[38;{}H", width + 4);
+        let hint = "\r\n   Ctrl+P déplie le collage pour lire\r\n   / modifier";
+        draws(&mut replay, &composer("❯", &label, READY, hint, &cursor));
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + LATER),
+            Some(true),
+            "{unit}"
+        );
+        let cursor = format!("\x1b[?25h\x1b[40;{}H", width + 4);
+        draws(&mut replay, &composer("❯", &label, READY, "", &cursor));
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + LATER),
+            Some(true)
+        );
+    }
+}
+
+#[test]
+fn hermes_rejects_a_different_compact_count_and_an_incomplete_expansion_hint() {
+    for (chip, hint) in [
+        ("7k줄", "Ctrl+P 붙여넣기를 펼쳐 읽기 / 편집"),
+        ("7 lines", "Ctrl+P"),
+    ] {
+        let mut replay = ready("hermes", 100, false);
+        draws(&mut replay, &hermes_frame(READY, "", false));
+        let id = replay
+            .record_deferred_paste(replay.deferred_paste(SEVEN).unwrap())
+            .unwrap();
+        let label = format!("[[ 1 2 3 4 5 6 7 [{chip}] ]]");
+        let width = label.chars().count() + usize::from(chip.contains('줄'));
+        let cursor = format!("\x1b[?25h\x1b[39;{}H", width + 4);
+        draws(
+            &mut replay,
+            &composer("❯", &label, READY, &format!("\r\n   {hint}"), &cursor),
+        );
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + LATER),
+            Some(true)
+        );
+    }
+}
+
+#[test]
+fn hermes_compares_visible_spaces_at_hard_breaks_wraps_and_tab_stops() {
+    let word = "x".repeat(33);
+    for (text, drawn, cursor, matches) in [
+        (
+            "hello \nworld".to_string(),
+            "hello\r\n   world".to_string(),
+            9,
+            true,
+        ),
+        (
+            "ZQhello\tworld".into(),
+            "ZQhello      world".into(),
+            17,
+            true,
+        ),
+        (
+            "ZQhello \nwor\tld".into(),
+            "ZQhello\r\n   wor  ld".into(),
+            10,
+            true,
+        ),
+        (
+            format!("{word}  end"),
+            format!("{word}\r\n    end"),
+            8,
+            true,
+        ),
+        (
+            format!("ZQab  {word} end"),
+            format!("ZQab\r\n   {word}\r\n   end"),
+            7,
+            true,
+        ),
+        (
+            "hello \nworld".into(),
+            "hello\r\n   world!".into(),
+            10,
+            false,
+        ),
+        ("a  b".into(), "a b".into(), 7, false),
+        ("a\tb".into(), "a   b".into(), 7, false),
+        ("hello".into(), "hello".into(), 4, false),
+    ] {
+        let mut replay = ready("hermes", 40, false);
+        draws(&mut replay, &hermes_frame(READY, "", false));
+        let id = replay
+            .record_deferred_paste(replay.deferred_paste(&text).unwrap())
+            .unwrap();
+        let at = format!("\x1b[?25h\x1b[40;{cursor}H");
+        draws(&mut replay, &composer("❯", &drawn, READY, "", &at));
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + LATER) == Some(true),
+            matches,
+            "{text:?}"
+        );
+    }
 }

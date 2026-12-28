@@ -13,7 +13,7 @@ await checkChatCompletions({
   waitsForEditor: true,
   configure(env) {
     Object.assign(env, {
-      GOOSE_PROVIDER: "openai", GOOSE_MODEL: "gpt-4o", GOOSE_DISABLE_KEYRING: "true", GOOSE_TELEMETRY_OFF: "true",
+      GOOSE_PROVIDER: "openai", GOOSE_CLI_SHOW_COST: "true", GOOSE_MODEL: "gpt-4o", GOOSE_DISABLE_KEYRING: "true", GOOSE_TELEMETRY_OFF: "true",
     });
     const profile = path.join(env.HOME, ".config/goose");
     fs.mkdirSync(profile, { recursive: true });
