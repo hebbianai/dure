@@ -32,6 +32,8 @@ import {
 	type WorkClaimV1,
 } from "@/lib/ipc/dureWorkClaims";
 import { useBackendStart, useReadAtBackendStart } from "@/lib/platform/previousBackend";
+import { appKeepsRemoteSession } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { stopManagedAgentProvider } from "@/lib/sessions/managed/managedAgentStop";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
@@ -488,7 +490,8 @@ export type AboutStopOutcome =
 			readonly choices: readonly AboutComputerChoice[];
 	  };
 
-/** Stops an agent on its exact owning backend, returning `"choose_computer"`
+/** Stops an app-managed SSH session directly. For a backend agent, uses
+ * its exact owning backend, returning `"choose_computer"`
  * when the agent is missing a backend profile and distinct candidate computers
  * exist, or throwing on a true same-computer duplicate without touching either
  * agent. */
@@ -512,6 +515,12 @@ export function useWorkSideStop(
 				throw new AmbiguousAgentRuntimeTargetError();
 			}
 			if (target.kind === "unavailable") {
+				// Only the app owns this session. Stop its exact SSH create
+				// chain, leaving the registration in Work for Resume.
+				if (appKeepsRemoteSession(agent) && state.agents.includes(agent)) {
+					await stopManagedAgentProvider(agent);
+					return { kind: "stopped", alreadyStopped: false };
+				}
 				throw new Error(t("work.side.about.stopFailed"));
 			}
 			const result = await stopAndKeepAgent(agent, undefined, {

@@ -11,12 +11,10 @@ vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 }));
 const onAddRepositoryTerminal = vi.fn();
 const onAddRepositoryAgent = vi.fn();
-const onAddRepositoryAgentWithOptions = vi.fn();
 vi.mock("@/components/spaces/useRepositoryQuickAdd", () => ({
 	useRepositoryQuickAdd: () => ({
 		onAddRepositoryTerminal,
 		onAddRepositoryAgent,
-		onAddRepositoryAgentWithOptions,
 	}),
 }));
 vi.mock("@/components/agents/WorktreeAgentDialog", () => ({
@@ -72,7 +70,6 @@ describe("DesktopWatermark", () => {
 		render(<DesktopWatermark />);
 		fireEvent.click(screen.getByRole("button", { name: /^터미널$/ }));
 		expect(onAddRepositoryTerminal).toHaveBeenCalledWith("desk-1", {
-			label: "x",
 			path: "/repo/x",
 		});
 	});
@@ -83,7 +80,7 @@ describe("DesktopWatermark", () => {
 		fireEvent.click(screen.getByRole("button", { name: /^claude$/ }));
 		expect(onAddRepositoryAgent).toHaveBeenCalledWith(
 			"desk-1",
-			{ label: "x", path: "/repo/x" },
+			{ path: "/repo/x" },
 			"claude",
 		);
 	});
@@ -161,7 +158,7 @@ describe("DesktopWatermark", () => {
 		fireEvent.click(screen.getByRole("button", { name: /^claude$/ }));
 		expect(onAddRepositoryAgent).toHaveBeenCalledWith(
 			"desk-1",
-			{ label: "beta", path: "/repo/beta" },
+			{ path: "/repo/beta" },
 			"claude",
 		);
 		fireEvent.click(

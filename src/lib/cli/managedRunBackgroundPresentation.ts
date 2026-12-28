@@ -111,8 +111,7 @@ export function projectionInput(
 }
 
 /**
- * Store-projection-only presentation: the agent becomes visible in the
- * Spaces navigator (unopened agents) without opening a pane, mounting a
+ * Store-projection-only presentation: the agent becomes visible in Work without opening a pane, mounting a
  * space, or waiting for attachment. Pane attachment happens when the user
  * opens the agent.
  */

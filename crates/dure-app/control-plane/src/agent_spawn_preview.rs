@@ -3,7 +3,7 @@ mod provider;
 #[cfg(test)]
 pub(crate) use account::alternative;
 pub(crate) use account::{Need, candidate, for_cloud};
-pub(crate) use provider::suggest;
+pub(crate) use provider::{lookup, suggest};
 
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
@@ -435,6 +435,13 @@ async fn refuse_unusable_account(
             LOGIN_PROBE,
         )
         .await
+        .inspect_err(|error| {
+            state.credential_profiles.runtime_error(
+                &request.provider_id,
+                &request.execution_profile,
+                error,
+            )
+        })
         .map(|_| ())
         .map_err(|error| match error.detail {
             Some(detail) => format!("{}: {detail}", error.code),
