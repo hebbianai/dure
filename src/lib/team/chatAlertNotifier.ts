@@ -261,15 +261,7 @@ export function createChatAlertNotifier(
 			} finally {
 				leaving.delete(going);
 			}
-			if (alerting && !stopped) {
-				// A read in another window updates the list without a watch event,
-				// even while we wait to learn which window sends the alert.
-				going.alerts = going.alerts.filter(({ organization, conversation, seq }) => {
-					const listed = ports.workspace(organization)?.listed.get(conversation);
-					return seq > (listed?.lastReadSeq ?? 0);
-				});
-				notify(going.alerts);
-			}
+			if (alerting && !stopped) notify(going.alerts);
 		}
 		for (const alert of due)
 			together.delete(placeKey(alert.organization, alert));

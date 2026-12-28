@@ -22,7 +22,6 @@ import {
 	applyWatched,
 	emptyWorkspace,
 	withAnswer,
-	withReadMark,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
 import type { TeamMessage } from "@/lib/team/teamModel";
@@ -266,31 +265,6 @@ describe("the catch-up as the app wires it", () => {
 		await vi.advanceTimersByTimeAsync(3_000);
 		expect(again.sent).toEqual([]);
 		again.stop();
-	});
-
-	it("skips a live alert read in another window while it gathers", async () => {
-		const place = memoryPlace();
-		const a = app([listed("studio", dm(3, 3))], place);
-		await vi.advanceTimersByTimeAsync(0);
-		a.batch([{ event: "posted", message: message(4) }]);
-		a.set(withReadMark(a.get(), "dm-ray", 4));
-		await vi.advanceTimersByTimeAsync(3_000);
-		expect(a.sent).toEqual([]);
-		expect(kept("studio", place)).toEqual(new Map([["dm-ray", 4]]));
-		a.stop();
-	});
-
-	it("leaves messages read in another window out of a waiting alert", async () => {
-		const place = memoryPlace();
-		keep("studio", place, 3);
-		const a = app([listed("studio", dm(5, 3))], place);
-		a.answerWith(reads(4, 5));
-		await vi.advanceTimersByTimeAsync(500);
-		a.set(withReadMark(a.get(), "dm-ray", 4));
-		await vi.advanceTimersByTimeAsync(3_000);
-		expect(a.sent.map((notice) => notice.body)).toEqual(["message 5"]);
-		expect(kept("studio", place)).toEqual(new Map([["dm-ray", 5]]));
-		a.stop();
 	});
 
 	it("leaves a workspace's kept marks alone until its list is in", async () => {
