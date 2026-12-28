@@ -175,8 +175,9 @@ where
             "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
         }),
     );
-    let (initialized, tools) = tokio::join!(initialize, tools);
-    initialized.map_err(agent_error)?;
+    let (_, tools) = tokio::try_join!(async { initialize.await.map_err(agent_error) }, async {
+        Ok(tools.await)
+    },)?;
     let mut opening = json!({"cwd": cwd, "mcpServers": []});
     if let Some(tools) = tools {
         tools.give_to(&mut opening, &binding.agent_id, service.backend_home());

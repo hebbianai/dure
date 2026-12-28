@@ -17,7 +17,7 @@ use crate::provider_executable::resolve_on_path;
 use crate::resolve_provider_executable;
 
 /// How long the CLI may take to name the server.
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What `dure integration launch` answers, of which a Chat takes the server.
 #[derive(Deserialize)]
