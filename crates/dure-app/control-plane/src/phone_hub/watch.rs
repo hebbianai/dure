@@ -622,7 +622,7 @@ impl Watch {
     /// kept only once the owner dealt with it, so what did not reach the
     /// phones is raised again on the next pass. Whether it was dealt with.
     async fn look(&mut self, shown: &Shown) -> bool {
-        use limit_notices::LimitObserved;
+        use limit_notices::LimitObserved as L;
         let limit = if let Some(state) = self.backend.upgrade() {
             self.answers.observe(&state, shown, &self.now_ms);
             let Some(limit) = self
@@ -635,7 +635,7 @@ impl Watch {
             };
             limit
         } else {
-            LimitObserved::None
+            L::None
         };
         self.with_leads.remove(&shown.key);
         let Some(alerting) = self.alerting.clone() else {
@@ -654,16 +654,13 @@ impl Watch {
         let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
         // With "Messages from agents" off, keep old alerts once not moving (#4724).
-        let phone_takes_notice = owner.rules().agent_messages;
-        let suppress_for_limit = limit == LimitObserved::Moving
-            || (limit == LimitObserved::Stopped && phone_takes_notice);
+        let phone_notice = owner.rules().agent_messages;
+        let suppress = limit == L::Moving || (limit == L::Stopped && phone_notice);
         let call = match limit {
-            LimitObserved::Moving | LimitObserved::Stopped if phone_takes_notice => {
-                FaultCallV1::Never
-            }
-            LimitObserved::Moving => FaultCallV1::NotYet,
-            LimitObserved::Stopped => FaultCallV1::Now,
-            LimitObserved::None => match due.as_ref().map(|episode| episode.kind) {
+            L::Moving | L::Stopped if phone_notice => FaultCallV1::Never,
+            L::Moving => FaultCallV1::NotYet,
+            L::Stopped => FaultCallV1::Now,
+            L::None => match due.as_ref().map(|episode| episode.kind) {
                 Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => {
                     FaultCallV1::NotYet
                 }
@@ -693,7 +690,7 @@ impl Watch {
         // something for the person writes to them, and that alerts. It is
         // heard all the same, so it is never told later.
         let mut due = due
-            .filter(|_| !suppress_for_limit)
+            .filter(|_| !suppress)
             .and_then(|episode| Some((occasion(&episode, shown)?, episode)));
         if let (Some((_, episode)), On::Chat(conversation)) = (&due, &shown.on) {
             let now = (self.now_ms)();
@@ -783,24 +780,18 @@ impl Watch {
         dealt_with
     }
 
-    /// Whether this failed turn (#4529) or terminal dialog (#4724) calls the
-    /// person. When recovery cannot be read, it does.
     async fn episode_calls(&self, shown: &Shown, dialog: bool) -> FaultCallV1 {
         let attention_id = if dialog {
-            shown
-                .failure
-                .as_ref()
-                .and_then(|runtime| runtime.terminal_dialog())
+            shown.failure.as_ref().and_then(|r| r.terminal_dialog())
         } else {
-            let failed = shown.failure.as_ref().is_some_and(|runtime| {
-                runtime.settled_reason().map(|(reason, _)| reason)
-                    == Some(dure_app::AgentTurnFailureReasonV1::ProviderError)
-            });
-            failed
-                .then_some(shown.reading.attention_id.as_deref())
-                .flatten()
+            shown.reading.attention_id.as_deref().filter(|_| {
+                shown.failure.as_ref().is_some_and(|r| {
+                    r.settled_reason().map(|(r, _)| r)
+                        == Some(dure_app::AgentTurnFailureReasonV1::ProviderError)
+                })
+            })
         };
-        let (Some(attention_id), Some(alerting), Some(state)) =
+        let (Some(att), Some(alerting), Some(state)) =
             (attention_id, &self.alerting, self.backend.upgrade())
         else {
             return FaultCallV1::Now;
@@ -816,10 +807,9 @@ impl Watch {
             i64::try_from(now_ms).unwrap_or(i64::MAX),
         );
         if dialog {
-            passing_fault::dialog_calls_person(&state, &shown.agent_id, ep, attention_id, age, now)
-                .await
+            passing_fault::dialog_calls_person(&state, &shown.agent_id, ep, att, age, now).await
         } else {
-            passing_fault::calls_person(&state, &shown.agent_id, ep, attention_id, age, now).await
+            passing_fault::calls_person(&state, &shown.agent_id, ep, att, age, now).await
         }
         .unwrap_or(FaultCallV1::Now)
     }

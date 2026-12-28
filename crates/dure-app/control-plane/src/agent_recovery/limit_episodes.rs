@@ -453,37 +453,35 @@ impl LimitEpisodes {
             .collect()
     }
 
-    /// Decision for an open Claude `terminal_dialog` at `now_ms`, omitting
-    /// cached resets no longer ahead of `now_ms` (#4724).
     pub(crate) fn dialog_decision(
         &self,
-        agent_id: &AgentIdV1,
-        terminal_epoch: &str,
-        attention_id: &str,
-        now_ms: i64,
+        agent: &AgentIdV1,
+        epoch: &str,
+        att: &str,
+        now: i64,
     ) -> DialogDecisionV1 {
-        let decided = self.decided();
-        let Some(decided) = decided
-            .get(agent_id)
-            .filter(|decided| decided.is(terminal_epoch, attention_id))
-        else {
-            return DialogDecisionV1::Pending;
-        };
-        match &decided.decision {
-            LimitDecisionV1::Reached {
+        use DialogDecisionV1 as O;
+        use LimitDecisionV1 as I;
+        match self
+            .decided()
+            .get(agent)
+            .filter(|d| d.is(epoch, att))
+            .map(|d| &d.decision)
+        {
+            Some(I::Reached {
                 models,
                 resets_at_ms,
                 ..
-            } => DialogDecisionV1::Confirmed {
+            }) => O::Confirmed {
                 models: models.clone(),
-                resets_at_ms: (*resets_at_ms > now_ms).then_some(*resets_at_ms),
+                resets_at_ms: (*resets_at_ms > now).then_some(*resets_at_ms),
             },
-            LimitDecisionV1::Undecided { .. } => DialogDecisionV1::Confirmed {
+            Some(I::Undecided { .. }) => O::Confirmed {
                 models: None,
                 resets_at_ms: None,
             },
-            LimitDecisionV1::NeverALimit => DialogDecisionV1::NotALimit,
-            LimitDecisionV1::Unread { .. } => DialogDecisionV1::Pending,
+            Some(I::NeverALimit) => O::NotALimit,
+            Some(I::Unread { .. }) | None => O::Pending,
         }
     }
 
@@ -697,9 +695,12 @@ mod tests {
     fn dialog_decision_maps_each_limit_decision_state() {
         use DialogDecisionV1 as O;
         use LimitDecisionV1 as I;
-        let (limits, a) = (LimitEpisodes::default(), agent("a"));
-        let check = |ep, at| limits.dialog_decision(&a, "t1", ep, at);
-        assert_eq!(check("d1", 1_000), O::Pending);
+        let (limits, a, g) = (
+            LimitEpisodes::default(),
+            agent("a"),
+            Some("Gemini Models".into()),
+        );
+        assert_eq!(limits.dialog_decision(&a, "t1", "d1", 1_000), O::Pending);
         for (input, at, want) in [
             (
                 I::Unread {
@@ -720,7 +721,7 @@ mod tests {
                 reached(9_000),
                 1_000,
                 O::Confirmed {
-                    models: Some("Gemini Models".into()),
+                    models: g.clone(),
                     resets_at_ms: Some(9_000),
                 },
             ),
@@ -728,15 +729,15 @@ mod tests {
                 reached(9_000),
                 9_000,
                 O::Confirmed {
-                    models: Some("Gemini Models".into()),
+                    models: g,
                     resets_at_ms: None,
                 },
             ),
             (I::NeverALimit, 1_000, O::NotALimit),
         ] {
             limits.decide(&a, "t1", "d1", input, None);
-            assert_eq!(check("d1", at), want);
+            assert_eq!(limits.dialog_decision(&a, "t1", "d1", at), want);
         }
-        assert_eq!(check("d2", 1_000), O::Pending);
+        assert_eq!(limits.dialog_decision(&a, "t1", "d2", 1_000), O::Pending);
     }
 }

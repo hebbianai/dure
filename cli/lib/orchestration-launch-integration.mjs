@@ -13,13 +13,22 @@ import {
  * hook runs the same lifecycle command as the other providers. */
 const LAUNCH_VARIABLES = Object.freeze({
   // An older channel's launch sets DURE_ANTIGRAVITY_HOOK_PATH instead, and
-  // has no inbox, even when it inherited this launch's variable.
-  antigravity: Object.freeze({ variable: "DURE_ANTIGRAVITY_ORCHESTRATION", olderLaunch: "DURE_ANTIGRAVITY_HOOK_PATH",
-    firstBackendRelease: "0.2.139" }),
+  // has no inbox, even when it inherited this launch's variable. Launches
+  // with the native relay plugin carry DURE_ANTIGRAVITY_ORCHESTRATION_V2;
+  // older channels and legacy fallback launches carry DURE_ANTIGRAVITY_ORCHESTRATION,
+  // checked first so a nested older launch selects its own receipt.
+  antigravity: Object.freeze({
+    variables: Object.freeze(["DURE_ANTIGRAVITY_ORCHESTRATION", "DURE_ANTIGRAVITY_ORCHESTRATION_V2"]),
+    olderLaunch: "DURE_ANTIGRAVITY_HOOK_PATH",
+    firstBackendRelease: "0.2.139",
+  }),
   // Re-check before landing: a release cut without this launcher must not
   // admit a Run whose selected inbox could never receive its messages.
-  cursor: Object.freeze({ variable: "DURE_CURSOR_ORCHESTRATION", olderLaunch: "DURE_CURSOR_HOOK_PATH",
-    firstBackendRelease: "0.3.6" }),
+  cursor: Object.freeze({
+    variables: Object.freeze(["DURE_CURSOR_ORCHESTRATION"]),
+    olderLaunch: "DURE_CURSOR_HOOK_PATH",
+    firstBackendRelease: "0.3.6",
+  }),
 });
 export const LAUNCH_ORCHESTRATION_PROVIDERS = Object.freeze(Object.keys(LAUNCH_VARIABLES));
 export const launchOrchestrationFirstRelease = (provider) => LAUNCH_VARIABLES[provider]?.firstBackendRelease;
@@ -99,11 +108,12 @@ export function orchestrationLaunchIntegration({ cliScriptPath, channel, provide
  * process, if any. */
 export function launchOrchestrationReceipt(provider, environment) {
   if (!Object.hasOwn(LAUNCH_VARIABLES, provider)) return undefined;
-  const { variable, olderLaunch } = LAUNCH_VARIABLES[provider];
-  const value = environment[variable];
-  if (typeof value !== "string" || value === "" || (olderLaunch && environment[olderLaunch])) return undefined;
+  const { variables, olderLaunch } = LAUNCH_VARIABLES[provider];
+  if (olderLaunch && environment[olderLaunch]) return undefined;
+  const variable = variables.find((name) => typeof environment[name] === "string" && environment[name] !== "");
+  if (!variable) return undefined;
   try {
-    const launch = JSON.parse(value);
+    const launch = JSON.parse(environment[variable]);
     return launch?.schemaVersion === 1 && launch.receipt?.provider === provider
       ? launch.receipt
       : undefined;

@@ -14,10 +14,11 @@ use hmux_runtime_contract::{
     HMUX_SESSION_NAME_ENV, HMUX_TERMINAL_EPOCH_ENV, HMUX_WORKSPACE_ID_ENV,
 };
 
-/// What a Host gives each terminal it spawns. The app is never a terminal, so
-/// these always describe the terminal it was started from. Configuration such
-/// as `HMUX_DISCOVERY_ROOT` is not identity and stays.
+/// Identity supplied by a terminal Host or a Chat tool shell belongs to the
+/// launcher. Each new tool shell receives its own Agent ID from its runtime.
+/// Configuration such as `HMUX_DISCOVERY_ROOT` stays.
 const TERMINAL_IDENTITY_KEYS: &[&str] = &[
+    "DURE_AGENT_ID",
     HMUX_ENV,
     HMUX_SESSION_ID_ENV,
     HMUX_SESSION_NAME_ENV,
@@ -168,6 +169,13 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_agent_id_alone_marks_a_tool_shell_launch() {
+        let agent = &["DURE_AGENT_ID"];
+        let removed = terminal_scoped_keys(environment(&[KEPT, agent, ACCOUNT_AND_COLOR]));
+        assert_eq!(removed, environment(&[agent, ACCOUNT_AND_COLOR]));
+    }
+
+    #[test]
     fn a_dock_launch_keeps_user_level_account_and_color_settings() {
         assert!(terminal_scoped_keys(environment(&[KEPT, ACCOUNT_AND_COLOR])).is_empty());
     }
@@ -217,6 +225,7 @@ mod tests {
                 ("HMUX_DISCOVERY_ROOT", "/fixture/discovery"),
                 ("HMUX", "1"),
                 ("HMUX_SESSION_ID", "fixture-pane"),
+                ("DURE_AGENT_ID", "agent-that-opened-the-app"),
                 ("CLAUDECODE", "1"),
                 ("CLAUDE_CONFIG_DIR", "/fixture/accounts/claude-pane"),
                 ("FORCE_COLOR", "0"),
@@ -235,6 +244,7 @@ mod tests {
         for removed in [
             "HMUX",
             "HMUX_SESSION_ID",
+            "DURE_AGENT_ID",
             "CLAUDECODE",
             "CLAUDE_CONFIG_DIR",
             "FORCE_COLOR",

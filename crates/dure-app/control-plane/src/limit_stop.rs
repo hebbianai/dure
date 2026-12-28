@@ -201,7 +201,15 @@ pub(crate) async fn chat_reading(
         {
             LimitRecovery::AwaitsReading
         }
-        None => unattempted(state, &binding.provider_id, failure.created_at_ms).await?,
+        None => {
+            unattempted(
+                state,
+                &binding.provider_id,
+                failure.created_at_ms,
+                |policy, at| policy.active_at(at) || policy.goes_on_at(at),
+            )
+            .await?
+        }
     };
     // The failed turn stays the last one when the conversation moves to
     // another account, and that account's limit is not known from it.
@@ -330,7 +338,13 @@ pub(crate) async fn terminal_reading(
             attempt.resume_at_ms,
         ),
         None => {
-            let unattempted = unattempted(state, &selection.provider_id, now_ms).await?;
+            let unattempted = unattempted(
+                state,
+                &selection.provider_id,
+                now_ms,
+                dure_app::ProviderRecoveryPolicyV1::active_at,
+            )
+            .await?;
             // Recovery active + Claude dialog confirmed without usage reading yet.
             if unattempted == LimitRecovery::Undecided
                 && matches!(dialog_limit, Some((_, None)))
@@ -342,10 +356,7 @@ pub(crate) async fn terminal_reading(
             }
         }
     };
-    // The reset recovery waits for may be that of a window that is not used
-    // up, so without that wait only a used-up one is named. For a Claude limit
-    // dialog, `native_limits` keeps the reset that `limit_dialog` read from
-    // the conversation's model even when `selection.model` is unset.
+    // The reset recovery waits for, or what `limit_dialog` read for a Claude dialog.
     let awaited = match recovery {
         LimitRecovery::ContinuesAt(_) => {
             attempt.and_then(|attempt| attempt.native_failure.limit_resets_at_ms)
@@ -377,15 +388,16 @@ fn attempted(stopped: bool, begun: bool, resume_at_ms: Option<i64>) -> LimitReco
 }
 
 /// What becomes of a stop recovery recorded no attempt for: it may still
-/// take up one its provider's policy covered when it happened.
+/// take up one its provider's policy `covers` since it happened.
 async fn unattempted(
     state: &ServiceState,
     provider_id: &ProviderIdV1,
     stopped_at_ms: i64,
+    covers: impl FnOnce(&dure_app::ProviderRecoveryPolicyV1, i64) -> bool,
 ) -> Result<LimitRecovery, DomainStoreErrorV1> {
     let policy = state.store.provider_recovery_policy(provider_id).await?;
     Ok(
-        if policy.is_some_and(|policy| policy.active_at(stopped_at_ms)) {
+        if policy.is_some_and(|policy| covers(&policy, stopped_at_ms)) {
             LimitRecovery::Undecided
         } else {
             LimitRecovery::LeavesStopped

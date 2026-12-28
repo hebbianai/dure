@@ -286,6 +286,7 @@ mod tests {
                         name: "Client X".into(),
                         accounts: vec!["account-a".into(), "account-b".into()],
                     }],
+                    go_on_with: None,
                 },
                 100,
             )

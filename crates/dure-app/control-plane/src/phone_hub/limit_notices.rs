@@ -170,12 +170,10 @@ pub(crate) async fn owns_limit_for_session(
     if !state.phone_hub.notices.on() {
         return false;
     }
-    let Some(owners) =
-        crate::agent_runtime_session_lookup::session_owners(state, key, None, 4).await
-    else {
-        return false;
-    };
-    for owner in owners {
+    for owner in crate::agent_runtime_session_lookup::session_owners(state, key, None, 4)
+        .await
+        .unwrap_or_default()
+    {
         if current(state, &owner.binding.agent_id, event, None, now)
             .await
             .is_ok()
@@ -252,17 +250,18 @@ impl LimitNotices {
         shown: &Shown,
         now: i64,
     ) -> Option<LimitObserved> {
+        use LimitObserved as L;
         self.forget(&shown.agent_id);
         let limit_candidate = shown.reading.attention == AgentRuntimeAttention::Error
             || shown
                 .failure
                 .as_ref()
-                .is_some_and(|host| host.terminal_dialog().is_some());
+                .is_some_and(|h| h.terminal_dialog().is_some());
         if !state.phone_hub.notices.on() || !limit_candidate {
-            return Some(LimitObserved::None);
+            return Some(L::None);
         }
         let Some(episode) = attention::due(&shown.reading, None).0 else {
-            return Some(LimitObserved::None);
+            return Some(L::None);
         };
         let stop = match current(
             state,
@@ -276,25 +275,21 @@ impl LimitNotices {
             Ok(stop) => stop,
             Err(Lookup::Retry) => return None,
             Err(Lookup::Absent) => {
-                // A move can already hold the runtime while this pass still
-                // has the Host's typed stop. Never turn it into an approval.
                 return Some(
                     if shown
                         .failure
                         .as_ref()
-                        .is_some_and(|host| host.limit_failure().is_some())
+                        .is_some_and(|h| h.limit_failure().is_some())
                     {
-                        LimitObserved::Moving
+                        L::Moving
                     } else {
-                        LimitObserved::None
+                        L::None
                     },
                 );
             }
         };
-        // Recovery can give up without changing a chat's activity. Keep
-        // rechecking it on the pass until it moves or its turn changes.
         if stop.reading.stop.recovery == LimitRecovery::OnAnotherAccount {
-            return Some(LimitObserved::Moving);
+            return Some(L::Moving);
         }
         let since = *self.since.entry(stop.episode.clone()).or_insert(now);
         let moving = matches!(
@@ -302,11 +297,7 @@ impl LimitNotices {
             LimitRecovery::Underway | LimitRecovery::ContinuesAt(_)
         ) || stop.reading.stop.is_settling(since, now);
         self.pending.insert(stop.agent.clone(), stop);
-        Some(if moving {
-            LimitObserved::Moving
-        } else {
-            LimitObserved::Stopped
-        })
+        Some(if moving { L::Moving } else { L::Stopped })
     }
 
     async fn groups(&mut self, state: &ServiceState, now: i64) -> BTreeMap<String, Vec<Stop>> {

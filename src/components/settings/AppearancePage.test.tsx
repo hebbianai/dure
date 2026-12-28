@@ -31,8 +31,7 @@ const triggerText = () =>
 
 beforeEach(() => {
   usageRecentMock.mockResolvedValue({ grokLogins: [] });
-  // Glass/split sections are pro surfaces; basic (fresh-store default)
-  // folds them.
+  // Exercise the Beta-only rows too.
   useStore.setState((state) => ({
     uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
   }));
@@ -219,14 +218,12 @@ describe("AppearancePage 분할 패널", () => {
     expect(screen.queryByLabelText("비활성 창 불투명도")).toBeNull();
   });
 
-  it("구분선 두께는 정수 px로 저장된다", async () => {
+  it.each([undefined, 7])("keeps pane spacing without a thickness field (%s)", (saved) => {
+    if (saved !== undefined) useStore.getState().setUiPrefs({ splitterSize: saved });
     render(<AppearancePage />);
-
-    const field = screen.getByLabelText("구분선 두께");
-    fireEvent.change(field, { target: { value: "3.6" } });
-    fireEvent.blur(field);
-
-    expect(useStore.getState().uiPrefs.splitterSize).toBe(4);
+    expect(useStore.getState().uiPrefs.splitterSize).toBe(saved ?? 4);
+    expect(screen.queryByLabelText("구분선 두께")).toBeNull();
+    expect(screen.getByRole("switch", { name: t("settings.appearance.resourceMonitor.title") })).toBeTruthy();
   });
 });
 

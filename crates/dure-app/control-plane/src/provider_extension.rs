@@ -955,10 +955,18 @@ mod tests {
             registry.prompt_target(&ProviderIdV1::new("codex").unwrap(), None),
             Some(AgentProviderPromptTargetV1::LaunchArgument),
         );
-        assert_eq!(
-            registry.prompt_target(&ProviderIdV1::new("qwen-code").unwrap(), None),
-            Some(AgentProviderPromptTargetV1::ProviderEvent),
-        );
+        // Nothing on Windows would report that these take a prompt.
+        for provider in ["qwen-code", "pi"] {
+            assert_eq!(
+                registry.prompt_target(&ProviderIdV1::new(provider).unwrap(), None),
+                Some(if cfg!(windows) {
+                    AgentProviderPromptTargetV1::LaunchArgument
+                } else {
+                    AgentProviderPromptTargetV1::ProviderEvent
+                }),
+                "{provider}"
+            );
+        }
         assert_eq!(
             registry.prompt_target(&ProviderIdV1::new("claude").unwrap(), None),
             Some(AgentProviderPromptTargetV1::ProviderEvent),

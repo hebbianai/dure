@@ -201,6 +201,37 @@ async fn a_server_with_no_phone_and_no_app_keeps_what_its_agent_says() {
     hub.await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_older_desktop_read_does_not_release_a_held_push() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let first = notify(&state, from(LEAD, "Starting")).await;
+    let second = notify(&state, from(LEAD, "Done")).await;
+    let conversation = &second["result"]["kept"]["conversation"];
+    assert_eq!(first["result"]["kept"]["conversation"], *conversation);
+    assert_eq!(second["result"]["kept"]["seq"], 2);
+
+    // A second window's mark for the first message arrives last.
+    for seq in [2, 1] {
+        let body = json!({
+            "schemaVersion": 1,
+            "command": { "do": "mark_read", "conversation": conversation, "seq": seq },
+        });
+        let read = personal(&state, "team.personal_command", body)
+            .await
+            .unwrap();
+        assert_eq!(read["reply"]["reply"], "done");
+    }
+    assert_eq!(recent(&state).await["items"][0]["unread"], 0);
+    let notices = &state.phone_hub.notices;
+    notices.hold_phones_for(Duration::ZERO);
+    let id = serde_json::from_value(conversation.clone()).unwrap();
+    assert!(
+        !notices.hold_a_push(&id, 2).await,
+        "already read on desktop"
+    );
+}
+
 /// This computer's pace and day hold back only the alert: past them an
 /// agent's notice is kept all the same, and the agent is told. The sender's
 /// own budget still refuses, with nothing kept.

@@ -22,6 +22,8 @@ vi.mock("@/lib/team/direct/appDirectConversations", async (original) => ({
 		rows: listed.every.flatMap((each) => (each.direct ? [each.direct] : [])),
 	}),
 	directConversations: () => ({
+		subscribe: () => () => undefined,
+		getState: () => ({ sources: listed.sources }),
 		search: messages.search,
 		searches: () => messages.searches,
 		workspaceOf: (profile: string) => ({ organization: `org-${profile}` }),

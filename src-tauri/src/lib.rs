@@ -8,6 +8,7 @@ mod app_channel;
 mod app_instance;
 mod app_update;
 mod app_run_record;
+pub mod app_sign_in;
 mod worktree_release;
 mod app_home;
 #[cfg(test)]
@@ -1416,8 +1417,8 @@ async fn usage_recent(
 
 /// 최근 N일 사용량 통계 (세션·턴·일별 포함) — 설정 '통계 및 사용량' 페이지용.
 #[tauri::command]
-async fn usage_stats(days: u64) -> Result<usage::UsageStats, String> {
-    tauri::async_runtime::spawn_blocking(move || usage::usage_stats(days.clamp(1, 365)))
+async fn usage_stats(days: u64, sources: usage::LogSources) -> Result<usage::UsageStats, String> {
+    tauri::async_runtime::spawn_blocking(move || usage::usage_stats(days.clamp(1, 365), sources))
         .await
         .map_err(|error| format!("usage stats task failed: {error}"))
 }

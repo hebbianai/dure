@@ -14,6 +14,7 @@ import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeat
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
+import { cloudAnswers } from "./cloudChanges";
 import type { hubSessionOrigin } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
@@ -34,11 +35,13 @@ import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "
 import { isServer, placeOf, writablePlace } from "./personalPlaces";
 import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
-import { type TalkAskApp, talkAskCard } from "./talkAsk";
+import { type TalkAskApp, talkAgentRow, talkAskCard } from "./talkAsk";
+import { createTalkCloud } from "./talkCloud";
 import { seenPictures } from "./talkFiles";
 import type { QuestionDraft } from "./talkQuestion";
 import { secretPort } from "./secretCards";
-import { createTalkView, type TalkController } from "./talkView";
+import { createTalkView } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 
 /** The computer's row a chat-only screen opened from. */
 interface SessionChat {
@@ -83,6 +86,14 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const listed = () => asks?.listing().hubs.find((each) => each.hubId === hubId);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
+  let shown = false;
+  const cloud = asks && createTalkCloud({
+    agent: () => talkAgentRow(asks.listing(), talk.key),
+    read: ipc.hubAgentChatTimeline,
+    post: (body, clientId) => view.post(body, clientId),
+    changed: () => view.asked(),
+    storage: localStorage,
+  });
   const view = createTalkView({
     row,
     computer: source.label,
@@ -117,11 +128,25 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
-    ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
+    // What the agent waits for comes before what Dure offers.
+    ...(asks ? { asks: () => talkAskCard(asks, talk) ?? cloud?.card() } : {}),
   });
   return {
     ...view,
+    setVisible(visible) {
+      shown = visible;
+      view.setVisible(visible);
+    },
+    asked() {
+      cloud?.follow(shown);
+      view.asked();
+    },
+    dispose() {
+      cloud?.dispose();
+      view.dispose();
+    },
     listed() {
+      cloud?.follow(shown);
       view.agentWorks(agentId ? deps.agent(agentId, source.id).works ?? false : false);
       view.listed();
     },
@@ -189,6 +214,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) =>
         sendChatAction(deps.approvalGate, { hubId: source.id, target, terminalEpoch }, action),
+      cloudAnswers: cloudAnswers(localStorage, { hubId: source.id, agentId: target.agentId }),
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
