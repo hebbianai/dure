@@ -32,13 +32,16 @@ fn stop_body(agent: &AgentIdV1) -> AgentRuntimeStopBodyV1 {
     }
 }
 
-async fn stop(state: &ServiceState, agent: &AgentIdV1) {
+pub(super) async fn stop(state: &ServiceState, agent: &AgentIdV1) {
     agent_runtime_close_apply::apply(state, &format!("stop-{agent}"), stop_body(agent))
         .await
         .unwrap();
 }
 
-async fn finish_chat_turn(state: &mut ServiceState, agent: &AgentIdV1) -> ChatConversation {
+pub(super) async fn finish_chat_turn(
+    state: &mut ServiceState,
+    agent: &AgentIdV1,
+) -> ChatConversation {
     let mut chat = ChatConversation {
         binding: move_child_to_chat(state, agent).await,
         sequence: 0,
@@ -366,7 +369,7 @@ async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_st
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Boundary {
+pub(super) enum Boundary {
     Resting,
     Unfenced,
     OlderBroker,
@@ -376,7 +379,7 @@ enum Boundary {
 
 /// The fixture broker accepts only the expected stop identity. A child that
 /// resumed between inspection and stop refuses the idle fence first.
-async fn stop_terminal(
+pub(super) async fn stop_terminal(
     state: &mut ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     boundary: Boundary,
@@ -938,7 +941,7 @@ async fn under_attention_a_resting_childs_stop_leaves_nothing_for_the_other_comp
     assert_eq!(after["entries"], json!([]));
 }
 
-async fn stop_via_api(
+pub(super) async fn stop_via_api(
     state: &ServiceState,
     request_id: &str,
     operation: &str,

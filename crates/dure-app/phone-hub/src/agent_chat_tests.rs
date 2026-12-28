@@ -865,6 +865,99 @@ fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
     }
 }
 
+/// A start nobody answered crosses as what the store wrote of it (#4817):
+/// the phone reads which failure it is from the error row, and gets no
+/// message to send again, as the agent may have it. Once the provider has the
+/// message, neither row crosses and the turn runs.
+#[test]
+fn an_unconfirmed_start_crosses_and_goes_once_confirmed() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let at = |sequence: i64, body: Value| {
+        let mut row = row(sequence, body);
+        row["item"]["clientMessageId"] = json!("first-1");
+        row["item"]["turnId"] = json!("turn-1");
+        row
+    };
+    let state = |state: &str, detail: Option<&str>| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let confirmed = json!({
+        "type": "provider_evidence", "namespace": "dure.delivery", "kind": "confirmed", "value": {}
+    });
+    let began = at(1, state("turn_started", None));
+    let said = at(
+        2,
+        json!({"type": "message", "role": "user", "markdown": "Run the tests."}),
+    );
+    let shown = |rows: Value, failure: Value, active: Value| {
+        let mut read = page(false);
+        read["page"]["rows"] = rows;
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = json!([]);
+        read["page"]["latestFailure"] = failure;
+        read["page"]["activeTurn"] = active;
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new(), false)
+    };
+    let failed = at(4, state("turn_failed", Some("provider_error")));
+    let lost = shown(
+        json!([
+            began,
+            said,
+            at(
+                3,
+                json!({
+                    "type": "error", "code": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+                    "message": dure_app::AGENT_INPUT_UNCONFIRMED_WORDS,
+                })
+            ),
+            failed
+        ]),
+        json!({
+            "itemId": failed["item"]["itemId"], "createdAtMs": 4,
+            "reason": "provider_error", "userInput": "Run the tests."
+        }),
+        Value::Null,
+    );
+    let [
+        AgentChatItem::Message { .. },
+        AgentChatItem::Error {
+            code: Some(code),
+            client_message_id: Some(about),
+            ..
+        },
+        AgentChatItem::Status {
+            state: AgentChatStatus::TurnFailed,
+            ..
+        },
+    ] = lost.items.as_slice()
+    else {
+        panic!("{:?}", lost.items);
+    };
+    assert_eq!(code, dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE);
+    assert_eq!(about, "first-1");
+    assert_eq!(lost.latest_failure.unwrap().user_input, None);
+
+    let went_on = shown(
+        json!([
+            began,
+            said,
+            at(3, confirmed.clone()),
+            at(4, confirmed.clone()),
+            at(5, confirmed),
+            at(6, state("turn_started", None)),
+        ]),
+        Value::Null,
+        json!({"turnId": "turn-1", "clientMessageId": "first-1"}),
+    );
+    assert!(
+        matches!(went_on.items.as_slice(), [AgentChatItem::Message { .. }]),
+        "{:?}",
+        went_on.items
+    );
+    assert!(went_on.turn.is_some() && went_on.latest_failure.is_none());
+}
+
 /// A person's message that joined a running turn as a steer its provider
 /// refused waits, and then runs, under its second ID. The journal keeps the
 /// steer's row in the turn that never took it.

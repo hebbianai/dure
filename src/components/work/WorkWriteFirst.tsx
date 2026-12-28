@@ -53,6 +53,21 @@ export function WorkFirstDraftOnWake({ agent, profile, name }: {
 	) : null;
 }
 
+/** A leftover first-message box when the conversation already appeared:
+ * shown only if its draft stayed behind (sending, refused, or non-empty target). */
+export function WorkFirstDraftLeftover({ profile, agentId, name, fileContext }: {
+	profile: string;
+	agentId?: string;
+	name: string;
+	fileContext?: NativeSearchFileContext;
+}) {
+	const here = agentId ? writeFirstPlace(profile, agentId) : undefined;
+	const hasDraft = useComposerDrafts((state) => here !== undefined && state.drafts.has(here));
+	return hasDraft && agentId ? (
+		<WorkWriteFirst profile={profile} agentId={agentId} name={name} fileContext={fileContext} placement="conversation" />
+	) : null;
+}
+
 /** The box for an agent that has not written to the person and shows no
  * box of its provider's (#3111): the first send opens their conversation,
  * which then stands here. A conversation is listed once a message is in it,
@@ -70,7 +85,7 @@ export function WorkWriteFirst({
 	name: string;
 	now?: AgentNow;
 	fileContext?: NativeSearchFileContext;
-	placement?: "standalone" | "status" | "transcript";
+	placement?: "standalone" | "status" | "transcript" | "conversation";
 }) {
 	const here = writeFirstPlace(profile, agentId);
 	const { fontSize, lineHeight } = useChatContentTypography();
@@ -84,7 +99,7 @@ export function WorkWriteFirst({
 			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
 			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
 			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
-			<WorkConversationAway profile={profile} />
+			{placement !== "conversation" && <WorkConversationAway profile={profile} />}
 			<MessageComposer
 				layout={placement === "transcript" ? "centered" : "start"}
 				here={here}
