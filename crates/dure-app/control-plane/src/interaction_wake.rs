@@ -942,6 +942,7 @@ async fn retry_round(
         if crate::child_result_delivery::awaiting_first_pass(state, queued).await {
             continue;
         }
+        attempted.insert(queued.delivery.receipt_id.to_string(), now);
         let session = SessionWatchKey::of_session(&queued.session);
         if exited.contains(&session) {
             continue;
@@ -965,7 +966,6 @@ async fn retry_round(
             }
             continue;
         }
-        attempted.insert(queued.delivery.receipt_id.to_string(), now);
         match retry_queued_wake(state, queued).await {
             Ok(Some(authority)) => {
                 limit_menu_held.insert(session, authority);

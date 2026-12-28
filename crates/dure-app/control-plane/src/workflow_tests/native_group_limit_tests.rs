@@ -1242,3 +1242,234 @@ async fn passing_fault_backoff_never_dismisses_antigravity_limit_menu() {
         "passing-fault backoff must never trigger limit-menu Escape"
     );
 }
+
+mod limit_menu_reading_tests {
+    use crate::limit_menu::{
+        LimitMenuResetReading, MAX_FRESH_ROOM_AGE_MS, POST_OPEN_ROOM_GRACE_MS, evaluate_reading,
+    };
+    use crate::provider_login_observation::ProviderLoginObservationV1;
+    use dure_provider_profile::login_usage::{GroupUsageWindowV1, LoginUsageV1, UsageWindowV1};
+
+    fn agy_reading(
+        captured_at_ms: i64,
+        used_percent: f64,
+        resets_at_ms: Option<i64>,
+    ) -> ProviderLoginObservationV1 {
+        ProviderLoginObservationV1 {
+            usage: LoginUsageV1 {
+                captured_at_ms: Some(captured_at_ms),
+                quota_groups: vec!["Gemini Models".into()],
+                group_windows: vec![GroupUsageWindowV1 {
+                    group: "Gemini Models".into(),
+                    window: "5h".into(),
+                    usage: UsageWindowV1 {
+                        used_percent,
+                        resets_at_ms,
+                        captured_at_ms,
+                    },
+                }],
+                ..LoginUsageV1::default()
+            },
+            ..ProviderLoginObservationV1::default()
+        }
+    }
+
+    #[test]
+    fn active_limit_waits_and_past_reset_proves_reset() {
+        let opened = 10_000_000;
+        let reset = opened + 30 * 60_000;
+        let reading = agy_reading(opened + 60_000, 100.0, Some(reset));
+
+        assert_eq!(
+            evaluate_reading(Some(&reading), Some("gemini-neon"), opened, None, reset - 1),
+            LimitMenuResetReading::Waiting {
+                resets_at_ms: reset
+            }
+        );
+        assert_eq!(
+            evaluate_reading(Some(&reading), Some("gemini-neon"), opened, None, reset),
+            LimitMenuResetReading::Reset
+        );
+    }
+
+    #[test]
+    fn stale_pre_stop_snapshots_never_prove_reset() {
+        let opened = 10_000_000;
+        let pre_stop_room = agy_reading(opened - 5 * 60_000, 95.0, Some(opened + 60_000));
+        assert_eq!(
+            evaluate_reading(
+                Some(&pre_stop_room),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + 10_000
+            ),
+            LimitMenuResetReading::Unknown
+        );
+
+        let lagging_room = agy_reading(opened + POST_OPEN_ROOM_GRACE_MS - 1, 95.0, None);
+        assert_eq!(
+            evaluate_reading(
+                Some(&lagging_room),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + POST_OPEN_ROOM_GRACE_MS
+            ),
+            LimitMenuResetReading::Unknown
+        );
+
+        let fresh_room = agy_reading(opened + POST_OPEN_ROOM_GRACE_MS, 0.0, None);
+        assert_eq!(
+            evaluate_reading(
+                Some(&fresh_room),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + POST_OPEN_ROOM_GRACE_MS + 1_000
+            ),
+            LimitMenuResetReading::Reset
+        );
+
+        let yesterday_full = agy_reading(opened - 60 * 60_000, 100.0, Some(opened - 1_000));
+        assert_eq!(
+            evaluate_reading(
+                Some(&yesterday_full),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + 5_000
+            ),
+            LimitMenuResetReading::Unknown
+        );
+    }
+
+    #[test]
+    fn full_window_without_reset_or_unknown_login_never_dismisses() {
+        let opened = 10_000_000;
+        let full_no_reset = agy_reading(opened + 1_000, 100.0, None);
+        assert_eq!(
+            evaluate_reading(
+                Some(&full_no_reset),
+                Some("gemini-neon"),
+                opened,
+                Some(opened + 5_000),
+                opened + 10_000
+            ),
+            LimitMenuResetReading::Unknown
+        );
+        let empty = ProviderLoginObservationV1::default();
+        assert_eq!(
+            evaluate_reading(
+                Some(&empty),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + 10 * 60_000
+            ),
+            LimitMenuResetReading::Unknown
+        );
+    }
+
+    #[test]
+    fn recorded_episode_reset_counts_when_no_newer_full_window_contradicts_it() {
+        let opened = 10_000_000;
+        let reset = opened + 20 * 60_000;
+        assert_eq!(
+            evaluate_reading(None, Some("gemini-neon"), opened, Some(reset), reset - 1),
+            LimitMenuResetReading::Waiting {
+                resets_at_ms: reset
+            }
+        );
+        assert_eq!(
+            evaluate_reading(None, Some("gemini-neon"), opened, Some(reset), reset),
+            LimitMenuResetReading::Reset
+        );
+        assert_eq!(
+            evaluate_reading(
+                None,
+                Some("gemini-neon"),
+                opened,
+                Some(opened - 1),
+                opened + 5_000
+            ),
+            LimitMenuResetReading::Unknown
+        );
+    }
+
+    #[test]
+    fn stale_unknown_reset_sibling_and_old_room_snapshot_never_prove_reset() {
+        let opened = 10_000_000;
+        let mut aged_sibling = agy_reading(opened + 120_000, 30.0, Some(opened + 7 * 86_400_000));
+        aged_sibling.usage.stale_unknown_groups = vec!["Gemini Models".into()];
+        assert_eq!(
+            evaluate_reading(
+                Some(&aged_sibling),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + 6 * 3_600_000
+            ),
+            LimitMenuResetReading::Unknown
+        );
+
+        let old_room = agy_reading(opened + 120_000, 20.0, None);
+        assert_eq!(
+            evaluate_reading(
+                Some(&old_room),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + 120_000 + MAX_FRESH_ROOM_AGE_MS + 1
+            ),
+            LimitMenuResetReading::Unknown
+        );
+    }
+
+    #[test]
+    fn reset_group_window_proves_reset_only_when_captured_after_menu_opened() {
+        let opened = 10_000_000;
+        let reset = opened + 30 * 60_000;
+        let make = |captured_at_ms: i64| ProviderLoginObservationV1 {
+            usage: LoginUsageV1 {
+                captured_at_ms: Some(captured_at_ms),
+                quota_groups: vec!["Gemini Models".into()],
+                reset_group_windows: vec![GroupUsageWindowV1 {
+                    group: "Gemini Models".into(),
+                    window: "5h".into(),
+                    usage: UsageWindowV1 {
+                        used_percent: 100.0,
+                        resets_at_ms: Some(reset),
+                        captured_at_ms,
+                    },
+                }],
+                ..LoginUsageV1::default()
+            },
+            ..ProviderLoginObservationV1::default()
+        };
+
+        let pre_open = make(opened - 5 * 60_000);
+        assert_eq!(
+            evaluate_reading(
+                Some(&pre_open),
+                Some("gemini-neon"),
+                opened,
+                None,
+                reset + 1_000
+            ),
+            LimitMenuResetReading::Unknown
+        );
+
+        let post_open = make(opened + 60_000);
+        assert_eq!(
+            evaluate_reading(
+                Some(&post_open),
+                Some("gemini-neon"),
+                opened,
+                None,
+                reset + 1_000
+            ),
+            LimitMenuResetReading::Reset
+        );
+    }
+}
