@@ -56,6 +56,9 @@ export function parseLaunchArgs(command, args) {
   if (opts.issue !== undefined && (!/^[1-9]\d*$/.test(opts.issue) || !Number.isSafeInteger(Number(opts.issue)))) {
     return { error: "--issue needs one positive issue number." };
   }
+  if (Object.hasOwn(opts, "idempotencyKey") && !opts.idempotencyKey) {
+    return { error: "--idempotency-key needs a nonempty key." };
+  }
   return { opts, plannedSpawn };
 }
 
