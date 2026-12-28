@@ -163,7 +163,7 @@ export function channelsSnapshot(
 export interface ChannelsFiles {
 	files: WorkspaceFiles;
 	/** Puts the bytes of a file a message carries in front of the person. */
-	show(file: TeamAttachment, bytes: Uint8Array<ArrayBuffer>): Promise<void>;
+	show(file: TeamAttachment, bytes: Uint8Array<ArrayBuffer>, target?: "default"): Promise<void>;
 }
 
 /** The most files one message carries, as the core counts them. */
@@ -212,6 +212,7 @@ export function channelsActions(
 ): TeamChannelsActions {
 	/** One file's bytes at a time: each takes memory for the whole file. */
 	let reading: Promise<unknown> = Promise.resolve();
+	const streamVideo = files?.files.streamVideo;
 	const readFile = async (key: ConversationKey, attachment: TeamAttachment, seq: number) => {
 		if (!files) throw new Error("team_files_unsupported");
 		const { conversation } = conversationOf(key);
@@ -395,9 +396,11 @@ export function channelsActions(
 			if ("refused" in head) throw new Error(head.refused.reason);
 			return head;
 		},
-		openAttachment: async (key, attachment, seq) => {
+		streamVideo: streamVideo && ((key, attachment, seq) =>
+			streamVideo(conversationOf(key).conversation, attachment, seq)),
+		openAttachment: async (key, attachment, seq, target) => {
 			if (!files) throw new Error("team_files_unsupported");
-			await files.show(attachment, await readFile(key, attachment, seq));
+			await files.show(attachment, await readFile(key, attachment, seq), target);
 		},
 		createChannel: async (organization, channel) => {
 			const outcome = await store.send(organization, { do: "create_channel", ...channel });

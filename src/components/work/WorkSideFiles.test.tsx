@@ -568,6 +568,70 @@ describe("WorkSideFiles", () => {
 		).toBeTruthy();
 	});
 
+	const clip = { ...imageFile, name: "demo.MP4", mediaType: "application/octet-stream", id: "file-video", bytes: 1700000 };
+
+	it("keeps the selected MP4 player through activity, without reading the whole attachment", async () => {
+		const release = vi.fn();
+		const streamVideo = vi.fn(async () => ({ src: "dure-media://localhost/test", release }));
+		const source = buildSource([clip]);
+		source.actions.streamVideo = streamVideo;
+		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+		const view = render(preview(source, clip));
+		const video = await screen.findByLabelText<HTMLVideoElement>(clip.name);
+		expect(video.controls).toBe(true);
+		expect(video.autoplay).toBe(false);
+		expect(video.getAttribute("src")).toBe("dure-media://localhost/test");
+		expect(streamVideo).toHaveBeenCalledWith(CONV_KEY, clip, 2);
+		view.rerender(preview(source, clip));
+		expect(screen.getByLabelText(clip.name)).toBe(video);
+		expect(streamVideo).toHaveBeenCalledTimes(1);
+		expect(mocks.readAttachment).not.toHaveBeenCalled();
+		expect(release).not.toHaveBeenCalled();
+		view.rerender(preview(source, imageFile));
+		expect(video.isConnected).toBe(false);
+		expect(release).toHaveBeenCalledTimes(1);
+		await screen.findByRole("img", { name: imageFile.name });
+	});
+
+	it("releases an unsupported video and keeps Open and Go to message", async () => {
+		const release = vi.fn();
+		const source = buildSource([clip]);
+		source.actions.streamVideo = async () => ({ src: "dure-media://localhost/test", release });
+		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+		const open = vi.spyOn(source.actions, "openAttachment");
+		render(preview(source, clip));
+		fireEvent.error(await screen.findByLabelText(clip.name));
+		expect(screen.queryByLabelText(clip.name)).toBeNull();
+		expect(release).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole("button", { name: t("work.side.files.goToMessage") })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("work.side.files.open") }));
+		expect(mocks.openAttachment).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(screen.getByRole("button", { name: t("panels.fileViewer.openInDefaultApp") }).hasAttribute("disabled")).toBe(false));
+		fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.openInDefaultApp") }));
+		expect(open).toHaveBeenLastCalledWith(CONV_KEY, clip, 2, "default");
+	});
+
+	it("releases a late stream after the tab is closed and never reads a video in the list", async () => {
+		const source = buildSource([clip]);
+		const release = vi.fn();
+		let finish!: () => void;
+		const streamVideo = vi.fn(() => new Promise<{ src: string; release: () => void }>((resolve) => {
+			finish = () => resolve({ src: "dure-media://localhost/test", release });
+		}));
+		source.actions.streamVideo = streamVideo;
+		const view = render(
+			<TeamChannelsProvider source={source}><WorkSideFiles conversation={CONV_KEY} /></TeamChannelsProvider>,
+		);
+		expect(streamVideo).not.toHaveBeenCalled();
+		view.rerender(preview(source, clip));
+		expect(streamVideo).toHaveBeenCalledTimes(1);
+		view.unmount();
+		await act(async () => finish());
+		expect(release).toHaveBeenCalledTimes(1);
+	});
+
 	it("keeps one image read and its zoom through activity, but reads again on a new source", async () => {
 		const source = buildSource([imageFile]);
 		const view = render(preview(source, imageFile));

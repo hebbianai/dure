@@ -9,6 +9,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { TextViewerBody } from "@/components/agents/chat/MessagePictures";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
+import { VideoViewerBody } from "@/components/files/VideoViewerBody";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { viewedText } from "@/components/team/TeamAttachments";
 import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -22,12 +23,13 @@ import { openExternalUrl } from "@/lib/platform/externalOpen";
 import {
 	fileKindLabel,
 	inlineImage,
+	isMp4Candidate,
 	showsInline,
 	textPreviewOf,
 } from "@/lib/team/attachmentKind";
 import { textHead } from "@/lib/team/attachmentTextHeads";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { ConversationKey, TeamAttachment, TeamChannelsActions } from "@/lib/team/teamModel";
+import type { AttachmentStream, ConversationKey, TeamAttachment, TeamChannelsActions } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { formatBytes } from "@/lib/usage/systemResources";
@@ -94,6 +96,7 @@ export function WorkSideFiles({
 	if (activePreview && source) {
 		return (
 			<FilePreviewPane
+				key={JSON.stringify([conversation, activePreview.seq, activePreview.attachment.id])}
 				actions={source.actions}
 				target={activePreview}
 				onBack={() => onClearFilePreview?.()}
@@ -285,6 +288,7 @@ function FilePreviewPane({
 }) {
 	const { attachment, conversation, seq } = target;
 	const isImage = showsInline(attachment);
+	const isVideo = isMp4Candidate(attachment);
 	const isText = !isImage && textPreviewOf(attachment) !== undefined;
 	const viewed = useMemo(
 		() => isText ? viewedText(actions, conversation, seq, attachment) : null,
@@ -355,12 +359,12 @@ function FilePreviewPane({
 		};
 	}, [actions, conversation, attachment, seq, isImage, isText, head]);
 
-	const openExternally = async () => {
+	const open = async (target?: "default") => {
 		if (opening) return;
 		setOpening(true);
 		setOpenFailed(false);
 		try {
-			await actions.openAttachment(conversation, attachment, seq);
+			await actions.openAttachment(conversation, attachment, seq, target);
 		} catch {
 			setOpenFailed(true);
 		} finally {
@@ -405,11 +409,22 @@ function FilePreviewPane({
 					variant="outline"
 					size="sm"
 					disabled={opening}
-					onClick={() => void openExternally()}
+					onClick={() => void open()}
 				>
 					<ExternalLink aria-hidden="true" className="size-3.5" />
 					{t("work.side.files.open")}
 				</Button>
+				{isVideo && (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={opening}
+						onClick={() => void open("default")}
+					>
+						{t("panels.fileViewer.openInDefaultApp")}
+					</Button>
+				)}
 				{openFailed && <ErrorText>{t("team.attachment.notOpened")}</ErrorText>}
 			</div>
 			<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -438,26 +453,71 @@ function FilePreviewPane({
 						flush={viewed.preview === "html"}
 					/>
 				)}
-				{content.kind === "external" && (
-					<div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-						<FileText
-							aria-hidden="true"
-							className="size-8 text-muted-foreground"
-						/>
-						<p className="m-0 text-xs font-medium text-foreground">
-							{attachment.name}
-						</p>
-						<p className="m-0 text-meta text-muted-foreground tabular-nums">
-							{fileDetail(attachment)}
-						</p>
-					</div>
-				)}
+				{content.kind === "external" && (isVideo && actions.streamVideo ? (
+					<VideoAttachment stream={actions.streamVideo} target={target} />
+				) : (
+					<FileDetails attachment={attachment} />
+				))}
 				{content.kind === "error" && (
 					<div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
 						<ErrorText>{t("work.side.files.previewFailed")}</ErrorText>
 					</div>
 				)}
 			</div>
+		</div>
+	);
+}
+
+function FileDetails({ attachment }: { attachment: TeamAttachment }) {
+	return (
+		<div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+			<FileText
+				aria-hidden="true"
+				className="size-8 text-muted-foreground"
+			/>
+			<p className="m-0 text-xs font-medium text-foreground">
+				{attachment.name}
+			</p>
+			<p className="m-0 text-meta text-muted-foreground tabular-nums">
+				{fileDetail(attachment)}
+			</p>
+		</div>
+	);
+}
+
+function VideoAttachment({ stream, target }: {
+	stream: NonNullable<TeamChannelsActions["streamVideo"]>;
+	target: WorkSidePreviewTarget;
+}) {
+	const { conversation, attachment, seq } = target;
+	const [player, setPlayer] = useState<AttachmentStream>();
+	const [failed, setFailed] = useState(false);
+	useEffect(() => {
+		if (failed) return;
+		let closed = false;
+		let current: AttachmentStream | undefined;
+		setPlayer(undefined);
+		void stream(conversation, attachment, seq).then((opened) => {
+			if (closed) return opened.release();
+			current = opened;
+			setPlayer(opened);
+		}).catch(() => {
+			if (!closed) setFailed(true);
+		});
+		return () => {
+			closed = true;
+			current?.release();
+		};
+	}, [stream, conversation, attachment, seq, failed]);
+
+	if (failed) return <FileDetails attachment={attachment} />;
+	return (
+		<div className="flex min-h-0 flex-1 flex-col items-center justify-center p-4">
+			{player ? (
+				<VideoViewerBody src={player.src} name={attachment.name} onError={() => setFailed(true)} />
+			) : (
+				<DureLoader size={14} label={t("work.conversation.reading")} />
+			)}
 		</div>
 	);
 }
