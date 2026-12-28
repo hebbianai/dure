@@ -25,6 +25,7 @@ import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFra
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelState";
 import { Alert } from "@/components/ui/alert";
+import { occupiedFolderConflictOffer } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
@@ -216,6 +217,15 @@ function StructuredAgentViewContent({
 	const accountFailure =
 		presentation.accountFailure ??
 		(localFailure?.scope === "account" ? localFailure.message : undefined);
+	const manageAccounts = backend ? undefined : () => setAccountsOpen(true);
+	const folderConflict = occupiedFolderConflictOffer({
+		failure: accountFailure,
+		currentAccountId: currentAccount?.id ?? agentCredentialReferenceId(agent),
+		targetAccountId: presentation.failedAccountId,
+		alternativeId: presentation.failedAlternativeAccountId,
+		choiceOf: accountChoices.choiceOf,
+		addAccount: manageAccounts ?? signIn.actions?.add,
+	});
 	const conversationFailure =
 		(localFailure?.scope === "conversation"
 			? localFailure.message
@@ -339,6 +349,7 @@ function StructuredAgentViewContent({
 							waitingAccountId={presentation.waitingAccountId}
 							waitingKeepsCurrent={presentation.waitingKeepsCurrent}
 							signInTarget={signInTarget}
+							folderConflict={folderConflict}
 							hostName={hostName}
 							accountBusy={presentation.accountBusy}
 							allowCurrentAccountReselect={
@@ -348,15 +359,15 @@ function StructuredAgentViewContent({
 							disabledTitle={sourceUnavailableTitle ?? t("common.paneAccount")}
 							onSwitch={(accountId) =>
 								send({ kind: "switch_account", accountId }, "account", (go) =>
-									servers.switchTo(accountId, go),
+									accountChoices.choiceOf(accountId)?.blocked
+										? go()
+										: servers.switchTo(accountId, go),
 								)
 							}
 							onApplyNow={() => {}}
 							onCancel={() => {}}
 							// Accounts added here never reach a remote backend's host.
-							onManageAccounts={
-								backend ? undefined : () => setAccountsOpen(true)
-							}
+							onManageAccounts={manageAccounts}
 						/>,
 					)}
 				{supportsStructuredChat(agent.provider) &&

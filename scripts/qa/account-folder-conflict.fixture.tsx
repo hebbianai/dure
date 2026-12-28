@@ -8,7 +8,7 @@
 import { createRoot } from "react-dom/client";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
-import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { ensureLangLoaded, listOf, setLang, t } from "@/lib/i18n";
 import "@/index.css";
 
 const asked = new URLSearchParams(location.search).get("scene") ?? "few";
@@ -60,7 +60,7 @@ async function render() {
 	const showConflict = scene !== "menu";
 	const conflictSentence = t("agents.accountSwitch.unchanged", {
 		reason: t("agents.accountSwitch.accountFolder", {
-			entries: "skills, sessions",
+			entries: listOf(["skills", "sessions"]),
 		}),
 	});
 	const failure = showConflict

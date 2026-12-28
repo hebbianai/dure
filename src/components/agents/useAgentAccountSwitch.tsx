@@ -24,6 +24,7 @@ import {
 	isTargetSignedOut,
 	missingLoginFailure,
 	occupiedFolderAlternative,
+	occupiedFolderConflictOffer,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
@@ -473,38 +474,14 @@ export function useAgentAccountSwitch({
 				setAccountsOpen(true);
 			}
 		: undefined;
-	const folderConflict =
-		accountFailure && isOccupiedFolderFailure(accountFailure)
-			? (() => {
-					// Alternative account comes solely from the backend's
-					// authoritative `details.alternative` (provider_recovery_api::suggested);
-					// resolve only its display choice here (#3530).
-					const preferred = occupiedConflict?.alternativeId
-						? accountChoices.choiceOf(occupiedConflict.alternativeId)
-						: undefined;
-					const altChoice =
-						preferred &&
-						preferred.id !== effectiveAccountId &&
-						preferred.id !== occupiedConflict?.targetId &&
-						!preferred.blocked
-							? preferred
-							: undefined;
-					const addAccount = manageAccounts ?? signIn.actions?.add;
-					return altChoice || addAccount
-						? {
-								...(altChoice
-									? {
-											switchAlternative: {
-												id: altChoice.id,
-												name: accountChoiceLabel(altChoice),
-											},
-										}
-									: {}),
-								...(addAccount ? { addAccount } : {}),
-							}
-						: undefined;
-				})()
-			: undefined;
+	const folderConflict = occupiedFolderConflictOffer({
+		failure: accountFailure,
+		currentAccountId: currentAccount?.id ?? effectiveAccountId,
+		targetAccountId: occupiedConflict?.targetId,
+		alternativeId: occupiedConflict?.alternativeId,
+		choiceOf: accountChoices.choiceOf,
+		addAccount: manageAccounts ?? signIn.actions?.add,
+	});
 
 	return {
 		choiceOf: accountChoices.choiceOf,

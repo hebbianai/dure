@@ -8,11 +8,17 @@ import {
 	isSwitchReplaceable,
 	isSwitchUnconfirmed,
 	isSwitchUnderWay,
+	occupiedFolderAlternative,
+	occupiedFolderConflictOffer,
 	sharingNotAgreed,
 	sharingUnsupported,
 	switchFailurePasses,
 	switchMayWorkAgain,
 } from "@/lib/agents/accountSwitchFailure";
+import {
+	AgentSessionWindowCommandError,
+	agentSessionWindowCommandRefusal,
+} from "@/lib/workspace/window/agentSessionWindowCommandRefusal";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { listOf, t } from "@/lib/i18n";
 import {
@@ -333,6 +339,50 @@ describe("why an account switch did not happen (#2046)", () => {
 		expect(accountSwitchFailureSentence(ownFailure)).toBe(
 			unchanged(t("agents.accountSwitch.accountFolder", { entries: "skills" })),
 		);
+		// Survives the large-window command bridge unchanged (#3530).
+		const bridgedRefusal = agentSessionWindowCommandRefusal(ownFailure);
+		expect(bridgedRefusal.details?.alternative).toBe("spare");
+		const bridgedError = new AgentSessionWindowCommandError(
+			(ownFailure as Error).message,
+			bridgedRefusal,
+		);
+		expect(occupiedFolderAlternative(bridgedError)).toBe("spare");
+		// Live backend details.alternative is never suppressed by stale cached
+		// blockedProfiles, and canonical IDs prevent offering current/target.
+		const choices = [
+			{ id: "home", name: "Home", dir: "/accounts/codex-home" },
+			{ id: "work", name: "Work", dir: "/accounts/codex-work" },
+			{
+				id: "spare",
+				name: "Spare",
+				dir: "/accounts/codex-spare",
+				blocked: {
+					check: "credential_overlay_wrong_type",
+					names: ["skills"],
+					more: 0,
+				},
+			},
+		];
+		const choiceOf = (id: string | null | undefined) =>
+			choices.find((c) => c.id === id || c.dir.endsWith(`/${id}`));
+		expect(
+			occupiedFolderConflictOffer({
+				failure: (ownFailure as Error).message,
+				currentAccountId: "codex-home",
+				targetAccountId: "codex-work",
+				alternativeId: "spare",
+				choiceOf,
+			}),
+		).toEqual({ switchAlternative: { id: "spare", name: "Spare" } });
+		expect(
+			occupiedFolderConflictOffer({
+				failure: (ownFailure as Error).message,
+				currentAccountId: "codex-home",
+				targetAccountId: "codex-work",
+				alternativeId: "home",
+				choiceOf,
+			}),
+		).toBeUndefined();
 		for (const details of [{ reasonCheck: "credential_v9" }, undefined]) {
 			expect(await sentence(refusedBefore(UNAVAILABLE, details))).toBe(
 				unchanged(t("agents.chat.runtimeRepair.signInCause")),

@@ -2,6 +2,7 @@
 // person can do, and whether the agent still runs (#2046). It is worded once,
 // where its facts are known, and travels as `<code>: <sentence>`, so the pane,
 // its large window, a waiting switch and the phone all say the same.
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { credentialAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -14,6 +15,7 @@ import {
 	parkedCheckWords,
 	underWayWords,
 } from "@/lib/agents/ownLoginCause";
+import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { listOf, t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -149,6 +151,58 @@ export function occupiedFolderAlternative(failure: unknown): string | undefined 
 		return failure.details.alternative;
 	}
 	return undefined;
+}
+
+/** Recovery actions offered beside an occupied-folder refusal (#3530):
+ * the backend's authoritative `details.alternative` (resolved only to its
+ * display choice, never re-filtered against stale cached `blockedProfiles`)
+ * and/or separate sign-in. Shared by Terminal, Work, and Chat switchers. */
+export function occupiedFolderConflictOffer({
+	failure,
+	currentAccountId,
+	targetAccountId,
+	alternativeId,
+	choiceOf,
+	addAccount,
+}: {
+	failure: string | undefined;
+	currentAccountId: string | null | undefined;
+	targetAccountId: string | null | undefined;
+	alternativeId: string | undefined;
+	choiceOf(id: string | null | undefined): AccountChoice | undefined;
+	addAccount?: () => void;
+}):
+	| {
+			readonly switchAlternative?: { readonly id: string; readonly name: string };
+			readonly addAccount?: () => void;
+	  }
+	| undefined {
+	if (!failure || !isOccupiedFolderFailure(failure)) return undefined;
+	const preferred = alternativeId ? choiceOf(alternativeId) : undefined;
+	const currentCanonical = currentAccountId
+		? (choiceOf(currentAccountId)?.id ?? currentAccountId)
+		: null;
+	const targetCanonical = targetAccountId
+		? (choiceOf(targetAccountId)?.id ?? targetAccountId)
+		: null;
+	const altChoice =
+		preferred &&
+		preferred.id !== currentCanonical &&
+		preferred.id !== targetCanonical
+			? preferred
+			: undefined;
+	if (!altChoice && !addAccount) return undefined;
+	return {
+		...(altChoice
+			? {
+					switchAlternative: {
+						id: altChoice.id,
+						name: accountChoiceLabel(altChoice),
+					},
+				}
+			: {}),
+		...(addAccount ? { addAccount } : {}),
+	};
 }
 
 /** A switch that would change an account nobody agreed to yet. */
