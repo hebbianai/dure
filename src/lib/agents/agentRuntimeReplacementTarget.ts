@@ -57,7 +57,9 @@ export interface AgentRuntimeRepairTargetV1 {
 interface AgentRuntimeRepairExpectedTargetV1 {
 	readonly interactionProfile: AgentRuntimeInteractionProfileV1;
 	readonly executionProfile: AgentExecutionProfileV1;
-	readonly launchSelection: DureAgentRuntimeLaunchSelectionV1;
+	/** Only what was asked for: without it the backend starts the agent on the
+	 * model and effort its conversation last ran on. */
+	readonly launchSelection?: DureAgentRuntimeLaunchSelectionV1;
 }
 
 export type AgentRuntimeReplacementTargetV1 =
@@ -85,9 +87,8 @@ function sameLaunchSelection(
 
 function requestedLaunchSelection(
 	required: DureAgentRuntimeRepairIntentV1,
-	requested: DureAgentRuntimeLaunchSelectionTargetV1 | undefined,
+	requested: DureAgentRuntimeLaunchSelectionTargetV1,
 ): DureAgentRuntimeLaunchSelectionV1 {
-	if (!requested) return required.sourceLaunchSelection;
 	return {
 		model: requested.model,
 		effort: requested.effort,
@@ -174,7 +175,14 @@ export function resolveAgentRuntimeReplacementTarget(
 	const expected = {
 		interactionProfile: target.interactionProfile,
 		executionProfile,
-		launchSelection: requestedLaunchSelection(required, target.launchSelection),
+		...(target.launchSelection
+			? {
+					launchSelection: requestedLaunchSelection(
+						required,
+						target.launchSelection,
+					),
+				}
+			: {}),
 	};
 	return { kind: "ready", target: expected };
 }
@@ -198,7 +206,10 @@ export function agentRuntimeReplacementResultMatches(
 			result.executionProfile,
 			plan.target.executionProfile,
 		) &&
-		sameLaunchSelection(result.launchSelection, plan.target.launchSelection)
+		(plan.target.launchSelection
+			? sameLaunchSelection(result.launchSelection, plan.target.launchSelection)
+			: result.launchSelection.permissionMode ===
+				required.sourceLaunchSelection.permissionMode)
 	);
 }
 

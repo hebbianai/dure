@@ -1750,11 +1750,13 @@ fn recorded_at(value: &Value) -> Option<String> {
 pub enum SessionModel {
     /// The model its latest main-thread turn ran with.
     Recorded(String),
-    /// Claude's limit message since its latest turn names the model whose
-    /// own window that turn ran out of, as Claude shows it: `Fable`. Only a
-    /// window the account reports for that name makes it a model; any other
-    /// name, such as `Extra usage`, leaves the model unknown, not the turn's.
-    LimitHit(String),
+    /// A record since its latest turn names the model as the provider shows
+    /// it. Claude's limit message names the one whose own window that turn ran
+    /// out of: `Fable`. Only a window the account reports for that name makes
+    /// it a model; any other name, such as `Extra usage`, leaves the model
+    /// unknown, not the turn's. agy names one the person picked with their
+    /// next prompt: `Gemini 4 Neon (High)`.
+    Shown(String),
     /// No turn records one: it runs the model it was started with.
     Unrecorded,
     /// The person ran `/model` in Claude Code after its latest turn. The
@@ -1765,7 +1767,8 @@ pub enum SessionModel {
 /// The model the conversation runs now: [`read_session_settings_roots`]'s,
 /// unless a record since its latest turn says more: Claude's limit message
 /// names the model whose window ran out, and a `/model` makes it unknown
-/// (#2662). Records written before `written_since_ms` say nothing, as there.
+/// (#2662); agy's prompt names the one picked before it, also where the turn
+/// then failed without a reply (#1925). Records written before `written_since_ms` say nothing, as there.
 pub fn read_session_model_roots(
     roots: &TranscriptRoots,
     provider: &str,
@@ -1774,12 +1777,24 @@ pub fn read_session_model_roots(
 ) -> Result<SessionModel, String> {
     let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     let claude = provider == "claude";
+    let agy = provider == "antigravity";
     let says = |value: Value| {
         if claude && claude_model_command(&value) {
             return Some(SessionModel::ChangedSince);
         }
         if let Some(model) = claude.then(|| claude_limit_model(&value)).flatten() {
-            return Some(SessionModel::LimitHit(model));
+            return Some(SessionModel::Shown(model));
+        }
+        if let Some(model) = agy
+            .then(|| antigravity::antigravity_picked_model(&value))
+            .flatten()
+        {
+            return Some(SessionModel::Shown(model.to_owned()));
+        }
+        // Its own quota group limits a model without a level too.
+        if agy {
+            let (model, _) = antigravity::antigravity_step_model(&value)?;
+            return Some(SessionModel::Recorded(model.to_owned()));
         }
         turn(&value).map(|settings| {
             settings
