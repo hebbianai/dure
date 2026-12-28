@@ -589,3 +589,28 @@ fn qwen_without_the_status_preset_or_with_a_wrapped_footer_still_takes_the_paste
         );
     }
 }
+
+// ui.statusLine disabled. The mode hint uses Tab on Windows. In 0.33
+// the translated shortcut marker can touch the next word or follow one.
+#[test]
+fn qwen_after_focus_out_needs_a_recognisable_footer_below_the_empty_editor() {
+    for (inset, footer, empty) in [
+        (false, "auto-accept edits (shift + tab to c…", true),
+        (false, "YOLO mode (shift + tab to cycle)", true),
+        (false, "plan mode (tab to cycle)", true),
+        (true, "?로 단축키 표시", true),
+        (true, "按 ? 查看快捷键", true),
+        (true, "a custom status line", false),
+        (false, "auto-accept edits (shift + …", false),
+    ] {
+        let frame = String::from_utf8(qwen(40, inset, "", false, true)).unwrap();
+        let (editor, _) = frame.split_once("  ➜ ").unwrap();
+        let parked = if inset { "" } else { "\r\n" };
+        let mut replay = ready("qwen-code", 40, false);
+        draws(
+            &mut replay,
+            format!("{editor}  {footer}{parked}\x1b[?25l").as_bytes(),
+        );
+        assert_eq!(replay.at_empty_qwen_editor(), empty, "{footer}");
+    }
+}
