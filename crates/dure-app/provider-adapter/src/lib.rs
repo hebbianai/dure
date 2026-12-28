@@ -409,14 +409,16 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "auggie",
         executable: "auggie",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--instruction")),
+        // Auggie 1.x stops parsing options and @files at --, but still
+        // dispatches a leading slash as a command when it takes the prompt.
+        prompt_delivery: PromptDelivery::FramedPositional,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
-        resume: ResumeArgument::Adjacent(&["--resume"]),
+        resume: ResumeArgument::Adjacent(&["--session"]),
         exact_identity_is_uuid: false,
         accepts_input_while_working: false,
         launch_features: &[],
@@ -892,6 +894,7 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     } {
         if !safe_cli_identity(reference)
             || (exact && adapter.exact_identity_is_uuid && !exact_uuid_identity(reference))
+            || (exact && adapter.provider_id == "auggie" && !exact_auggie_session_id(reference))
         {
             return Err(failure("conversation_resume_identity_invalid"));
         }
@@ -1127,6 +1130,16 @@ pub fn exact_uuid_identity(value: &str) -> bool {
                 byte.is_ascii_hexdigit()
             }
         })
+}
+
+// Auggie's --session takes the first prefix match or a file path. Only
+// complete session IDs (UUIDs or ULIDs) identify an exact conversation.
+fn exact_auggie_session_id(value: &str) -> bool {
+    exact_uuid_identity(value)
+        || (value.len() == 26
+            && value
+                .bytes()
+                .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b.to_ascii_uppercase())))
 }
 
 fn adapter(provider_id: &ProviderIdV1) -> Option<&'static NativeProviderAdapter> {
