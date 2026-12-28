@@ -28,7 +28,7 @@ import { conversationKey } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import { noteHostTools } from "@/lib/ssh/hostTools";
-import { PROVIDERS, type Provider } from "@/types";
+import { PROVIDERS, type Provider, type SshHostConfig } from "@/types";
 
 const fixture = vi.hoisted(() => ({
 	lead: undefined as unknown,
@@ -36,7 +36,7 @@ const fixture = vi.hoisted(() => ({
 	offline: false,
 	isRepo: true,
 	projects: [] as { id: string; name: string; path: string; kind: "local"; isRepo: boolean }[],
-	hosts: [] as { id: string; name: string }[],
+	hosts: [] as Pick<SshHostConfig, "id" | "name" | "host" | "port" | "user">[],
 	providers: ["claude", "codex", "kimi"] as Provider[],
 	installed: [] as Provider[],
 	installedDetected: false,
@@ -619,10 +619,10 @@ describe("N1: launch progress feedback and send button tooltip", () => {
 	});
 
 	it("shows how far the download of a server's tools is while an agent starts there", () => {
-		const box1 = { id: "box", name: "box", host: "10.0.0.1", port: 22, user: "dev" };
-		const said = { host: "10.0.0.1", port: 22, user: "dev", received: 0, total: null, error: null };
-		fixture.hosts = [box1];
-		useWorkNewStore.getState().change({ hostId: box1.id });
+		const server = { id: "box", name: "box", host: "10.0.0.1", port: 22, user: "dev" };
+		const said = { ...server, received: 0, total: null, error: null };
+		fixture.hosts = [server];
+		useWorkNewStore.getState().change({ hostId: server.id });
 		render(<WorkNewComposer launch={vi.fn<StartNewAgent>(() => new Promise(() => {}))} />);
 		write("Fix the build there");
 		fireEvent.submit(box().closest("form")!);
@@ -715,7 +715,7 @@ describe("N4: pre-send missing-CLI setup banner", () => {
 	it("never fires for a remote SSH host or cloud destination", () => {
 		fixture.installedDetected = true;
 		fixture.installed = [];
-		fixture.hosts = [{ id: "host-1", name: "Build box" }];
+		fixture.hosts = [{ id: "host-1", name: "Build box", host: "10.0.0.1", port: 22, user: "dev" }];
 		useWorkNewStore.getState().change({ provider: "codex", hostId: "host-1" });
 		const view = render(<WorkNewComposer />);
 		expect(
@@ -865,7 +865,7 @@ describe("N10: direct local folder picker and smart empty-list History shortcut"
 
 	it("opens the remote folder browser instead of the local OS picker for SSH hosts", () => {
 		fixture.tauri = true;
-		fixture.hosts = [{ id: "host-1", name: "Build box" }];
+		fixture.hosts = [{ id: "host-1", name: "Build box", host: "10.0.0.1", port: 22, user: "dev" }];
 		useWorkNewStore.getState().change({ hostId: "host-1" });
 		render(<WorkNewComposer />);
 
