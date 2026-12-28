@@ -311,6 +311,10 @@ async fn corrected_successor_intent(
             .continues_turn_stopped_by
             .filter(|_| same_model && !current.intent.moves_account()),
     );
+    let intent = Box::pin(super::session_settings::with_recorded_chat_selection(
+        state, intent,
+    ))
+    .await;
     intent.validate_after_stopped_source().map_err(|_| {
         super::super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid")
     })?;

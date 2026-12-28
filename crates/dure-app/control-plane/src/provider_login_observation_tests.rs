@@ -710,6 +710,8 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
             login.usage.weekly.map(|window| window.used_percent),
             Some(100.0)
         );
+        // Paid usage is no room for a start that Dure sends to the cloud.
+        assert!(!login.has_included_room(15.0), "{id}");
         // A model's own weekly window is not the account's limit.
         assert!(login.exhausted_for_model(Some("fable")), "{id}");
     }
@@ -731,6 +733,7 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         Some((Some(60.0), (NOW_S - 60) * 1000))
     );
     assert_eq!(room.limit_resets_at_ms(), Some(reset_ms));
+    assert!(room.has_included_room(15.0));
     // An active session's newer statusLine reading wins, and the check's
     // extra usage still covers its full window.
     let line = observe_as("acc-line");
@@ -1120,6 +1123,7 @@ fn registered_login_clears_login_expires_at_when_signed_out_report_applies() {
         credential_generation: "credential-v2-work".into(),
     };
     let mut login = RegisteredLoginObservationV1 {
+        first_setup_open: None,
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(true),
         first_setup_open: None,
