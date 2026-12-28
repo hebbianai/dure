@@ -28,7 +28,6 @@ pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
 mod held_hosts;
-mod hub_agent_context;
 mod hub_agent_spawn;
 pub mod hub_client;
 pub mod hub_conversation;
@@ -3738,7 +3737,6 @@ pub fn run() {
             hub_conversation::hub_conversation_image,
             hub_conversation::hub_agent_chat_timeline,
             hub_conversation::hub_agent_chat_action,
-            hub_agent_context::hub_agent_context,
             hub_watch::hub_agent_chat_watch,
             hub_watch::hub_conversation_watch,
             hub_watch::hub_personal_watch,
@@ -3859,7 +3857,6 @@ mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -3904,7 +3901,6 @@ mod tests {
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
-                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
@@ -3958,7 +3954,6 @@ mod tests {
             (None, None, None),
         ] {
             let ack = dure_hub_protocol::hello::HubHelloAck {
-                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
@@ -4000,7 +3995,6 @@ mod tests {
         nameless.server = None;
         catalog.server_folder_questions.push(nameless);
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4030,7 +4024,6 @@ mod tests {
         let catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let ack = || dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4136,7 +4129,6 @@ mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
@@ -4217,7 +4209,6 @@ mod tests {
 
     fn probe_of(catalog: &dure_hub_protocol::HubCatalog) -> HubProbe {
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
