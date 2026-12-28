@@ -267,10 +267,7 @@ pub(crate) async fn terminal_reading(
             }
             _ => None,
         });
-    // `agent_recovery::limit_dialog` is the single classifier for Claude's
-    // `terminal_dialog` episodes (`state.native_limits`). Never shortcut while
-    // `Pending`, or Pass 1 races ahead of `limit_dialog` and sends an
-    // ungrouped notice without the reset time or model scope.
+    // `agent_recovery::limit_dialog` is the single classifier for Claude dialogs.
     let dialog_limit = match shown.terminal_dialog().filter(|_| {
         dure_provider_profile::transcript::writes_api_errors(selection.provider_id.as_str())
     }) {
@@ -294,8 +291,7 @@ pub(crate) async fn terminal_reading(
         .await;
     let window = match &login {
         Some(login) => {
-            // Prefer the model `limit_dialog` already read from Claude's live
-            // conversation; otherwise resolve the terminal's running model.
+            // Prefer `limit_dialog`'s model; otherwise resolve the running model.
             if let Some(model) = dialog_limit
                 .as_ref()
                 .and_then(|(models, _)| models.as_deref())
@@ -336,9 +332,7 @@ pub(crate) async fn terminal_reading(
         ),
         None => {
             let unattempted = unattempted(state, &selection.provider_id, now_ms).await?;
-            // With recovery active and Claude's limit dialog confirmed without
-            // a usage reading yet (`LimitDecisionV1::Undecided`), recovery is
-            // waiting for a newer usage reading to move the agent.
+            // Recovery active + Claude dialog confirmed without usage reading yet.
             if unattempted == LimitRecovery::Undecided
                 && matches!(dialog_limit, Some((_, None)))
                 && window.is_none()

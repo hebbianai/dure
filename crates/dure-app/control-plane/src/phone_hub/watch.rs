@@ -640,9 +640,7 @@ impl Watch {
         let known = owner.heard(runtime, &shown.key);
         let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
-        // When the phone has "Messages from agents" off, limit notices are
-        // held back by `held_by_rules`, so the old Failure/Question alert
-        // goes out instead once recovery is not moving the agent (#4724).
+        // With "Messages from agents" off, keep old alerts once not moving (#4724).
         let phone_takes_notice = owner.rules().agent_messages;
         let suppress_for_limit = match limit {
             limit_notices::LimitObserved::Moving => true,
@@ -655,8 +653,6 @@ impl Watch {
             {
                 FaultCallV1::Never
             }
-            // Keep the episode unheard while recovery moves or settles it so
-            // giving up later still delivers the fallback alert.
             limit_notices::LimitObserved::Moving => FaultCallV1::NotYet,
             limit_notices::LimitObserved::Stopped => FaultCallV1::Now,
             limit_notices::LimitObserved::None => match due.as_ref().map(|episode| episode.kind) {
@@ -808,9 +804,6 @@ impl Watch {
         .unwrap_or(FaultCallV1::Now)
     }
 
-    /// Whether a provider's terminal dialog calls the person as a question:
-    /// delegates to `agent_recovery::passing_fault::dialog_calls_person` so
-    /// the watch stays provider-agnostic and shares the same grace window.
     async fn dialog_calls(&self, shown: &Shown) -> FaultCallV1 {
         let dialog = shown
             .failure

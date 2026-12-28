@@ -2911,162 +2911,171 @@ async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
     }
 }
 
-fn claude_terminal_dialog(epoch: &str, attention_id: &str) -> Value {
-    let mut state = state(epoch, 0, Some(("input_required", attention_id)));
-    state["input_reason"] = "terminal_dialog".into();
-    state
-}
-
-/// Claude shows its account limit in a `terminal_dialog`, which reaches the
-/// Host as `input_required` (#2662, #4724). Once `native_limits` confirms it
-/// is a limit (with or without a known reset), the phone receives the limit
-/// notice naming the agent instead of "An agent is waiting for your answer.".
-/// A non-limit Claude dialog is held until ruled out, then alerts as a question.
-#[tokio::test(flavor = "multi_thread")]
-async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
-    use crate::agent_recovery::{LimitDecisionV1, ReachedRefreshV1};
-
+async fn limit_setup(
+    agent_messages: bool,
+    claude_dialogs: &[(&str, &str)],
+    converse: &[&str],
+    extra: &[(&str, &str)],
+) -> (Watched, PushToken, Vec<AgentIdV1>) {
     let mut watched = Watched::hosting().await;
     let phone = watched.phone("aa", PushPreference::All);
     watched
         .alerting()
         .owner
-        .follow_rules(dure_phone_hub::alerts::AlertRules {
-            agent_messages: true,
-        });
+        .follow_rules(dure_phone_hub::alerts::AlertRules { agent_messages });
     watched.hosts.state.phone_hub.notices =
         crate::phone_hub::notices::Notices::new(watched.home.path(), true);
-
-    // Seed baseline working readings for three Claude agents so the next pass
-    // sees fresh dialog transitions rather than a first-look seed.
-    let agent_reset = watched.hosts.add("reset-agent", "claude").await;
-    let agent_no_reset = watched.hosts.add("no-reset-agent", "claude").await;
-    let agent_plain = watched.hosts.add("plain-agent", "claude").await;
-    for name in ["reset-agent", "no-reset-agent", "plain-agent"] {
-        let mut working = state(&format!("{name}-terminal"), 0, None);
-        working["activity"] = "working".into();
-        watched.hosts.inspect(name, "claude", &working);
-        watched.hosts.show(name, working);
+    let mut ids = Vec::new();
+    for (n, p) in claude_dialogs
+        .iter()
+        .map(|(n, _)| (*n, "claude"))
+        .chain(extra.iter().copied())
+    {
+        ids.push(watched.hosts.add(n, p).await);
+        if converse.contains(&n) {
+            watched.hosts.converse(n).await;
+        }
+        let mut w = state(&format!("{n}-terminal"), 0, None);
+        w["activity"] = "working".into();
+        watched.hosts.inspect(n, p, &w);
+        watched.hosts.show(n, w);
     }
     assert_eq!(watched.pass().await, []);
+    for (n, a) in claude_dialogs {
+        let mut d = state(&format!("{n}-terminal"), 0, Some(("input_required", a)));
+        d["input_reason"] = "terminal_dialog".into();
+        watched.hosts.inspect(n, "claude", &d);
+        watched.hosts.show(n, d);
+    }
+    (watched, phone, ids)
+}
 
-    // All three now show terminal_dialog.
-    // - reset-agent: confirmed limit WITH a known reset 1 hour ahead.
-    // - no-reset-agent: confirmed limit WITHOUT a known reset (Undecided).
-    // - plain-agent: not yet decided (Unread) -> held on Pass 1.
-    let d_reset = claude_terminal_dialog("reset-agent-terminal", "dialog-reset");
-    let d_no_reset = claude_terminal_dialog("no-reset-agent-terminal", "dialog-no-reset");
-    let d_plain = claude_terminal_dialog("plain-agent-terminal", "dialog-plain");
-    watched.hosts.inspect("reset-agent", "claude", &d_reset);
-    watched.hosts.show("reset-agent", d_reset);
-    watched
-        .hosts
-        .inspect("no-reset-agent", "claude", &d_no_reset);
-    watched.hosts.show("no-reset-agent", d_no_reset);
-    watched.hosts.inspect("plain-agent", "claude", &d_plain);
-    watched.hosts.show("plain-agent", d_plain);
-
-    let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
-    let reset_at_ms = now_ms + 3_600_000;
-    let state = Arc::new(watched.hosts.state);
-    let (_, mut events) = state.phone_hub.notices.join().unwrap();
-    let clock = Arc::clone(&watched.clock);
-    let read_clock = move || clock.load(Ordering::SeqCst);
-    let mut pass = HostPass::default();
-    let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
-
-    state.native_limits.decide(
-        &agent_reset,
-        "reset-agent-terminal",
-        "dialog-reset",
-        LimitDecisionV1::Reached {
-            models: None,
-            resets_at_ms: reset_at_ms,
-            refresh: ReachedRefreshV1::UntilEpisodeEnds,
+async fn claude_pool(st: &ServiceState, key: &str, now: i64) {
+    use dure_app::{ProviderCredentialProfileV1 as P, ProviderRecoveryAccountV1 as A};
+    let pid = ProviderIdV1::new("claude").unwrap();
+    let acc = |id: &str| A {
+        profile: P {
+            schema_version: 1,
+            provider_id: pid.clone(),
+            reference_id: id.into(),
+            credential_generation: format!("gen-{id}"),
         },
-        None,
-    );
-    state.native_limits.decide(
-        &agent_no_reset,
-        "no-reset-agent-terminal",
-        "dialog-no-reset",
-        LimitDecisionV1::Undecided { read_at_ms: None },
-        None,
-    );
-    state.native_limits.decide(
-        &agent_plain,
-        "plain-agent-terminal",
-        "dialog-plain",
-        LimitDecisionV1::Unread {
-            first_looked_at_ms: now_ms,
-        },
-        None,
-    );
-
-    assert!(
-        owns_limit(
-            &state,
-            &agent_reset,
-            "hmux:reset-agent-session:reset-agent-terminal:attention:dialog-reset",
-            now_ms,
+        name: id.into(),
+    };
+    st.store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: pid.clone(),
+                expected_revision: 0,
+                idempotency_key: key.into(),
+                enabled: true,
+                accounts: vec![acc("account-a"), acc("account-b")],
+                continue_after_reset: false,
+                groups: Vec::new(),
+            },
+            now,
         )
-        .await
-    );
-    assert!(
-        owns_limit(
-            &state,
-            &agent_no_reset,
-            "hmux:no-reset-agent-session:no-reset-agent-terminal:attention:dialog-no-reset",
-            now_ms,
-        )
-        .await
-    );
-    assert!(
-        !owns_limit(
-            &state,
-            &agent_plain,
-            "hmux:plain-agent-session:plain-agent-terminal:attention:dialog-plain",
-            now_ms,
-        )
-        .await
-    );
-
-    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
         .await
         .unwrap();
-    watch.settled().await;
+}
 
-    // Collect the two desktop/hub limit notices: one with reset, one without.
-    let mut noticed = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        noticed.push(event);
-    }
-    assert_eq!(
-        noticed.len(),
-        2,
-        "both limit dialogs produce a limit notice"
+async fn prep_attempt(st: &ServiceState, a: &AgentIdV1, n: &str, att: &str, now: i64) -> String {
+    let f = AgentNativeTurnFailureV1 {
+        terminal_epoch: format!("{n}-terminal"),
+        attention_id: att.into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now,
+        turn_completed_count: None,
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    st.store
+        .prepare_agent_recovery(a, now, Some((&f).into()))
+        .await
+        .unwrap()
+        .unwrap()
+        .attempt_id()
+        .to_owned()
+}
+
+async fn pass_once(st: &ServiceState, p: &mut HostPass, w: &mut AlertWatch) {
+    p.read(st, &mut [w as &mut dyn HostReader]).await.unwrap();
+    w.settled().await;
+}
+
+fn limit_watch(
+    watched: &Watched,
+    st: &Arc<ServiceState>,
+) -> (
+    HostPass,
+    AlertWatch,
+    tokio::sync::broadcast::Receiver<crate::phone_hub::notices::NoticeEvent>,
+) {
+    let (_, evs) = st.phone_hub.notices.join().unwrap();
+    let clk = Arc::clone(&watched.clock);
+    let w = AlertWatch::start(
+        st,
+        Arc::downgrade(st),
+        Arc::new(move || clk.load(Ordering::SeqCst)),
     );
-    let reset_event = noticed
-        .iter()
-        .find(|e| e.sender.as_ref().map(|s| s.key.as_str()) == Some("reset-agent-session"))
-        .expect("limit notice for reset-agent");
+    (HostPass::default(), w, evs)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
+    use crate::agent_recovery::{LimitDecisionV1 as D, ReachedRefreshV1::UntilEpisodeEnds};
+
+    let (watched, phone, ids) =
+        limit_setup(true, &[("r", "d1"), ("nr", "d2"), ("p", "d3")], &[], &[]).await;
+    let [r, nr, p] = ids.as_slice() else {
+        unreachable!()
+    };
+    let now = watched.clock.load(Ordering::SeqCst) as i64;
+    let st = Arc::new(watched.hosts.state);
+    let (mut pass, mut watch, mut evs) = limit_watch(&watched, &st);
+    let dec = |a, e, d, v| st.native_limits.decide(a, e, d, v, None);
+    let reached = D::Reached {
+        models: None,
+        resets_at_ms: now + 3_600_000,
+        refresh: UntilEpisodeEnds,
+    };
+    dec(r, "r-terminal", "d1", reached);
+    dec(nr, "nr-terminal", "d2", D::Undecided { read_at_ms: None });
+    dec(
+        p,
+        "p-terminal",
+        "d3",
+        D::Unread {
+            first_looked_at_ms: now,
+        },
+    );
+
+    assert!(owns_limit(&st, r, "hmux:r-session:r-terminal:attention:d1", now).await);
+    assert!(owns_limit(&st, nr, "hmux:nr-session:nr-terminal:attention:d2", now).await);
+    assert!(!owns_limit(&st, p, "hmux:p-session:p-terminal:attention:d3", now).await);
+
+    pass_once(&st, &mut pass, &mut watch).await;
+    let noticed: Vec<_> = std::iter::from_fn(|| evs.try_recv().ok()).collect();
+    assert_eq!(noticed.len(), 2);
+    let text_of = |k| {
+        &noticed
+            .iter()
+            .find(|e| e.sender.as_ref().map(|s| s.key.as_str()) == Some(k))
+            .unwrap()
+            .text
+    };
+    let rt = text_of("r-session");
     assert!(
-        reset_event.text.contains("It stopped.")
-            && reset_event.text.contains("at its usage limit.")
-            && reset_event.text.contains("It resets in "),
-        "unexpected reset text: {}",
-        reset_event.text
+        rt.contains("It stopped.")
+            && rt.contains("at its usage limit.")
+            && rt.contains("It resets in ")
     );
-    let no_reset_event = noticed
-        .iter()
-        .find(|e| e.sender.as_ref().map(|s| s.key.as_str()) == Some("no-reset-agent-session"))
-        .expect("limit notice for no-reset-agent");
     assert_eq!(
-        no_reset_event.text,
+        text_of("nr-session"),
         "It stopped. This account is at its usage limit."
     );
 
-    // Wait for the two phone notice pushes; verify zero Question ("input") pushes!
     let mut sent = Vec::new();
     for _ in 0..50 {
         sent.extend(watched.pushes.take());
@@ -3075,424 +3084,120 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(sent.len(), 2, "got pushes: {sent:?}");
-    assert!(
-        sent.iter().all(|(_, kind, _)| kind == "message"),
-        "expected only notice ('message') pushes, got: {sent:?}"
-    );
-    for event in &noticed {
-        let answer =
-            state
-                .phone_hub
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|(_, k, _)| k == "message"));
+    for ev in &noticed {
+        assert_eq!(
+            st.phone_hub
                 .notices
                 .store
-                .answer(&event.id, &phone, std::time::Instant::now());
-        assert_eq!(answer.limit_count, None);
+                .answer(&ev.id, &phone, std::time::Instant::now())
+                .limit_count,
+            None
+        );
     }
 
-    // Pass 2: once recovery rules plain-agent out as NeverALimit, its normal
-    // Question ("input") alert goes through cleanly. Also verify that a
-    // Producer::Screen Question alert for reset-agent is suppressed by
-    // owns_limit_for_session, and that forgetting reset-agent's native_limits
-    // after it was heard never leaks a spurious Question alert.
     assert!(
         owns_limit_for_session(
-            &state,
-            "reset-agent-session",
-            "hmux:reset-agent-session:reset-agent-terminal:attention:dialog-reset",
-            now_ms,
+            &st,
+            "r-session",
+            "hmux:r-session:r-terminal:attention:d1",
+            now
         )
         .await
     );
-    state.native_limits.forget(&agent_reset);
+    st.native_limits.forget(r);
     watched.clock.fetch_add(50_000, Ordering::SeqCst);
-    state.native_limits.decide(
-        &agent_plain,
-        "plain-agent-terminal",
-        "dialog-plain",
-        LimitDecisionV1::NeverALimit,
-        None,
-    );
-    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
-        .await
-        .unwrap();
-    watch.settled().await;
+    dec(p, "p-terminal", "d3", D::NeverALimit);
+    pass_once(&st, &mut pass, &mut watch).await;
     assert_eq!(
         watched.pushes.take(),
-        [alert(
-            "input",
-            "plain-agent",
-            "plain-agent-terminal:attention:dialog-plain"
-        )]
+        [alert("input", "p", "p-terminal:attention:d3")]
     );
-}
 
-/// With automatic recovery active and a Claude limit dialog still waiting on
-/// a fresh usage reading (`LimitDecisionV1::Undecided`), `LimitNotices` waits
-/// (`AwaitsReading`) rather than alerting prematurely after 30 s.
-#[tokio::test(flavor = "multi_thread")]
-async fn claude_limit_dialog_with_active_recovery_waits_for_usage_reading() {
-    use crate::agent_recovery::LimitDecisionV1;
-
-    let mut watched = Watched::hosting().await;
-    let _phone = watched.phone("aa", PushPreference::All);
-    watched
-        .alerting()
-        .owner
-        .follow_rules(dure_phone_hub::alerts::AlertRules {
-            agent_messages: true,
-        });
-    watched.hosts.state.phone_hub.notices =
-        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
-
-    let agent = watched.hosts.add("waiting-reading", "claude").await;
-    let mut working = state("waiting-reading-terminal", 0, None);
-    working["activity"] = "working".into();
-    watched.hosts.inspect("waiting-reading", "claude", &working);
-    watched.hosts.show("waiting-reading", working);
-    assert_eq!(watched.pass().await, []);
-
-    let dialog = claude_terminal_dialog("waiting-reading-terminal", "dialog-wait");
-    watched.hosts.inspect("waiting-reading", "claude", &dialog);
-    watched.hosts.show("waiting-reading", dialog);
-
-    let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
-    let state = Arc::new(watched.hosts.state);
-    state
-        .store
-        .put_provider_recovery_policy(
-            &ProviderRecoveryPolicyPutV1 {
-                schema_version: 1,
-                provider_id: ProviderIdV1::new("claude").unwrap(),
-                expected_revision: 0,
-                idempotency_key: "enable-claude-recovery".into(),
-                enabled: true,
-                accounts: Vec::new(),
-                continue_after_reset: false,
-                groups: Vec::new(),
-            },
-            now_ms,
-        )
-        .await
-        .unwrap();
-    state.native_limits.decide(
-        &agent,
-        "waiting-reading-terminal",
-        "dialog-wait",
-        LimitDecisionV1::Undecided { read_at_ms: None },
+    let (w2, _, ids2) = limit_setup(true, &[("w", "d1"), ("m", "d2")], &["m"], &[]).await;
+    let [w, m] = ids2.as_slice() else {
+        unreachable!()
+    };
+    let now2 = w2.clock.load(Ordering::SeqCst) as i64;
+    let st2 = Arc::new(w2.hosts.state);
+    claude_pool(&st2, "pool-1", now2).await;
+    st2.native_limits.decide(
+        w,
+        "w-terminal",
+        "d1",
+        D::Undecided { read_at_ms: None },
         None,
     );
-
-    let (_, mut events) = state.phone_hub.notices.join().unwrap();
-    let clock = Arc::clone(&watched.clock);
-    let read_clock = move || clock.load(Ordering::SeqCst);
-    let mut pass = HostPass::default();
-    let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
-
-    // Pass 1 (t = 0) and Pass 2 (t = +35 s): still settling via AwaitsReading,
-    // so neither a Question push nor a premature LimitNotice fires.
-    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
-        .await
-        .unwrap();
-    watch.settled().await;
-    watched.clock.fetch_add(35_000, Ordering::SeqCst);
-    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
-        .await
-        .unwrap();
-    watch.settled().await;
-    assert_eq!(watched.pushes.take(), []);
-    assert!(events.try_recv().is_err());
+    prep_attempt(&st2, m, "m", "d2", now2).await;
+    let (mut p2, mut aw2, mut ev2) = limit_watch(&w2, &st2);
+    pass_once(&st2, &mut p2, &mut aw2).await;
+    w2.clock.fetch_add(35_000, Ordering::SeqCst);
+    pass_once(&st2, &mut p2, &mut aw2).await;
+    assert_eq!(w2.pushes.take(), []);
+    assert!(ev2.try_recv().is_err());
 }
 
-/// While account recovery is moving a Claude agent off its limit dialog to
-/// another account, neither a Question alert nor a LimitNotice is sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn claude_limit_dialog_under_active_recovery_sends_neither_question_nor_limit_notice() {
-    use dure_app::{ProviderCredentialProfileV1, ProviderRecoveryAccountV1};
-
-    let mut watched = Watched::hosting().await;
-    let _phone = watched.phone("aa", PushPreference::All);
-    watched
-        .alerting()
-        .owner
-        .follow_rules(dure_phone_hub::alerts::AlertRules {
-            agent_messages: true,
-        });
-    watched.hosts.state.phone_hub.notices =
-        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
-
-    let agent = watched.hosts.add("moving", "claude").await;
-    watched.hosts.converse("moving").await;
-    let mut working = state("moving-terminal", 0, None);
-    working["activity"] = "working".into();
-    watched.hosts.inspect("moving", "claude", &working);
-    watched.hosts.show("moving", working);
-    assert_eq!(watched.pass().await, []);
-
-    let dialog = claude_terminal_dialog("moving-terminal", "dialog-move");
-    watched.hosts.inspect("moving", "claude", &dialog);
-    watched.hosts.show("moving", dialog);
-
-    let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
-    let state = Arc::new(watched.hosts.state);
-    let account = |id: &str, name: &str| ProviderRecoveryAccountV1 {
-        profile: ProviderCredentialProfileV1 {
-            schema_version: 1,
-            provider_id: ProviderIdV1::new("claude").unwrap(),
-            reference_id: id.into(),
-            credential_generation: format!("gen-{id}"),
-        },
-        name: name.into(),
-    };
-    state
-        .store
-        .put_provider_recovery_policy(
-            &ProviderRecoveryPolicyPutV1 {
-                schema_version: 1,
-                provider_id: ProviderIdV1::new("claude").unwrap(),
-                expected_revision: 0,
-                idempotency_key: "claude-move-pool".into(),
-                enabled: true,
-                accounts: vec![
-                    account("account-a", "Work A"),
-                    account("account-b", "Work B"),
-                ],
-                continue_after_reset: false,
-                groups: Vec::new(),
-            },
-            now_ms,
-        )
-        .await
-        .unwrap();
-    let failure = AgentNativeTurnFailureV1 {
-        terminal_epoch: "moving-terminal".into(),
-        attention_id: "dialog-move".into(),
-        reason: AgentTurnFailureReasonV1::UsageLimit,
-        observed_at_ms: now_ms,
-        turn_completed_count: None,
-        limit_resets_at_ms: None,
-        source_credential_generation: None,
-    };
-    assert!(
-        state
-            .store
-            .prepare_agent_recovery(&agent, now_ms, Some((&failure).into()))
-            .await
-            .unwrap()
-            .is_some(),
-        "active native recovery attempt should be prepared"
-    );
-
-    let (_, mut events) = state.phone_hub.notices.join().unwrap();
-    let clock = Arc::clone(&watched.clock);
-    let read_clock = move || clock.load(Ordering::SeqCst);
-    let mut pass = HostPass::default();
-    let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
-
-    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
-        .await
-        .unwrap();
-    watch.settled().await;
-    assert_eq!(watched.pushes.take(), []);
-    assert!(events.try_recv().is_err());
-}
-
-/// When the phone's "Messages from agents" switch is off (`agent_messages:
-/// false`), notices are held back by `held_by_rules`, so the phone receives
-/// the old Question/Failure alert instead once recovery is not moving the
-/// agent — for both Claude's limit dialog and a failed turn at a usage limit
-/// (#4724). The desktop notice feed still receives the limit notices.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_agent_messages_off_phone_keeps_old_alerts_for_limit_dialog_and_failed_turn() {
-    use crate::agent_recovery::{LimitDecisionV1, ReachedRefreshV1};
+    use crate::agent_recovery::{LimitDecisionV1 as D, ReachedRefreshV1::UntilEpisodeEnds};
     use crate::host_pass::tests::usage_limit;
-    use dure_app::{ProviderCredentialProfileV1, ProviderRecoveryAccountV1};
 
-    let mut watched = Watched::hosting().await;
-    let _phone = watched.phone("aa", PushPreference::All);
-    watched
-        .alerting()
-        .owner
-        .follow_rules(dure_phone_hub::alerts::AlertRules {
-            agent_messages: false,
-        });
-    watched.hosts.state.phone_hub.notices =
-        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
-
-    let agent_dialog = watched.hosts.add("dialog-stopped", "claude").await;
-    let _agent_failed = watched.hosts.add("turn-failed", "gemini").await;
-    let agent_moving = watched.hosts.add("dialog-moving", "claude").await;
-    watched.hosts.converse("dialog-moving").await;
-    for (name, provider) in [
-        ("dialog-stopped", "claude"),
-        ("turn-failed", "gemini"),
-        ("dialog-moving", "claude"),
-    ] {
-        let mut working = state(&format!("{name}-terminal"), 0, None);
-        working["activity"] = "working".into();
-        watched.hosts.inspect(name, provider, &working);
-        watched.hosts.show(name, working);
-    }
-    assert_eq!(watched.pass().await, []);
-
-    let d_stopped = claude_terminal_dialog("dialog-stopped-terminal", "dialog-1");
-    watched
-        .hosts
-        .inspect("dialog-stopped", "claude", &d_stopped);
-    watched.hosts.show("dialog-stopped", d_stopped);
-
-    let mut failed = usage_limit("limit-1");
-    failed["terminal_epoch"] = "turn-failed-terminal".into();
-    watched.hosts.inspect("turn-failed", "gemini", &failed);
-    watched.hosts.show("turn-failed", failed);
-
-    let d_moving = claude_terminal_dialog("dialog-moving-terminal", "dialog-move-1");
-    watched.hosts.inspect("dialog-moving", "claude", &d_moving);
-    watched.hosts.show("dialog-moving", d_moving);
-
-    let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
-    let state = Arc::new(watched.hosts.state);
-    let account = |id: &str, name: &str| ProviderRecoveryAccountV1 {
-        profile: ProviderCredentialProfileV1 {
-            schema_version: 1,
-            provider_id: ProviderIdV1::new("claude").unwrap(),
-            reference_id: id.into(),
-            credential_generation: format!("gen-{id}"),
-        },
-        name: name.into(),
+    let (mut watched, _, ids) = limit_setup(
+        false,
+        &[("s", "d1"), ("m", "d2")],
+        &["m"],
+        &[("f", "gemini")],
+    )
+    .await;
+    let [s, m, _] = ids.as_slice() else {
+        unreachable!()
     };
-    // Enable a Claude recovery pool so `dialog-moving` has an active move
-    // attempt; `dialog-stopped` gets a stopped attempt below to simulate
-    // recovery leaving it stopped while `dialog-moving` is still underway.
-    state
-        .store
-        .put_provider_recovery_policy(
-            &ProviderRecoveryPolicyPutV1 {
-                schema_version: 1,
-                provider_id: ProviderIdV1::new("claude").unwrap(),
-                expected_revision: 0,
-                idempotency_key: "claude-pool-messages-off".into(),
-                enabled: true,
-                accounts: vec![
-                    account("account-a", "Work A"),
-                    account("account-b", "Work B"),
-                ],
-                continue_after_reset: false,
-                groups: Vec::new(),
-            },
-            now_ms,
-        )
+    let mut failed = usage_limit("l1");
+    failed["terminal_epoch"] = "f-terminal".into();
+    watched.hosts.inspect("f", "gemini", &failed);
+    watched.hosts.show("f", failed);
+
+    let now = watched.clock.load(Ordering::SeqCst) as i64;
+    let st = Arc::new(watched.hosts.state);
+    claude_pool(&st, "pool-2", now).await;
+    let sid = prep_attempt(&st, s, "s", "d1", now).await;
+    st.store
+        .stop_agent_recovery(&sid, &AgentRecoveryStopV1::Exhausted)
         .await
         .unwrap();
-
-    let stopped_failure = AgentNativeTurnFailureV1 {
-        terminal_epoch: "dialog-stopped-terminal".into(),
-        attention_id: "dialog-1".into(),
-        reason: AgentTurnFailureReasonV1::UsageLimit,
-        observed_at_ms: now_ms,
-        turn_completed_count: None,
-        limit_resets_at_ms: None,
-        source_credential_generation: None,
-    };
-    let stopped_id = state
-        .store
-        .prepare_agent_recovery(&agent_dialog, now_ms, Some((&stopped_failure).into()))
-        .await
-        .unwrap()
-        .unwrap()
-        .attempt_id()
-        .to_owned();
-    state
-        .store
-        .stop_agent_recovery(&stopped_id, &AgentRecoveryStopV1::Exhausted)
-        .await
-        .unwrap();
-    state.native_limits.decide(
-        &agent_dialog,
-        "dialog-stopped-terminal",
-        "dialog-1",
-        LimitDecisionV1::Reached {
+    st.native_limits.decide(
+        s,
+        "s-terminal",
+        "d1",
+        D::Reached {
             models: None,
-            resets_at_ms: now_ms + 3_600_000,
-            refresh: ReachedRefreshV1::UntilEpisodeEnds,
+            resets_at_ms: now + 3_600_000,
+            refresh: UntilEpisodeEnds,
         },
         None,
     );
+    let mid = prep_attempt(&st, m, "m", "d2", now).await;
 
-    let moving_failure = AgentNativeTurnFailureV1 {
-        terminal_epoch: "dialog-moving-terminal".into(),
-        attention_id: "dialog-move-1".into(),
-        reason: AgentTurnFailureReasonV1::UsageLimit,
-        observed_at_ms: now_ms,
-        turn_completed_count: None,
-        limit_resets_at_ms: None,
-        source_credential_generation: None,
-    };
-    let moving_id = state
-        .store
-        .prepare_agent_recovery(&agent_moving, now_ms, Some((&moving_failure).into()))
-        .await
-        .unwrap()
-        .unwrap()
-        .attempt_id()
-        .to_owned();
-
-    let (_, mut events) = state.phone_hub.notices.join().unwrap();
-    let clock = Arc::clone(&watched.clock);
-    let read_clock = move || clock.load(Ordering::SeqCst);
-    let mut pass = HostPass::default();
-    let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
-
-    // Pass 1: both stopped stops send their old phone alerts (`input` and
-    // `failure`), desktop still receives the limit notices, and the moving
-    // dialog sends nothing while recovery is underway.
-    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
-        .await
-        .unwrap();
-    watch.settled().await;
+    let (mut pass, mut watch, mut evs) = limit_watch(&watched, &st);
+    pass_once(&st, &mut pass, &mut watch).await;
     assert_eq!(
         watched.pushes.take(),
         [
-            alert(
-                "failure",
-                "turn-failed",
-                "turn-failed-terminal:attention:limit-1"
-            ),
-            alert(
-                "input",
-                "dialog-stopped",
-                "dialog-stopped-terminal:attention:dialog-1"
-            ),
+            alert("failure", "f", "f-terminal:attention:l1"),
+            alert("input", "s", "s-terminal:attention:d1"),
         ]
     );
-    let mut desktop_notices = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        desktop_notices.push(event);
-    }
-    assert_eq!(
-        desktop_notices.len(),
-        2,
-        "desktop still receives limit notices while phone agent_messages is off"
-    );
+    assert_eq!(std::iter::from_fn(|| evs.try_recv().ok()).count(), 2);
 
-    // Pass 2: once recovery gives up on `dialog-moving`, the phone now gets
-    // the old Question (`input`) alert for it.
-    state
-        .store
-        .stop_agent_recovery(&moving_id, &AgentRecoveryStopV1::Exhausted)
+    st.store
+        .stop_agent_recovery(&mid, &AgentRecoveryStopV1::Exhausted)
         .await
         .unwrap();
-    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
-        .await
-        .unwrap();
-    watch.settled().await;
+    pass_once(&st, &mut pass, &mut watch).await;
     assert_eq!(
         watched.pushes.take(),
-        [alert(
-            "input",
-            "dialog-moving",
-            "dialog-moving-terminal:attention:dialog-move-1"
-        )]
+        [alert("input", "m", "m-terminal:attention:d2")]
     );
 }
 

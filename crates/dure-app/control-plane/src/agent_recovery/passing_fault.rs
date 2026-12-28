@@ -252,13 +252,7 @@ pub(crate) async fn calls_person(
     )
 }
 
-/// Whether an open `terminal_dialog` (`attention_id`, seen for `age_ms`) calls
-/// the person as a question: Claude shows its usage limit as a
-/// `terminal_dialog` (#2662, #4724), so while recovery has not yet ruled it
-/// out, hold the generic question alert for [`PASSING_FAULT_DECIDED_WITHIN_MS`]
-/// (the same grace as `calls_person` and `dialogHeld`). Once confirmed as a
-/// limit, return `Never` so the watch marks the dialog heard and a subsequent
-/// move commit can never leak it as a question.
+/// Whether an open `terminal_dialog` calls the person as a question (#4724).
 pub(crate) async fn dialog_calls_person(
     state: &ServiceState,
     agent_id: &AgentIdV1,

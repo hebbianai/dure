@@ -157,21 +157,14 @@ struct DialogTurn {
     attention_id: String,
 }
 
-/// What `agent_recovery` decided about an open Claude `terminal_dialog`
-/// episode (#4724).
+/// What `agent_recovery` decided about an open Claude `terminal_dialog` (#4724).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DialogDecisionV1 {
-    /// Confirmed to be a usage-limit dialog: with a known reset (and optional
-    /// model scope) when usage readings named one, or without one when
-    /// Claude's transcript had a limit message before usage readings did.
     Confirmed {
         models: Option<String>,
         resets_at_ms: Option<i64>,
     },
-    /// Confirmed not to be a limit dialog (no limit message appeared in time).
     NotALimit,
-    /// Not yet decided (not inspected yet, or still waiting for Claude's
-    /// transcript message).
     Pending,
 }
 
@@ -460,12 +453,8 @@ impl LimitEpisodes {
             .collect()
     }
 
-    /// What `agent_recovery` decided about an open `terminal_dialog` episode
-    /// of `agent_id` at `now_ms`. Only Claude's `limit_dialog` writes
-    /// decisions for `terminal_dialog` episodes, and it writes `Undecided`
-    /// only after finding Claude's limit message in the transcript (#4724).
-    /// A cached reset that is no longer ahead of `now_ms` is omitted so it
-    /// never shadows a live window or swallows an unnotified open dialog.
+    /// Decision for an open Claude `terminal_dialog` at `now_ms`, omitting
+    /// cached resets no longer ahead of `now_ms` (#4724).
     pub(crate) fn dialog_decision(
         &self,
         agent_id: &AgentIdV1,
@@ -706,71 +695,50 @@ mod tests {
 
     #[test]
     fn dialog_decision_maps_each_limit_decision_state() {
-        let limits = LimitEpisodes::default();
-        let a = agent("a");
-        assert_eq!(
-            limits.dialog_decision(&a, "terminal-1", "dialog-1", 1_000),
-            DialogDecisionV1::Pending
-        );
+        let (limits, a) = (LimitEpisodes::default(), agent("a"));
+        let check = |ep, at| limits.dialog_decision(&a, "t1", ep, at);
+        assert_eq!(check("d1", 1_000), DialogDecisionV1::Pending);
         limits.decide(
             &a,
-            "terminal-1",
-            "dialog-1",
+            "t1",
+            "d1",
             LimitDecisionV1::Unread {
                 first_looked_at_ms: 1_000,
             },
             None,
         );
-        assert_eq!(
-            limits.dialog_decision(&a, "terminal-1", "dialog-1", 1_000),
-            DialogDecisionV1::Pending
-        );
+        assert_eq!(check("d1", 1_000), DialogDecisionV1::Pending);
         limits.decide(
             &a,
-            "terminal-1",
-            "dialog-1",
+            "t1",
+            "d1",
             LimitDecisionV1::Undecided { read_at_ms: None },
             None,
         );
         assert_eq!(
-            limits.dialog_decision(&a, "terminal-1", "dialog-1", 1_000),
+            check("d1", 1_000),
             DialogDecisionV1::Confirmed {
                 models: None,
-                resets_at_ms: None,
+                resets_at_ms: None
             }
         );
-        limits.decide(&a, "terminal-1", "dialog-1", reached(9_000), None);
+        limits.decide(&a, "t1", "d1", reached(9_000), None);
         assert_eq!(
-            limits.dialog_decision(&a, "terminal-1", "dialog-1", 1_000),
+            check("d1", 1_000),
             DialogDecisionV1::Confirmed {
                 models: Some("Gemini Models".into()),
-                resets_at_ms: Some(9_000),
+                resets_at_ms: Some(9_000)
             }
         );
-        // Once the cached reset has passed, omit it rather than shadowing live
-        // windows or letting LimitNotices drop an unnotified open dialog.
         assert_eq!(
-            limits.dialog_decision(&a, "terminal-1", "dialog-1", 9_000),
+            check("d1", 9_000),
             DialogDecisionV1::Confirmed {
                 models: Some("Gemini Models".into()),
-                resets_at_ms: None,
+                resets_at_ms: None
             }
         );
-        // Another episode on the same agent stays pending.
-        assert_eq!(
-            limits.dialog_decision(&a, "terminal-1", "dialog-2", 1_000),
-            DialogDecisionV1::Pending
-        );
-        limits.decide(
-            &a,
-            "terminal-1",
-            "dialog-1",
-            LimitDecisionV1::NeverALimit,
-            None,
-        );
-        assert_eq!(
-            limits.dialog_decision(&a, "terminal-1", "dialog-1", 1_000),
-            DialogDecisionV1::NotALimit
-        );
+        assert_eq!(check("d2", 1_000), DialogDecisionV1::Pending);
+        limits.decide(&a, "t1", "d1", LimitDecisionV1::NeverALimit, None);
+        assert_eq!(check("d1", 1_000), DialogDecisionV1::NotALimit);
     }
 }

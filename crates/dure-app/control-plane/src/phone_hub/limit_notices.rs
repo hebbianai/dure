@@ -160,9 +160,7 @@ pub(crate) async fn owns_limit(
         && current(state, agent, event, None, now).await.is_ok()
 }
 
-/// Whether `LimitNotices` owns `event` for a terminal agent bound to `key`,
-/// so a `Producer::Screen` Question/Failure alert never duplicates or overrides
-/// the limit notice on paired phones (#4724).
+/// Whether `LimitNotices` owns `event` for a session bound to `key` (#4724).
 pub(crate) async fn owns_limit_for_session(
     state: &ServiceState,
     key: &str,
@@ -222,14 +220,8 @@ impl Stop {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum LimitObserved {
-    /// Not a limit episode.
     None,
-    /// A limit episode that recovery is moving, continuing, or settling:
-    /// neither a notice nor a fallback Question/Failure alert should fire yet.
     Moving,
-    /// A limit episode left stopped at the limit: `LimitNotices` owns it when
-    /// the phone takes agent messages; otherwise the phone falls back to the
-    /// old Question/Failure alert.
     Stopped,
 }
 
