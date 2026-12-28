@@ -23,6 +23,7 @@ import {
 	onQuickMessageShortcutState,
 	type QuickMessageShortcutState,
 	quickMessageHide,
+	quickMessageInBox,
 	quickMessageOnScreen,
 	quickMessagePicture,
 	quickMessageShortcutSet,
@@ -86,6 +87,22 @@ describe("quickMessageHide", () => {
 			["quick_message_hide", { handedOver: false }],
 			["quick_message_hide", { handedOver: true }],
 		]);
+	});
+});
+
+describe("quickMessageInBox", () => {
+	it("reads boolean or null from the native side and returns undefined on bad payloads or failure", async () => {
+		mocks.invoke.mockResolvedValueOnce(true);
+		expect(await quickMessageInBox()).toBe(true);
+		mocks.invoke.mockResolvedValueOnce(false);
+		expect(await quickMessageInBox()).toBe(false);
+		mocks.invoke.mockResolvedValueOnce(null);
+		expect(await quickMessageInBox()).toBeNull();
+		mocks.invoke.mockResolvedValueOnce("unexpected");
+		expect(await quickMessageInBox()).toBeUndefined();
+		mocks.invoke.mockRejectedValueOnce(new Error("ipc unreachable"));
+		expect(await quickMessageInBox()).toBeUndefined();
+		expect(warn).toHaveBeenCalledOnce();
 	});
 });
 

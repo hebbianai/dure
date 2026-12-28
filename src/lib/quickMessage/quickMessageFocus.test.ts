@@ -150,10 +150,12 @@ describe("the quick message box's focus (#3098)", () => {
 			]).slice(4),
 		).toEqual([false, true]);
 
-		// Duplicate shown while opening and unfocused preserves `had` so a later idle still hides.
+		// Duplicate shown while opening or refocusing and unfocused preserves `had` so a later idle still hides.
 		expect(hidesLast([{ kind: "shown" }, focused, opening, lost, { kind: "shown" }, idle])).toBe(true);
+		expect(hidesLast([{ kind: "shown" }, focused, opening, lost, listening, { kind: "shown" }, idle])).toBe(true);
 
-		// Picture and microphone holds are independent; Allow never steals focus while taking.
+		// Picture and microphone holds are independent; Allow never steals focus while taking,
+		// and focus is reclaimed once taking ends.
 		let both = quickFocus();
 		for (const event of [{ kind: "shown" }, focused, takeOn, opening, lost] as QuickFocusEvent[]) {
 			both = quickFocusAfter(both, event).focus;
@@ -162,8 +164,10 @@ describe("the quick message box's focus (#3098)", () => {
 		expect(allowedWhileTaking.hide).toBe(false);
 		expect(allowedWhileTaking.takeFocus).toBeUndefined();
 		expect(allowedWhileTaking.focus.microphone).toBe("refocusing");
-		// Picture ending right after Allow does not close the live recording before focus returns.
-		expect(quickFocusAfter(allowedWhileTaking.focus, takeOff).hide).toBe(false);
+		// Picture ending right after Allow does not close the live recording and requests focus now.
+		const afterTake = quickFocusAfter(allowedWhileTaking.focus, takeOff);
+		expect(afterTake.hide).toBe(false);
+		expect(afterTake.takeFocus).toBe(true);
 
 		// Picture ending while microphone is still opening does not hide; idle hides once both end.
 		expect(hides([{ kind: "shown" }, focused, takeOn, opening, lost, takeOff, idle]).slice(5)).toEqual([false, true]);

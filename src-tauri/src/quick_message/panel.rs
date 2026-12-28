@@ -103,9 +103,7 @@ impl Front {
         }
         match owner {
             _ if helper
-                && (same
-                    || owner == Owner::Own
-                    || (matches!(prev, Some((Owner::Own, _))) && back == Some(pid))) =>
+                && (same || (matches!(prev, Some((Owner::Own, _))) && back == Some(pid))) =>
             {
                 Came::Back
             }
@@ -117,9 +115,10 @@ impl Front {
         }
     }
 
-    /// Whether a helper currently holds the front over what the box shows on.
-    pub(super) fn helper_in_front(&self) -> bool {
-        self.helper
+    /// Whether a helper currently holds the front over this app (after the
+    /// box showed over it or a click in the box brought this app forward).
+    pub(super) fn helper_over_own(&self) -> bool {
+        self.helper && matches!(self.last, Some((Owner::Own, _)))
     }
 
     /// The box is about to show over what has the front now. Over one of this
@@ -233,32 +232,35 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_returning_to_the_app_under_a_clicked_box_or_to_this_app_gives_the_box_its_keys_back(
+    fn a_helper_returning_to_the_app_under_a_clicked_box_gives_the_box_its_keys_back_without_hijacking_spotlight(
     ) {
         // Clicked in the box over App 1 (Own came forward), then a permission
         // prompt took the front and gave it back to App 1.
         let mut front = over(Owner::App, 1);
         front.box_shows();
-        assert!(!front.helper_in_front());
+        assert!(!front.helper_over_own());
         assert_eq!(front.came(Owner::Own, 9), Came::Stays);
         assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
-        assert!(front.helper_in_front());
+        assert!(front.helper_over_own());
         assert_eq!(front.came(Owner::App, 1), Came::Back);
-        assert!(!front.helper_in_front());
+        assert!(!front.helper_over_own());
         // Going from that helper to a third app still leaves the box.
         assert_eq!(front.came(Owner::Own, 9), Came::Stays);
         assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
         assert_eq!(front.came(Owner::App, 2), Came::Left);
-        // Over App 1, a helper giving the front to this app still returns to the box.
+        // Over App 1, opening Spotlight (Helper) and launching this app's main
+        // window must not treat Own as a helper dismissal back to the box.
         let mut front = over(Owner::App, 1);
         front.box_shows();
         assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
-        assert_eq!(front.came(Owner::Own, 9), Came::Back);
+        assert!(!front.helper_over_own());
+        assert_eq!(front.came(Owner::Own, 9), Came::Stays);
         // Shown over this app directly (back cleared), returning to another app leaves it.
         let mut front = over(Owner::App, 1);
         assert_eq!(front.came(Owner::Own, 9), Came::Stays);
         front.box_shows();
         assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
+        assert!(front.helper_over_own());
         assert_eq!(front.came(Owner::App, 1), Came::Left);
     }
 

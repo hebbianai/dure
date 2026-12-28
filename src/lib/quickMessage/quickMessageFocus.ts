@@ -82,7 +82,9 @@ export function quickFocusAfter(
 		}
 		// Hiding right as recording starts would cancel the first press.
 		if (listening) return { ...stay({ ...next, microphone: "refocusing" }), takeFocus: true };
-		if (next.microphone) return stay(next);
+		if (next.microphone) {
+			return next.microphone === "refocusing" ? { ...stay(next), takeFocus: true } : stay(next);
+		}
 		if (sending) return stay({ ...next, afterSend: true });
 		return { focus: next, hide: true };
 	};
@@ -94,7 +96,7 @@ export function quickFocusAfter(
 				focus: {
 					...quickFocus(focus.focused),
 					shown: true,
-					had: focus.focused || ((focus.taking || opening) && focus.had),
+					had: focus.focused || ((focus.taking || focus.microphone !== null) && focus.had),
 					taking: focus.taking,
 					microphone: focus.microphone,
 				},

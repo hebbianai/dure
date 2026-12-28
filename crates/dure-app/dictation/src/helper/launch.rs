@@ -204,11 +204,9 @@ mod tests {
         ] {
             assert!(!signs_a_release(other), "{other:?}");
         }
-        let expected_bundle_id = if signs_a_release(option_env!("APPLE_SIGNING_IDENTITY")) {
-            "io.hebbian.ade.dictation"
-        } else {
-            "io.hebbian.ade.dev.dictation"
-        };
-        assert_eq!(HELPER_BUNDLE_ID, expected_bundle_id);
+        assert!(
+            HELPER.contains(&format!("identifier \"{HELPER_BUNDLE_ID}\"")),
+            "{HELPER} must name {HELPER_BUNDLE_ID}"
+        );
     }
 }

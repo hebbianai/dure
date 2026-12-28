@@ -7,6 +7,7 @@ import {
 	onQuickMessageShown,
 	onQuickMessageState,
 	quickMessageHide,
+	quickMessageInBox,
 	quickMessageOnScreen,
 	quickMessageTakeFocus,
 	quickMessageTell,
@@ -74,6 +75,11 @@ export function useQuickMessageWindow(me: string): {
 	/** Which of the two that tell of a showing have told of this one. */
 	const toldBy = useRef({ native: false, page: false });
 	const focus = useRef(quickFocus());
+	/** Incremented on every native macOS `in-box` event so an in-flight
+	 * `quickMessageInBox()` query never overrides a newer event. */
+	const inBoxSeq = useRef(0);
+	/** Invalidates any stale `quickMessageInBox()` check on a newer transition or unmount. */
+	const micCheck = useRef(0);
 	/** Whether the box hides now, for what happened to its focus. */
 	const step = useCallback((event: QuickFocusEvent) => {
 		const next = quickFocusAfter(focus.current, event);
@@ -246,7 +252,12 @@ export function useQuickMessageWindow(me: string): {
 		// of one who was in the box.
 		const stopFocus =
 			macos
-				? disposableListener(onQuickMessageInBox((inBox) => focusIs(inBox, true)))
+				? disposableListener(
+						onQuickMessageInBox((inBox) => {
+							inBoxSeq.current += 1;
+							focusIs(inBox, true);
+						}),
+					)
 				: subscribeCurrentWindowFocus((focused) => {
 						clearTimeout(losing.current);
 						losing.current = undefined;
@@ -302,6 +313,7 @@ export function useQuickMessageWindow(me: string): {
 		document.addEventListener("visibilitychange", visibility);
 		if (document.visibilityState === "visible") open("page");
 		return () => {
+			micCheck.current += 1;
 			stopState();
 			stopShown();
 			stopHidden?.();
@@ -324,6 +336,33 @@ export function useQuickMessageWindow(me: string): {
 	);
 	const microphone = useCallback(
 		(phase: MicrophonePhase) => {
+			micCheck.current += 1;
+			const check = micCheck.current;
+			const leavingOpening = focus.current.microphone === "opening" && phase !== "opening";
+			if (detectDesktopPlatform() === "macos" && leavingOpening && !focus.current.focused) {
+				// Rust updated `away` and panel keys before `dictation_start` settled,
+				// but an `in-box` event may still be in flight or `person_left` may
+				// have fired in the gap. Read Rust's authoritative state once before
+				// deciding whether to stay or hide.
+				const showing = showings.current;
+				const seenInBox = inBoxSeq.current;
+				void quickMessageInBox().then((inBox) => {
+					if (hidden.current || showings.current !== showing || micCheck.current !== check) return;
+					if (inBox === null) return;
+					const authoritative = inBoxSeq.current !== seenInBox ? focus.current.focused : inBox;
+					if (authoritative === true) {
+						step({ kind: "focus", focused: true, had: true, sending: onItsWay() });
+						if (step({ kind: "microphone", phase, sending: onItsWay() })) now.current.hide();
+						return;
+					}
+					// `authoritative === false`: Rust already finished opening and reports
+					// the person left, so release as idle to hide instead of entering
+					// refocusing with no macOS takeFocus() call.
+					const resolved = authoritative === false ? "idle" : phase;
+					if (step({ kind: "microphone", phase: resolved, sending: onItsWay() })) now.current.hide();
+				});
+				return;
+			}
 			if (step({ kind: "microphone", phase, sending: onItsWay() })) now.current.hide();
 		},
 		[step, onItsWay],

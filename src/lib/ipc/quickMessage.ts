@@ -195,15 +195,23 @@ export function onQuickMessageHidden(hidden: () => void): Promise<() => void> {
 	return listenWhenReady<unknown>(QUICK_MESSAGE_HIDDEN_EVENT, () => hidden());
 }
 
+/** Authoritative native focus state of the box: `true` when the person is in
+ * it, `false` when they left it, `null` while it is not on screen, and
+ * `undefined` if the native side could not be reached. From the box only. */
+export async function quickMessageInBox(): Promise<boolean | null | undefined> {
+	try {
+		const inBox = await invoke<unknown>("quick_message_in_box");
+		return typeof inBox === "boolean" || inBox === null ? inBox : undefined;
+	} catch (error) {
+		console.warn("[quick-message] could not learn whether the person is in the box", error);
+		return undefined;
+	}
+}
+
 /** Whether the box is on screen, as the native side has it. One that does
  * not say counts as on screen. From the box only. */
 export async function quickMessageOnScreen(): Promise<boolean> {
-	try {
-		return (await invoke<unknown>("quick_message_in_box")) !== null;
-	} catch (error) {
-		console.warn("[quick-message] could not learn whether the box is on screen", error);
-		return true;
-	}
+	return (await quickMessageInBox()) !== null;
 }
 
 /** In the box, on macOS: calls `heard` each time the native side says the

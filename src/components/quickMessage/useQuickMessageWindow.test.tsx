@@ -599,59 +599,90 @@ describe("dictation opening in the quick message box (#4878)", () => {
 		// The system permission prompt takes focus away from the panel.
 		await personInQuickBox(false);
 		expect(quickWindow.hide).not.toHaveBeenCalled();
-		// Allow resolves dictation_start; native panel::take_keys restores focus without setFocus().
+		// Allow: Rust reclaims panel keys (personIn = true) before dictation_start resolves,
+		// even if the in-box(true) event has not arrived in JS yet.
+		quickWindow.personIn = true;
 		await act(async () => dictationIpc.startGate?.resolve());
 		await settleQuickWindow();
 		expect(quickWindow.hide).not.toHaveBeenCalled();
 		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
-		await personInQuickBox(true);
 		expect(mic().getAttribute("aria-pressed")).toBe("true");
 		// A later real focus loss hides the box normally.
 		await personInQuickBox(false);
 		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
 	});
 
-	it("hides on macOS when opening fails while unfocused, and releases refocusing if stopped externally", async () => {
+	it("stays open on macOS after Don't Allow when Rust reclaimed keys before the in-box(true) event arrives", async () => {
 		dictationIpc.holdStart = true;
 		await shownInFront();
 		fireEvent.click(mic());
 		await settleQuickWindow();
 		await personInQuickBox(false);
 		expect(quickWindow.hide).not.toHaveBeenCalled();
-		await act(async () => dictationIpc.startGate?.reject("microphone_unavailable"));
+		// Rust's finish_dictation_opening set away = false (personIn = true) before returning Err.
+		quickWindow.personIn = true;
+		await act(async () => dictationIpc.startGate?.reject("microphone_not_allowed"));
+		await settleQuickWindow();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
+		// A later real focus loss hides the box normally.
+		await personInQuickBox(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("hides on macOS when the person left right after Allow before JS resumed, and when opening fails while away", async () => {
+		// Allow + fast leave in the gap: Rust already has away = true (personIn = false).
+		dictationIpc.holdStart = true;
+		await shownInFront();
+		fireEvent.click(mic());
+		await settleQuickWindow();
+		await personInQuickBox(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await act(async () => dictationIpc.startGate?.resolve());
 		await settleQuickWindow();
 		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
 		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
 
-		// Now test external stop before in-box(true) arrives after Allow.
+		// Opening timeout/failure while away (Rust kept away = true): hides cleanly.
 		cleanup();
 		quickWindow.reset();
 		dictationIpc.reset();
 		dictationIpc.holdStart = true;
-		vi.useFakeTimers();
 		await shownInFront();
 		fireEvent.click(mic());
 		await settleQuickWindow();
 		await personInQuickBox(false);
-		await act(async () => dictationIpc.startGate?.resolve());
+		await act(async () => dictationIpc.startGate?.reject("microphone_unavailable"));
 		await settleQuickWindow();
-		expect(quickWindow.hide).not.toHaveBeenCalled();
-		// Stopped externally while still refocusing (no inBox(true) arrived):
-		// polling sees recording === null and releases the hold cleanly.
-		dictationIpc.recording = null;
-		await wait(150);
 		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
 	});
 
-	it("reclaims window focus on Allow off macOS unless a picture is being taken", async () => {
+	it("reclaims window focus on Allow off macOS only once picture taking is not active", async () => {
 		setDesktopPlatform("windows");
+		quickWindow.picture.of = { kind: "window", app: "Notes" };
+		let finishPicture: () => void = () => {};
+		quickWindow.picture.take.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finishPicture = () => resolve("failed");
+			}),
+		);
 		dictationIpc.holdStart = true;
 		await shownInFront();
+		// Start taking a picture, then start opening the microphone.
+		fireEvent.click(screen.getByRole("button", { name: t("app.quickMessage.picture.ofApp", { app: "Notes" }) }));
+		await settleQuickWindow();
 		fireEvent.click(mic());
 		await settleQuickWindow();
 		await focusQuickWindow(false);
 		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// Allow resolves while picture taking is still active: must not steal focus yet.
 		await act(async () => dictationIpc.startGate?.resolve());
+		await settleQuickWindow();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
+		// Once picture taking finishes, focus is reclaimed instead of closing the recording.
+		await act(async () => finishPicture());
 		await settleQuickWindow();
 		expect(quickWindow.hide).not.toHaveBeenCalled();
 		expect(quickWindow.takeFocus).toHaveBeenCalledTimes(1);

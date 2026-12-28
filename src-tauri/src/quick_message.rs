@@ -324,9 +324,16 @@ struct DictationOpenAction {
 /// user answered a permission prompt or recording opened (`Ok` or
 /// `MicrophoneNotAllowed`); false on cancel/timeout/other errors so walking
 /// away from an unanswered prompt never steals focus from another app.
+/// `still_opening` is true if another `dictation_start` has already begun
+/// while an earlier cancelled turn was unwinding.
 #[cfg(any(target_os = "macos", test))]
-fn after_dictation_open(visible: bool, away: bool, reclaim_keys: bool) -> DictationOpenAction {
-    if !visible || (away && !reclaim_keys) {
+fn after_dictation_open(
+    visible: bool,
+    away: bool,
+    reclaim_keys: bool,
+    still_opening: bool,
+) -> DictationOpenAction {
+    if !visible || still_opening || (away && !reclaim_keys) {
         return DictationOpenAction {
             float: false,
             take_keys: false,
@@ -441,6 +448,7 @@ fn finish_dictation_opening<R: Runtime>(app: &AppHandle<R>, reclaim_keys: bool) 
         quick.is_visible().unwrap_or(false),
         state.away.load(Ordering::SeqCst),
         reclaim_keys,
+        state.opening_dictation.load(Ordering::SeqCst) > 0,
     );
     if action.float {
         float(&quick);
@@ -474,6 +482,9 @@ fn person_touched<R: Runtime>(app: &AppHandle<R>, window: *mut std::ffi::c_void,
     }
     if quick.ns_window().is_ok_and(|own| own == window) {
         if state.away.load(Ordering::SeqCst) {
+            if state.opening_dictation.load(Ordering::SeqCst) == 0 {
+                float(&quick);
+            }
             state.person_is(app, true);
         }
         return;
@@ -897,7 +908,7 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
         WindowEvent::Focused(true) if quick => state.person_is(app, true),
         #[cfg(all(target_os = "macos", not(test)))]
         WindowEvent::Focused(true) => {
-            if !lock(&state.over).helper_in_front() {
+            if !lock(&state.over).helper_over_own() {
                 person_left(app);
             }
         }
@@ -1617,17 +1628,20 @@ mod tests {
             back_in_box: true,
         };
         // Hidden while opening: never touch the box.
-        assert_eq!(after_dictation_open(false, false, true), none);
-        assert_eq!(after_dictation_open(false, true, true), none);
-        assert_eq!(after_dictation_open(false, false, false), none);
+        assert_eq!(after_dictation_open(false, false, true, false), none);
+        assert_eq!(after_dictation_open(false, true, true, false), none);
+        assert_eq!(after_dictation_open(false, false, false, false), none);
+        // Overlapping newer dictation_start still opening: stale finish does not re-float.
+        assert_eq!(after_dictation_open(true, false, false, true), none);
+        assert_eq!(after_dictation_open(true, true, true, true), none);
         // Still visible and person never left: re-float and ensure keys.
-        assert_eq!(after_dictation_open(true, false, true), restore);
-        assert_eq!(after_dictation_open(true, false, false), restore);
+        assert_eq!(after_dictation_open(true, false, true, false), restore);
+        assert_eq!(after_dictation_open(true, false, false, false), restore);
         // Visible, away was set during the prompt, and user answered Allow or Don't Allow:
         // re-float, reclaim panel keys non-activating, and clear away / emit in-box(true).
-        assert_eq!(after_dictation_open(true, true, true), reclaim);
+        assert_eq!(after_dictation_open(true, true, true, false), reclaim);
         // Visible, away was set, and opening failed/timed out/cancelled: do not steal focus.
-        assert_eq!(after_dictation_open(true, true, false), none);
+        assert_eq!(after_dictation_open(true, true, false, false), none);
     }
 
     #[test]
