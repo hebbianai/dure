@@ -936,15 +936,16 @@ async fn hand_on(
             return Ok(Handed::Not);
         }
     }
-    for (index, mention) in planned.inbox.iter().enumerate() {
-        if let Err(error) = give(state, opened, mention, &mut planned.at_home).await {
+    for index in 0..planned.inbox.len() {
+        let given = give(state, opened, &planned.inbox[index], &mut planned.at_home).await;
+        if let Err(error) = given {
             if Away::of(&error).is_none() {
-                let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
+                let agent = AgentIdV1::new(planned.inbox[index].item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
             let _handoff = opened.handoff.lock().await;
             let mut confirmed = planned.confirmed_releases();
-            withdraw_revised(state, opened, &planned.inbox[..=index], &mut confirmed).await?;
+            withdraw_revised(state, opened, &mut confirmed, index + 1).await?;
             if !confirmed.keeps() {
                 return Ok(Handed::Not);
             }
@@ -953,7 +954,8 @@ async fn hand_on(
         }
     }
     let _handoff = opened.handoff.lock().await;
-    withdraw_revised(state, opened, &planned.inbox, &mut planned).await?;
+    let count = planned.inbox.len();
+    withdraw_revised(state, opened, &mut planned, count).await?;
     if !planned.keeps() {
         return Ok(Handed::Not);
     }
@@ -967,10 +969,11 @@ async fn hand_on(
 async fn withdraw_revised(
     state: &ServiceState,
     opened: &Opened,
-    mentions: &[Mention],
     planned: &mut Planned,
+    count: usize,
 ) -> Result<(), PersonalError> {
-    for mention in mentions {
+    let mut dropped = Vec::new();
+    for mention in &planned.inbox[..count] {
         if mention.delivery.retracted() {
             continue;
         }
@@ -989,9 +992,12 @@ async fn withdraw_revised(
                 crate::agent_inbox::queued_input(state, &agent, &ids, false).await,
                 Ok(Some(crate::agent_inbox::Handed::Withdrawn))
             ) {
-                planned.drop_delivery(&mention.delivery.id);
+                dropped.push(mention.delivery.id.clone());
             }
         }
+    }
+    for id in &dropped {
+        planned.drop_delivery(id);
     }
     Ok(())
 }
