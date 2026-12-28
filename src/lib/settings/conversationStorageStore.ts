@@ -8,28 +8,51 @@ import {
 	CONVERSATION_MEASURE_TIME_LIMIT_MS,
 	type ConversationStorageReport,
 	inspectConversationStorage,
+	removeProjectOldConversations,
 } from "@/lib/ipc/dureStorage";
 import { shouldMeasureConversationsOnOpen } from "@/lib/settings/conversationStorage";
 import { createValueStore } from "@/lib/state/broadcast";
+
+export interface LastConversationRemoval {
+	readonly projectId: string;
+	readonly projectName: string;
+	readonly removedConversations: number;
+	readonly removedFiles: number;
+	readonly freedBytes: number;
+	readonly keptConversations: number;
+	readonly failedConversations: number;
+	readonly errors: readonly string[];
+}
 
 type ConversationStorageState =
 	| { readonly status: "idle"; readonly report?: ConversationStorageReport }
 	| {
 			readonly status: "loading";
 			readonly report?: ConversationStorageReport;
+			readonly lastRemoval?: LastConversationRemoval;
 	  }
 	| {
 			readonly status: "measuring";
 			readonly report?: ConversationStorageReport;
+			readonly lastRemoval?: LastConversationRemoval;
+	  }
+	| {
+			readonly status: "removing";
+			readonly removingProjectId: string;
+			readonly removingProjectName: string;
+			readonly report: ConversationStorageReport;
 	  }
 	| {
 			readonly status: "ready";
 			readonly report: ConversationStorageReport;
+			readonly lastRemoval?: LastConversationRemoval;
 	  }
 	| {
 			readonly status: "error";
+			readonly errorKind: "measure" | "remove";
 			readonly message: string;
 			readonly report?: ConversationStorageReport;
+			readonly lastRemoval?: LastConversationRemoval;
 	  };
 
 const store = createValueStore<ConversationStorageState>({ status: "idle" });
@@ -49,15 +72,16 @@ export function openConversationStorage(
 	nowMs: number = Date.now(),
 ): Promise<void> {
 	if (inFlight) return inFlight;
-	const previous = store.get().report;
-	store.set({ status: "loading", report: previous });
+	const previous = store.get();
+	const lastRemoval = "lastRemoval" in previous ? previous.lastRemoval : undefined;
+	store.set({ status: "loading", report: previous.report, lastRemoval });
 	const run = inspectConversationStorage({ mode: "cached" })
 		.then((cached) => {
 			if (!shouldMeasureConversationsOnOpen(cached, nowMs)) {
-				store.set({ status: "ready", report: cached });
+				store.set({ status: "ready", report: cached, lastRemoval });
 				return;
 			}
-			store.set({ status: "measuring", report: cached });
+			store.set({ status: "measuring", report: cached, lastRemoval });
 			return inspectConversationStorage({
 				mode: "measure",
 				timeLimitMs: CONVERSATION_MEASURE_TIME_LIMIT_MS,
@@ -68,8 +92,10 @@ export function openConversationStorage(
 		.catch((cause) => {
 			store.set({
 				status: "error",
+				errorKind: "measure",
 				message: errorMessage(cause),
 				report: store.get().report,
+				lastRemoval,
 			});
 		})
 		.finally(() => {
@@ -94,6 +120,57 @@ export function refreshConversationStorage(): Promise<void> {
 		.catch((cause) => {
 			store.set({
 				status: "error",
+				errorKind: "measure",
+				message: errorMessage(cause),
+				report: previous,
+			});
+		})
+		.finally(() => {
+			inFlight = null;
+		});
+	inFlight = run;
+	return run;
+}
+
+/** Removes old (>14d) unprotected conversations of one registered project
+ * after explicit confirmation in Settings → Storage. */
+export function removeConversationStorageProject(
+	projectId: string,
+	projectName: string,
+): Promise<void> {
+	if (inFlight) return inFlight;
+	const previous = store.get().report;
+	if (!previous) return Promise.resolve();
+	store.set({
+		status: "removing",
+		removingProjectId: projectId,
+		removingProjectName: projectName,
+		report: previous,
+	});
+	const run = removeProjectOldConversations({
+		projectId,
+		timeLimitMs: CONVERSATION_MEASURE_TIME_LIMIT_MS,
+	})
+		.then((result) => {
+			store.set({
+				status: "ready",
+				report: result.report,
+				lastRemoval: {
+					projectId,
+					projectName,
+					removedConversations: result.removedConversations,
+					removedFiles: result.removedFiles,
+					freedBytes: result.freedBytes,
+					keptConversations: result.keptConversations,
+					failedConversations: result.failedConversations,
+					errors: result.errors,
+				},
+			});
+		})
+		.catch((cause) => {
+			store.set({
+				status: "error",
+				errorKind: "remove",
 				message: errorMessage(cause),
 				report: previous,
 			});

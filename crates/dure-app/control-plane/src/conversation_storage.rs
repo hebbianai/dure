@@ -8,9 +8,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub(crate) use dure_provider_profile::conversation_storage::{
-    ConversationInventory, ConversationProjectRoot, ConversationRoots,
-    ConversationStorageSnapshotV1, OLD_CONVERSATION_CUTOFF_DAYS, ProviderRetentionSettingsV1,
+    ConversationInventory, ConversationProjectRoot, ConversationRemovalSummaryV1,
+    ConversationRoots, ConversationStorageSnapshotV1, OLD_CONVERSATION_CUTOFF_DAYS,
+    ProviderRetentionSettingsV1, RemovalProtection, collect_project_old_conversations,
     filter_snapshot_for_project, measure_conversations, read_retention,
+    remove_conversation_bundles,
 };
 
 use crate::{ControlPlaneError, ServiceState, now_ms};
@@ -18,32 +20,56 @@ use crate::{ControlPlaneError, ServiceState, now_ms};
 const SNAPSHOT_FILE: &str = "conversation-storage-v1.json";
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024;
 
-/// Collects conversation IDs of currently live local Hmux sessions so adopted
-/// or standalone sessions are also protected. Bounded to a short budget.
-pub(crate) fn live_hmux_conversations(discovery_root: &Path) -> BTreeSet<(String, String)> {
+/// Collects live local Hmux conversation IDs and any providers with an
+/// uninspected Ready session so deletion fails closed rather than treating an
+/// unreachable runtime as exited.
+pub(crate) fn live_hmux_protection(discovery_root: &Path) -> Result<RemovalProtection, String> {
+    if !discovery_root.exists() {
+        return Ok(RemovalProtection::default());
+    }
     let catalog = hmux_client::LocalSessionCatalog::new(discovery_root);
-    let Ok(descriptors) = catalog.list() else {
-        return BTreeSet::new();
-    };
+    let descriptors = catalog
+        .list()
+        .map_err(|error| format!("live Hmux sessions could not be read: {error}"))?;
     let ready: Vec<_> = descriptors
         .into_iter()
         .filter(|descriptor| descriptor.lifecycle == hmux_client::SessionLifecycle::Ready)
         .collect();
     if ready.is_empty() {
-        return BTreeSet::new();
+        return Ok(RemovalProtection::default());
     }
     let inspections =
         hmux_client::inspect_local_sessions(&catalog, ready, 4, std::time::Duration::from_secs(2));
-    let mut live = BTreeSet::new();
+    let mut protection = RemovalProtection::default();
     for inspection in inspections {
+        let provider = inspection.descriptor.provider_id.trim();
         if let Some(identity) = inspection.provider_conversation_identity {
-            let provider = inspection.descriptor.provider_id.trim();
             if !provider.is_empty() && !identity.conversation_id.is_empty() {
-                live.insert((provider.to_owned(), identity.conversation_id));
+                protection
+                    .conversations
+                    .insert((provider.to_owned(), identity.conversation_id));
+            }
+        } else if !matches!(
+            inspection.health,
+            hmux_client::SessionHealth::Healthy
+                | hmux_client::SessionHealth::Exited
+                | hmux_client::SessionHealth::StaleTransport
+        ) {
+            if !provider.is_empty() {
+                protection.uninspected_providers.insert(provider.to_owned());
+            } else {
+                protection.protect_all = true;
             }
         }
     }
-    live
+    Ok(protection)
+}
+
+/// Best-effort live Hmux conversations for read-only measurement.
+pub(crate) fn live_hmux_conversations(discovery_root: &Path) -> BTreeSet<(String, String)> {
+    live_hmux_protection(discovery_root)
+        .map(|protection| protection.conversations)
+        .unwrap_or_default()
 }
 
 fn snapshot_path(state: &ServiceState) -> Option<PathBuf> {
@@ -62,9 +88,10 @@ pub(crate) fn load_snapshot(state: &ServiceState) -> Option<ConversationStorageS
     (snapshot.schema_version == 1).then_some(snapshot)
 }
 
-pub(crate) fn save_snapshot(
+fn write_snapshot(
     state: &ServiceState,
     snapshot: &ConversationStorageSnapshotV1,
+    replace_with_partial: bool,
 ) -> Result<(), ControlPlaneError> {
     let Some(path) = snapshot_path(state) else {
         return Ok(());
@@ -81,13 +108,29 @@ pub(crate) fn save_snapshot(
         if !state.is_mutation_authority() {
             return Ok(());
         }
-        if snapshot.stopped_early
+        if !replace_with_partial
+            && snapshot.stopped_early
             && load_snapshot(state).is_some_and(|existing| !existing.stopped_early)
         {
             return Ok(());
         }
         crate::private_record::write(&path, snapshot)
     })
+}
+
+pub(crate) fn save_snapshot(
+    state: &ServiceState,
+    snapshot: &ConversationStorageSnapshotV1,
+) -> Result<(), ControlPlaneError> {
+    write_snapshot(state, snapshot, false)
+}
+
+pub(crate) fn save_snapshot_after_removal(
+    state: &ServiceState,
+    snapshot: &ConversationStorageSnapshotV1,
+    removed_any: bool,
+) -> Result<(), ControlPlaneError> {
+    write_snapshot(state, snapshot, removed_any)
 }
 
 pub(crate) fn current_wall_ms() -> Result<i64, crate::BackendDispatchError> {

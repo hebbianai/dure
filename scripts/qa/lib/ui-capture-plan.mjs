@@ -123,9 +123,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "conversation-storage": {
     page: "scripts/qa/conversation-storage.fixture.html",
-    viewport: { width: 760, height: 560 },
-    scenes: ["empty", "few", "many", "stopped", "many-ko"],
-    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, and Korean",
+    viewport: { width: 760, height: 640 },
+    scenes: ["empty", "few", "many", "stopped", "confirm", "removed", "many-ko", "confirm-ko"],
+    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, inline removal confirmation, post-removal summary, and Korean",
   },
   "markdown-svg": {
     ...markdownSvg,

@@ -506,6 +506,149 @@ async fn conversation_storage_reads_cached_and_measures_under_disposable_home_on
 }
 
 #[tokio::test]
+async fn conversation_storage_remove_deletes_only_old_unprotected_project_files_and_updates_snapshot()
+ {
+    use std::fs::FileTimes;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let (root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let disposable_home = root.path().join("person-home");
+    fs::create_dir_all(disposable_home.join(".claude/projects")).unwrap();
+    state
+        .account_usage
+        .set_person_home(Some(disposable_home.clone()));
+
+    let alpha_dir = root.path().join("proj-alpha");
+    let beta_dir = root.path().join("proj-beta");
+    fs::create_dir_all(&alpha_dir).unwrap();
+    fs::create_dir_all(&beta_dir).unwrap();
+    let alpha_canonical = dunce::canonicalize(&alpha_dir).unwrap();
+    let beta_canonical = dunce::canonicalize(&beta_dir).unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "alpha".into(),
+        "Alpha".into(),
+        alpha_canonical.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "beta".into(),
+        "Beta".into(),
+        beta_canonical.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let write_dated = |path: &Path, age_days: u64| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![b'a'; 16_384]).unwrap();
+        let mtime = UNIX_EPOCH + Duration::from_secs(now_secs.saturating_sub(age_days * 86_400));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(mtime))
+            .unwrap();
+    };
+
+    let key_alpha =
+        dure_provider_profile::transcript::claude_project_key(alpha_canonical.to_str().unwrap());
+    let key_beta =
+        dure_provider_profile::transcript::claude_project_key(beta_canonical.to_str().unwrap());
+    let alpha_old = disposable_home.join(format!(".claude/projects/{key_alpha}/old-conv.jsonl"));
+    let alpha_old_sub = disposable_home.join(format!(
+        ".claude/projects/{key_alpha}/old-conv/subagents/agent-1.jsonl"
+    ));
+    let alpha_recent =
+        disposable_home.join(format!(".claude/projects/{key_alpha}/recent-conv.jsonl"));
+    let alpha_memory = disposable_home.join(format!(".claude/projects/{key_alpha}/memory/MEM.md"));
+    let beta_old = disposable_home.join(format!(".claude/projects/{key_beta}/beta-old.jsonl"));
+    let other_old = disposable_home.join(".claude/projects/-outside/other-old.jsonl");
+
+    write_dated(&alpha_old, 20);
+    write_dated(&alpha_old_sub, 20);
+    write_dated(&alpha_recent, 2);
+    write_dated(&alpha_memory, 30);
+    write_dated(&beta_old, 20);
+    write_dated(&other_old, 20);
+
+    // Control plane must advertise `storage.conversations.remove.v1`.
+    assert!(
+        crate::control_plane_identity()
+            .capabilities
+            .contains(&"storage.conversations.remove.v1")
+    );
+
+    let state = Arc::new(state);
+    let remove = |body: Value| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "storage.conversations.remove",
+            "storage.conversations.remove.v1",
+            body,
+        )
+    };
+    let inspect = |body: Value| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "storage.conversations.inspect",
+            "storage.conversations.v1",
+            body,
+        )
+    };
+
+    // Unregistered projects (and Other folders) are rejected.
+    let unknown = remove(json!({ "schemaVersion": 1, "projectId": "other" })).await;
+    assert_eq!(unknown["error"]["code"], "backend_project_not_found");
+
+    // Measure first so a complete cached snapshot exists on disk.
+    let before =
+        inspect(json!({ "schemaVersion": 1, "mode": "measure", "timeLimitMs": 30_000 })).await;
+    assert_eq!(before["result"]["snapshot"]["fileCount"], 5);
+
+    // Remove old conversations for `alpha` only.
+    let removed = remove(json!({
+        "schemaVersion": 1,
+        "projectId": "alpha",
+        "timeLimitMs": 30_000
+    }))
+    .await;
+    assert_eq!(removed["kind"], BACKEND_RESPONSE_KIND, "{removed}");
+    assert_eq!(removed["result"]["projectId"], "alpha");
+    assert_eq!(removed["result"]["removedConversations"], 1);
+    assert_eq!(removed["result"]["removedFiles"], 2);
+    assert!(removed["result"]["freedBytes"].as_u64().unwrap() >= 32_768);
+    assert_eq!(removed["result"]["keptConversations"], 0);
+    assert_eq!(removed["result"]["failedConversations"], 0);
+    assert_eq!(removed["result"]["errors"], json!([]));
+
+    // Alpha's old bundle is gone; recent, memory, beta, and Other folders stay.
+    assert!(!alpha_old.exists());
+    assert!(!alpha_old_sub.exists());
+    assert!(alpha_recent.exists());
+    assert!(alpha_memory.exists());
+    assert!(beta_old.exists());
+    assert!(other_old.exists());
+
+    // Persisted snapshot on disk immediately reflects the post-removal counts.
+    let cached = inspect(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(cached["result"]["snapshot"]["fileCount"], 3);
+    let alpha_row = cached["result"]["snapshot"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["projectId"] == "alpha")
+        .expect("alpha recent conversation remains");
+    assert_eq!(alpha_row["oldBytes"], 0);
+    assert_eq!(alpha_row["oldConversationCount"], 0);
+}
+
+#[tokio::test]
 async fn storage_reclaim_keeps_ignored_files_unless_include_ignored_is_requested() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);

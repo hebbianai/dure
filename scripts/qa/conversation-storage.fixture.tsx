@@ -1,5 +1,7 @@
 // Settings → Storage: Agent conversations (#4898) over a canned backend.
-// `?scene=`: `empty`, `few`, `many` (default), `stopped`, and `-ko` variants.
+// `?scene=`: `empty`, `few`, `many` (default), `stopped`, `confirm`, `removed`,
+// and `-ko` variants.
+import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { ConversationStorageSection } from "@/components/settings/ConversationStorageSection";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -291,6 +293,139 @@ function reportFor(name: string) {
 	};
 }
 
+function postRemovalReport() {
+	return {
+		schemaVersion: 1,
+		oldCutoffDays: 14,
+		retention: {
+			claude: {
+				present: true,
+				cleanupPeriodDays: 30,
+				isDefault: true,
+				settingsPath: "/Users/dev/.claude/settings.json",
+			},
+			gemini: {
+				present: false,
+				enabled: true,
+				maxAge: "30d",
+				settingsPath: null,
+			},
+		},
+		snapshot: {
+			schemaVersion: 1,
+			measuredAtMs: NOW - 5_000,
+			stoppedEarly: false,
+			elapsedMs: 1_900,
+			totalBytes: 42 * GIB,
+			fileCount: 24_800,
+			oldBytes: 20 * GIB,
+			oldConversationCount: 521,
+			helperBytes: 9 * GIB,
+			projects: [
+				{
+					projectId: "dure",
+					displayName: "dure",
+					totalBytes: 11 * GIB,
+					fileCount: 4_200,
+					oldBytes: 0,
+					oldConversationCount: 0,
+					helperBytes: 0,
+					providers: [
+						{
+							provider: "claude",
+							totalBytes: 10 * GIB,
+							fileCount: 3_800,
+							oldBytes: 0,
+							oldConversationCount: 0,
+							helperBytes: 0,
+						},
+						{
+							provider: "codex",
+							totalBytes: 1 * GIB,
+							fileCount: 400,
+							oldBytes: 0,
+							oldConversationCount: 0,
+							helperBytes: 0,
+						},
+					],
+				},
+				{
+					projectId: "tools",
+					displayName: "tools",
+					totalBytes: 9 * GIB,
+					fileCount: 6_100,
+					oldBytes: 4 * GIB,
+					oldConversationCount: 180,
+					helperBytes: 2 * GIB,
+					providers: [
+						{
+							provider: "claude",
+							totalBytes: 7 * GIB,
+							fileCount: 5_200,
+							oldBytes: 3 * GIB,
+							oldConversationCount: 150,
+							helperBytes: 2 * GIB,
+						},
+						{
+							provider: "antigravity",
+							totalBytes: 2 * GIB,
+							fileCount: 900,
+							oldBytes: 1 * GIB,
+							oldConversationCount: 30,
+							helperBytes: 0,
+						},
+					],
+				},
+				{
+					projectId: "docs",
+					displayName: "docs",
+					totalBytes: 1 * GIB,
+					fileCount: 420,
+					oldBytes: 0,
+					oldConversationCount: 0,
+					helperBytes: 0,
+					providers: [
+						{
+							provider: "claude",
+							totalBytes: 1 * GIB,
+							fileCount: 420,
+							oldBytes: 0,
+							oldConversationCount: 0,
+							helperBytes: 0,
+						},
+					],
+				},
+			],
+			other: {
+				totalBytes: 21 * GIB,
+				fileCount: 14_080,
+				oldBytes: 16 * GIB,
+				oldConversationCount: 340,
+				helperBytes: 7 * GIB,
+				providers: [
+					{
+						provider: "claude",
+						totalBytes: 19 * GIB,
+						fileCount: 13_200,
+						oldBytes: 15 * GIB,
+						oldConversationCount: 310,
+						helperBytes: 7 * GIB,
+					},
+					{
+						provider: "codex",
+						totalBytes: 2 * GIB,
+						fileCount: 880,
+						oldBytes: 1 * GIB,
+						oldConversationCount: 30,
+						helperBytes: 0,
+					},
+				],
+			},
+			providersWithoutCleanup: ["codex", "antigravity"],
+		},
+	};
+}
+
 const bridge = (
 	window as unknown as {
 		__TAURI_INTERNALS__: {
@@ -312,10 +447,70 @@ bridge.invoke = async (command, args = {}) => {
 			result: reportFor(scene),
 		};
 	}
+	if (
+		command === "dure_backend_request" &&
+		args.operation === "storage.conversations.remove"
+	) {
+		return {
+			schemaVersion: 1,
+			routeAuthority: authority,
+			backendId: authority.backend.id,
+			backendGeneration: authority.backend.generation,
+			result: {
+				...postRemovalReport(),
+				projectId: "dure",
+				removedConversations: 719,
+				removedFiles: 24_200,
+				freedBytes: 30 * GIB,
+				keptConversations: 1,
+				failedConversations: 0,
+				errors: [],
+			},
+		};
+	}
 	return original(command, args);
 };
 
 function ConversationStorageFixture() {
+	useEffect(() => {
+		if (scene !== "confirm" && scene !== "removed") return;
+		let cancelled = false;
+		let clickedRemoveOld = false;
+		const step = () => {
+			if (cancelled) return;
+			const section = document.querySelector('[data-slot="conversation-storage"]');
+			if (!section) {
+				requestAnimationFrame(step);
+				return;
+			}
+			if (!clickedRemoveOld) {
+				const buttons = Array.from(section.querySelectorAll("li button"));
+				if (buttons[0] instanceof HTMLButtonElement) {
+					clickedRemoveOld = true;
+					buttons[0].click();
+					if (scene === "removed") requestAnimationFrame(step);
+					return;
+				}
+				requestAnimationFrame(step);
+				return;
+			}
+			if (scene === "removed") {
+				const confirmButtons = section.querySelectorAll(
+					'[data-slot="inline-confirm"] button',
+				);
+				const confirm = confirmButtons[confirmButtons.length - 1];
+				if (confirm instanceof HTMLButtonElement) {
+					confirm.click();
+					return;
+				}
+				requestAnimationFrame(step);
+			}
+		};
+		requestAnimationFrame(step);
+		return () => {
+			cancelled = true;
+		};
+	}, []);
 	return (
 		<TooltipProvider>
 			<div className="h-screen overflow-y-auto bg-background p-6">

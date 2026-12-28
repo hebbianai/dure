@@ -83,6 +83,18 @@ export interface ConversationStorageReport {
 	readonly snapshot: ConversationStorageSnapshot | null;
 }
 
+export interface ConversationRemovalResult {
+	readonly schemaVersion: 1;
+	readonly projectId: string;
+	readonly removedConversations: number;
+	readonly removedFiles: number;
+	readonly freedBytes: number;
+	readonly keptConversations: number;
+	readonly failedConversations: number;
+	readonly errors: readonly string[];
+	readonly report: ConversationStorageReport;
+}
+
 const requester = () =>
 	createDureBackendRequester({
 		profileId: "local",
@@ -316,6 +328,69 @@ export async function inspectConversationStorage(options: {
 	}
 	const response = await requester()("storage.conversations.inspect", body);
 	const parsed = parseConversationStorageReport(response.result);
+	if (!parsed) throw contractError();
+	return parsed;
+}
+
+export function parseConversationRemovalResult(
+	raw: unknown,
+): ConversationRemovalResult | null {
+	const value = record(raw);
+	if (
+		!value ||
+		value.schemaVersion !== 1 ||
+		typeof value.projectId !== "string" ||
+		value.projectId.length === 0
+	) {
+		return null;
+	}
+	const removedConversations = nonNegativeInt(value.removedConversations);
+	const removedFiles = nonNegativeInt(value.removedFiles);
+	const freedBytes = nonNegativeInt(value.freedBytes);
+	const keptConversations = nonNegativeInt(value.keptConversations);
+	const failedConversations = nonNegativeInt(value.failedConversations);
+	const rawErrors = value.errors ?? [];
+	const report = parseConversationStorageReport(value);
+	if (
+		removedConversations === null ||
+		removedFiles === null ||
+		freedBytes === null ||
+		keptConversations === null ||
+		failedConversations === null ||
+		!Array.isArray(rawErrors) ||
+		rawErrors.some((entry) => typeof entry !== "string") ||
+		!report
+	) {
+		return null;
+	}
+	return {
+		schemaVersion: 1,
+		projectId: value.projectId,
+		removedConversations,
+		removedFiles,
+		freedBytes,
+		keptConversations,
+		failedConversations,
+		errors: rawErrors as string[],
+		report,
+	};
+}
+
+/** Removes old (>14d) unprotected conversations of one registered local
+ * project after explicit confirmation in Settings → Storage (#4898). */
+export async function removeProjectOldConversations(options: {
+	projectId: string;
+	timeLimitMs?: number;
+}): Promise<ConversationRemovalResult> {
+	const body: Record<string, unknown> = {
+		schemaVersion: 1,
+		projectId: options.projectId,
+	};
+	if (options.timeLimitMs !== undefined) {
+		body.timeLimitMs = options.timeLimitMs;
+	}
+	const response = await requester()("storage.conversations.remove", body);
+	const parsed = parseConversationRemovalResult(response.result);
 	if (!parsed) throw contractError();
 	return parsed;
 }

@@ -121,7 +121,8 @@
 		"provider_credential_profile.rename": "provider_credential_profile.rename.v1",
 		"provider_credential_profile.servers.copy": "provider_credential_profile.servers.v1",
 		"provider_credential_profile.servers.list": "provider_credential_profile.servers.v1",
-		"storage.conversations.inspect": "storage.conversations.v1"
+		"storage.conversations.inspect": "storage.conversations.v1",
+		"storage.conversations.remove": "storage.conversations.remove.v1"
 	},
 	"qa": {
 		"agent_runtime.native.read": "agent_runtime.native.read"

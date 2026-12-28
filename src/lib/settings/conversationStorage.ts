@@ -61,10 +61,15 @@ export function parseGeminiRetentionAge(
 
 export interface ConversationRowModel {
 	readonly key: string;
+	/** Registered project ID, or `null` for `Other folders` (never offered for removal). */
+	readonly projectId: string | null;
 	readonly name: string;
 	readonly subtitle: string | null;
 	readonly size: string;
 	readonly oldSize: string | null;
+	readonly oldConversationCount: number;
+	/** Display names of providers that hold old conversations for this project. */
+	readonly oldProviderLabels: readonly string[];
 	/** Present only when more than one provider contributes to this row. */
 	readonly providersBreakdown: string | null;
 }
@@ -81,13 +86,24 @@ function providerBreakdown(
 		.join(", ");
 }
 
+function oldProviderLabels(
+	providers: readonly ConversationProviderBytes[],
+): string[] {
+	return providers
+		.filter((entry) => entry.oldBytes > 0 || entry.oldConversationCount > 0)
+		.map((entry) => conversationProviderLabel(entry.provider));
+}
+
 function projectRow(project: ConversationProjectBytes): ConversationRowModel {
 	return {
 		key: `project:${project.projectId}`,
+		projectId: project.projectId,
 		name: project.displayName,
 		subtitle: null,
 		size: formatSize(project.totalBytes),
 		oldSize: project.oldBytes > 0 ? formatSize(project.oldBytes) : null,
+		oldConversationCount: project.oldConversationCount,
+		oldProviderLabels: oldProviderLabels(project.providers),
 		providersBreakdown: providerBreakdown(project.providers),
 	};
 }
@@ -98,10 +114,13 @@ function otherRow(
 ): ConversationRowModel {
 	return {
 		key: "other",
+		projectId: null,
 		name: labels.name,
 		subtitle: labels.subtitle,
 		size: formatSize(other.totalBytes),
 		oldSize: other.oldBytes > 0 ? formatSize(other.oldBytes) : null,
+		oldConversationCount: other.oldConversationCount,
+		oldProviderLabels: [],
 		providersBreakdown: providerBreakdown(other.providers),
 	};
 }

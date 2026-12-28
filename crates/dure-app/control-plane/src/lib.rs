@@ -4650,7 +4650,8 @@ async fn dispatch_authorized(
         }
         storage_api::INSPECT_OPERATION
         | storage_api::RECLAIM_OPERATION
-        | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
+        | storage_api::CONVERSATIONS_INSPECT_OPERATION
+        | storage_api::CONVERSATIONS_REMOVE_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {

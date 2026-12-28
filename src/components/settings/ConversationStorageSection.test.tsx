@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	inspect: vi.fn(),
+	remove: vi.fn(),
 	revealItemInDir: vi.fn(async (_path: string) => {}),
 }));
 
@@ -23,6 +24,10 @@ vi.mock("@/lib/ipc/dureStorage", async (importOriginal) => ({
 		mode: "cached" | "measure";
 		timeLimitMs?: number;
 	}) => mocks.inspect(options),
+	removeProjectOldConversations: (options: {
+		projectId: string;
+		timeLimitMs?: number;
+	}) => mocks.remove(options),
 }));
 
 import { ConversationStorageSection } from "@/components/settings/ConversationStorageSection";
@@ -123,6 +128,7 @@ afterEach(() => {
 	cleanup();
 	resetConversationStorageStoreForTest();
 	mocks.inspect.mockReset();
+	mocks.remove.mockReset();
 	mocks.revealItemInDir.mockClear();
 	setLang("ko");
 });
@@ -299,5 +305,160 @@ describe("ConversationStorageSection", () => {
 		render(<ConversationStorageSection />);
 		await screen.findByText(/45 GB in 1,240 files/);
 		expect(screen.queryByText(/Gemini CLI removes/)).toBeNull();
+	});
+
+	it("confirms per-project removal with the approved warning, never offers Other folders, and reports freed and kept counts", async () => {
+		mocks.inspect.mockResolvedValueOnce(report());
+		const afterReport = report({
+			snapshot: {
+				...report().snapshot!,
+				totalBytes: 15 * GIB,
+				fileCount: 140,
+				oldBytes: 2 * GIB,
+				oldConversationCount: 2,
+				helperBytes: 0,
+				projects: [
+					{
+						projectId: "dure",
+						displayName: "dure",
+						totalBytes: 11 * GIB,
+						fileCount: 120,
+						oldBytes: 0,
+						oldConversationCount: 0,
+						helperBytes: 0,
+						providers: [
+							{
+								provider: "claude",
+								totalBytes: 10 * GIB,
+								fileCount: 110,
+								oldBytes: 0,
+								oldConversationCount: 0,
+								helperBytes: 0,
+							},
+							{
+								provider: "codex",
+								totalBytes: 1 * GIB,
+								fileCount: 10,
+								oldBytes: 0,
+								oldConversationCount: 0,
+								helperBytes: 0,
+							},
+						],
+					},
+				],
+			},
+		});
+		mocks.remove.mockResolvedValueOnce({
+			schemaVersion: 1,
+			projectId: "dure",
+			removedConversations: 15,
+			removedFiles: 180,
+			freedBytes: 30 * GIB,
+			keptConversations: 1,
+			failedConversations: 0,
+			errors: [],
+			report: afterReport,
+		});
+
+		render(<ConversationStorageSection />);
+
+		// Only the registered project with old conversations gets a Remove button; Other folders does not.
+		const removeButtons = await screen.findAllByRole("button", {
+			name: /Remove old ·/,
+		});
+		expect(removeButtons).toHaveLength(1);
+		expect(removeButtons[0].textContent).toBe("Remove old · 30 GB");
+
+		fireEvent.click(removeButtons[0]);
+		const confirmDialog = screen.getByRole("alertdialog");
+		expect(confirmDialog.textContent).toContain(
+			"Remove 16 old conversations from dure and free 30 GB? They can't be opened in History or resumed any more, in Dure or in Claude Code and Codex.",
+		);
+
+		// Cancel closes confirmation without deleting.
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(mocks.remove).not.toHaveBeenCalled();
+
+		// Confirm removes and shows updated snapshot + freed & kept notice.
+		fireEvent.click(
+			screen.getByRole("button", { name: "Remove old · 30 GB" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+		await waitFor(() =>
+			expect(mocks.remove).toHaveBeenCalledWith({
+				projectId: "dure",
+				timeLimitMs: 30_000,
+			}),
+		);
+		expect(
+			await screen.findByText(
+				"Removed 15 old conversations from dure and freed 30 GB.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"1 conversation was kept because it is in use or changed recently.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /Remove old ·/ })).toBeNull();
+	});
+
+	it("uses singular confirmation wording naming only providers that have old conversations, and preserves snapshot on error", async () => {
+		const single = report({
+			snapshot: {
+				...report().snapshot!,
+				projects: [
+					{
+						projectId: "dure",
+						displayName: "dure",
+						totalBytes: 4 * GIB,
+						fileCount: 30,
+						oldBytes: 1 * GIB,
+						oldConversationCount: 1,
+						helperBytes: 0,
+						providers: [
+							{
+								provider: "claude",
+								totalBytes: 3 * GIB,
+								fileCount: 20,
+								oldBytes: 1 * GIB,
+								oldConversationCount: 1,
+								helperBytes: 0,
+							},
+							{
+								provider: "codex",
+								totalBytes: 1 * GIB,
+								fileCount: 10,
+								oldBytes: 0,
+								oldConversationCount: 0,
+								helperBytes: 0,
+							},
+						],
+					},
+				],
+				other: null,
+			},
+		});
+		mocks.inspect.mockResolvedValueOnce(single);
+		mocks.remove.mockRejectedValueOnce(new Error("storage_busy"));
+
+		render(<ConversationStorageSection />);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Remove old · 1 GB" }),
+		);
+		expect(screen.getByRole("alertdialog").textContent).toContain(
+			"Remove 1 old conversation from dure and free 1 GB? It can't be opened in History or resumed any more, in Dure or in Claude Code.",
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+		expect(
+			await screen.findByText("Couldn't remove old conversations: storage_busy"),
+		).toBeTruthy();
+		// Snapshot remains visible after error.
+		expect(
+			screen.getByRole("button", { name: "Remove old · 1 GB" }),
+		).toBeTruthy();
 	});
 });

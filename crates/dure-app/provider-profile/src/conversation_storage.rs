@@ -34,6 +34,67 @@ const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 const MAX_PROJECT_MARKER_BYTES: u64 = 4096;
 const STOP_CHECK_INTERVAL: usize = 256;
 const MAX_SUBDIR_DEPTH: usize = 16;
+const MAX_REMOVAL_ERRORS: usize = 5;
+
+/// Live protection state checked right before deleting each conversation bundle.
+#[derive(Clone, Debug, Default)]
+pub struct RemovalProtection {
+    /// Specific `(provider, conversation_id)` pairs protected by durable SQLite
+    /// state or live Hmux sessions.
+    pub conversations: BTreeSet<(String, String)>,
+    /// Providers with an uninspected live Hmux session: no conversation of
+    /// these providers may be deleted until that session can be inspected.
+    pub uninspected_providers: BTreeSet<String>,
+    /// An uninspected live Hmux session had no provider name: protect every
+    /// provider.
+    pub protect_all: bool,
+}
+
+impl RemovalProtection {
+    pub fn is_protected(&self, provider: &str, id: &str) -> bool {
+        self.protect_all
+            || self.uninspected_providers.contains(provider)
+            || self
+                .conversations
+                .contains(&(provider.to_owned(), id.to_owned()))
+    }
+}
+
+/// One filesystem entry belonging to a removable conversation bundle.
+#[derive(Clone, Debug)]
+pub enum BundleArtifact {
+    File {
+        path: PathBuf,
+        allowed_root: PathBuf,
+    },
+    Dir {
+        path: PathBuf,
+        allowed_root: PathBuf,
+    },
+}
+
+/// One old, unprotected conversation bundle attributed to a registered project.
+#[derive(Clone, Debug)]
+pub struct RemovableConversationBundle {
+    pub provider: &'static str,
+    pub conversation_id: String,
+    /// Antigravity state roots for live `conversation_is_open` re-check.
+    pub antigravity_state_roots: Vec<PathBuf>,
+    pub artifacts: Vec<BundleArtifact>,
+}
+
+/// Result of removing one registered project's old conversations.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationRemovalSummaryV1 {
+    pub removed_conversations: u64,
+    pub removed_files: u64,
+    pub freed_bytes: u64,
+    pub kept_conversations: u64,
+    pub failed_conversations: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+}
 
 /// One registered project root for conversation attribution.
 #[derive(Clone, Debug)]
@@ -683,6 +744,84 @@ impl ProjectIndex {
     }
 }
 
+enum BundleSink<'a> {
+    Measure {
+        index: &'a ProjectIndex,
+        projects: &'a mut HashMap<String, BucketAccum>,
+        other: &'a mut BucketAccum,
+    },
+    CollectRemovable {
+        target_project_id: &'a str,
+        out: &'a mut Vec<RemovableConversationBundle>,
+    },
+}
+
+impl BundleSink<'_> {
+    fn wants_artifacts(&self) -> bool {
+        matches!(self, Self::CollectRemovable { .. })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        project_id: Option<&str>,
+        provider: &'static str,
+        conversation_id: String,
+        stats: &BundleStats,
+        is_old: bool,
+        antigravity_state_roots: Vec<PathBuf>,
+        artifacts: Vec<BundleArtifact>,
+    ) {
+        match self {
+            Self::Measure {
+                index,
+                projects,
+                other,
+            } => match project_id.filter(|id| index.names.contains_key(*id)) {
+                Some(project_id) => {
+                    projects
+                        .entry(project_id.to_owned())
+                        .or_default()
+                        .record(provider, stats, is_old);
+                }
+                None => other.record(provider, stats, is_old),
+            },
+            Self::CollectRemovable {
+                target_project_id,
+                out,
+            } => {
+                if is_old
+                    && stats.file_count > 0
+                    && project_id == Some(*target_project_id)
+                    && !artifacts.is_empty()
+                {
+                    out.push(RemovableConversationBundle {
+                        provider,
+                        conversation_id,
+                        antigravity_state_roots,
+                        artifacts,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn scan_all_providers<F: Fn() -> bool>(
+    roots: &ConversationRoots,
+    index: &ProjectIndex,
+    inventory: &ConversationInventory<'_>,
+    cutoff_secs: u64,
+    guard: &mut WalkGuard<'_, F>,
+    sink: &mut BundleSink<'_>,
+) {
+    scan_claude(roots, index, inventory, cutoff_secs, guard, sink);
+    scan_codex(roots, inventory, cutoff_secs, guard, sink);
+    scan_antigravity(roots, inventory, cutoff_secs, guard, sink);
+    scan_gemini(roots, index, inventory, cutoff_secs, guard, sink);
+    scan_pi(roots, index, inventory, cutoff_secs, guard, sink);
+}
+
 /// Measures all provider conversation directories using sizes and dates only.
 /// Never reads file contents.
 pub fn measure_conversations(
@@ -702,57 +841,14 @@ pub fn measure_conversations(
     let mut other_bucket = BucketAccum::default();
     let mut guard = WalkGuard::new(&stopped);
 
-    let mut record_bundle =
-        |project_id: Option<&str>, provider: &str, stats: &BundleStats, is_old: bool| {
-            match project_id.filter(|id| index.names.contains_key(*id)) {
-                Some(project_id) => {
-                    project_buckets
-                        .entry(project_id.to_owned())
-                        .or_default()
-                        .record(provider, stats, is_old);
-                }
-                None => other_bucket.record(provider, stats, is_old),
-            }
+    {
+        let mut sink = BundleSink::Measure {
+            index: &index,
+            projects: &mut project_buckets,
+            other: &mut other_bucket,
         };
-
-    measure_claude(
-        roots,
-        &index,
-        inventory,
-        cutoff_secs,
-        &mut guard,
-        &mut record_bundle,
-    );
-    measure_codex(
-        roots,
-        inventory,
-        cutoff_secs,
-        &mut guard,
-        &mut record_bundle,
-    );
-    measure_antigravity(
-        roots,
-        inventory,
-        cutoff_secs,
-        &mut guard,
-        &mut record_bundle,
-    );
-    measure_gemini(
-        roots,
-        &index,
-        inventory,
-        cutoff_secs,
-        &mut guard,
-        &mut record_bundle,
-    );
-    measure_pi(
-        roots,
-        &index,
-        inventory,
-        cutoff_secs,
-        &mut guard,
-        &mut record_bundle,
-    );
+        scan_all_providers(roots, &index, inventory, cutoff_secs, &mut guard, &mut sink);
+    }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let stopped_early = guard.halted;
@@ -880,6 +976,301 @@ pub fn filter_snapshot_for_project(
     snapshot
 }
 
+/// Collects removable old conversation bundles attributed to `project_id`,
+/// reusing the same single-owner provider discovery and protection rules as
+/// [`measure_conversations`].
+pub fn collect_project_old_conversations(
+    roots: &ConversationRoots,
+    projects: &[ConversationProjectRoot],
+    inventory: &ConversationInventory<'_>,
+    project_id: &str,
+    now_ms: i64,
+    stopped: impl Fn() -> bool + Sync,
+) -> Vec<RemovableConversationBundle> {
+    let now_secs = u64::try_from(now_ms.max(0)).unwrap_or(0) / 1000;
+    let cutoff_secs = now_secs.saturating_sub(OLD_CONVERSATION_CUTOFF_SECS);
+    let index = ProjectIndex::build(projects, inventory);
+    let mut guard = WalkGuard::new(&stopped);
+    let mut out = Vec::new();
+    let mut sink = BundleSink::CollectRemovable {
+        target_project_id: project_id,
+        out: &mut out,
+    };
+    scan_all_providers(roots, &index, inventory, cutoff_secs, &mut guard, &mut sink);
+    out
+}
+
+enum VerifyBundle {
+    Empty,
+    Keep,
+    Failed(String),
+    Ready {
+        files: Vec<PathBuf>,
+        dirs: Vec<PathBuf>,
+    },
+}
+
+fn valid_top_level_bundle_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| !name.is_empty() && !name.starts_with('.') && name != "memory")
+}
+
+fn path_within_real_root(path: &Path, allowed_root: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(allowed_root) else {
+        return false;
+    };
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        let std::path::Component::Normal(part) = component else {
+            return false;
+        };
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return false;
+    }
+    let mut current = allowed_root.to_path_buf();
+    for part in parts {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if !meta.file_type().is_symlink() => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn verify_dir_for_removal(
+    root: &Path,
+    cutoff_secs: u64,
+    files: &mut Vec<PathBuf>,
+    dirs: &mut Vec<PathBuf>,
+) -> Result<bool, std::io::Error> {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut visited_dirs = Vec::new();
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > MAX_SUBDIR_DEPTH {
+            return Ok(false);
+        }
+        let meta = match fs::symlink_metadata(&dir) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Ok(false);
+        }
+        visited_dirs.push(dir.clone());
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let entry_meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            };
+            if entry_meta.file_type().is_symlink() {
+                return Ok(false);
+            }
+            if entry_meta.is_dir() {
+                stack.push((path, depth + 1));
+            } else if entry_meta.is_file() {
+                if mtime_secs(&entry_meta) >= cutoff_secs {
+                    return Ok(false);
+                }
+                files.push(path);
+            } else {
+                return Ok(false);
+            }
+        }
+    }
+    // Remove deepest subdirectories first so plain `fs::remove_dir` removes
+    // only empty directories without ever calling `remove_dir_all`.
+    visited_dirs.reverse();
+    dirs.extend(visited_dirs);
+    Ok(true)
+}
+
+fn verify_bundle_for_removal(
+    provider: &str,
+    artifacts: &[BundleArtifact],
+    cutoff_secs: u64,
+) -> VerifyBundle {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    for artifact in artifacts {
+        match artifact {
+            BundleArtifact::File { path, allowed_root } => {
+                if !valid_top_level_bundle_name(path) || !path_within_real_root(path, allowed_root)
+                {
+                    return VerifyBundle::Keep;
+                }
+                let meta = match fs::symlink_metadata(path) {
+                    Ok(meta) => meta,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => return VerifyBundle::Failed(format!("{provider}: {err}")),
+                };
+                if meta.file_type().is_symlink()
+                    || !meta.is_file()
+                    || mtime_secs(&meta) >= cutoff_secs
+                {
+                    return VerifyBundle::Keep;
+                }
+                files.push(path.clone());
+            }
+            BundleArtifact::Dir { path, allowed_root } => {
+                if !valid_top_level_bundle_name(path) || !path_within_real_root(path, allowed_root)
+                {
+                    return VerifyBundle::Keep;
+                }
+                match verify_dir_for_removal(path, cutoff_secs, &mut files, &mut dirs) {
+                    Ok(true) => {}
+                    Ok(false) => return VerifyBundle::Keep,
+                    Err(err) => return VerifyBundle::Failed(format!("{provider}: {err}")),
+                }
+            }
+        }
+    }
+    if files.is_empty() {
+        return VerifyBundle::Empty;
+    }
+    VerifyBundle::Ready { files, dirs }
+}
+
+/// Removes verified old conversation bundles after re-checking live SQLite/Hmux
+/// protection, provider open locks, symlink safety, allowed roots, and the
+/// 14-day modification cutoff right before every unlink.
+pub fn remove_conversation_bundles(
+    candidates: &[RemovableConversationBundle],
+    protection: &RemovalProtection,
+    now_ms: i64,
+    stopped: impl Fn() -> bool + Sync,
+) -> ConversationRemovalSummaryV1 {
+    let now_secs = u64::try_from(now_ms.max(0)).unwrap_or(0) / 1000;
+    let cutoff_secs = now_secs.saturating_sub(OLD_CONVERSATION_CUTOFF_SECS);
+    let mut guard = WalkGuard::new(&stopped);
+    let mut summary = ConversationRemovalSummaryV1::default();
+
+    for bundle in candidates {
+        if guard.check_now() {
+            break;
+        }
+        if protection.is_protected(bundle.provider, &bundle.conversation_id) {
+            summary.kept_conversations = summary.kept_conversations.saturating_add(1);
+            continue;
+        }
+        if bundle.provider == "antigravity"
+            && bundle
+                .antigravity_state_roots
+                .iter()
+                .any(|root| conversation_is_open("antigravity", root, &bundle.conversation_id))
+        {
+            summary.kept_conversations = summary.kept_conversations.saturating_add(1);
+            continue;
+        }
+
+        let (files, dirs) =
+            match verify_bundle_for_removal(bundle.provider, &bundle.artifacts, cutoff_secs) {
+                VerifyBundle::Empty => continue,
+                VerifyBundle::Keep => {
+                    summary.kept_conversations = summary.kept_conversations.saturating_add(1);
+                    continue;
+                }
+                VerifyBundle::Failed(message) => {
+                    summary.failed_conversations = summary.failed_conversations.saturating_add(1);
+                    if summary.errors.len() < MAX_REMOVAL_ERRORS {
+                        summary.errors.push(message);
+                    }
+                    continue;
+                }
+                VerifyBundle::Ready { files, dirs } => (files, dirs),
+            };
+
+        let mut bundle_removed_files = 0u64;
+        let mut bundle_freed_bytes = 0u64;
+        let mut bundle_kept = false;
+        let mut bundle_error: Option<String> = None;
+
+        for file in &files {
+            let meta = match fs::symlink_metadata(file) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    bundle_error = Some(format!("{}: {err}", bundle.provider));
+                    continue;
+                }
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() || mtime_secs(&meta) >= cutoff_secs
+            {
+                bundle_kept = true;
+                continue;
+            }
+            let bytes = guard.count_regular_file(&meta);
+            match fs::remove_file(file) {
+                Ok(()) => {
+                    bundle_removed_files = bundle_removed_files.saturating_add(1);
+                    bundle_freed_bytes = bundle_freed_bytes.saturating_add(bytes);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    bundle_error = Some(format!("{}: {err}", bundle.provider));
+                }
+            }
+        }
+
+        if !bundle_kept && bundle_error.is_none() {
+            for dir in &dirs {
+                let meta = match fs::symlink_metadata(dir) {
+                    Ok(meta) => meta,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => {
+                        bundle_error = Some(format!("{}: {err}", bundle.provider));
+                        break;
+                    }
+                };
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    bundle_kept = true;
+                    break;
+                }
+                match fs::remove_dir(dir) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                        bundle_kept = true;
+                        break;
+                    }
+                    Err(err) => {
+                        bundle_error = Some(format!("{}: {err}", bundle.provider));
+                        break;
+                    }
+                }
+            }
+        }
+
+        summary.removed_files = summary.removed_files.saturating_add(bundle_removed_files);
+        summary.freed_bytes = summary.freed_bytes.saturating_add(bundle_freed_bytes);
+        if let Some(message) = bundle_error {
+            summary.failed_conversations = summary.failed_conversations.saturating_add(1);
+            if summary.errors.len() < MAX_REMOVAL_ERRORS {
+                summary.errors.push(message);
+            }
+        } else if bundle_kept {
+            summary.kept_conversations = summary.kept_conversations.saturating_add(1);
+        } else if bundle_removed_files > 0 {
+            summary.removed_conversations = summary.removed_conversations.saturating_add(1);
+        }
+    }
+
+    summary
+}
+
 fn walk_bundle_dir<F: Fn() -> bool>(
     root: &Path,
     in_subagents: bool,
@@ -921,14 +1312,22 @@ fn walk_bundle_dir<F: Fn() -> bool>(
     }
 }
 
-fn measure_claude<F: Fn() -> bool>(
+#[derive(Default)]
+struct ClaudeBundleEntry {
+    stats: BundleStats,
+    has_jsonl: bool,
+    artifacts: Vec<BundleArtifact>,
+}
+
+fn scan_claude<F: Fn() -> bool>(
     roots: &ConversationRoots,
     index: &ProjectIndex,
     inventory: &ConversationInventory<'_>,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
-    record: &mut impl FnMut(Option<&str>, &str, &BundleStats, bool),
+    sink: &mut BundleSink<'_>,
 ) {
+    let wants_artifacts = sink.wants_artifacts();
     for projects_root in &roots.claude_projects {
         if guard.check_now() {
             return;
@@ -953,7 +1352,8 @@ fn measure_claude<F: Fn() -> bool>(
                 continue;
             }
             let path_project = index.claude_project(&folder_key);
-            let mut bundles: HashMap<String, BundleStats> = HashMap::new();
+            let mut bundles: HashMap<String, ClaudeBundleEntry> = HashMap::new();
+            let mut candidate_dirs: Vec<(String, PathBuf)> = Vec::new();
             let Ok(entries) = fs::read_dir(project_entry.path()) else {
                 continue;
             };
@@ -985,17 +1385,43 @@ fn measure_claude<F: Fn() -> bool>(
                     };
                     let bytes = guard.count_regular_file(&metadata);
                     let is_helper = id.starts_with("agent-");
-                    bundles.entry(id.to_owned()).or_default().add_file(
-                        bytes,
-                        mtime_secs(&metadata),
-                        is_helper,
-                    );
+                    let bundle = bundles.entry(id.to_owned()).or_default();
+                    bundle.has_jsonl = true;
+                    bundle
+                        .stats
+                        .add_file(bytes, mtime_secs(&metadata), is_helper);
+                    if wants_artifacts {
+                        bundle.artifacts.push(BundleArtifact::File {
+                            path: entry.path(),
+                            allowed_root: projects_root.clone(),
+                        });
+                    }
                 } else if entry_kind.is_dir() && name != "memory" {
-                    let stats = bundles.entry(name).or_default();
-                    walk_bundle_dir(&entry.path(), false, stats, guard);
+                    candidate_dirs.push((name, entry.path()));
                 }
             }
-            for (id, stats) in bundles {
+            for (name, dir_path) in candidate_dirs {
+                if guard.check_now() {
+                    break;
+                }
+                let is_conversation_dir = bundles.get(&name).is_some_and(|bundle| bundle.has_jsonl)
+                    || is_uuid_like(&name);
+                if !is_conversation_dir {
+                    continue;
+                }
+                let bundle = bundles.entry(name).or_default();
+                walk_bundle_dir(&dir_path, false, &mut bundle.stats, guard);
+                if wants_artifacts {
+                    bundle.artifacts.push(BundleArtifact::Dir {
+                        path: dir_path,
+                        allowed_root: projects_root.clone(),
+                    });
+                }
+            }
+            for (id, bundle) in bundles {
+                if bundle.stats.file_count == 0 {
+                    continue;
+                }
                 let project_id = path_project.or_else(|| {
                     inventory
                         .conversation_projects
@@ -1004,9 +1430,17 @@ fn measure_claude<F: Fn() -> bool>(
                 });
                 let protected = inventory
                     .protected_conversations
-                    .contains(&("claude".to_owned(), id))
-                    || stats.newest_mtime_secs >= cutoff_secs;
-                record(project_id, "claude", &stats, !protected);
+                    .contains(&("claude".to_owned(), id.clone()))
+                    || bundle.stats.newest_mtime_secs >= cutoff_secs;
+                sink.record(
+                    project_id,
+                    "claude",
+                    id,
+                    &bundle.stats,
+                    !protected,
+                    Vec::new(),
+                    bundle.artifacts,
+                );
             }
         }
     }
@@ -1046,13 +1480,20 @@ fn codex_conversation_id(file_name: &str, known_ids: &BTreeSet<&str>) -> String 
     stem.to_owned()
 }
 
-fn measure_codex<F: Fn() -> bool>(
+#[derive(Default)]
+struct CollectedBundle {
+    stats: BundleStats,
+    artifacts: Vec<BundleArtifact>,
+}
+
+fn scan_codex<F: Fn() -> bool>(
     roots: &ConversationRoots,
     inventory: &ConversationInventory<'_>,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
-    record: &mut impl FnMut(Option<&str>, &str, &BundleStats, bool),
+    sink: &mut BundleSink<'_>,
 ) {
+    let wants_artifacts = sink.wants_artifacts();
     let known_ids: BTreeSet<&str> = inventory
         .conversation_projects
         .keys()
@@ -1061,7 +1502,7 @@ fn measure_codex<F: Fn() -> bool>(
         .map(|(_, id)| id.as_str())
         .collect();
 
-    let mut bundles: HashMap<String, BundleStats> = HashMap::new();
+    let mut bundles: HashMap<String, CollectedBundle> = HashMap::new();
     for root in &roots.codex_sessions {
         let mut stack = vec![(root.clone(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
@@ -1093,42 +1534,62 @@ fn measure_codex<F: Fn() -> bool>(
                 {
                     let id = codex_conversation_id(name, &known_ids);
                     let bytes = guard.count_regular_file(&metadata);
-                    bundles
-                        .entry(id)
-                        .or_default()
-                        .add_file(bytes, mtime_secs(&metadata), false);
+                    let bundle = bundles.entry(id).or_default();
+                    bundle.stats.add_file(bytes, mtime_secs(&metadata), false);
+                    if wants_artifacts {
+                        bundle.artifacts.push(BundleArtifact::File {
+                            path: entry.path(),
+                            allowed_root: root.clone(),
+                        });
+                    }
                 }
             }
         }
     }
 
-    for (id, stats) in bundles {
+    for (id, bundle) in bundles {
+        if bundle.stats.file_count == 0 {
+            continue;
+        }
         let project_id = inventory
             .conversation_projects
             .get(&("codex".to_owned(), id.clone()))
             .map(String::as_str);
         let protected = inventory
             .protected_conversations
-            .contains(&("codex".to_owned(), id))
-            || stats.newest_mtime_secs >= cutoff_secs;
-        record(project_id, "codex", &stats, !protected);
+            .contains(&("codex".to_owned(), id.clone()))
+            || bundle.stats.newest_mtime_secs >= cutoff_secs;
+        sink.record(
+            project_id,
+            "codex",
+            id,
+            &bundle.stats,
+            !protected,
+            Vec::new(),
+            bundle.artifacts,
+        );
     }
 }
 
-fn measure_antigravity<F: Fn() -> bool>(
+fn scan_antigravity<F: Fn() -> bool>(
     roots: &ConversationRoots,
     inventory: &ConversationInventory<'_>,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
-    record: &mut impl FnMut(Option<&str>, &str, &BundleStats, bool),
+    sink: &mut BundleSink<'_>,
 ) {
+    let wants_artifacts = sink.wants_artifacts();
+    let all_state_roots: Vec<PathBuf> = roots
+        .antigravity_states
+        .iter()
+        .filter_map(|dir| dir.parent().and_then(Path::parent).map(Path::to_path_buf))
+        .collect();
     let mut visited_folders: HashSet<PathBuf> = HashSet::new();
     for state_dir in &roots.antigravity_states {
         if guard.check_now() {
             return;
         }
-        let state_root = state_dir.parent().and_then(Path::parent);
-        let mut bundles: HashMap<String, BundleStats> = HashMap::new();
+        let mut bundles: HashMap<String, CollectedBundle> = HashMap::new();
 
         // brain/<conversation-id>/... (skip symlinks so shared Antigravity
         // accounts pointing back to the person's default folders are neither
@@ -1153,8 +1614,14 @@ fn measure_antigravity<F: Fn() -> bool>(
                 if id.starts_with('.') {
                     continue;
                 }
-                let stats = bundles.entry(id).or_default();
-                walk_bundle_dir(&entry.path(), false, stats, guard);
+                let bundle = bundles.entry(id).or_default();
+                walk_bundle_dir(&entry.path(), false, &mut bundle.stats, guard);
+                if wants_artifacts {
+                    bundle.artifacts.push(BundleArtifact::Dir {
+                        path: entry.path(),
+                        allowed_root: brain_dir.clone(),
+                    });
+                }
             }
         }
 
@@ -1194,18 +1661,25 @@ fn measure_antigravity<F: Fn() -> bool>(
                 }
                 if let Ok(metadata) = entry.metadata() {
                     let bytes = guard.count_regular_file(&metadata);
-                    bundles.entry(id.to_owned()).or_default().add_file(
-                        bytes,
-                        mtime_secs(&metadata),
-                        false,
-                    );
+                    let bundle = bundles.entry(id.to_owned()).or_default();
+                    bundle.stats.add_file(bytes, mtime_secs(&metadata), false);
+                    if wants_artifacts {
+                        bundle.artifacts.push(BundleArtifact::File {
+                            path: entry.path(),
+                            allowed_root: folder_dir.clone(),
+                        });
+                    }
                 }
             }
         }
 
-        for (id, stats) in bundles {
-            let open_lock =
-                state_root.is_some_and(|root| conversation_is_open("antigravity", root, &id));
+        for (id, bundle) in bundles {
+            if bundle.stats.file_count == 0 {
+                continue;
+            }
+            let open_lock = all_state_roots
+                .iter()
+                .any(|root| conversation_is_open("antigravity", root, &id));
             let project_id = inventory
                 .conversation_projects
                 .get(&("antigravity".to_owned(), id.clone()))
@@ -1213,21 +1687,34 @@ fn measure_antigravity<F: Fn() -> bool>(
             let protected = open_lock
                 || inventory
                     .protected_conversations
-                    .contains(&("antigravity".to_owned(), id))
-                || stats.newest_mtime_secs >= cutoff_secs;
-            record(project_id, "antigravity", &stats, !protected);
+                    .contains(&("antigravity".to_owned(), id.clone()))
+                || bundle.stats.newest_mtime_secs >= cutoff_secs;
+            sink.record(
+                project_id,
+                "antigravity",
+                id,
+                &bundle.stats,
+                !protected,
+                if wants_artifacts {
+                    all_state_roots.clone()
+                } else {
+                    Vec::new()
+                },
+                bundle.artifacts,
+            );
         }
     }
 }
 
-fn measure_gemini<F: Fn() -> bool>(
+fn scan_gemini<F: Fn() -> bool>(
     roots: &ConversationRoots,
     index: &ProjectIndex,
     inventory: &ConversationInventory<'_>,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
-    record: &mut impl FnMut(Option<&str>, &str, &BundleStats, bool),
+    sink: &mut BundleSink<'_>,
 ) {
+    let wants_artifacts = sink.wants_artifacts();
     if guard.check_now() {
         return;
     }
@@ -1316,24 +1803,44 @@ fn measure_gemini<F: Fn() -> bool>(
                 .protected_conversations
                 .contains(&("gemini".to_owned(), id.to_owned()))
                 || stats.newest_mtime_secs >= cutoff_secs;
-            record(project_id, "gemini", &stats, !protected);
+            let artifacts = if wants_artifacts {
+                vec![BundleArtifact::File {
+                    path,
+                    allowed_root: chats_dir.clone(),
+                }]
+            } else {
+                Vec::new()
+            };
+            sink.record(
+                project_id,
+                "gemini",
+                id.to_owned(),
+                &stats,
+                !protected,
+                Vec::new(),
+                artifacts,
+            );
         }
     }
 }
 
-fn measure_pi<F: Fn() -> bool>(
+fn scan_pi<F: Fn() -> bool>(
     roots: &ConversationRoots,
     index: &ProjectIndex,
     inventory: &ConversationInventory<'_>,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
-    record: &mut impl FnMut(Option<&str>, &str, &BundleStats, bool),
+    sink: &mut BundleSink<'_>,
 ) {
-    if guard.check_now() || !roots.pi_sessions.is_dir() {
+    let wants_artifacts = sink.wants_artifacts();
+    if guard.check_now() {
         return;
     }
-    let mut dirs: Vec<(PathBuf, Option<&str>)> = vec![(roots.pi_sessions.clone(), None)];
-    if let Ok(entries) = fs::read_dir(&roots.pi_sessions) {
+    let Some(pi_root) = real_directory(&roots.pi_sessions) else {
+        return;
+    };
+    let mut dirs: Vec<(PathBuf, Option<&str>)> = vec![(pi_root.clone(), None)];
+    if let Ok(entries) = fs::read_dir(&pi_root) {
         for entry in entries.flatten() {
             if guard.tick() {
                 return;
@@ -1393,7 +1900,23 @@ fn measure_pi<F: Fn() -> bool>(
                 .protected_conversations
                 .contains(&("pi".to_owned(), id.to_owned()))
                 || stats.newest_mtime_secs >= cutoff_secs;
-            record(project_id, "pi", &stats, !protected);
+            let artifacts = if wants_artifacts {
+                vec![BundleArtifact::File {
+                    path,
+                    allowed_root: pi_root.clone(),
+                }]
+            } else {
+                Vec::new()
+            };
+            sink.record(
+                project_id,
+                "pi",
+                id.to_owned(),
+                &stats,
+                !protected,
+                Vec::new(),
+                artifacts,
+            );
         }
     }
 }
@@ -1861,5 +2384,285 @@ mod tests {
             || false,
         );
         assert_eq!(snapshot.file_count, 2);
+    }
+
+    #[test]
+    fn removes_only_old_unprotected_bundles_of_selected_project_across_all_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo_a = dir.path().join("work/dure");
+        let repo_b = dir.path().join("work/tools");
+        fs::create_dir_all(&repo_a).unwrap();
+        fs::create_dir_all(&repo_b).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+
+        // Claude for `dure`: old main + old worktree bundle with helper subdir,
+        // recent bundle, protected old bundle, `memory/`, and unrelated non-UUID dir.
+        let key_a = claude_project_key(repo_a.to_str().unwrap());
+        let wt_key = format!("{key_a}--worktrees-old");
+        let claude_old = home.join(format!(".claude/projects/{key_a}/conv-old.jsonl"));
+        let claude_wt_file = home.join(format!(".claude/projects/{wt_key}/conv-wt.jsonl"));
+        let claude_wt_helper = home.join(format!(
+            ".claude/projects/{wt_key}/conv-wt/subagents/agent-1.jsonl"
+        ));
+        let claude_recent = home.join(format!(".claude/projects/{key_a}/conv-recent.jsonl"));
+        let claude_protected = home.join(format!(".claude/projects/{key_a}/conv-protected.jsonl"));
+        let claude_memory = home.join(format!(".claude/projects/{key_a}/memory/MEMORY.md"));
+        let claude_custom_dir_file = home.join(format!(".claude/projects/{key_a}/notes/keep.txt"));
+        let claude_other_folder = home.join(".claude/projects/-unregistered/ext.jsonl");
+
+        write_dated_file(&claude_old, 16_384, 20, now_secs);
+        write_dated_file(&claude_wt_file, 8_192, 25, now_secs);
+        write_dated_file(&claude_wt_helper, 16_384, 25, now_secs);
+        write_dated_file(&claude_recent, 8_192, 3, now_secs);
+        write_dated_file(&claude_protected, 8_192, 30, now_secs);
+        write_dated_file(&claude_memory, 4_096, 40, now_secs);
+        write_dated_file(&claude_custom_dir_file, 4_096, 40, now_secs);
+        write_dated_file(&claude_other_folder, 8_192, 30, now_secs);
+
+        // Codex for `dure`: old rollout `.jsonl` + `.jsonl.zst`, plus external in `other`.
+        let codex_uuid = "019a0b1c-2d3e-7f40-8123-456789abcdef";
+        let codex_plain = home.join(format!(
+            ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-{codex_uuid}.jsonl"
+        ));
+        let codex_zst = home.join(format!(
+            ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-{codex_uuid}.jsonl.zst"
+        ));
+        let codex_other = home.join(".codex/archived_sessions/rollout-external.jsonl");
+        write_dated_file(&codex_plain, 8_192, 20, now_secs);
+        write_dated_file(&codex_zst, 4_096, 20, now_secs);
+        write_dated_file(&codex_other, 8_192, 20, now_secs);
+
+        // Antigravity for `dure` (removed) and `tools` (untouched).
+        let agy_dure_log = home
+            .join(".gemini/antigravity-cli/brain/agy-dure/.system_generated/logs/transcript.jsonl");
+        let agy_dure_pb = home.join(".gemini/antigravity-cli/conversations/agy-dure.pb");
+        let agy_dure_ann = home.join(".gemini/antigravity-cli/annotations/agy-dure.pbtxt");
+        let agy_tools_pb = home.join(".gemini/antigravity-cli/conversations/agy-tools.pb");
+        write_dated_file(&agy_dure_log, 16_384, 20, now_secs);
+        write_dated_file(&agy_dure_pb, 8_192, 20, now_secs);
+        write_dated_file(&agy_dure_ann, 4_096, 20, now_secs);
+        write_dated_file(&agy_tools_pb, 8_192, 20, now_secs);
+
+        // Gemini for `dure` (removed) with `.project_root` kept intact.
+        let gemini_slug = home.join(".gemini/tmp/slug-dure");
+        fs::create_dir_all(gemini_slug.join("chats")).unwrap();
+        let gemini_marker = gemini_slug.join(".project_root");
+        fs::write(&gemini_marker, repo_a.to_str().unwrap()).unwrap();
+        let gemini_old = gemini_slug.join("chats/gem-1.json");
+        write_dated_file(&gemini_old, 8_192, 20, now_secs);
+
+        // Pi for `dure` (removed) and `tools` (untouched).
+        let pi_a = home.join(format!(
+            ".pi/agent/sessions/{}/2026-12-01_pi-a.jsonl",
+            pi_project_directory_name(&repo_a)
+        ));
+        let pi_b = home.join(format!(
+            ".pi/agent/sessions/{}/2026-12-01_pi-b.jsonl",
+            pi_project_directory_name(&repo_b)
+        ));
+        write_dated_file(&pi_a, 8_192, 20, now_secs);
+        write_dated_file(&pi_b, 8_192, 20, now_secs);
+
+        let mut inventory = TestInventory::default();
+        inventory
+            .conversation_projects
+            .insert(("codex".into(), codex_uuid.into()), "dure".into());
+        inventory
+            .conversation_projects
+            .insert(("antigravity".into(), "agy-dure".into()), "dure".into());
+        inventory
+            .conversation_projects
+            .insert(("antigravity".into(), "agy-tools".into()), "tools".into());
+        inventory
+            .protected_conversations
+            .insert(("claude".into(), "conv-protected".into()));
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let projects = vec![
+            project_root("dure", "dure", repo_a),
+            project_root("tools", "tools", repo_b),
+        ];
+        let view = inventory.as_view();
+        let candidates =
+            collect_project_old_conversations(&roots, &projects, &view, "dure", now_ms, || false);
+        assert_eq!(candidates.len(), 6);
+
+        let protection = RemovalProtection {
+            conversations: inventory.protected_conversations.clone(),
+            ..Default::default()
+        };
+        let summary = remove_conversation_bundles(&candidates, &protection, now_ms, || false);
+        assert_eq!(summary.removed_conversations, 6);
+        assert_eq!(summary.removed_files, 10);
+        assert!(
+            summary.freed_bytes
+                >= 16_384 + 8_192 + 16_384 + 8_192 + 4_096 + 16_384 + 8_192 + 4_096 + 8_192 + 8_192
+        );
+        assert_eq!(summary.kept_conversations, 0);
+        assert_eq!(summary.failed_conversations, 0);
+        assert!(summary.errors.is_empty());
+
+        // Selected project's old bundles are gone (including subdirectories).
+        assert!(!claude_old.exists());
+        assert!(!claude_wt_file.exists());
+        assert!(!claude_wt_helper.exists());
+        assert!(
+            !home
+                .join(format!(".claude/projects/{wt_key}/conv-wt"))
+                .exists()
+        );
+        assert!(!codex_plain.exists());
+        assert!(!codex_zst.exists());
+        assert!(!agy_dure_log.exists());
+        assert!(!home.join(".gemini/antigravity-cli/brain/agy-dure").exists());
+        assert!(!agy_dure_pb.exists());
+        assert!(!agy_dure_ann.exists());
+        assert!(!gemini_old.exists());
+        assert!(!pi_a.exists());
+
+        // Recent, protected, memory, unrelated dir, marker, other project, and Other folders survive!
+        assert!(claude_recent.exists());
+        assert!(claude_protected.exists());
+        assert!(claude_memory.exists());
+        assert!(claude_custom_dir_file.exists());
+        assert!(claude_other_folder.exists());
+        assert!(codex_other.exists());
+        assert!(agy_tools_pb.exists());
+        assert!(gemini_marker.exists());
+        assert!(pi_b.exists());
+    }
+
+    #[test]
+    fn live_rechecks_keep_bundles_modified_protected_locked_or_uninspected_after_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+        let key = claude_project_key(repo.to_str().unwrap());
+
+        let newly_protected = home.join(format!(".claude/projects/{key}/conv-now-live.jsonl"));
+        let newly_touched = home.join(format!(".claude/projects/{key}/conv-touched.jsonl"));
+        let uninspected_codex = home.join(
+            ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-019a0b1c-2d3e-7f40-8123-456789abcdef.jsonl",
+        );
+        let agy_locked_pb = home.join(".gemini/antigravity-cli/conversations/agy-locked.pb");
+        let agy_locked_brain = home.join(
+            ".gemini/antigravity-cli/brain/agy-locked/.system_generated/logs/transcript.jsonl",
+        );
+
+        write_dated_file(&newly_protected, 8_192, 20, now_secs);
+        write_dated_file(&newly_touched, 8_192, 20, now_secs);
+        write_dated_file(&uninspected_codex, 8_192, 20, now_secs);
+        write_dated_file(&agy_locked_pb, 8_192, 20, now_secs);
+        write_dated_file(&agy_locked_brain, 8_192, 20, now_secs);
+
+        let mut inventory = TestInventory::default();
+        inventory.conversation_projects.insert(
+            (
+                "codex".into(),
+                "019a0b1c-2d3e-7f40-8123-456789abcdef".into(),
+            ),
+            "app".into(),
+        );
+        inventory
+            .conversation_projects
+            .insert(("antigravity".into(), "agy-locked".into()), "app".into());
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let projects = vec![project_root("app", "app", repo)];
+        let view = inventory.as_view();
+        let candidates =
+            collect_project_old_conversations(&roots, &projects, &view, "app", now_ms, || false);
+        assert_eq!(candidates.len(), 4);
+
+        // Simulate races happening AFTER discovery and BEFORE deletion:
+        // 1) `conv-touched.jsonl` gets updated to today.
+        write_dated_file(&newly_touched, 8_192, 1, now_secs);
+        // 2) `agy-locked` acquires an open Antigravity conversation lock.
+        let lock_dir = home.join(".gemini/antigravity-cli/presence");
+        fs::create_dir_all(&lock_dir).unwrap();
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(lock_dir.join("agy-locked.lock"))
+            .unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock_file).unwrap();
+        // 3) `conv-now-live` becomes protected in fresh SQLite/Hmux, and `codex` has an uninspected live Hmux session.
+        let mut protection = RemovalProtection::default();
+        protection
+            .conversations
+            .insert(("claude".into(), "conv-now-live".into()));
+        protection.uninspected_providers.insert("codex".into());
+
+        let summary = remove_conversation_bundles(&candidates, &protection, now_ms, || false);
+        assert_eq!(summary.removed_conversations, 0);
+        assert_eq!(summary.removed_files, 0);
+        assert_eq!(summary.freed_bytes, 0);
+        assert_eq!(summary.kept_conversations, 4);
+        assert_eq!(summary.failed_conversations, 0);
+
+        assert!(newly_protected.exists());
+        assert!(newly_touched.exists());
+        assert!(uninspected_codex.exists());
+        assert!(agy_locked_pb.exists());
+        assert!(agy_locked_brain.exists());
+        drop(lock_file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_refuses_symlinks_planted_inside_a_bundle_before_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+        let key = claude_project_key(repo.to_str().unwrap());
+
+        let conv_file = home.join(format!(".claude/projects/{key}/conv-race.jsonl"));
+        let conv_sub = home.join(format!(
+            ".claude/projects/{key}/conv-race/subagents/a.jsonl"
+        ));
+        let outside_secret = dir.path().join("outside-keep.txt");
+        write_dated_file(&conv_file, 8_192, 20, now_secs);
+        write_dated_file(&conv_sub, 8_192, 20, now_secs);
+        write_dated_file(&outside_secret, 4_096, 30, now_secs);
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let projects = vec![project_root("app", "app", repo)];
+        let empty = TestInventory::default();
+        let view = empty.as_view();
+        let candidates =
+            collect_project_old_conversations(&roots, &projects, &view, "app", now_ms, || false);
+        assert_eq!(candidates.len(), 1);
+
+        // Plant a symlink inside the bundle directory after discovery.
+        std::os::unix::fs::symlink(
+            &outside_secret,
+            home.join(format!(".claude/projects/{key}/conv-race/subagents/escape")),
+        )
+        .unwrap();
+
+        let summary =
+            remove_conversation_bundles(&candidates, &RemovalProtection::default(), now_ms, || {
+                false
+            });
+        assert_eq!(summary.removed_conversations, 0);
+        assert_eq!(summary.kept_conversations, 1);
+        assert!(outside_secret.exists());
+        assert!(conv_file.exists());
+        assert!(conv_sub.exists());
     }
 }

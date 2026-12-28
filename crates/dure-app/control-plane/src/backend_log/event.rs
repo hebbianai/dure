@@ -658,6 +658,7 @@ log_codes! {
         StorageInspect => "storage.inspect",
         StorageReclaim => "storage.reclaim",
         StorageConversationsInspect => "storage.conversations.inspect",
+        StorageConversationsRemove => "storage.conversations.remove",
         OrchestrationMessageSubmit => "orchestration.message.submit",
         Other => "other",
     }
@@ -942,6 +943,7 @@ impl BackendOperation {
             "storage.inspect" => Self::StorageInspect,
             "storage.reclaim" => Self::StorageReclaim,
             "storage.conversations.inspect" => Self::StorageConversationsInspect,
+            "storage.conversations.remove" => Self::StorageConversationsRemove,
             "orchestration.message.submit" => Self::OrchestrationMessageSubmit,
             _ => Self::Other,
         }
