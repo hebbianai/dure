@@ -2,11 +2,11 @@
 //!
 //! When a wake is held because its target Session was busy, had unsent text,
 //! was signed out, was held at a limit, or just moved to a new Session (#2429), this reader watches that Session
-//! through the shared [`crate::host_pass`]. Working Sessions are probed at
-//! the 5 s quick pace (and at once when nudged), and as soon as a Host
-//! reading shows the Session ready to take a prompt at a new revision, the
-//! wake retry loop flushes that Session's queued wakes immediately instead
-//! of waiting for the 15–30 s (up to 5 min) retry timer.
+//! through the shared [`crate::host_pass`]. A working Session's Host tells
+//! its changes; one that can't is probed at the 5 s quick pace. As soon as a
+//! Host reading shows the Session ready to take a prompt at a new revision,
+//! the wake retry loop flushes that Session's queued wakes immediately
+//! instead of waiting for the 15–30 s (up to 5 min) retry timer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};

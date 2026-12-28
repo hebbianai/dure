@@ -123,17 +123,18 @@ async fn losing_mutation_authority_drops_slots_until_the_backend_takes_it_again(
     let nudges = Nudges::default();
     pass.subscriptions.nudges = Some(nudges);
     pass.subscriptions
-        .reconcile(state, std::slice::from_ref(&target));
+        .reconcile(state, std::slice::from_ref(&target), &BTreeSet::new());
     let first = pass.subscriptions.slots[0].signal.clone();
     let mut replacement = state.descriptor.clone();
     replacement.generation = "local-v1-22222222222222222222222222222222".into();
     crate::write_descriptor(&state.canonical_descriptor_path, &replacement).unwrap();
     pass.subscriptions
-        .reconcile(state, std::slice::from_ref(&target));
+        .reconcile(state, std::slice::from_ref(&target), &BTreeSet::new());
     assert!(first.state().closed);
     assert!(pass.subscriptions.slots.is_empty());
     crate::write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
-    pass.subscriptions.reconcile(state, &[target]);
+    pass.subscriptions
+        .reconcile(state, &[target], &BTreeSet::new());
     assert_eq!(pass.subscriptions.slots.len(), 1);
     assert!(!pass.subscriptions.slots[0].signal.state().closed);
 }
@@ -479,4 +480,17 @@ async fn program_status_alone_invalidates_replay_without_nudging() {
     next["attention_id"] = "ask".into();
     send(runtime(next));
     assert!(nudges.take().contains_key("a-session"));
+}
+
+#[test]
+fn a_nudge_that_comes_while_the_agents_are_listed_stays_queued() {
+    let nudges = Nudges::default();
+    nudges.nudge("ended");
+    let queued = nudges.queued();
+    nudges.nudge("just-moved-to");
+    nudges.retain_listed(&[], &queued);
+    assert_eq!(
+        nudges.take().into_keys().collect::<Vec<_>>(),
+        ["just-moved-to"]
+    );
 }

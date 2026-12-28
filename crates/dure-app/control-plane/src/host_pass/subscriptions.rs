@@ -71,7 +71,17 @@ impl Subscriptions {
         self.slots.clear();
     }
 
-    pub(super) fn reconcile(&mut self, state: &ServiceState, targets: &[Target]) {
+    /// The sessions with a nudge that waits.
+    pub(super) fn queued(&self) -> BTreeSet<String> {
+        self.nudges.as_ref().map(Nudges::queued).unwrap_or_default()
+    }
+
+    pub(super) fn reconcile(
+        &mut self,
+        state: &ServiceState,
+        targets: &[Target],
+        queued: &BTreeSet<String>,
+    ) {
         let Some(nudges) = self.nudges.clone() else {
             return;
         };
@@ -98,7 +108,7 @@ impl Subscriptions {
             .filter_map(|t| authority_fence(&t.authority).ok())
             .collect();
         let attempts = self.due(wanted);
-        nudges.retain_listed(targets);
+        nudges.retain_listed(targets, queued);
         for attempt in attempts {
             let root = state.hmux_identity.discovery_root.clone();
             let nudges = nudges.clone();

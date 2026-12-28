@@ -352,8 +352,10 @@ impl Nudges {
 
     // An ended session must not occupy a place forever while no reader
     // takes nudges. A live here() waiter still needs an explicit answer.
-    fn retain_listed(&self, targets: &[Target]) {
-        if !self.waits() {
+    // Only what waited before the pass listed its agents (`queued`) goes: a
+    // nudge that came since may name a session the list is too old to have.
+    fn retain_listed(&self, targets: &[Target], queued: &BTreeSet<String>) {
+        if queued.is_empty() {
             return;
         }
         let listed = targets
@@ -361,9 +363,14 @@ impl Nudges {
             .map(|t| t.authority.binding.session_id.as_str())
             .collect::<BTreeSet<_>>();
         self.waiting().sessions.retain(|session, answer| {
-            listed.contains(session.as_str())
+            !queued.contains(session)
+                || listed.contains(session.as_str())
                 || answer.as_ref().is_some_and(|a| a.receiver_count() > 0)
         });
+    }
+
+    fn queued(&self) -> BTreeSet<String> {
+        self.waiting().sessions.keys().cloned().collect()
     }
 
     fn take(&self) -> BTreeMap<String, Option<Answer>> {
@@ -497,6 +504,7 @@ impl HostPass {
             every_agent |= reader.widens(state);
         }
         self.working.clear();
+        let queued = self.subscriptions.queued();
         let mut agents = list(state, every_agent).await?;
         self.rotate(&mut agents);
         let mut targets = Vec::new();
@@ -548,7 +556,7 @@ impl HostPass {
                 });
             }
         }
-        self.subscriptions.reconcile(state, &targets);
+        self.subscriptions.reconcile(state, &targets, &queued);
         self.read_targets(state, readers, &mut targets, None)
             .await?;
         Ok(())
