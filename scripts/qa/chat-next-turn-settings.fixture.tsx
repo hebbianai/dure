@@ -80,8 +80,8 @@ const picked: DureAgentRuntimeLaunchSelectionV1 = claudeScene
 		};
 const reported = claudeScene
 	? scene === "claude-confirmed"
-		? { model: "claude-opus-5-6", effort: "xhigh", scope: "in_session" }
-		: { ...runs, scope: "in_session" }
+		? { model: "claude-opus-5-6", effort: "xhigh" }
+		: runs
 	: scene === "confirmed" || contextScene
 		? { ...runs, effort: "xhigh" }
 		: runs;
@@ -135,7 +135,7 @@ const rows: AgentTimelineRowV1[] = [
 	row("turn-1-settings", {
 		type: "provider_evidence",
 		namespace,
-		kind: "turn_settings",
+		kind: claudeScene ? "session_turn_settings" : "turn_settings",
 		value: { phase: "ran", ...reported },
 	}),
 	...(turnRunning

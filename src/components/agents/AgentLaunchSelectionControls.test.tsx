@@ -662,7 +662,7 @@ describe("AgentLaunchSelectionControls", () => {
 			renderClaude(true, {
 				model: "claude-opus-5-6",
 				effort: "xhigh",
-				scope: "in_session",
+				inSession: true,
 			}),
 		);
 		const modelPill = screen.getByRole("combobox", { name: t("agents.chat.modelLabel") });
@@ -689,7 +689,7 @@ describe("AgentLaunchSelectionControls", () => {
 			renderClaude(true, {
 				model: "claude-sonnet-5-6",
 				effort: "low",
-				scope: "in_session",
+				inSession: true,
 			}),
 		);
 		const nextStep = t("agents.runtime.fromNextStep");
@@ -705,12 +705,67 @@ describe("AgentLaunchSelectionControls", () => {
 			renderClaude(false, {
 				model: "claude-sonnet-5-6",
 				effort: "low",
-				scope: "in_session",
+				inSession: true,
 			}),
 		);
 		expect(screen.getByRole("status").textContent).toBe(
 			t("agents.runtime.fromNextTurn"),
 		);
+	});
+
+	it("uses the session's own catalog over an installed CLI catalog when confirming a Claude pick (#2718)", async () => {
+		const sessionCatalog = [
+			{
+				value: "opus",
+				resolvedModel: "claude-opus-5-5[1m]",
+				displayName: "Pinned Opus",
+				supportsEffort: true,
+				supportedEffortLevels: ["high", "xhigh"],
+			},
+		];
+		const installedCatalog = {
+			models: [
+				{
+					value: "opus",
+					resolvedModel: "claude-opus-5-6",
+					displayName: "Installed Opus",
+					supportsEffort: true,
+					supportedEffortLevels: ["high", "xhigh"],
+				},
+			],
+		};
+		const launch = launchView({
+			loaded: true,
+			model: "opus",
+			effort: "xhigh",
+			permissionMode: "default",
+		});
+		const catalogSource = {
+			key: "claude-local",
+			profileId: "local",
+			load: vi.fn(async () => installedCatalog),
+		};
+		render(
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="claude"
+				catalog={sessionCatalog}
+				catalogSource={catalogSource}
+				launch={launch}
+				busy={false}
+				turnRunning={false}
+				turnSettings={{
+					model: "claude-opus-5-5[1m]",
+					effort: "xhigh",
+					inSession: true,
+				}}
+			/>,
+		);
+		// Open the model menu so `discovered.catalog` loads a different `resolvedModel`.
+		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		await screen.findByRole("option", { name: "Installed Opus" });
+		// Confirmation must still consult the pinned session catalog and stay confirmed.
+		expect(screen.queryByRole("status")).toBeNull();
 	});
 
 	it("returns effort to Auto without changing the other source fields", () => {

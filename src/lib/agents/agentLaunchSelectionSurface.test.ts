@@ -276,7 +276,7 @@ describe("launch selection presentation", () => {
 		expect(state(ran)).toBe("next_turn");
 	});
 
-	it("confirms Claude aliases and ultracode, marks mid-turn picks as next_step, and serializes in_session scope (#2718)", () => {
+	it("confirms Claude aliases and ultracode, marks mid-turn picks as next_step, and serializes appliesMidTurn (#2718)", () => {
 		const claudeCatalog = [
 			{
 				value: "opus",
@@ -294,31 +294,30 @@ describe("launch selection presentation", () => {
 			},
 		];
 		const claudeLaunch = launchView({ model: "opus", effort: "ultracode" });
-		// Resolved model + xhigh effort confirm alias + ultracode.
+		// Resolved model + xhigh effort confirm alias + ultracode; idle omits appliesMidTurn.
 		expect(
 			nextTurnPresentation(
 				claudeLaunch,
-				{ model: "claude-opus-5-6", effort: "xhigh", scope: "in_session" },
+				{ model: "claude-opus-5-6", effort: "xhigh", inSession: true },
 				{ provider: "claude", models: claudeCatalog, turnRunning: false },
 			),
 		).toEqual({
 			modelWaiting: false,
 			effortWaiting: false,
 			state: "next_turn",
-			scope: "in_session",
 		});
-		// Mid-turn pick uses next_step while the turn runs, and next_turn once idle.
+		// Mid-turn pick uses next_step and sets appliesMidTurn while the turn runs.
 		expect(
 			nextTurnPresentation(
 				claudeLaunch,
-				{ model: "claude-sonnet-5-6", effort: "low", scope: "in_session" },
+				{ model: "claude-sonnet-5-6", effort: "low", inSession: true },
 				{ provider: "claude", models: claudeCatalog, turnRunning: true },
 			),
 		).toEqual({
 			modelWaiting: true,
 			effortWaiting: true,
 			state: "next_step",
-			scope: "in_session",
+			appliesMidTurn: true,
 		});
 		// Clamped effort after a carrying turn ends reports not_taken.
 		expect(
@@ -327,7 +326,7 @@ describe("launch selection presentation", () => {
 				{
 					model: "claude-opus-5-6",
 					effort: "high",
-					scope: "in_session",
+					inSession: true,
 					started: { model: "opus", effort: "max", ended: true },
 				},
 				{ provider: "claude", models: claudeCatalog, turnRunning: false },
@@ -336,9 +335,8 @@ describe("launch selection presentation", () => {
 			modelWaiting: false,
 			effortWaiting: true,
 			state: "not_taken",
-			scope: "in_session",
 		});
-		// Cross-window serialization round-trips scope and next_step, rejecting unknown scope.
+		// Cross-window serialization round-trips appliesMidTurn and next_step, rejecting non-true flag.
 		const settings = agentRuntimeSettingActions({
 			provider: "claude",
 			launch: claudeLaunch,
@@ -357,7 +355,7 @@ describe("launch selection presentation", () => {
 				modelWaiting: true,
 				effortWaiting: false,
 				state: "next_step",
-				scope: "in_session",
+				appliesMidTurn: true,
 			},
 		});
 		const sent = JSON.parse(JSON.stringify(presentation));
@@ -365,7 +363,7 @@ describe("launch selection presentation", () => {
 		expect(
 			parseAgentLaunchSelectionPresentation({
 				...sent,
-				nextTurn: { ...sent.nextTurn, scope: "immediately" },
+				nextTurn: { ...sent.nextTurn, appliesMidTurn: false },
 			}),
 		).toBeUndefined();
 	});

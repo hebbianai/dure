@@ -9,6 +9,7 @@ import {
 	observedSessionInit,
 	observedTurnCompleted,
 	observedTurnSettings,
+	reduceObservedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 import cloudTurnVectors from "../../../../crates/dure-app/testdata/cloud-turn-unconfirmed-v1.json";
 
@@ -432,22 +433,24 @@ describe("observedTurnSettings", () => {
 		expect(observedTurnSettings(undefined)).toBeUndefined();
 	});
 
-	it("preserves in_session scope and drops started picks after a failed, canceled or silent turn (#2718)", () => {
-		const ran = evidence("ran-1", 1, "turn_settings", {
+	it("reads session_turn_settings as inSession and drops started picks after failed, canceled, silent or later turns (#2718)", () => {
+		const ran = evidence("ran-1", 1, "session_turn_settings", {
 			phase: "ran",
 			model: "claude-sonnet-5-6",
 			effort: "low",
-			scope: "in_session",
 		});
-		const started = evidence("started-2", 2, "turn_settings", {
+		const started = evidence("started-2", 2, "session_turn_settings", {
 			phase: "started",
 			model: "opus",
 			effort: "high",
-			scope: "in_session",
 		});
 		const lifecycle = (
 			sequence: number,
-			state: "turn_failed" | "turn_canceled" | "turn_completed",
+			state:
+				| "session_ready"
+				| "turn_failed"
+				| "turn_canceled"
+				| "turn_completed",
 		): AgentTimelinePageV1["rows"][number] => ({
 			cursor: { epoch: "timeline-1", sequence },
 			item: {
@@ -463,7 +466,7 @@ describe("observedTurnSettings", () => {
 		expect(observedTurnSettings(page([ran, started]))).toEqual({
 			model: "claude-sonnet-5-6",
 			effort: "low",
-			scope: "in_session",
+			inSession: true,
 			started: { model: "opus", effort: "high", ended: false },
 		});
 		for (const state of ["turn_failed", "turn_canceled", "turn_completed"] as const) {
@@ -472,30 +475,86 @@ describe("observedTurnSettings", () => {
 			).toEqual({
 				model: "claude-sonnet-5-6",
 				effort: "low",
-				scope: "in_session",
+				inSession: true,
 			});
 		}
 		// When `ran` follows `turn_completed`, `started.ended` stays true so
 		// unconfirmed picks can be reported as not taken.
+		const ran4 = evidence("ran-4", 4, "session_turn_settings", {
+			phase: "ran",
+			model: "claude-sonnet-5-6",
+			effort: "low",
+		});
+		expect(
+			observedTurnSettings(
+				page([ran, started, lifecycle(3, "turn_completed"), ran4]),
+			),
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: true },
+		});
+		// A later unchanged turn's `ran` does not revive an earlier turn's `started`.
 		expect(
 			observedTurnSettings(
 				page([
 					ran,
 					started,
 					lifecycle(3, "turn_completed"),
-					evidence("ran-4", 4, "turn_settings", {
+					ran4,
+					lifecycle(5, "turn_completed"),
+					evidence("ran-6", 6, "session_turn_settings", {
 						phase: "ran",
 						model: "claude-sonnet-5-6",
 						effort: "low",
-						scope: "in_session",
 					}),
 				]),
 			),
 		).toEqual({
 			model: "claude-sonnet-5-6",
 			effort: "low",
-			scope: "in_session",
-			started: { model: "opus", effort: "high", ended: true },
+			inSession: true,
+		});
+		// Bounded page with `session_ready + started + turn_failed` keeps
+		// in-session turn settings enabled instead of collapsing to null.
+		expect(
+			observedTurnSettings(
+				page([lifecycle(1, "session_ready"), started, lifecycle(3, "turn_failed")]),
+			),
+		).toEqual({
+			model: null,
+			effort: null,
+			inSession: true,
+		});
+
+		// Long turn pushes `ran` off the page, leaving `started`: reducer keeps
+		// previous model/effort, and clears `started` when the turn aborts —
+		// even if `started` also scrolled off the page.
+		const initial = reduceObservedTurnSettings(undefined, page([ran]));
+		const longRunning = reduceObservedTurnSettings(initial, page([started]));
+		expect(longRunning).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: false },
+		});
+		expect(
+			reduceObservedTurnSettings(
+				longRunning,
+				page([started, lifecycle(3, "turn_failed")]),
+			),
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+		});
+		expect(
+			reduceObservedTurnSettings(longRunning, page([lifecycle(3, "turn_canceled")])),
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
 		});
 	});
 });

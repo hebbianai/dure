@@ -236,9 +236,24 @@ describe("provider catalog failure reasons", () => {
 describe("turn settings confirmation matching", () => {
 	const claudeCatalog = [
 		{
+			value: "default",
+			resolvedModel: "claude-opus-5-5[1m]",
+			displayName: "Default",
+			isDefault: true,
+			supportsEffort: true,
+			supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+		},
+		{
 			value: "opus",
-			resolvedModel: "claude-opus-5-6",
+			resolvedModel: "claude-opus-5-5[1m]",
 			displayName: "Opus",
+			supportsEffort: true,
+			supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+		},
+		{
+			value: "opus[1m]",
+			resolvedModel: "claude-opus-5-6[1m]",
+			displayName: "Opus 1M",
 			supportsEffort: true,
 			supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
 		},
@@ -251,17 +266,30 @@ describe("turn settings confirmation matching", () => {
 		},
 	];
 
-	it("matches Claude model aliases, context suffixes, and dated releases without false positives (#2718)", () => {
-		expect(sameObservedTurnModel("claude", "opus", "claude-opus-5-6", claudeCatalog)).toBe(true);
-		expect(sameObservedTurnModel("claude", "opus[1m]", "claude-opus-5-6", claudeCatalog)).toBe(true);
-		expect(sameObservedTurnModel("claude", "claude-opus-5-6", "opus[1m]", claudeCatalog)).toBe(true);
-		expect(sameObservedTurnModel("claude", "claude-opus-5-6[1m]", "claude-opus-5-6", claudeCatalog)).toBe(true);
-		expect(sameObservedTurnModel("claude", "claude-opus-5-6", "opus", claudeCatalog)).toBe(true);
-		expect(sameObservedTurnModel("claude", "claude-haiku-4-5", "claude-haiku-4-5-20251001")).toBe(true);
+	it("matches Claude aliases, [1m] qualifiers, and dated releases without 200k/1M false positives (#2718)", () => {
+		// Real 1M transcript/catalog shapes
+		expect(sameObservedTurnModel("claude", "default", "claude-opus-5-5[1m]", claudeCatalog)).toBe(true);
+		expect(sameObservedTurnModel("claude", "opus", "claude-opus-5-5[1m]", claudeCatalog)).toBe(true);
+		expect(sameObservedTurnModel("claude", "default", "opus", claudeCatalog)).toBe(true);
+		// Exact catalog entry (`opus[1m]`) must not be shadowed by earlier `opus`.
+		expect(sameObservedTurnModel("claude", "opus[1m]", "claude-opus-5-6[1m]", claudeCatalog)).toBe(true);
+		expect(sameObservedTurnModel("claude", "opus[1m]", "claude-opus-5-5[1m]", claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("claude", "claude-opus-5-6[1m]", "claude-opus-5-6-20260501[1m]")).toBe(true);
+		// Unqualified family alias without catalog matches canonical 200k or 1M
 		expect(sameObservedTurnModel("claude", "opus", "claude-opus-5-6")).toBe(true);
-		expect(sameObservedTurnModel("claude", "opus[1m]", "opus", claudeCatalog)).toBe(false);
-		expect(sameObservedTurnModel("claude", "opus", "opus[1m]", claudeCatalog)).toBe(false);
-		expect(sameObservedTurnModel("claude", "opus[1m]", "opus[200k]", claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus", "claude-opus-5-5[1m]")).toBe(true);
+		expect(sameObservedTurnModel("claude", "claude-opus-5-6", "opus")).toBe(true);
+		expect(sameObservedTurnModel("claude", "claude-haiku-4-5", "claude-haiku-4-5-20251001")).toBe(true);
+		// Explicit 200k vs 1M switches must NOT match
+		expect(sameObservedTurnModel("claude", "claude-opus-5-6[1m]", "claude-opus-5-6")).toBe(false);
+		expect(sameObservedTurnModel("claude", "claude-opus-5-6", "claude-opus-5-6[1m]")).toBe(false);
+		expect(sameObservedTurnModel("claude", "claude-opus-5-6[1m]", "claude-opus-5-6-20260501")).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus[1m]", "claude-opus-5-6", claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus[1m]", "claude-opus-5-6")).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus[1m]", "opus")).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus", "opus[1m]")).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus[1m]", "opus[200k]")).toBe(false);
+		// Distinct models and other providers
 		expect(sameObservedTurnModel("claude", "opus", "claude-sonnet-5-6", claudeCatalog)).toBe(false);
 		expect(sameObservedTurnModel("claude", "opus", "sonnet", claudeCatalog)).toBe(false);
 		expect(sameObservedTurnModel("claude", "opus", null, claudeCatalog)).toBe(false);

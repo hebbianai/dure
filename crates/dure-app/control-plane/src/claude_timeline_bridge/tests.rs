@@ -3742,10 +3742,11 @@ async fn a_start_the_host_refuses_is_never_a_lost_reply() {
 }
 
 /// A Claude Query whose SDK host takes model and effort picks in place records
-/// `turn_settings` evidence on `initialized`, on a picked turn start, and from
-/// Claude's JSONL transcript when a turn completes (#2718). An older SDK host
-/// that omits `takesTurnSettings` records none; an adopted Query keeps writing
-/// it once `validate_attached_snapshot` sees `takesTurnSettings: true`.
+/// `session_turn_settings` evidence on `initialized`, on a picked turn start,
+/// and from Claude's JSONL transcript when a turn completes (#2718). Covers
+/// message-id-scoped transcript reads (preventing synthetic/unflushed turns
+/// from reading stale prior-turn settings), mid-turn and between-turn adoption
+/// hydration, duplicate replay idempotence, and older SDK hosts.
 #[tokio::test]
 async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_older_hosts() {
     let temp_dir = TempDir::new().unwrap();
@@ -3754,15 +3755,8 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
     std::fs::create_dir_all(&project_dir).unwrap();
     let session_id = "claude-session-turn-settings-1";
     let transcript = project_dir.join(format!("{session_id}.jsonl"));
-    let write_assistant = |requested_model: &str, effort: &str| {
-        let mut line = serde_json::to_string(&json!({
-            "type": "assistant",
-            "isSidechain": false,
-            "requestedModel": requested_model,
-            "effort": effort,
-            "message": { "model": requested_model },
-        }))
-        .unwrap();
+    let write_record = |record: Value| {
+        let mut line = serde_json::to_string(&record).unwrap();
         line.push('\n');
         use std::io::Write as _;
         std::fs::OpenOptions::new()
@@ -3772,6 +3766,15 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
             .unwrap()
             .write_all(line.as_bytes())
             .unwrap();
+    };
+    let write_assistant = |message_id: &str, requested_model: &str, effort: &str| {
+        write_record(json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "requestedModel": requested_model,
+            "effort": effort,
+            "message": { "id": message_id, "model": requested_model },
+        }));
     };
 
     let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
@@ -3792,7 +3795,7 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
             .into_iter()
             .filter_map(|row| match row.item.body {
                 AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
-                    if kind == "turn_settings" =>
+                    if kind == "session_turn_settings" =>
                 {
                     Some(value)
                 }
@@ -3815,18 +3818,31 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
         ))
         .await
         .unwrap();
+    // Duplicate replay of seq 1 must be a no-op.
+    bridge
+        .ingest_pushed(&claude_event(
+            1,
+            "initialized",
+            json!({
+                "providerSessionId": session_id,
+                "takesTurnSettings": true,
+                "model": "opus",
+                "effort": "low",
+            }),
+        ))
+        .await
+        .unwrap();
     assert_eq!(
         turn_settings_rows().await,
         vec![json!({
             "phase": "ran",
             "model": "opus",
             "effort": "low",
-            "scope": "in_session",
         })]
     );
 
     // 2. Picked turn start emits `started`; main-thread assistant reply +
-    // turn completion reads the transcript and writes `ran`.
+    // turn completion reads the exact message id from the transcript.
     bridge
         .ingest_pushed(&claude_event(
             2,
@@ -3838,7 +3854,7 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
         ))
         .await
         .unwrap();
-    write_assistant("claude-sonnet-5-6", "xhigh");
+    write_assistant("pm-1", "claude-sonnet-5-6", "xhigh");
     bridge
         .ingest_pushed(&claude_event(
             3,
@@ -3863,30 +3879,100 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
     assert_eq!(
         turn_settings_rows().await,
         vec![
-            json!({
-                "phase": "ran",
-                "model": "opus",
-                "effort": "low",
-                "scope": "in_session",
-            }),
-            json!({
-                "phase": "started",
-                "model": "sonnet",
-                "effort": "ultracode",
-                "scope": "in_session",
-            }),
-            json!({
-                "phase": "ran",
-                "model": "claude-sonnet-5-6",
-                "effort": "xhigh",
-                "scope": "in_session",
-            }),
+            json!({ "phase": "ran", "model": "opus", "effort": "low" }),
+            json!({ "phase": "started", "model": "sonnet", "effort": "ultracode" }),
+            json!({ "phase": "ran", "model": "claude-sonnet-5-6", "effort": "xhigh" }),
         ]
     );
 
-    // 3. Adopted bridge (never saw `initialized`): `validate_attached_snapshot`
-    // enables tracking and a mid-turn pick confirmed in the transcript is read
-    // on `turn_completed`.
+    // 3. Synthetic assistant message during an unconfirmed pick must NOT read
+    // the previous turn's (`pm-1`) settings or emit stale `ran`.
+    bridge
+        .ingest_pushed(&claude_event(
+            5,
+            "user_message_accepted",
+            json!({
+                "clientMessageId": "msg-synth",
+                "turnSettings": { "model": "fable", "effort": "high" },
+            }),
+        ))
+        .await
+        .unwrap();
+    write_record(json!({
+        "type": "assistant",
+        "isSidechain": false,
+        "message": { "id": "pm-synth", "model": "<synthetic>" },
+    }));
+    bridge
+        .ingest_pushed(&claude_event(
+            6,
+            "assistant_message_completed",
+            json!({
+                "blockCount": 1,
+                "parentToolUseId": null,
+                "providerMessageId": "pm-synth",
+                "providerSessionId": session_id,
+            }),
+        ))
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_event(
+            7,
+            "turn_completed",
+            json!({ "clientMessageId": "msg-synth", "result": null }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        turn_settings_rows().await.len(),
+        4,
+        "only `started` was added; no stale `ran` refuting fable/high"
+    );
+
+    // 4. Mid-turn adoption AFTER `assistant_message_completed` (and tool_started)
+    // was already committed by the previous backend: hydrating from the durable
+    // timeline recovers `pm-mid` so `turn_completed` still reads the transcript.
+    bridge
+        .ingest_pushed(&claude_event(
+            8,
+            "user_message_accepted",
+            json!({
+                "clientMessageId": "msg-mid",
+                "turnSettings": { "model": "fable", "effort": "high" },
+            }),
+        ))
+        .await
+        .unwrap();
+    write_assistant("pm-mid", "claude-fable-5-2[1m]", "high");
+    bridge
+        .ingest_pushed(&claude_event(
+            9,
+            "tool_started",
+            json!({
+                "input": { "command": "pwd" },
+                "name": "Bash",
+                "parentToolUseId": null,
+                "providerMessageId": "pm-mid",
+                "toolCallId": "tool-mid-1",
+            }),
+        ))
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_event(
+            10,
+            "assistant_message_completed",
+            json!({
+                "blockCount": 1,
+                "parentToolUseId": null,
+                "providerMessageId": "pm-mid",
+                "providerSessionId": session_id,
+            }),
+        ))
+        .await
+        .unwrap();
+
     let adopted = ClaudeTimelineBridge::new(
         Arc::clone(&service),
         FakeTransport::new(Arc::clone(&store), [], []),
@@ -3894,46 +3980,21 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
         identity(),
     )
     .unwrap()
-    .with_transcript_home(Some(transcript_home));
+    .with_transcript_home(Some(transcript_home.clone()));
     adopted
         .validate_attached_snapshot(&json!({
-            "queries": [{ "identity": identity(), "takesTurnSettings": true }]
+            "queries": [{
+                "identity": identity(),
+                "providerSessionId": session_id,
+                "takesTurnSettings": true,
+            }]
         }))
         .unwrap();
     adopted
         .ingest_pushed(&claude_event(
-            5,
-            "provider_session_initialized",
-            json!({
-                "apiKeySource": "none",
-                "claudeCodeVersion": "2.1.358",
-                "cwd": "/repo",
-                "model": "claude-sonnet-5-6",
-                "permissionMode": "default",
-                "providerSessionId": session_id,
-            }),
-        ))
-        .await
-        .unwrap();
-    write_assistant("claude-fable-5-2", "high");
-    adopted
-        .ingest_pushed(&claude_event(
-            6,
-            "assistant_message_completed",
-            json!({
-                "blockCount": 1,
-                "parentToolUseId": null,
-                "providerMessageId": "pm-2",
-                "providerSessionId": session_id,
-            }),
-        ))
-        .await
-        .unwrap();
-    adopted
-        .ingest_pushed(&claude_event(
-            7,
+            11,
             "turn_completed",
-            json!({ "clientMessageId": "msg-2", "result": null }),
+            json!({ "clientMessageId": "msg-mid", "result": null }),
         ))
         .await
         .unwrap();
@@ -3941,13 +4002,49 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
         turn_settings_rows().await.last(),
         Some(&json!({
             "phase": "ran",
-            "model": "claude-fable-5-2",
+            "model": "claude-fable-5-2[1m]",
             "effort": "high",
-            "scope": "in_session",
         }))
     );
 
-    // 4. An older host that omits `takesTurnSettings` writes no `turn_settings`.
+    // 5. Between-turns adoption followed by an unchanged turn hydrates
+    // `last_ran` (`claude-fable-5-2[1m]` / `high`) and emits no spurious `started`.
+    let adopted_idle = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        FakeTransport::new(Arc::clone(&store), [], []),
+        AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        identity(),
+    )
+    .unwrap()
+    .with_transcript_home(Some(transcript_home));
+    adopted_idle
+        .validate_attached_snapshot(&json!({
+            "queries": [{
+                "identity": identity(),
+                "providerSessionId": session_id,
+                "takesTurnSettings": true,
+            }]
+        }))
+        .unwrap();
+    let count_before_unchanged = turn_settings_rows().await.len();
+    adopted_idle
+        .ingest_pushed(&claude_event(
+            12,
+            "user_message_accepted",
+            json!({
+                "clientMessageId": "msg-unchanged",
+                "turnSettings": { "model": "fable", "effort": "high" },
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        turn_settings_rows().await.len(),
+        count_before_unchanged,
+        "unchanged turn after between-turns adoption must not emit spurious `started`"
+    );
+
+    // 6. An older host that omits `takesTurnSettings` writes no evidence.
     let older_store = fixture_with_provider_ref(&temp_dir.path().join("older.sqlite"), None).await;
     let older_bridge = bridge_over(&older_store);
     older_bridge
@@ -3968,6 +4065,7 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
         .unwrap();
     assert!(!tail(&older_store).await.rows.iter().any(|row| matches!(
         &row.item.body,
-        AgentTimelineItemBodyV1::ProviderEvidence { kind, .. } if kind == "turn_settings"
+        AgentTimelineItemBodyV1::ProviderEvidence { kind, .. }
+            if kind == "session_turn_settings" || kind == "turn_settings"
     )));
 }

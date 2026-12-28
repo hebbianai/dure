@@ -100,13 +100,13 @@ export interface AgentLaunchSelectionPresentationV1 {
 	/** The running runtime takes a named model and effort without a restart
 	 * (#2718): which pick it has not said it runs, whether that pick waits for
 	 * the next turn or next step, runs from the turn that runs now, or did not
-	 * take, and whether mid-turn picks apply on the next model call
-	 * (`scope: "in_session"`). A window that predates it reads none. */
+	 * take, and whether a pick made now applies from the next step inside the
+	 * running turn (`appliesMidTurn`). A window that predates it reads none. */
 	readonly nextTurn?: {
 		readonly modelWaiting: boolean;
 		readonly effortWaiting: boolean;
 		readonly state: NextTurnPickState;
-		readonly scope?: "in_session";
+		readonly appliesMidTurn?: true;
 	};
 	/** A turn runs on such a runtime: why Auto and a permission mode, which
 	 * restart it, wait for the turn to end. */
@@ -162,18 +162,19 @@ export function nextTurnPresentation(
 			sameObservedTurnModel(provider, launch.model, started.model, models)) &&
 		(!effortWaiting ||
 			sameObservedTurnEffort(provider, launch.effort, started.effort));
-	const inSession = observed.scope === "in_session";
+	const appliesMidTurn =
+		observed.inSession === true && options?.turnRunning === true;
 	return {
 		modelWaiting,
 		effortWaiting,
 		state: !carried
-			? inSession && options?.turnRunning
+			? appliesMidTurn
 				? "next_step"
 				: "next_turn"
 			: started.ended
 				? "not_taken"
 				: "this_turn",
-		...(inSession ? { scope: "in_session" as const } : {}),
+		...(appliesMidTurn ? { appliesMidTurn: true as const } : {}),
 	};
 }
 
@@ -541,14 +542,14 @@ function parseNextTurn(
 		typeof value.modelWaiting !== "boolean" ||
 		typeof value.effortWaiting !== "boolean" ||
 		!NEXT_TURN_PICK_STATES.includes(value.state as NextTurnPickState) ||
-		(value.scope !== undefined && value.scope !== "in_session")
+		(value.appliesMidTurn !== undefined && value.appliesMidTurn !== true)
 	)
 		return null;
 	return {
 		modelWaiting: value.modelWaiting,
 		effortWaiting: value.effortWaiting,
 		state: value.state as NextTurnPickState,
-		...(value.scope === "in_session" ? { scope: "in_session" as const } : {}),
+		...(value.appliesMidTurn === true ? { appliesMidTurn: true as const } : {}),
 	};
 }
 

@@ -316,8 +316,11 @@ const MODEL_ALIAS_RULES: Partial<
 	},
 };
 
-function stripModelWindowSuffix(model: string): string {
-	return model.split("[", 1)[0];
+function splitModelWindowSuffix(model: string): readonly [string, string] {
+	const bracket = model.indexOf("[");
+	return bracket === -1
+		? [model, ""]
+		: [model.slice(0, bracket), model.slice(bracket)];
 }
 
 function isDatedModelRelease(
@@ -332,6 +335,23 @@ function isDatedModelRelease(
 		return false;
 	}
 	return /^\d{8}$/u.test(candidate.slice(canonical.length + 1));
+}
+
+function resolveCatalogModel(
+	value: string,
+	models: readonly ObservedProviderModelV1[] | undefined,
+	allowSuffixCarry: boolean,
+): string {
+	if (!models || models.length === 0) return value;
+	const exact = models.find((entry) => entry.value === value);
+	if (exact?.resolvedModel) return exact.resolvedModel;
+	if (!allowSuffixCarry) return value;
+	const [base, suffix] = splitModelWindowSuffix(value);
+	if (!suffix) return value;
+	const baseEntry = models.find((entry) => entry.value === base);
+	if (!baseEntry?.resolvedModel) return value;
+	const [resolvedBase] = splitModelWindowSuffix(baseEntry.resolvedModel);
+	return `${resolvedBase}${suffix}`;
 }
 
 /** Effort level a provider runs and records in its transcript for `effort`.
@@ -361,8 +381,10 @@ export function sameObservedTurnEffort(
 }
 
 /** Whether a turn's recorded model confirms the selected model, resolving
- * provider aliases (such as Claude's `opus` / `opus[1m]` against
- * `claude-opus-5-6` and dated releases) via the session catalog when present. */
+ * provider aliases (such as Claude's `default` / `opus` / `opus[1m]` against
+ * `claude-opus-5-5[1m]` and dated releases) via the session catalog when
+ * present. Explicit context-window qualifiers (`[1m]`) must match so 200k↔1M
+ * switches are never falsely confirmed. */
 export function sameObservedTurnModel(
 	provider: Provider | string,
 	selected: string | null,
@@ -372,49 +394,51 @@ export function sameObservedTurnModel(
 	if (selected === observed) return true;
 	if (selected === null || observed === null) return false;
 	const rules = MODEL_ALIAS_RULES[provider as Provider];
-	const selHasSuffix = rules !== undefined && selected.includes("[");
-	const obsHasSuffix = rules !== undefined && observed.includes("[");
-	if (selHasSuffix && obsHasSuffix) return false;
-	if (selHasSuffix && !observed.startsWith(rules.canonicalPrefix)) return false;
-	if (obsHasSuffix && !selected.startsWith(rules.canonicalPrefix)) return false;
-	const sel = rules ? stripModelWindowSuffix(selected) : selected;
-	const obs = rules ? stripModelWindowSuffix(observed) : observed;
-	if (sel === obs) return true;
-	const matchCanonical = (canonical: string, target: string) =>
-		target === canonical ||
-		(rules !== undefined &&
-			isDatedModelRelease(rules.canonicalPrefix, canonical, target));
-	const selectedEntry = models?.find(
-		(entry) =>
-			entry.value === selected ||
-			(rules !== undefined && stripModelWindowSuffix(entry.value) === sel),
+	const resolvedSelected = resolveCatalogModel(
+		selected,
+		models,
+		rules !== undefined,
 	);
-	if (selectedEntry?.resolvedModel) {
-		const canonical = rules
-			? stripModelWindowSuffix(selectedEntry.resolvedModel)
-			: selectedEntry.resolvedModel;
-		return matchCanonical(canonical, obs);
-	}
-	const observedEntry = models?.find(
-		(entry) =>
-			entry.value === observed ||
-			(rules !== undefined && stripModelWindowSuffix(entry.value) === obs),
+	const resolvedObserved = resolveCatalogModel(
+		observed,
+		models,
+		rules !== undefined,
 	);
-	if (observedEntry?.resolvedModel) {
-		const canonical = rules
-			? stripModelWindowSuffix(observedEntry.resolvedModel)
-			: observedEntry.resolvedModel;
-		return matchCanonical(canonical, sel);
-	}
+	if (resolvedSelected === resolvedObserved) return true;
 	if (!rules) return false;
-	if (rules.families.has(sel)) {
-		return obs.startsWith(rules.canonicalPrefix) && obs.split("-").includes(sel);
+	const [selBase, selSuffix] = splitModelWindowSuffix(resolvedSelected);
+	const [obsBase, obsSuffix] = splitModelWindowSuffix(resolvedObserved);
+	if (selSuffix !== obsSuffix) {
+		// Without a catalog entry, an unqualified family alias (`opus`) can
+		// resolve to a `[1m]` canonical model (`claude-opus-5-5[1m]`), whereas
+		// an explicit `[1m]` pick never matches a 200k model.
+		const unqualifiedSelMatches =
+			selSuffix === "" &&
+			rules.families.has(selBase) &&
+			obsBase.startsWith(rules.canonicalPrefix) &&
+			obsBase.split("-").includes(selBase);
+		const unqualifiedObsMatches =
+			obsSuffix === "" &&
+			rules.families.has(obsBase) &&
+			selBase.startsWith(rules.canonicalPrefix) &&
+			selBase.split("-").includes(obsBase);
+		return unqualifiedSelMatches || unqualifiedObsMatches;
 	}
-	if (rules.families.has(obs)) {
-		return sel.startsWith(rules.canonicalPrefix) && sel.split("-").includes(obs);
+	if (selBase === obsBase) return true;
+	if (rules.families.has(selBase)) {
+		return (
+			obsBase.startsWith(rules.canonicalPrefix) &&
+			obsBase.split("-").includes(selBase)
+		);
+	}
+	if (rules.families.has(obsBase)) {
+		return (
+			selBase.startsWith(rules.canonicalPrefix) &&
+			selBase.split("-").includes(obsBase)
+		);
 	}
 	return (
-		isDatedModelRelease(rules.canonicalPrefix, sel, obs) ||
-		isDatedModelRelease(rules.canonicalPrefix, obs, sel)
+		isDatedModelRelease(rules.canonicalPrefix, selBase, obsBase) ||
+		isDatedModelRelease(rules.canonicalPrefix, obsBase, selBase)
 	);
 }

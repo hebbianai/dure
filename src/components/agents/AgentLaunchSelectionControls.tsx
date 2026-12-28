@@ -317,10 +317,11 @@ export function useAgentLaunchSelectionOwner({
 	);
 	const models =
 		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));
+	const confirmationModels = catalog && catalog.length > 0 ? catalog : models;
 	const nextTurn = launch
 		? nextTurnPresentation(launch, turnSettings, {
 				provider,
-				models,
+				models: confirmationModels,
 				turnRunning,
 			})
 		: undefined;
@@ -551,7 +552,7 @@ export function AgentLaunchSelectionSurfaceControls({
 		? t("agents.runtime.pickRestarts")
 		: t("agents.runtime.pickRestartsAgent");
 	const turnSettingEffect = nextTurn
-		? nextTurn.scope === "in_session" && restartsAfterTurn !== undefined
+		? nextTurn.appliesMidTurn
 			? t("agents.runtime.pickAppliesNextStep")
 			: t("agents.runtime.pickAppliesNextTurn")
 		: restarts;

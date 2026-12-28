@@ -1,28 +1,26 @@
-import { useMemo, useRef } from "react";
+import { useRef } from "react";
 import { shallow } from "zustand/shallow";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	type ObservedTurnSettings,
-	observedTurnSettings,
+	reduceObservedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 
 /** What a Chat's runtime last said it runs (#2718), kept while the same
  * runtime runs: the page holds only its newest rows, so a turn longer than
  * the page pushes the report out until the turn's end writes it again. A
- * session that begins or ends after the report drops it. */
+ * session that begins or ends after the report drops it, and a turn that
+ * ends without writing a `ran` row clears any kept `started`. */
 export function useObservedTurnSettings(
 	rows: AgentTimelineRowV1[] | undefined,
 	runtime: string | null,
 ): ObservedTurnSettings | null {
-	const observed = useMemo(
-		() => observedTurnSettings(rows ? { rows } : undefined),
-		[rows],
-	);
 	return (
 		useKeptObservation<ObservedTurnSettings | null>(
 			runtime,
-			[observed],
-			(previous) => (observed === undefined ? previous : observed),
+			[rows],
+			(previous) =>
+				reduceObservedTurnSettings(previous, rows ? { rows } : undefined),
 		) ?? null
 	);
 }

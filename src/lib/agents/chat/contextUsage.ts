@@ -123,7 +123,11 @@ export function contextUsage(
 		const { kind, value } = body;
 		if (kind === "conversation_summary") return;
 		if (body.namespace !== `provider.${providerId}`) continue;
-		if (kind === "provider_session_initialized" || kind === "turn_settings") {
+		if (
+			kind === "provider_session_initialized" ||
+			kind === "turn_settings" ||
+			kind === "session_turn_settings"
+		) {
 			if (isRecord(value) && nonBlankString(value.model)) {
 				if (
 					reported &&
@@ -177,7 +181,12 @@ export function contextUsage(
 			(entry) => entry.value === selected,
 		)?.resolvedModel;
 		const alias = providerId === "claude" && !selected.startsWith("claude-");
-		if (resolved && reading.model && resolved !== reading.model) return;
+		if (
+			resolved &&
+			reading.model &&
+			!sameObservedTurnModel(providerId, resolved, reading.model, models)
+		)
+			return;
 		if (
 			!resolved &&
 			!alias &&

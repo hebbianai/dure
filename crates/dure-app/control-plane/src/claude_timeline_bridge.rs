@@ -20,7 +20,6 @@ use dure_app::{
     AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
     AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
-use dure_provider_profile::transcript::{TranscriptRoots, read_session_settings_roots};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -35,7 +34,10 @@ use crate::claude_sdk_host_client::{
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
 mod turn_settings;
-use turn_settings::{ClaudeTurnSettings, ClaudeTurnSettingsTracker, TURN_SETTINGS_EVIDENCE_KIND};
+use turn_settings::{
+    ClaudeTurnSettings, ClaudeTurnSettingsTracker, TURN_SETTINGS_EVIDENCE_KIND, TranscriptLookup,
+    read_claude_turn_settings,
+};
 
 /// What the ID of every row this bridge writes begins with.
 pub(crate) const ITEM_ID_PREFIX: &str = "claude-item-";
@@ -235,8 +237,11 @@ where
         let Some(query) = found else {
             return Err(ClaudeTimelineBridgeError::new("query_missing"));
         };
+        if let Some(session_id) = query.get("providerSessionId").and_then(Value::as_str) {
+            self.turn_settings.note_provider_session_id(session_id);
+        }
         if query.get("takesTurnSettings").and_then(Value::as_bool) == Some(true) {
-            self.turn_settings.enable();
+            self.turn_settings.mark_adopted();
         }
         Ok(())
     }
@@ -260,6 +265,7 @@ where
     }
 
     async fn reconcile_provider_projection(&self) -> Result<(), ClaudeTimelineBridgeError> {
+        self.hydrate_turn_settings_if_needed().await;
         let runtime = self.runtime_fence();
         let mut after = self
             .service
@@ -565,6 +571,7 @@ where
         if frame.identity != self.identity {
             return Ok(false);
         }
+        self.hydrate_turn_settings_if_needed().await;
         let cursor = self
             .service
             .provider_cursor(&self.interaction_session_id, &self.runtime_fence())
@@ -592,9 +599,37 @@ where
         Ok(true)
     }
 
-    /// Reads the newest main-thread `assistant` turn's recorded model and
-    /// effort from Claude's JSONL transcript (#2718).
-    async fn recorded_turn_settings(&self) -> Option<ClaudeTurnSettings> {
+    async fn hydrate_turn_settings_if_needed(&self) {
+        if !self.turn_settings.needs_hydration() {
+            return;
+        }
+        let Ok(AgentTimelineReadV1::Page { page }) = self
+            .service
+            .read(&AgentTimelineReadRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: self.interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 128,
+            })
+            .await
+        else {
+            return;
+        };
+        if let Some(session_id) = page.binding.provider_conversation_ref.as_deref() {
+            self.turn_settings.note_provider_session_id(session_id);
+        }
+        self.turn_settings.hydrate_from_timeline(&page.rows);
+    }
+
+    /// Reads the recorded model and effort of the just-finished main-thread
+    /// assistant reply from Claude's JSONL transcript (#2718).
+    async fn recorded_turn_settings(&self, lookup: TranscriptLookup) -> Option<ClaudeTurnSettings> {
+        let target_message_id = match lookup {
+            TranscriptLookup::Skip => return None,
+            TranscriptLookup::MessageId(id) => Some(id),
+            TranscriptLookup::NewestAfterGap => None,
+        };
         let home = self.transcript_home.clone()?;
         let session_id = match self.turn_settings.provider_session_id() {
             Some(session_id) => session_id,
@@ -606,18 +641,11 @@ where
                     .provider_conversation_ref?
             }
         };
-        let recorded = tokio::task::spawn_blocking(move || {
-            read_session_settings_roots(
-                &TranscriptRoots::in_state_directory(&home),
-                "claude",
-                &session_id,
-                None,
-            )
+        tokio::task::spawn_blocking(move || {
+            read_claude_turn_settings(&home, &session_id, target_message_id.as_deref())
         })
         .await
         .ok()?
-        .ok()?;
-        ClaudeTurnSettings::named(recorded.model, recorded.effort)
     }
 
     async fn commit_event(
@@ -625,13 +653,11 @@ where
         event: &ClaudeDch1ProviderEvent,
         duplicate: bool,
     ) -> Result<(), ClaudeTimelineBridgeError> {
-        let recorded_turn_settings = if !duplicate
-            && event.kind == "turn_completed"
-            && self
-                .turn_settings
-                .should_read_transcript_on_turn_completed()
-        {
-            self.recorded_turn_settings().await
+        let recorded_turn_settings = if !duplicate && event.kind == "turn_completed" {
+            let lookup = self.turn_settings.transcript_lookup_on_turn_completed(
+                self.replay_gap_observed.load(Ordering::Acquire),
+            );
+            self.recorded_turn_settings(lookup).await
         } else {
             None
         };
