@@ -17,7 +17,6 @@ import type { BackgroundWorkAnswer } from "../backgroundWork";
 import type { ServerReport } from "../census";
 import type {
   AgentChatActionAnswer,
-  AgentChatContextAnswer,
   AgentChatTimelineAnswer,
   AgentSettingOutcome,
   AttachedSession,
@@ -42,6 +41,7 @@ import type {
   SshHostAdded,
 } from "../ipc";
 import type { AgentPromptAnswer } from "../agentPromptCommands";
+import type { AgentChatContextAnswer } from "../chatContextCommands";
 import type { HubAgentSettingKind } from "@/lib/hub/agentSettingWire";
 import type { RemoteSession } from "../sessions";
 import type { NewAnswer } from "../newAgent";

@@ -118,6 +118,7 @@ import type { AgentRuntimeState } from "./agentRuntimeState";
 import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, opensChatOnly, type SessionView } from "./chat";
 import { serverChatChannel } from "./serverChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
+import { chatContextCommands } from "./chatContextCommands";
 import { queueKey, serverQueueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, chatSession, createChatView } from "./chatView";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
@@ -891,7 +892,7 @@ export function startApp(root: HTMLElement): () => void {
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
     if (state.rowInfo && (listed || ("rowInfo" in next && !state.rowInfo.request))) {
-      state.rowInfo = readInfoContext(state.rowInfo, listedRows(), ipc.hubAgentChatContext, (rowInfo) => {
+      state.rowInfo = readInfoContext(state.rowInfo, listedRows(), chatContextCommands.read, (rowInfo) => {
         if (state.rowInfo && state.rowInfo.request === rowInfo.request) setState({ rowInfo: { ...rowInfo, copied: state.rowInfo.copied } });
       });
     }

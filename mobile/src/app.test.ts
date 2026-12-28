@@ -8058,10 +8058,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
       box_id: "this-laptop", box_label: "Mac", agent_chat: true,
       presentation: { kind: "agent" as const, account: { label: "Work" } },
     }));
-    const { ipc } = await import("./ipc");
+    const { chatContextCommands } = await import("./chatContextCommands");
     let release!: () => void;
     const pause = new Promise<void>((resolve) => { release = resolve; });
-    const read = vi.spyOn(ipc, "hubAgentChatContext").mockImplementation(async (_, { agentId }) => {
+    const read = vi.spyOn(chatContextCommands, "read").mockImplementation(async (_, { agentId }) => {
       if (agentId === "First") await pause;
       return {
         provider_id: "codex",
@@ -8146,8 +8146,8 @@ describe("세션 화면의 데스크탑 묶음", () => {
     });
 
     it("keeps the line while its computer is briefly unavailable and asks at the next listing", async () => {
-      const { ipc } = await import("./ipc");
-      const read = vi.spyOn(ipc, "hubAgentChatContext").mockResolvedValueOnce(reading(62))
+      const { chatContextCommands } = await import("./chatContextCommands");
+      const read = vi.spyOn(chatContextCommands, "read").mockResolvedValueOnce(reading(62))
         .mockResolvedValueOnce({ code: "unavailable" }).mockResolvedValue(reading(85));
       onTestFinished(() => { read.mockRestore(); });
       const root = await open();
@@ -8160,10 +8160,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
     });
 
     it("accepts a slow answer while activity keeps changing on the same route", async () => {
-      const { ipc } = await import("./ipc");
+      const { chatContextCommands } = await import("./chatContextCommands");
       let finish!: () => void;
       const paused = new Promise<void>((resolve) => { finish = resolve; });
-      const read = vi.spyOn(ipc, "hubAgentChatContext")
+      const read = vi.spyOn(chatContextCommands, "read")
         .mockImplementationOnce(async () => { await paused; return reading(62); })
         .mockResolvedValue(reading(85));
       onTestFinished(() => { read.mockRestore(); });
@@ -8182,11 +8182,11 @@ describe("세션 화면의 데스크탑 묶음", () => {
     });
 
     it("marks the same sheet copied without rolling back a newer answer", async () => {
-      const { ipc } = await import("./ipc");
+      const { chatContextCommands } = await import("./chatContextCommands");
       const clipboard = await import("@tauri-apps/plugin-clipboard-manager");
       let finish!: () => void;
       const copy = vi.spyOn(clipboard, "writeText").mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
-      const read = vi.spyOn(ipc, "hubAgentChatContext").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading(85));
+      const read = vi.spyOn(chatContextCommands, "read").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading(85));
       onTestFinished(() => { read.mockRestore(); copy.mockRestore(); });
       const root = await open();
       pick(root, ".session-info__copy").click();
@@ -8200,8 +8200,8 @@ describe("세션 화면의 데스크탑 묶음", () => {
     });
 
     it("checks context on a later listing even when a model pick left activity unchanged", async () => {
-      const { ipc } = await import("./ipc");
-      const read = vi.spyOn(ipc, "hubAgentChatContext").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading());
+      const { chatContextCommands } = await import("./chatContextCommands");
+      const read = vi.spyOn(chatContextCommands, "read").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading());
       onTestFinished(() => { read.mockRestore(); });
       const root = await open();
       expect(line(root)).toBe("62% used · 62 of 100 tokens");
@@ -8212,10 +8212,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
     });
 
     it("holds the context and Copied through activity until an answer without counts", async () => {
-      const { ipc } = await import("./ipc");
+      const { chatContextCommands } = await import("./chatContextCommands");
       let release!: () => void;
       const paused = new Promise<void>((resolve) => { release = resolve; });
-      const read = vi.spyOn(ipc, "hubAgentChatContext").mockResolvedValueOnce(reading(62))
+      const read = vi.spyOn(chatContextCommands, "read").mockResolvedValueOnce(reading(62))
         .mockImplementation(async () => { await paused; return reading(); });
       onTestFinished(() => { read.mockRestore(); });
       const root = await open();
@@ -8234,10 +8234,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
     });
 
     it("retries a failed first context read on the next listing and ignores a reply after closing", async () => {
-      const { ipc } = await import("./ipc");
+      const { chatContextCommands } = await import("./chatContextCommands");
       let release!: () => void;
       const paused = new Promise<void>((resolve) => { release = resolve; });
-      const read = vi.spyOn(ipc, "hubAgentChatContext").mockRejectedValueOnce(new Error("offline"))
+      const read = vi.spyOn(chatContextCommands, "read").mockRejectedValueOnce(new Error("offline"))
         .mockImplementationOnce(async () => { await paused; return reading(85); })
         .mockResolvedValue(reading(12));
       onTestFinished(() => { read.mockRestore(); });
@@ -8257,6 +8257,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
 
     it.each(["menu", "sheet"])("follows a Host key change in the %s and separates the same session ID", async (where) => {
       const { ipc } = await import("./ipc");
+      const { chatContextCommands } = await import("./chatContextCommands");
       const account = { user: "dev", host_key_fingerprints: ["build-key"] };
       const host = { ...hubRow(), id: "SHA256:host", box_label: "Build", account };
       const other = { ...host, id: "SHA256:other", box_label: "Other", account: { ...account, user: "other" } };
@@ -8268,7 +8269,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
         sessions: id === HUB_ID ? [{ ...chat("Ada"), runs_on: "build" }]
           : id === other.id ? [chat("Grace")] : listed ? [chat("Ada")] : [],
       }));
-      const read = vi.spyOn(ipc, "hubAgentChatContext").mockImplementation(async (id) => reading(id === other.id ? 12 : 62));
+      const read = vi.spyOn(chatContextCommands, "read").mockImplementation(async (id) => reading(id === other.id ? 12 : 62));
       onTestFinished(() => { probe.mockRestore(); read.mockRestore(); });
       const root = await openAllSessions();
       await hold(root, "Ada");

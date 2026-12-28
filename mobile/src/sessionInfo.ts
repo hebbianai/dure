@@ -21,10 +21,11 @@ import { recoveryText } from "./agentRowText";
 import { agentKey, type HubSessions, type UnifiedRow } from "./allSessions";
 import { AGENT_CHAT_IDLE_POLL_MS } from "./agentChat";
 import type { AgentChatContext } from "./agentChatTimelineWire";
+import type { chatContextCommands } from "./chatContextCommands";
 import { errorCode } from "./commandError";
 import { contextUsage, reportsContext } from "./contextUsage";
 import { t } from "./i18n";
-import type { HubPlacement, HubProbeSession, ipc } from "./ipc";
+import type { HubPlacement, HubProbeSession } from "./ipc";
 import { relativeTime } from "./relativeTime";
 import { RUN_STATE_LABEL, sessionRestingSince } from "./sessionRows";
 
@@ -108,7 +109,7 @@ export interface RowInfo {
 export function readInfoContext(
   open: RowInfo,
   rows: readonly UnifiedRow[],
-  read: typeof ipc.hubAgentChatContext,
+  read: typeof chatContextCommands.read,
   show: (info: RowInfo) => void,
 ): RowInfo {
   const source = rows.find((row) => infoKey(row) === open.key)?.source;
