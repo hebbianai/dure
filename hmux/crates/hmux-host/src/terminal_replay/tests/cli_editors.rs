@@ -208,6 +208,44 @@ fn a_wrong_label_extra_text_or_clipped_draft_never_gets_enter() {
 }
 
 #[test]
+fn command_code_fallback_brief_waits_for_the_editor_behind_folder_trust() {
+    let mut replay =
+        TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+            AgentProvider::CommandCode,
+        )))
+        .unwrap();
+    let runtime = replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap()
+        .unwrap();
+    let target = process_observed_fresh_agent_prompt_target("command-code");
+    let question = frame(
+        "command-code",
+        include_str!("recorded/command-code-trust.txt"),
+        (16, 1),
+    );
+    draws(&mut replay, &question);
+    assert!(!replay.at_empty_paste_editor(Some(AgentProvider::CommandCode)));
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+    assert!(!replay.fresh_prompt_spent(&target));
+
+    draws(&mut replay, &recorded("command-code", 100, true));
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Eligible
+    );
+    assert_eq!(replay.prepare_agent_prompt(&target), Some(runtime.revision));
+}
+
+#[test]
 fn cline_can_take_its_process_observed_brief_after_resume_without_a_hook() {
     let target = process_observed_fresh_agent_prompt_target("cline");
     let mut replay = ready("cline", 100, false);

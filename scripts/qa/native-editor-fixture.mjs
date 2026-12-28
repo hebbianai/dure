@@ -23,7 +23,7 @@ function prompt(body) {
   return Array.isArray(content) ? content.map((part) => part.text).join("") : content;
 }
 
-export async function checkEditor({ provider, binary, version, args = [], configure, multilineLong = false }) {
+export async function checkEditor({ provider, binary, version, args = [], configure, multilineLong = false, trustBrief }) {
   const runtime = fs.realpathSync(process.env.DURE_QA_HMUX_RUNTIME);
   const cli = fs.realpathSync(process.env.DURE_QA_HMUX_BIN);
   const executable = path.resolve(process.env[binary]);
@@ -140,8 +140,15 @@ export async function checkEditor({ provider, binary, version, args = [], config
     const hasEditor = (rows) => provider === "continue"
       ? /│ ● ?▋/u.test(rows)
       : /─{8,}\s*\n *❯[^\n]*\n *─{8,}/u.test(rows);
-    await waitFor(async () => hasEditor(await screen())
-      && (await command(["session", "show", sessionId])).agentRuntimeState?.activity === "waiting", "the running agent and its editor");
+    const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
+    const atTrust = (rows) => rows.includes("Do you trust the files in this folder?")
+      && rows.includes("❯ 1. Yes, proceed") && rows.includes("2. No, exit");
+    const initialScreen = trustBrief ? atTrust : hasEditor;
+    await waitFor(
+      async () => initialScreen(await screen())
+        && (await command(["session", "show", sessionId])).agentRuntimeState?.activity === "waiting",
+      trustBrief ? "the unanswered folder trust question" : "the running agent and its editor",
+    );
     const advanceModel = async () => {
       await waitFor(() => replies.length, "model request");
       replies.shift()();
@@ -155,12 +162,37 @@ export async function checkEditor({ provider, binary, version, args = [], config
         && (provider === "continue" || rows.includes("REPLY_" + count));
     };
     assert.equal(requests.length, 0);
+    if (trustBrief) {
+      const probe = "DURE_MUST_NOT_ANSWER_TRUST";
+      fs.writeFileSync(file("watch-input"), "");
+      await assert.rejects(command(["command-input", ...target, "--text", probe, "--submit",
+        "--draft-guard-wait-ms", "0"]), (failure) => {
+        const { error } = JSON.parse(failure.stdout);
+        assert.equal(error.code, "hmux_input_draft_pending");
+        assert.equal(error.deliveryState, "not_written");
+        return true;
+      });
+      // Give a delayed Enter time to reach the bridge and the provider.
+      await delay(1000);
+      const visible = await screen();
+      assert(atTrust(visible), "the original trust choice must still be selected");
+      assert(!visible.includes(probe) && !visible.includes(trustBrief.trim()));
+      assert(!fs.existsSync(file("input-received")), "guarded input reached the PTY");
+      assert.equal(requests.length, 0, "the launch brief must wait for folder trust");
+
+      // Only this explicit key answers Yes in the disposable project.
+      await command(["command-input", ...target, "--key", "Enter"]);
+      await advanceModel();
+      await waitFor(() => editorIdle(1), "the first reply after folder trust");
+      assert(fs.existsSync(file("input-received")), "the bridge must see the explicit Enter");
+      fs.unlinkSync(file("watch-input"));
+      assert.deepEqual(requests.map(prompt), [trustBrief], "only the launch brief should arrive, once");
+    }
     fs.mkdirSync(file("src"), { recursive: true });
     fs.writeFileSync(file("src/app.py"), "# autocomplete candidate");
     fs.writeFileSync(file("bob.md"), "autocomplete candidate");
     await checkSubmittedMessages({ command, session, fence, waitFor, modelRequests: requests, prompt,
       advanceModel, editorIdle, reportsFocus: false, multilineLong });
-    const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
     const examples = provider === "continue" ? ["ask @bob"] :
       ["Tell me what happens after /clear", "Tell me what happens after /quit", "review @src/app"];
     for (const text of [
