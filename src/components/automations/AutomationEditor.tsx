@@ -87,7 +87,9 @@ export function AutomationEditor({
 	);
 	// The note is of the schedule as the list read it.
 	const standing =
-		(saved.revision === schedule.revision ? note : undefined) ?? automaticPause(saved);
+		note && saved.revision === schedule.revision && (!saved.enabled || note.kind === "waits")
+			? note
+			: automaticPause(saved);
 	// How its agent stands while the schedule is off for that agent's end.
 	const gone =
 		standing?.kind === "agent_gone" && agent.state !== "runs"
@@ -266,6 +268,7 @@ export function AutomationEditor({
 							client={client}
 							authority={authority}
 							scheduleId={saved.scheduleId}
+							providerId={saved.runTemplate?.providerId}
 							initialSelection={testRunKey}
 							agentGoneStep={
 								gone && t(AGENT_GONE_STEP[gone], { name: agent.name ?? "" })

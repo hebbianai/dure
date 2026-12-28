@@ -41,19 +41,35 @@ describe("what a schedule's row says beside whether it is on", () => {
 		expect(turnedOffBy(schedule("a", false), [merged, run(100)])).toBeUndefined();
 	});
 
-	it("uses the recorded pause before inferring a cause from a run", async () => {
-		const autoPause = { reason: "sign_in", atMs: 90 };
-		const paused = { ...schedule("a", false), autoPause };
+	it("keeps a pause over earlier runs and shows a pending folder question alongside it", async () => {
+		const autoPause = { reason: "sign_in", atMs: 110 };
+		const paused = { ...schedule("a", false, 110), autoPause };
 		questions.mockResolvedValue([asks("a", "/work/one")]);
 		const occurrences = vi.fn(async () => [run(110, DECLINED), run(100, "schedule_agent_ended")]);
 		const notes = await readScheduleNotes({ occurrences }, snapshot([paused]));
 		expect(notes.get("a")).toEqual({ kind: "automatic", ...autoPause, folder: "/work/one" });
-		expect(occurrences).not.toHaveBeenCalled();
+		expect(occurrences).toHaveBeenCalledOnce();
+		// The folder question can still be in flight when its answer reaches the run.
+		const declined = { ...schedule("a", false), autoPause: { ...autoPause, atMs: 90 } };
+		expect((await readScheduleNotes({ occurrences }, snapshot([declined]))).get("a"))
+			.toEqual({ kind: "not_trusted" });
 		questions.mockResolvedValue([]);
 		const on = { ...paused, enabled: true };
 		expect((await readScheduleNotes({ occurrences }, snapshot([on]))).size).toBe(0);
 		const manual = schedule("a", false, 120);
 		expect((await readScheduleNotes({ occurrences }, snapshot([manual]))).size).toBe(0);
+	});
+
+	it.each([
+		[DECLINED, "not_trusted"],
+		["schedule_agent_ended", "agent_gone"],
+		["schedule_agent_not_found", "agent_gone"],
+	])("gives a newer %s priority over an automatic pause, even after a paused edit", async (code, kind) => {
+		questions.mockResolvedValue([]);
+		const paused = { ...schedule("a", false, 120), autoPause: { reason: "folder_trust", atMs: 90 } };
+		const occurrences = async () => [run(80, "schedule_skipped_folder_question"), run(100, code)];
+		const notes = await readScheduleNotes({ occurrences }, snapshot([paused]));
+		expect(notes.get("a")).toEqual({ kind });
 	});
 
 	it("names the folder one waits for, and reads the runs of paused ones only", async () => {

@@ -53,9 +53,7 @@ export function ScheduleStatus({
 	if (note?.kind === "waits" || (!schedule.enabled && note?.kind === "automatic"))
 		return (
 			<span className="wrap-anywhere whitespace-normal">
-				{note.kind === "automatic" && (
-					<>{automaticPauseText(note.reason)} · {formatRelativeAge(note.atMs)}</>
-				)}
+				{note.kind === "automatic" && automaticPauseText(note.reason, formatRelativeAge(note.atMs))}
 				{note.folder && (
 					<span className="block">
 						<span className="text-status-warn">{t("automations.folderWaitsHere")}</span>{" "}

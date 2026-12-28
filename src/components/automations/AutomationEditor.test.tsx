@@ -477,18 +477,72 @@ describe("AutomationEditor", () => {
 		});
 	});
 
+	const scheduledRun = {
+		schemaVersion: 2,
+		scheduleId: existing.scheduleId,
+		scheduleRevision: existing.revision,
+		trigger: { kind: "scheduled", scheduledForMs: 50 },
+		idempotencyKey: "due-1",
+		operationId: "op-1",
+		launchState: "started",
+		createdAtMs: 50,
+		updatedAtMs: 51,
+	};
+
+	function showRun(run: Record<string, unknown>) {
+		const { client } = fixture({ runs: [run] });
+		render(
+			<AutomationEditor client={client} authority={authority} schedule={existing}
+				pro={false} onSaved={vi.fn()} onClose={vi.fn()} />,
+		);
+	}
+
+	it("shows the original error code under a failed start with a generic blocker", async () => {
+		showRun({
+			...scheduledRun, launchState: "failed", errorCode: "launch_error", blockedReason: "start_failed",
+		});
+		await screen.findByRole("heading", { name: t("automations.startFailed") });
+		expect(screen.getByText("launch_error")).toBeTruthy();
+	});
+
+	it.each([
+		{ launchState: "failed", errorCode: "login_failed", blockedReason: "sign_in" },
+		{
+			launchState: "started", blockedReason: "usage_limit",
+			runtime: { state: "unavailable", observedAtMs: 52, errorCode: "schedule_runtime_not_native" },
+		},
+	])("opens the schedule provider for a $launchState run without a session", async (run) => {
+		const open = vi.fn();
+		const stop = onOpenSettings(open);
+		try {
+			showRun({ ...scheduledRun, ...run });
+			fireEvent.click(await screen.findByRole("button", { name: t("agents.chat.recovery.manageAccounts") }));
+			expect(open).toHaveBeenCalledWith("accounts", { server: "local", provider: "claude" });
+		} finally {
+			stop();
+		}
+	});
+
+	it("does not offer Accounts for an old pause on a schedule that is on", async () => {
+		const { client } = fixture();
+		render(
+			<AutomationEditor
+				client={client}
+				authority={authority}
+				schedule={existing}
+				note={{ kind: "automatic", reason: "sign_in", atMs: 5 }}
+				pro={false}
+				onSaved={vi.fn()}
+				onClose={vi.fn()}
+			/>,
+		);
+		await screen.findByText(t("automations.noRuns"));
+		expect(screen.getByText(t("automations.active"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.chat.recovery.manageAccounts") })).toBeNull();
+	});
+
 	it("offers Accounts for a blocked run and keeps a run without a blocker unchanged", async () => {
-		const run = {
-			schemaVersion: 2,
-			scheduleId: existing.scheduleId,
-			scheduleRevision: existing.revision,
-			trigger: { kind: "scheduled", scheduledForMs: 50 },
-			idempotencyKey: "due-1",
-			operationId: "op-1",
-			launchState: "started",
-			createdAtMs: 50,
-			updatedAtMs: 51,
-		};
+		const run = scheduledRun;
 		const { client } = fixture({
 			runs: [{ ...run, idempotencyKey: "due-2", operationId: "op-2", blockedReason: "usage_limit" }, run],
 		});

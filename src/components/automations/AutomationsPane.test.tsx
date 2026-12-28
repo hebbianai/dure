@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AutomationsPane } from "@/components/automations/AutomationsPane";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -133,9 +133,11 @@ const notice =
  * doesn't have. */
 function backendWith({
 	schedules = [],
+	runs = [],
 	workflows,
 }: {
 	schedules?: object[];
+	runs?: { idempotencyKey: string }[];
 	workflows: object[] | "unsupported";
 }) {
 	invoke.mockImplementation(async (_command, args) => {
@@ -144,16 +146,33 @@ function backendWith({
 				code: "orchestration_method_unsupported",
 				message: "orchestration_method_unsupported",
 			};
-		const result =
-			args.operation === "agent_spawn.folder_questions"
-				? { questions: [] }
-				: args.operation === "schedule.list"
-					? { schedules, complete: true }
-					: {
-							apiVersion: "dure.orchestration/v1",
-							method: args.body.method,
-							receipt: { schemaVersion: 1, workflows },
-						};
+		let result: object;
+		switch (args.operation) {
+			case "agent_spawn.folder_questions":
+				result = { questions: [] };
+				break;
+			case "schedule.list":
+				result = { schedules, complete: true };
+				break;
+			case "schedule.occurrences":
+				result = { occurrences: runs };
+				break;
+			case "schedule.inspect":
+				result = {
+					occurrence: runs.find((run) => run.idempotencyKey === args.body.idempotencyKey),
+					resultMarkdown: null,
+				};
+				break;
+			case "projects.list":
+				result = { projects: [], complete: true };
+				break;
+			default:
+				result = {
+					apiVersion: "dure.orchestration/v1",
+					method: args.body.method,
+					receipt: { schemaVersion: 1, workflows },
+				};
+		}
 		return {
 			schemaVersion: 1,
 			backendId: local.backend.id,
@@ -232,9 +251,35 @@ it("names the last blocker and the age of each automatic pause in its row", asyn
 		expect(row.textContent).toContain("three");
 		if (reason === "sign_in") expect(row.textContent).toContain("The last one needed a sign-in.");
 		expect(row.textContent).toContain(words);
-		expect(row.textContent).toContain("5m ago");
+		expect(row.textContent).toContain("Dure paused this schedule 5m ago after three runs");
 		expect(row.textContent).not.toContain("later_reason");
 	}
+});
+
+it("opens Runs on the folder decline that followed an automatic pause and two skips", async () => {
+	useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" } }));
+	const runs = [3, 2, 1].map((time) => ({
+		schemaVersion: 2, scheduleId: "daily", scheduleRevision: 1,
+		trigger: { kind: "scheduled", scheduledForMs: time },
+		idempotencyKey: `due-${time}`, launchState: "failed", blockedReason: "folder_trust",
+		errorCode: time === 1 ? "agent_spawn_folder_not_trusted" : "schedule_skipped_folder_question",
+		createdAtMs: time, updatedAtMs: time === 1 ? 5 : time,
+	}));
+	backendWith({
+		workflows: [],
+		schedules: [{
+			schemaVersion: 1, scheduleId: "daily", revision: 2, name: "Review", enabled: false,
+			expression: "0 9 * * *", timezone: "UTC", createdAtMs: 1, updatedAtMs: 4,
+			autoPause: { reason: "folder_trust", atMs: 4 },
+			runTemplate: { projectId: "atlas", providerId: "claude", prompt: "Review" },
+		}],
+		runs,
+	});
+	render(<AutomationsPane />);
+	await screen.findByText(t("automations.pausedNotTrusted"));
+	fireEvent.click(screen.getByRole("button", { name: /Review/ }));
+	await screen.findByRole("heading", { name: t("automations.folderNotTrusted") });
+	expect(screen.getByRole("button", { name: /Skipped/ }).getAttribute("aria-pressed")).toBe("false");
 });
 
 it("says a stored graph goes in the next version and still opens it", async () => {

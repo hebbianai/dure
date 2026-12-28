@@ -48,14 +48,18 @@ export function turnedOffBy(
 	runs: readonly ScheduleOccurrence[],
 ): TurnedOff | undefined {
 	if (schedule.enabled) return undefined;
+	// A paused edit changes updatedAtMs but keeps the original pause time.
+	const pause = schedule.autoPause;
 	const last = runs.find(
-		(run) => turnsOff(run) && run.updatedAtMs >= schedule.updatedAtMs,
+		(run) =>
+			turnsOff(run) &&
+			(pause ? run.updatedAtMs > pause.atMs : run.updatedAtMs >= schedule.updatedAtMs),
 	);
 	return last && turnsOff(last);
 }
 
 /** The saved cause survives edits while paused. Resuming clears it. */
-export function automaticPause(schedule: AutomationSchedule): ScheduleNote | undefined {
+export function automaticPause(schedule: AutomationSchedule): Extract<ScheduleNote, { kind: "automatic" }> | undefined {
 	if (schedule.enabled || !schedule.autoPause) return undefined;
 	const { reason, atMs } = schedule.autoPause;
 	return { kind: "automatic", reason, atMs };
@@ -84,22 +88,18 @@ export async function readScheduleNotes(
 		...snapshot.schedules
 			.filter((schedule) => !schedule.enabled)
 			.map(async (schedule) => {
-				const pause = automaticPause(schedule);
-				if (pause) return [schedule.scheduleId, pause] as const;
 				const runs = await client.occurrences(schedule.scheduleId, snapshot.authority).catch(unread);
-				const kind = runs && turnedOffBy(schedule, runs);
-				return kind && ([schedule.scheduleId, { kind }] as const);
+				return { schedule, kind: runs && turnedOffBy(schedule, runs) };
 			}),
 	]);
-	const notes = new Map<string, ScheduleNote>(paused.filter((note) => note !== undefined));
-	for (const [id, note] of waits ?? []) {
-		const pause = notes.get(id);
-		notes.set(
-			id,
-			pause?.kind === "automatic" && note.kind === "waits"
-				? { ...pause, folder: note.folder }
-				: note,
-		);
+	const notes = new Map(waits);
+	for (const { schedule, kind } of paused) {
+		const id = schedule.scheduleId;
+		const wait = notes.get(id);
+		const pause = automaticPause(schedule);
+		// A decline after an automatic pause can arrive before the folder question clears.
+		if (kind && (pause || !wait)) notes.set(id, { kind });
+		else if (pause) notes.set(id, wait?.kind === "waits" ? { ...pause, folder: wait.folder } : pause);
 	}
 	return notes;
 }
