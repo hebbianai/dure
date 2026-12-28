@@ -20,12 +20,12 @@ use hmux_client::{
 };
 use hmux_ssh_transport::{
     abandon_unpresented_creation_over_ssh, attach_agent_prompt_over_ssh,
-    attach_terminal_surface_over_ssh, file_diff_over_ssh, list_sessions_over_ssh,
-    list_sessions_with_facts_over_ssh, reconcile_managed_rehost_over_ssh,
-    reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, source_control_status_over_ssh,
-    stop_managed_over_ssh, FileDiffDocument, GatewayLogin, RemoteCatalogSession,
-    RemoteCommandIntercept, RemoteHostLiveness, RemoteManagedRehostError, RemoteManagedStopError,
-    RemoteProtocolVersion, RemoteSessionClass, RemoteSessionLifecycle,
+    attach_automated_terminal_surface_over_ssh, attach_terminal_surface_over_ssh,
+    file_diff_over_ssh, list_sessions_over_ssh, list_sessions_with_facts_over_ssh,
+    reconcile_managed_rehost_over_ssh, reconcile_managed_stop_over_ssh, rehost_managed_over_ssh,
+    source_control_status_over_ssh, stop_managed_over_ssh, FileDiffDocument, GatewayLogin,
+    RemoteCatalogSession, RemoteCommandIntercept, RemoteHostLiveness, RemoteManagedRehostError,
+    RemoteManagedStopError, RemoteProtocolVersion, RemoteSessionClass, RemoteSessionLifecycle,
     RemoteStandaloneCreateRequest, RemoteUnpresentedCreationAbandonRequest, RemoteVersionRange,
     SessionFence, SessionRetirementPolicy, SourceControlDocument, SourceControlFileDiffRequest,
     SourceControlStatusRequest, SourceControlWant, SshEndpoint, SshExecConfig,
@@ -356,6 +356,8 @@ pub(crate) struct RemoteHmuxCommandInputRequest {
     target: RemoteHmuxTargetRequest,
     #[serde(default)]
     draft_guard_wait_ms: Option<u32>,
+    #[serde(default)]
+    automated: bool,
 }
 
 #[derive(Deserialize)]
@@ -1145,10 +1147,14 @@ pub(crate) async fn remote_hmux_command_input(
     let fence = remote_session_fence(&request.session).map_err(|message| {
         HmuxInputFailure::not_written("remote_hmux_input_identity_invalid", message)
     })?;
+    let automated = request.automated || request.draft_guard_wait_ms.is_some();
     let input = tauri::async_runtime::spawn_blocking(move || {
-        let mut surface =
+        let mut surface = if automated {
+            attach_automated_terminal_surface_over_ssh(ssh, fence)
+        } else {
             attach_terminal_surface_over_ssh(ssh, fence, TerminalSurfaceAccess::Writer)
-                .map_err(|error| HmuxInputFailure::not_written(error.code(), error.to_string()))?;
+        }
+        .map_err(|error| HmuxInputFailure::not_written(error.code(), error.to_string()))?;
         let projected = send_command_input(
             &mut surface,
             request.text,

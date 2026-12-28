@@ -57,6 +57,9 @@ export interface TurnFailureCause {
 	/** The Claude Code version the provider required when it refused the
 	 * model for the runtime this Dure includes. */
 	readonly requiredRuntimeVersion: string | null;
+	/** Its provider never answered: the agent may have the turn's message
+	 * (`turnFailureCause`). */
+	readonly unconfirmed?: true;
 }
 
 /** What a person can do about a failed turn. A surface offers the ones it
@@ -70,6 +73,9 @@ export type TurnFailureRecovery =
 	| "set_up_environment"
 	/** Send the failed turn's message again: the cause may pass by itself. */
 	| "retry"
+	/** Send a message that nobody confirmed again, as a new one: it waited in
+	 * the queue, and its turn ended without an answer. */
+	| "send_again"
 	/** Tell the agent to go on from where it stopped (#4550), offered only
 	 * where nothing else can be pressed. */
 	| "go_on";
@@ -86,6 +92,9 @@ export interface TurnFailurePresentation {
 	/** A limit stopped the turn: it waits for the person's choice, so it takes
 	 * the colour of what needs them, and red stays with real failures. */
 	readonly atLimit?: true;
+	/** Nobody knows whether the agent has the turn's message (#4817): nothing
+	 * failed for certain, so it has no failure's colour. */
+	readonly unconfirmed?: true;
 	readonly recoveries: readonly TurnFailureRecovery[];
 	/** What it says instead of `copy` while Dure goes on by itself after a
 	 * fault that passes (#4529): that isn't the end of the turn (an i18n key). */
@@ -190,6 +199,13 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	readonly matches: (cause: TurnFailureCause) => boolean;
 })[] = [
 	{
+		matches: ({ unconfirmed }) => unconfirmed === true,
+		copy: "work.conversations.deliveryUnconfirmed",
+		row: "work.conversations.deliveryUnconfirmed",
+		unconfirmed: true,
+		recoveries: [],
+	},
+	{
 		matches: ({ requiredRuntimeVersion }) => requiredRuntimeVersion !== null,
 		copy: "agents.chat.turnFailure.runtimeOutdated",
 		row: "work.conversations.failed.update",
@@ -284,12 +300,13 @@ export function presentTurnFailure(
 	reason: TurnFailureReason,
 	cause?: TurnFailureCause,
 ): TurnFailurePresentation {
-	const { copy, atLimit, passing, recoveries } = failureCopy(reason, cause);
+	const { copy, atLimit, unconfirmed, passing, recoveries } = failureCopy(reason, cause);
 	const words = cause?.words;
 	return {
 		copy,
 		detail: causeDetail(cause, reason, copy),
 		...(atLimit && { atLimit }),
+		...(unconfirmed && { unconfirmed }),
 		...(passing && { passing }),
 		recoveries,
 		...(words && typeof words !== "string" ? CLOUD_STEPS[words.key] : undefined),

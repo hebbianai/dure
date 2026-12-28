@@ -16,7 +16,8 @@ use std::io;
 use std::sync::Arc;
 
 use dure_app::{
-    AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentTimelineEpochV1,
+    AGENT_INPUT_UNCONFIRMED_ERROR_CODE, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentTimelineEpochV1, AgentTimelineItemBodyV1,
     AgentTimelinePageV1, AgentTimelineStore, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
@@ -95,6 +96,8 @@ pub(crate) struct TurnFailure {
 impl TurnFailure {
     /// The conversation's latest failure, with its cause where `page` still
     /// holds both: the cause's rows stand before it, under the same prompt.
+    /// One Dure closed because nobody knows whether the agent has its prompt
+    /// says so with the code of the row that tells it (#4817).
     fn read(page: &AgentTimelinePageV1) -> Option<Self> {
         let failure = page.latest_failure.as_ref()?;
         let prompt = page
@@ -103,10 +106,15 @@ impl TurnFailure {
             .find(|row| row.item.item_id == failure.item_id)
             .and_then(|row| row.item.client_message_id.as_ref());
         let cause = prompt.and_then(|prompt| {
-            page.rows
-                .iter()
-                .filter(|row| row.item.client_message_id.as_ref() == Some(prompt))
-                .find_map(|row| AgentTurnFailureCauseV1::read(&row.item.body))
+            let bodies = || {
+                page.rows
+                    .iter()
+                    .filter(|row| row.item.client_message_id.as_ref() == Some(prompt))
+                    .map(|row| &row.item.body)
+            };
+            bodies()
+                .find_map(AgentTurnFailureCauseV1::read)
+                .or_else(|| bodies().find_map(unconfirmed_cause))
         });
         Some(Self {
             reason: failure.reason,
@@ -135,6 +143,16 @@ impl TurnFailure {
         }
         record
     }
+}
+
+fn unconfirmed_cause(body: &AgentTimelineItemBodyV1) -> Option<AgentTurnFailureCauseV1> {
+    matches!(body, AgentTimelineItemBodyV1::Error { code, .. }
+        if code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .then(|| AgentTurnFailureCauseV1 {
+        error: Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE.to_owned()),
+        status: None,
+        required_runtime_version: None,
+    })
 }
 
 /// One chat Agent's state, in the shape of a Host's runtime state.

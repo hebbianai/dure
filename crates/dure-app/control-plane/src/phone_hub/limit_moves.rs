@@ -1,6 +1,7 @@
 //! Work can offer only the backend's own settled stops. The notice names
 //! no target and carries no authority to restart anything.
 use super::*;
+use crate::phone_hub::notice_record::MAX_IDS;
 use crate::phone_hub::notices::random_hex;
 use crate::{
     BackendDispatchError, agent_recovery, agent_runtime_projection, agent_runtime_transition_apply,
@@ -55,7 +56,7 @@ impl LimitMoves {
 
     pub(crate) fn remember(&self, agent: &AgentIdV1, login: &AgentExecutionProfileV1) {
         let mut book = self.book();
-        if book.automatic.len() == MAX_SENT {
+        if book.automatic.len() == MAX_IDS {
             book.automatic.pop_front();
         }
         book.automatic.push_back((agent.clone(), login.clone()));
@@ -99,7 +100,7 @@ impl LimitMoves {
             agent: stop.agent.clone(),
             event: stop.event.clone(),
             interaction: selection.interaction_profile,
-            model: selection.model.map(|m| m.as_str().to_owned()),
+            model: crate::agent_runtime_transition_apply::successor_model(state, &selection).await,
         })
     }
 

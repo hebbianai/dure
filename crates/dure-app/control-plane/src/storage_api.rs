@@ -98,6 +98,11 @@ struct Reclaim {
     instances: Vec<GitCheckoutInstanceV1>,
     #[serde(default)]
     build_outputs: Vec<GitCheckoutBuildOutputCandidate>,
+    /// SHA-256 digests of the ignored-file sets the person saw in
+    /// `storage.inspect` (#4806). A worktree held solely for `ignored_files` is
+    /// removed only while its current digest matches one in this list.
+    #[serde(default)]
+    include_ignored: Vec<String>,
 }
 
 fn request_invalid(detail: &str) -> BackendDispatchError {
@@ -329,6 +334,21 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
             "provide 1 to {MAX_RECLAIM_BATCH} worktrees in instances or buildOutputs"
         )));
     }
+    if !request.include_ignored.is_empty() && has_build_outputs {
+        return Err(request_invalid(
+            "includeIgnored applies only to worktree instances",
+        ));
+    }
+    if request.include_ignored.len() > MAX_RECLAIM_BATCH
+        || request
+            .include_ignored
+            .iter()
+            .any(|digest| digest.is_empty())
+    {
+        return Err(request_invalid(
+            "includeIgnored must name non-empty ignored-file digests",
+        ));
+    }
     let count = request.instances.len() + request.build_outputs.len();
     if count > MAX_RECLAIM_BATCH {
         return Err(request_invalid(&format!(
@@ -345,7 +365,9 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
             request
                 .instances
                 .iter()
-                .map(|instance| reclaim_checkout(&root, instance, &protected))
+                .map(|instance| {
+                    reclaim_checkout(&root, instance, &protected, &request.include_ignored)
+                })
                 .collect::<Vec<_>>()
         } else {
             request

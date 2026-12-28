@@ -78,8 +78,9 @@ export type PersonalCommand =
 			readonly readThrough?: number;
 			/** The files it carries, by the ids their uploads gave. */
 			readonly attachments?: readonly string[];
-			/** The agent's question it answers, with what was chosen or filled in. */
-			readonly answers?: { readonly seq: number; readonly value: TeamAnswerGiven };
+			/** The message it answers or refers to; `value` is set for a question card,
+			 * omitted for a targeted reply in words (#4837). */
+			readonly answers?: { readonly seq: number; readonly value?: TeamAnswerGiven };
 	  }
 	| { readonly do: "mark_read"; readonly conversation: string; readonly seq: number }
 	| {

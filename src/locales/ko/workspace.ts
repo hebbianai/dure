@@ -53,6 +53,7 @@ export const workspace: Record<string, string> = {
 	"workspace.paneMenu.hideHint": "Spaces에 유지",
 	"workspace.externalOpen.failed": "Workspace를 열지 못했습니다: {error}",
 	"workspace.popout.returnHint": "pane을 원래 위치로 되돌리고 창 닫기",
+	"workspace.popout.returnPanesToSpace": "pane {count}개를 '{space}' 스페이스로 되돌리기",
 	"workspace.agentWindow.viewSession": "{provider} 세션을 큰 창에서 보기",
 	"workspace.externalOpen.opened": "{target}에서 workspace를 열었습니다",
 	"workspace.externalOpen.fileOpened": "{target}에서 파일을 열었습니다",
