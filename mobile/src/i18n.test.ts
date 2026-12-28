@@ -56,7 +56,7 @@ describe("mobile message resolution", () => {
 			"approval.biometricCancelled",
 			"approval.biometricUnavailable",
 			"approval.biometricFailedToSend",
-			"home.needsYou.error",
+			"agents.chat.lifecycle.turn_failed",
 			"home.needsYou.unexpectedExit",
 			"home.needsYou.signInExit",
 			"home.needsYou.signInExitServer",

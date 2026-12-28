@@ -86,6 +86,7 @@ pub(super) async fn observe(
                     turn_completed_count: inspection.turn_completed_count(),
                     limit_resets_at_ms: None,
                     source_credential_generation: None,
+                    go_on_window: None,
                 }),
                 last_turn_finished_at_ms,
                 passes: true,
