@@ -11,6 +11,7 @@
 import { recentKey } from "@/lib/team/recentConversations";
 import { noChoices, type WorkListChoices } from "@/lib/work/workSections";
 import type { ComposerItem } from "./composerPictures";
+import { placeOf } from "./personalPlaces";
 
 /** An answer as the computer gave it, and when. */
 export interface Kept {
@@ -141,7 +142,8 @@ export function keepLists(
 	const listed = talks.filter((talk) => lists.has(talk.hubId));
 	if (listed.length < talks.length) save(storage, TALKS_KEY, listed);
 	const drafts = keptDrafts(storage);
-	const left = drafts.filter((draft) => paired.has(draft.hubId));
+	// A server draft can predate its first list. Its computer holds the pairing.
+	const left = drafts.filter((draft) => paired.has(placeOf(draft.hubId).hubId));
 	if (left.length < drafts.length) saveDrafts(storage, left);
 }
 
@@ -175,8 +177,9 @@ function keptDrafts(storage: Storage): readonly KeptDraft[] {
 }
 
 function isDraft(value: unknown): value is KeptDraft {
-	const { text, answer, files } = (value ?? {}) as Partial<KeptDraft>;
+	const { hubId, text, answer, files } = (value ?? {}) as Partial<KeptDraft>;
 	return (
+		typeof hubId === "string" &&
 		typeof text === "string" &&
 		(files === undefined || Array.isArray(files)) &&
 		(answer === undefined ||
@@ -200,12 +203,18 @@ export function keptDraft(storage: Storage, hubId: string, conversation: string)
 	return { text, ...(answer ? { answer } : {}), ...(items ? { items } : files ? { filesLost: files } : {}) };
 }
 
-/** A paired place can open a conversation before its first list lands.
- * Check again on each write: unpairing can leave a conversation open. */
+/** A paired place can open a conversation before its first list lands, and a
+ * server can be missing from its computer's listing for a while. What is kept
+ * can always be changed, or a sent text would come back as unsent: unpairing
+ * removes it (`keepLists`). Check again on each write: unpairing can leave a
+ * conversation open. */
 export function keepDraft(
 	storage: Storage, hubId: string, conversation: string, draft: Draft, paired?: (id: string) => boolean,
 ): void {
-	if (isKnown(storage, hubId) || paired?.(hubId)) writeDraft(storage, hubId, conversation, draft);
+	if (
+		isKnown(storage, hubId) || paired?.(hubId) || paired?.(placeOf(hubId).hubId) ||
+		keptDraft(storage, hubId, conversation)
+	) writeDraft(storage, hubId, conversation, draft);
 }
 
 function writeDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {

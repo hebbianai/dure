@@ -102,6 +102,58 @@ describe("NativeTranscriptReads", () => {
 		expect(reads.snapshot("owner")?.transcript.entries[0]?.text).toBe("newer");
 	});
 
+	it("keeps the last idle read when work starts and stops before the first read answers", async () => {
+		const { reads, answers } = desktop();
+		reads.retain("owner");
+		// A canceled turn can leave the Host's completion count unchanged.
+		reads.readAt("owner", at("idle"));
+		reads.readAt("owner", at("working"));
+		reads.readAt("owner", at("idle"));
+		answers[0]?.answer(read(["before"], 10));
+		answers[1]?.answer(read(["before", "during"], 20));
+		answers[2]?.answer(read(["before", "during", "after"], 30));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(
+			reads.snapshot("owner")?.transcript.entries.map((entry) => entry.text),
+		).toEqual(["before", "during", "after"]);
+	});
+
+	it("refreshes a cached idle transcript after work stops at the same count", async () => {
+		const { reads, answers } = desktop();
+		reads.retain("owner");
+		reads.readAt("owner", at("idle"));
+		answers[0]?.answer(read(["before"], 10));
+		await vi.advanceTimersByTimeAsync(0);
+		reads.readAt("owner", at("working"));
+		reads.readAt("owner", at("idle"));
+		answers[1]?.fail();
+		answers[2]?.answer(read(["before", "during", "after"], 30));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(
+			reads.snapshot("owner")?.transcript.entries.map((entry) => entry.text),
+		).toEqual(["before", "during", "after"]);
+		expect(reads.readFailure("owner")).toBeUndefined();
+	});
+
+	it("reads again at the same cursor once work began while no view was reading", async () => {
+		const { io, reads, answers } = desktop();
+		reads.retain("owner");
+		reads.readAt("owner", at("idle"));
+		answers[0]?.answer(read(["before"], 10));
+		await vi.advanceTimersByTimeAsync(0);
+		reads.readAt("owner", at("idle"));
+		expect(io.read).toHaveBeenCalledTimes(1);
+		reads.workBegan("owner");
+		reads.readAt("owner", at("idle"));
+		answers[1]?.answer(read(["before", "after"], 20));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(
+			reads.snapshot("owner")?.transcript.entries.map((entry) => entry.text),
+		).toEqual(["before", "after"]);
+		reads.readAt("owner", at("idle"));
+		expect(io.read).toHaveBeenCalledTimes(2);
+	});
+
 	it("reports a failed read until one succeeds", async () => {
 		const { reads, answers } = desktop();
 		reads.retain("owner");

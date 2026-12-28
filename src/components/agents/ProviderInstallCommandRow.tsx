@@ -1,3 +1,4 @@
+import { FailureLine } from "@/components/common/FailureLine";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
@@ -20,6 +21,7 @@ const writeToClipboard = (text: string) => navigator.clipboard.writeText(text);
 export interface ProviderSetupFailure {
 	cause: unknown;
 	guide?: ProviderInstallCommand;
+	details?: string;
 }
 
 const missingText = ({ provider }: ProviderInstallCommand, server?: string) =>
@@ -40,7 +42,7 @@ export function ProviderInstallGuidance({
 	onInstall?: (entry: ProviderInstallCommand) => void;
 }) {
 	if (!failure) return null;
-	const { guide } = failure;
+	const { guide, details } = failure;
 	const preflight =
 		failure.cause instanceof ProviderPreflightError
 			? preflightDisplay(failure.cause.preflight)
@@ -52,7 +54,9 @@ export function ProviderInstallGuidance({
 				hostId={hostId}
 				className="max-w-none"
 			>
-				{!guide && preflight?.detail ? (
+				{guide && details ? (
+					<FailureLine text={<KeepWhole text={missingText(guide, hostName)} name={hostName} />} details={details} />
+				) : !guide && preflight?.detail ? (
 					<div className="space-y-0.5">
 						<p className="text-meta break-words text-destructive">
 							{preflight.detail}
