@@ -494,6 +494,7 @@ impl SteadyLooks {
 /// each of them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct LineView {
+    pub(super) startup: super::startup_editors::Startup,
     /// SessionStart and a complete empty editor can precede folder trust
     /// by about 100 ms. Require a settled editor for the first brief
     /// while waiting for the launch layout to become clear.
@@ -593,6 +594,7 @@ impl LineView {
     /// The agent exited, and what runs next in its terminal has a prompt of
     /// its own.
     pub(super) fn agent_exited(&mut self) {
+        self.startup = Default::default();
         self.prompt = KnownPrompt::default();
     }
 
@@ -975,12 +977,13 @@ impl PasteEditor {
             Self::Hermes => replay.hermes_editor(),
             Self::Goose => replay.goose_editor(),
             Self::Cli(editor) => editor.read(replay),
+            Self::Startup(agent) => replay.startup_ready(agent).then_some(Editor::Empty),
         }
     }
 }
 
 impl super::TerminalReplay {
-    fn editor_row(&self, row: u16) -> Option<String> {
+    pub(super) fn editor_row(&self, row: u16) -> Option<String> {
         Some(super::approval_dialog::text_of(
             &self.terminal.row_cells(row).ok()?,
         ))
@@ -1290,6 +1293,7 @@ impl super::TerminalReplay {
         [launched, self.paste_editor()]
             .into_iter()
             .flatten()
+            .filter(|editor| !matches!(editor, PasteEditor::Startup(agent) if self.startup_finished(*agent)))
             .find_map(|editor| Some((editor, editor.sender_editor()?)))
     }
 
@@ -1306,7 +1310,7 @@ impl super::TerminalReplay {
         let open = match self.agent_runtime_state.as_ref() {
             Some(state) => self.enter_reaches_agents_line(Some(state.revision)),
             None => {
-                kind == SenderEditor::Bracketed
+                matches!(kind, SenderEditor::Bracketed | SenderEditor::Startup(_))
                     && self.launch_provider.and_then(PasteEditor::for_provider) == Some(required)
                     && self.keys_reach_line_editor()
                     && !self.start_held()
@@ -1631,6 +1635,9 @@ impl super::TerminalReplay {
         let Some(provider) = self.paste_editor() else {
             return false;
         };
+        if matches!(provider, PasteEditor::Startup(_)) {
+            return false;
+        }
         let editor = provider.read(self);
         matches!(editor, Some(Editor::Draft { .. }))
             || provider.queued(self)

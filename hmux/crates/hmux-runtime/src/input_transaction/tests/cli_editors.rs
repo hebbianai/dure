@@ -370,3 +370,141 @@ fn autocomplete_padding_is_written_once_even_when_a_write_would_block() {
         }
     }
 }
+
+#[test]
+fn kimi_without_a_model_refuses_the_sender_and_still_takes_personal_input() {
+    let mut host = session("kimi");
+    let rule = "─".repeat(76);
+    let screen = format!(
+        "\x1b[?25l ╭{rule}╮\r\n │ >{}│\r\n ╰{rule}╯\r\n ~/project\r\n{:>79}\x1b[2;6H",
+        " ".repeat(74),
+        "context: 0%"
+    );
+    host.ingest_output(&fence(), screen.as_bytes()).unwrap();
+    host.expire_agent_runtime_state(&fence(), Instant::now() + Duration::from_secs(60))
+        .unwrap();
+    let input = draft_guarded(b"hello", true);
+    let mut scanner = SubmitScanner::default();
+    let mut writer = PreparedInput::new(
+        &mut host,
+        &fence(),
+        PtyInput::Structured(&input),
+        ControllerInputEffect::DraftCapable,
+        guarded_admission(&input),
+    )
+    .unwrap();
+    let step = writer
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |_| panic!("sent before a model was set"),
+        )
+        .unwrap();
+    assert!(matches!(
+        step,
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft),
+            ..
+        })
+    ));
+    let mut writer = PreparedInput::new(
+        &mut host,
+        &fence(),
+        PtyInput::Bytes(b"/login"),
+        ControllerInputEffect::DraftCapable,
+        InputAdmission::Ordinary,
+    )
+    .unwrap();
+    let step = writer
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |bytes| {
+                assert_eq!(bytes, b"/login");
+                PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        step,
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::Written,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn omp_segments_count_utf16_and_preserve_newlines() {
+    use crate::controller_input::WrittenPrefix;
+    let first = "x".repeat(999);
+    for next in ["🦀", "\r\n"] {
+        let text = format!("{first}{next}last");
+        assert_eq!(
+            WrittenPrefix::omp_paste(&text).unwrap(),
+            format!("\x1b[200~{first}\x1b[201~\x1b[200~{next}last\x1b[201~\r").as_bytes()
+        );
+    }
+    let ten = "a\n".repeat(9) + "a";
+    assert!(WrittenPrefix::omp_paste(&ten).is_none());
+    assert_eq!(
+        WrittenPrefix::omp_paste(&format!("{ten}\nlast")).unwrap(),
+        format!("\x1b[200~{ten}\x1b[201~\x1b[200~\nlast\x1b[201~\r").as_bytes()
+    );
+}
+
+#[test]
+fn omp_first_long_message_avoids_the_chips_extra_space_in_one_write() {
+    let mut host = session("oh-my-pi");
+    let text = "x".repeat(3000);
+    let input = draft_guarded(text.as_bytes(), true);
+    let mut writer = PreparedInput::new(
+        &mut host,
+        &fence(),
+        PtyInput::Structured(&input),
+        ControllerInputEffect::DraftCapable,
+        guarded_admission(&input),
+    )
+    .unwrap();
+    let mut scanner = SubmitScanner::default();
+    let mut writes = Vec::new();
+    let mut advance = |host: &mut SessionHost, read| {
+        writer
+            .advance(host, &fence(), &mut scanner, read, |bytes| {
+                writes.push(bytes.to_vec());
+                PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+            })
+            .unwrap()
+    };
+    assert!(matches!(
+        advance(&mut host, ProgramStatusRead::Settled),
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::NotWritten(_),
+            ..
+        })
+    ));
+    host.ingest_output(&fence()," π > ⦸ model-a > 📁 ~/project ▶────8%───────────────────────────╎───┃──────128K─\r\n╰─   \x1b[4G".as_bytes()).unwrap();
+    host.expire_agent_runtime_state(&fence(), Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    assert!(matches!(
+        advance(&mut host, ProgramStatusRead::Unsettled),
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::NotWritten(_),
+            ..
+        })
+    ));
+    assert!(matches!(
+        advance(&mut host, ProgramStatusRead::Settled),
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::Written,
+            ..
+        })
+    ));
+    let segment = format!("\x1b[200~{}\x1b[201~", "x".repeat(1000));
+    assert_eq!(writes, [(segment.repeat(3) + "\r").into_bytes()]);
+    assert!(host.sender_editor().is_none());
+}

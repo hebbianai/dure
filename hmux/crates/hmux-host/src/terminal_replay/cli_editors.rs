@@ -171,7 +171,7 @@ pub(super) fn matches_text(lines: &[Vec<RowCell>], text: &str, close_picker: boo
 // The cursor in Ink is a single inverse cell, often a space. Retain it
 // before trimming the unused right-hand padding. Only these three readers
 // treat a muted foreground like dim text. Other providers use SGR 2 alone.
-fn painted(replay: &TerminalReplay, row: u16) -> Option<(Vec<RowCell>, Option<usize>)> {
+pub(super) fn painted(replay: &TerminalReplay, row: u16) -> Option<(Vec<RowCell>, Option<usize>)> {
     let mut styles = Vec::new();
     let mut line = replay
         .terminal
@@ -210,7 +210,7 @@ fn trim_padding(line: &mut Vec<RowCell>) {
     }
 }
 
-fn hint(body: &[RowCell]) -> bool {
+pub(super) fn hint(body: &[RowCell]) -> bool {
     body.iter()
         .all(|cell| !matches!(cell, RowCell::Text { faint: false, .. }))
 }

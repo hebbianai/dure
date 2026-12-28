@@ -167,6 +167,8 @@ pub(super) enum PasteEditor {
     Hermes,
     Goose,
     Cli(CliEditor),
+    /// Only the first write needs the screen. Never follow it with another Enter.
+    Startup(AgentProvider),
 }
 
 pub(super) enum ExpectedPaste {
@@ -193,6 +195,7 @@ pub enum PastePadding {
 /// Which submissions require a live, empty editor at the first byte.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SenderEditor {
+    Startup(AgentProvider),
     Bracketed,
     DeferredText,
 }
@@ -205,12 +208,17 @@ impl PasteEditor {
             AgentProvider::QwenCode => Some(PasteEditor::Qwen),
             AgentProvider::Hermes => Some(PasteEditor::Hermes),
             AgentProvider::Goose => Some(PasteEditor::Goose),
+            AgentProvider::Kimi
+            | AgentProvider::OhMyPi
+            | AgentProvider::Copilot
+            | AgentProvider::Pi => Some(Self::Startup(provider)),
             other => CliEditor::for_provider(other).map(Self::Cli),
         }
     }
 
     pub(super) fn sender_editor(self) -> Option<SenderEditor> {
         match self {
+            Self::Startup(agent) => Some(SenderEditor::Startup(agent)),
             Self::Goose | Self::Hermes => Some(SenderEditor::Bracketed),
             Self::Cli(_) => Some(SenderEditor::DeferredText),
             _ => None,
@@ -223,7 +231,7 @@ impl PasteEditor {
             // Hermes v1.1.2 resolves pastes asynchronously. Count from the
             // matching redraw, including the expansion hint for a token.
             Self::Hermes | Self::Cli(_) => Duration::from_millis(150),
-            Self::Goose => LEFT_MESSAGE_SETTLE,
+            Self::Goose | Self::Startup(_) => LEFT_MESSAGE_SETTLE,
             // 0.32–0.40 finish the 100 ms paste timer before drawing the
             // text (115–288 ms in a Linux PTY). Allow another full window.
             Self::OpenClaude => Duration::from_millis(150),
@@ -256,7 +264,9 @@ impl PasteEditor {
             // paste is followed only by the writer that reserved it below.
             // Hermes submits only through the deferred writer. Goose takes
             // its Enter in the original write and needs no recovery Enter.
-            Self::Qwen | Self::Hermes | Self::Goose | Self::Cli(_) => return None,
+            Self::Qwen | Self::Hermes | Self::Goose | Self::Cli(_) | Self::Startup(_) => {
+                return None;
+            }
             _ => text.replace("\r\n", "\n").replace('\r', "\n"),
         };
         Some(ExpectedPaste::Exact(expected.into_boxed_str()))
@@ -431,6 +441,18 @@ impl TerminalReplay {
         // An answer goes to the dialog. The Host's own Enter also keeps
         // following the original rows until the editor clears or changes them.
         let provider = self.paste_editor();
+        // These programs take text and Enter together once started. Tracking
+        // an unseen paste here would stall the next sender for three seconds.
+        if let Some(PasteEditor::Startup(agent)) = provider {
+            self.sent_message = None;
+            if matches!(
+                write,
+                SubmitWrite::Brief | SubmitWrite::Admitted | SubmitWrite::Queueable
+            ) {
+                self.line_view.startup.submitted = Some(agent);
+            }
+            return;
+        }
         if provider.is_some()
             && let Some(sent) = &mut self.sent_message
         {

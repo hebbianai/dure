@@ -205,7 +205,7 @@ impl TerminalReplay {
         if self.sender_editor().is_some()
             || matches!(
                 self.paste_editor(),
-                Some(PasteEditor::OpenClaude | PasteEditor::Qwen)
+                Some(PasteEditor::OpenClaude | PasteEditor::Qwen | PasteEditor::Startup(_))
             )
         {
             return false;

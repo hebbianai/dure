@@ -1203,8 +1203,10 @@ impl TerminalReplay {
             // for recovery. Hermes needs its paste token and Goose needs a
             // live readline prompt. Qwen accepts short messages, while a collapsed
             // paste still requires its own empty editor before the first byte.
+            // Startup-only editors resume this behavior after the first submit.
             DraftGuardScope::OverDraft
-                if matches!(self.paste_editor(), None | Some(PasteEditor::Qwen)) =>
+                if matches!(self.paste_editor(), None | Some(PasteEditor::Qwen))
+                    || matches!(self.paste_editor(), Some(PasteEditor::Startup(agent)) if self.startup_finished(agent)) =>
             {
                 self.keys_held_for_person_at(now)
             }
@@ -1980,6 +1982,12 @@ impl TerminalReplay {
     }
 
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {
+        if let Some(PasteEditor::Startup(agent)) = self.paste_editor()
+            && !self.startup_finished(agent)
+            && !self.synchronized_update.is_open()
+        {
+            self.observe_startup_frame(agent, now);
+        }
         if self.is_gemini() {
             if self.synchronized_update.is_open()
                 || (self.provider_start == ProviderStart::Ready && self.fresh_agent_prompt_consumed)

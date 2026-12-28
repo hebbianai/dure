@@ -72,7 +72,7 @@ pub enum FreshPromptHold {
     AlreadyHeld,
     /// Another brief is held.
     Taken,
-    /// The sender's wait expired with no agent to publish the outcome.
+    /// The sender's wait expired without authority to keep the brief.
     Unavailable,
 }
 
@@ -88,6 +88,13 @@ impl TerminalReplay {
         now: Instant,
     ) -> FreshPromptHold {
         match self.held_fresh_prompt {
+            // This is the sender's deadline. A missing model can leave a
+            // perfectly drawn editor up forever. Do not promise a late write.
+            None if matches!(self.sender_editor(), Some(super::SenderEditor::Startup(_)))
+                && self.sender_editor_pending() =>
+            {
+                FreshPromptHold::Unavailable
+            }
             // A launcher can have a private state before its first report.
             // Only a published projection can tell the sender we let go.
             None if self.agent_runtime_state().is_none()

@@ -1,0 +1,333 @@
+//! Linux PTY excerpts with cursor coordinates, blank margins and paste mode restored.
+use super::paste_submit::ready_in_pane;
+use super::*;
+
+fn draw(replay: &mut TerminalReplay, rows: &str, cursor: (u16, u16), now: Instant) {
+    let (row, col) = cursor;
+    let rows = rows.replace('\n', "\r\n");
+    let screen = format!("\x1b[?2004h\x1b[H\x1b[2J{rows}\x1b[{row};{col}H");
+    replay.ingest_output_at(screen.as_bytes(), now).unwrap();
+}
+
+fn pending(replay: &TerminalReplay) {
+    assert!(replay.sender_editor_pending());
+    assert!(replay.startup_editor_pending());
+    for scope in [DraftGuardScope::Whole, DraftGuardScope::OverDraft] {
+        assert!(replay.input_reserved_within(scope));
+    }
+    assert!(!replay.input_reserved_for_person());
+    assert_eq!(
+        replay.agent_prompt_admission(&AgentPromptTarget::FreshAgent),
+        AgentPromptAdmission::Pending
+    );
+}
+
+fn accepts(replay: &mut TerminalReplay) {
+    assert!(!replay.sender_editor_pending());
+    assert!(!replay.startup_editor_pending());
+    assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
+    assert!(
+        replay
+            .prepare_agent_prompt(&AgentPromptTarget::FreshAgent)
+            .is_some()
+    );
+    assert!(replay.deferred_paste(&"x".repeat(3000)).is_none());
+    replay
+        .record_written_submit(
+            SubmitWrite::Brief,
+            ProgramStatusRead::Settled,
+            None,
+            Some("one"),
+        )
+        .unwrap();
+    assert!(!replay.claim_resubmit(Instant::now() + Duration::from_secs(5)));
+    assert!(!replay.sent_message_untaken(Instant::now()));
+    assert!(replay.sender_editor().is_none());
+}
+
+#[test]
+fn an_unfamiliar_layout_gets_a_bounded_wait_but_a_question_never_does() {
+    for provider in ["kimi", "oh-my-pi", "copilot", "pi"] {
+        let mut replay = ready_in_pane(provider, 80, 24, false);
+        let now = Instant::now();
+        for screen in [
+            "⠙ Resuming session…",
+            "Allow?\n❯ 1. Yes\n  2. No",
+            "Sign in\n>  Allow?",
+        ] {
+            draw(&mut replay, screen, (1, 1), now);
+            replay
+                .expire_agent_runtime_state(now + Duration::from_secs(60))
+                .unwrap();
+            assert!(replay.sender_editor_pending(), "{provider} {screen}");
+        }
+        draw(&mut replay, "custom theme\n❯ ", (2, 3), now);
+        assert!(replay.sender_editor_pending());
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(4))
+            .unwrap();
+        accepts(&mut replay);
+    }
+}
+
+#[test]
+fn a_provider_already_working_does_not_need_an_idle_startup_frame() {
+    for provider in ["kimi", "oh-my-pi", "copilot", "pi"] {
+        let replay = ready_in_pane(provider, 80, 24, true);
+        assert!(!replay.sender_editor_pending());
+        assert!(replay.sender_editor().is_none());
+    }
+}
+
+#[test]
+fn a_choice_above_a_live_composer_owns_the_keys() {
+    let mut replay = ready_in_pane("pi", 40, 15, false);
+    let now = Instant::now();
+    let rule = "─".repeat(40);
+    let rows = format!(
+        "\x1b[?25lTrust this folder?\n❯ 1. Yes\n  2. No\n{rule}\n\n{rule}\n~/project\n0.0%/128k (auto)                 model-a"
+    );
+    draw(&mut replay, &rows, (5, 1), now);
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(10))
+        .unwrap();
+    assert!(replay.sender_editor_pending());
+}
+
+#[test]
+fn kimi_needs_a_model_before_the_first_byte() {
+    for (w, h) in [(80, 24), (40, 15)] {
+        let mut replay = ready_in_pane("kimi", w, h, false);
+        let now = Instant::now();
+        draw(
+            &mut replay,
+            "\x1b[?25l  ⠋ Preparing Kimi Code…",
+            (h, 1),
+            now,
+        );
+        pending(&replay);
+        let rule = "─".repeat(usize::from(w - 4));
+        let box_rows = format!(
+            " ╭{rule}╮\n │ >{}│\n ╰{rule}╯",
+            " ".repeat(usize::from(w - 6))
+        );
+        let screen =
+            |footer: &str| format!("{}{}\n{footer}", "\n".repeat(usize::from(h - 5)), box_rows);
+        let cursor = (h - 3, 6);
+        let missing = format!(
+            " ~/project\n{:>width$}",
+            "context: 0%",
+            width = usize::from(w - 1)
+        );
+        draw(&mut replay, &screen(&missing), cursor, now);
+        pending(&replay);
+        let refused = if w == 80 {
+            "   Error: LLM not set, send \"/login\" to login"
+        } else {
+            "   Error: LLM not set, send \"/login\" to\n login"
+        };
+        draw(
+            &mut replay,
+            &format!(
+                "{refused}{}",
+                &screen(&missing)[refused.lines().count() - 1..]
+            ),
+            cursor,
+            now,
+        );
+        replay.follow_startup_editor(now + Duration::from_secs(60));
+        pending(&replay);
+        assert_eq!(
+            replay.hold_fresh_prompt(AgentPromptKey::of(b"one")),
+            FreshPromptHold::Unavailable
+        );
+        // The directory can appear before the budget, including on a
+        // narrow pane. A directory by itself never proves a model.
+        draw(&mut replay, &screen(" ~/project"), cursor, now);
+        replay.follow_startup_editor(now + Duration::from_secs(10));
+        pending(&replay);
+        draw(&mut replay, &screen(" model-a  ~/project"), cursor, now);
+        assert!(!replay.sender_editor_pending());
+        let ready = format!(
+            " model-a  ~/project\n{:>width$}",
+            "context: 0% (0/125k)",
+            width = usize::from(w - 1)
+        );
+        replay.ingest_output(b"\x1b[?2026h").unwrap();
+        draw(&mut replay, &screen(&ready), cursor, now);
+        pending(&replay);
+        replay.ingest_output(b"\x1b[?2026l").unwrap();
+        accepts(&mut replay);
+    }
+}
+
+#[test]
+fn omp_waits_for_live_usage_even_if_the_first_bar_names_the_model() {
+    for (w, h, top, live, empty) in [
+        (
+            80,
+            24,
+            " π > ⦸ model-a > 📁 ~/project ▶─────────────────────────────────╎───┃──────128K─",
+            " π > ⦸ model-a > 📁 ~/project ▶────8%───────────────────────────╎───┃──────128K─",
+            "╰─                                                  ⇧⇥ to change thinking effort",
+        ),
+        (
+            40,
+            15,
+            " π > ⦸ model-a > 📁 ~/project ▶───┃128K─",
+            " π > ⦸ model-a > 📁 …project ▶─8%─┃128K─",
+            "╰─          ⇧⇥ to change thinking effort",
+        ),
+    ] {
+        let mut replay = ready_in_pane("oh-my-pi", w, h, false);
+        let now = Instant::now();
+        draw(&mut replay, "\n╰─", (2, 4), now);
+        replay.follow_startup_editor(now + Duration::from_secs(60));
+        pending(&replay);
+        draw(&mut replay, &format!("{top}\n{empty}"), (2, 4), now);
+        pending(&replay);
+        draw(
+            &mut replay,
+            &format!("{live}\n╰─ Test-00-before"),
+            (2, 18),
+            now,
+        );
+        pending(&replay);
+        draw(&mut replay, &format!("{live}\n╰─   person"), (2, 4), now);
+        replay.follow_startup_editor(now + Duration::from_secs(60));
+        pending(&replay);
+        let ready = now + Duration::from_secs(2);
+        draw(&mut replay, &format!("{live}\n{empty}"), (2, 4), ready);
+        replay.follow_startup_editor(ready + Duration::from_secs(2));
+        accepts(&mut replay);
+    }
+}
+
+#[test]
+fn omp_resumed_suggestion_is_not_a_draft_at_the_start_of_the_line() {
+    let mut replay = ready_in_pane("oh-my-pi", 80, 24, false);
+    let now = Instant::now();
+    let bar = " π > ⦸ model-a > 📁 ~/project ▶─0.0%────────────────────────────╎───┃──────128K─";
+    draw(
+        &mut replay,
+        &format!("{bar}\n╰─ Probe complete."),
+        (2, 4),
+        now,
+    );
+    replay.follow_startup_editor(now + Duration::from_secs(10));
+    pending(&replay);
+    draw(
+        &mut replay,
+        &format!("{bar}\n╰─ \x1b[38;2;141;148;163mProbe complete.\x1b[39m"),
+        (2, 4),
+        now,
+    );
+    replay.follow_startup_editor(now + Duration::from_secs(2));
+    accepts(&mut replay);
+}
+
+#[test]
+fn copilot_needs_the_model_beside_the_mode_instead_of_the_loading_spinner() {
+    for (w, h, loading, signed_out, mode) in [
+        (
+            80,
+            24,
+            " ● Loading: 3 skills                                                     gpt-4o",
+            " ← open sidebar · Interactive · Manual Approval · / commands · tab next tab",
+            " Interactive · Manual Approval · @ files/sessions · # issues             gpt-4o",
+        ),
+        (
+            40,
+            15,
+            " ◉ Loading: 3 skills",
+            " Interactive · Manual Approval · / co…",
+            " Interactive · Manual Approval   gpt-4o",
+        ),
+    ] {
+        let mut replay = ready_in_pane("copilot", w, h, false);
+        let now = Instant::now();
+        let rule = "─".repeat(w.into());
+        let rows = |body: &str, footer: &str| {
+            format!(
+                "{}{rule}\n❯{body}\n{rule}\n{footer}",
+                "\n".repeat(usize::from(h - 4))
+            )
+        };
+        draw(
+            &mut replay,
+            " [Current]  Sessions   Issues  →",
+            (1, 33),
+            now,
+        );
+        pending(&replay);
+        for footer in [loading, signed_out] {
+            draw(&mut replay, &rows("", footer), (h - 2, 3), now);
+            replay.follow_startup_editor(now + Duration::from_secs(60));
+            pending(&replay);
+        }
+        let notice = if w == 80 {
+            " ! Managed account policy is still loading. Please wait a moment and try\n   again."
+        } else {
+            "   loading. Please wait a moment and   ┃\n   try again.                          ┃"
+        };
+        draw(
+            &mut replay,
+            &format!("{notice}{}", &rows(" Test-00-before", mode)[1..]),
+            (h - 2, 17),
+            now,
+        );
+        pending(&replay);
+        draw(&mut replay, &rows("", mode), (h - 2, 3), now);
+        accepts(&mut replay);
+    }
+}
+
+#[test]
+fn pi_first_paint_has_the_editor_and_model_before_the_submit_handler() {
+    for (w, h, header) in [
+        (
+            80,
+            24,
+            " ▀▀█  v1.12.0\n █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash ·",
+        ),
+        (
+            40,
+            15,
+            " Warning: fd not found. Offline mode\n enabled, skipping download.",
+        ),
+    ] {
+        let mut replay = ready_in_pane("pi", w, h, false);
+        let now = Instant::now();
+        let rule = "─".repeat(w.into());
+        let rows = |above: &str, body: &str, status: &str, model: &str| {
+            format!(
+                "\x1b[?25l{above}{}{rule}\n{body}\n{rule}\n~/project\n{status:<width$}{model}",
+                "\n".repeat(usize::from(h - 5) - above.lines().count().saturating_sub(1)),
+                width = usize::from(w) - model.len()
+            )
+        };
+        let configured = |above, body| rows(above, body, "0.0%/128k (auto)", "model-a");
+        let cursor = (h - 3, 1);
+        draw(
+            &mut replay,
+            &rows(header, "", "0.0%/0 (auto)", "unknown"),
+            cursor,
+            now,
+        );
+        replay.follow_startup_editor(now + Duration::from_secs(60));
+        pending(&replay);
+        draw(&mut replay, &configured("", ""), cursor, now);
+        pending(&replay);
+        draw(
+            &mut replay,
+            &configured(" Startup is still in progress", "Test-16-before"),
+            (h - 3, 15),
+            now,
+        );
+        replay.follow_startup_editor(now + Duration::from_secs(60));
+        pending(&replay);
+        draw(&mut replay, &configured(header, ""), cursor, now);
+        replay.follow_startup_editor(now + Duration::from_secs(2));
+        accepts(&mut replay);
+    }
+}

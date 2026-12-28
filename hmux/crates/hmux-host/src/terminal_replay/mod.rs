@@ -33,6 +33,7 @@ mod provider_prompt;
 mod queued_turn;
 mod reported_prompt;
 mod start_hold;
+mod startup_editors;
 mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
@@ -2307,7 +2308,7 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
-        if self.is_gemini() {
+        if self.is_gemini() || matches!(self.sender_editor(), Some(SenderEditor::Startup(_))) {
             self.follow_startup_editor(now);
         }
         self.settle_sent_message(now);

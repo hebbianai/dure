@@ -26,6 +26,7 @@ mod person_enter;
 mod shown_prompt;
 mod start_hold;
 mod start_question;
+mod startup_editors;
 mod startup_gate;
 mod turn_failure;
 mod turnless_submit;
