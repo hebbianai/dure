@@ -249,6 +249,7 @@ pub struct TranscriptRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PromptRequest {
+    pub keep_during_handover: bool,
     pub workspace_id: String,
     pub session_id: String,
     pub text: String,
@@ -1492,6 +1493,13 @@ impl ConversationSink for LocalConversations {
                 return refusal;
             }
         };
+        let _guard = match self.local.prompt_guard(&request, permission) {
+            Ok(guard) => guard,
+            Err(answer) => {
+                let _ = surface.detach();
+                return answer;
+            }
+        };
         // Where the session's program reads the pictures, once the prompt can
         // go: an SSH hop in its terminal gets its own copy.
         let text = match delivered_text(&catalog, &request, permission) {
@@ -2046,6 +2054,7 @@ mod tests {
             text: "Run the tests".into(),
             expected_terminal_epoch: "terminal-1".into(),
             expected_conversation_id: None,
+            keep_during_handover: false,
             attachments: Vec::new(),
         }
     }

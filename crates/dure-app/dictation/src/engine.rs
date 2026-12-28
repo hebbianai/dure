@@ -26,11 +26,21 @@ pub trait Engine: Send + Sync {
     fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError>;
 }
 
-/// A quick guess can be replaced. Only a complete phrase can be settled.
+/// A clear pause closes a phrase. A brief gap or Stop can cut through a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhraseEnd {
+    Pause,
+    Cut,
+}
+
+/// A quick guess can be replaced. Only a careful reading can be settled.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reading {
     Preview,
-    Phrase { previous_language: Option<String> },
+    Phrase {
+        previous_language: Option<String>,
+        end: PhraseEnd,
+    },
 }
 
 /// A loaded model. The language is the speaker's to choose by speaking: an

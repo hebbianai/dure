@@ -18,6 +18,7 @@ describe("readWorkClaims", () => {
 			claims: [
 				{
 					schemaVersion: 1,
+					agentId: "agent-chat",
 					claimedAtMs: 1000,
 					updatedAtMs: 2000,
 					claim: {

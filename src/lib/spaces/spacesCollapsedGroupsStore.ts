@@ -1,8 +1,6 @@
-// Persist Space and unopened queue folds independently of layouts.
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
-import { UNOPENED_SECTION_FOLD_KEY } from "@/lib/spaces/unopenedAgentGroups";
 
 export type CollapsedGroupKeys = Readonly<Record<string, true>>;
 
@@ -23,25 +21,6 @@ export function toggleCollapsedKey(
 	return { ...collapsed, [key]: true };
 }
 
-/** Folds that hold until someone opens them: the unopened-agent queue is
- *  closed by default (owner decision 2026-09-03) — it is a backlog, not the
- *  work in front of you. Every other group starts open. */
-const DEFAULT_COLLAPSED: CollapsedGroupKeys = {
-	[UNOPENED_SECTION_FOLD_KEY]: true,
-};
-
-/** Snapshots from before the queue folded by default (version 1) get that
- *  fold once; from then on an absent key means the person opened it. */
-export function migrateCollapsedGroups(
-	persisted: unknown,
-	version: number,
-): unknown {
-	if (version >= 2) return persisted;
-	return {
-		collapsed: { ...normalizeCollapsedKeys(persisted), ...DEFAULT_COLLAPSED },
-	};
-}
-
 /** Only well-formed persisted entries come back; anything else starts open. */
 export function normalizeCollapsedKeys(raw: unknown): CollapsedGroupKeys {
 	if (!raw || typeof raw !== "object") return {};
@@ -49,6 +28,8 @@ export function normalizeCollapsedKeys(raw: unknown): CollapsedGroupKeys {
 	if (!collapsed || typeof collapsed !== "object") return {};
 	const next: Record<string, true> = {};
 	for (const [key, value] of Object.entries(collapsed)) {
+		// Discard the retired queue and its per-repository folds.
+		if (key === "unopened" || key.startsWith("unopened ")) continue;
 		if (value === true) next[key] = true;
 	}
 	return next;
@@ -57,7 +38,7 @@ export function normalizeCollapsedKeys(raw: unknown): CollapsedGroupKeys {
 export const useSpacesCollapsedGroups = create<SpacesCollapsedGroupsStore>()(
 	persist(
 		(set) => ({
-			collapsed: DEFAULT_COLLAPSED,
+			collapsed: {},
 			toggle: (key) =>
 				set((state) => ({ collapsed: toggleCollapsedKey(state.collapsed, key) })),
 		}),
@@ -66,12 +47,7 @@ export const useSpacesCollapsedGroups = create<SpacesCollapsedGroupsStore>()(
 			version: 2,
 			storage: createReferenceAwareLocalStorage(),
 			partialize: (state) => ({ collapsed: state.collapsed }),
-			migrate: (persisted, version) =>
-				migrateCollapsedGroups(persisted, version) as {
-					collapsed: CollapsedGroupKeys;
-				},
-			// Nothing stored yet keeps the defaults; a stored snapshot replaces
-			// them wholesale — an absent key is a decision to keep a group open.
+			migrate: (persisted) => ({ collapsed: normalizeCollapsedKeys(persisted) }),
 			merge: (persisted, current) => ({
 				...current,
 				collapsed:

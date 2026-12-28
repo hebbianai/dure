@@ -208,6 +208,7 @@
       "storage.v1",
       "storage.time_limit.v1",
       "storage.partial_build_output.v1",
+      "storage.conversations.v1",
       "workspace_environment.v1",
       "workflow.delegate_once",
       "workflow.delegate_once.complete",

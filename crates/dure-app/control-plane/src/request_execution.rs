@@ -6,8 +6,9 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    account_usage, agent_conversation_api, agent_spawn_discard, agent_start, client_link,
-    client_outbox, folder_questions, project_accounts, signed_folder_trust, storage_api,
+    account_usage, agent_compaction, agent_conversation_api, agent_spawn_discard, agent_start,
+    client_link, client_outbox, folder_questions, project_accounts, signed_folder_trust,
+    storage_api,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,12 +65,15 @@ pub(super) fn policy_for(
             response_deadline: request_deadline,
             action: ResponseDeadlineAction::CancelWithClient,
         },
-        // Measuring every checkout's build output outlasts an ordinary request
-        // on a busy host, and only one client at a time may ask for it.
-        storage_api::INSPECT_OPERATION => RequestExecutionPolicy {
-            response_deadline: workflow_deadline,
-            action: ResponseDeadlineAction::CancelWithClient,
-        },
+        // Measuring every checkout's build output or provider conversation
+        // folders outlasts an ordinary request on a busy host, and only one
+        // client at a time may ask for it.
+        storage_api::INSPECT_OPERATION | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
+            RequestExecutionPolicy {
+                response_deadline: workflow_deadline,
+                action: ResponseDeadlineAction::CancelWithClient,
+            }
+        }
         // So may removing a batch of worktrees.
         "dispatch.stop.preview"
         | agent_conversation_api::INTERRUPT_TURN_OPERATION
@@ -123,6 +127,7 @@ pub(super) fn policy_for(
         | "agent_runtime.wake"
         | "agent_runtime.stop"
         | "agent_runtime.remove"
+        | agent_compaction::handover::OPERATION
         | agent_conversation_api::RECOVER_OPERATION
         | agent_conversation_api::START_TURN_OPERATION
         | agent_conversation_api::CONTINUE_TURN_OPERATION
@@ -343,6 +348,7 @@ mod tests {
             "agent_runtime.wake",
             "agent_runtime.stop",
             "agent_runtime.remove",
+            agent_compaction::handover::OPERATION,
             agent_conversation_api::RECOVER_OPERATION,
             agent_conversation_api::START_TURN_OPERATION,
             agent_conversation_api::CONTINUE_TURN_OPERATION,
