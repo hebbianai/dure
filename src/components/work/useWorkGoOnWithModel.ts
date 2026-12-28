@@ -11,7 +11,8 @@ export function useWorkGoOnWithModel(
 	agent: Agent,
 	limit: FailureLimit | undefined,
 	goOn: GoOn | undefined,
+	unseen?: boolean,
 ): GoOnWithModel | undefined {
 	const settings = useWorkLaunchSelection(agent, groupsWithRoom(limit) !== undefined);
-	return useGoOnWithModel({ agent, limit, goOn, ...settings });
+	return useGoOnWithModel({ agent, limit, goOn, unseen, ...settings });
 }

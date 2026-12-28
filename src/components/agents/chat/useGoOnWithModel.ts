@@ -5,6 +5,7 @@ import { useWaitReason } from "@/components/agents/chat/useWaitReason";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
+import { type ModelWaitAfter, modelWaitAfter, modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
 import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { t } from "@/lib/i18n";
@@ -21,23 +22,6 @@ export function groupsWithRoom(limit: FailureLimit | undefined): ModelGroups | u
 	return limit?.groups?.withRoom.some((group) => group !== limit.model) ? limit.groups : undefined;
 }
 
-/** That `model` waits, for what, and who tells the agent to go on then. */
-function waitsText(model: string, reason: string | undefined, tells: boolean): string {
-	const until =
-		reason === "agent_background_work"
-			? t("agents.chat.recovery.goOnWithModelAfterWork", { model })
-			: reason === "agent_input_pending"
-				? t("agents.chat.recovery.goOnWithModelAfterInput", { model })
-				: t("agents.chat.recovery.goOnWithModelAfterRest", { model });
-	// Text that is sent is what the agent goes on with, so nothing is added.
-	const then = !tells
-		? t("agents.chat.recovery.goOnWithModelThenTell")
-		: reason === "agent_input_pending"
-			? t("agents.chat.recovery.goOnWithModelThenToldIfCleared")
-			: t("agents.chat.recovery.goOnWithModelThenTold");
-	return `${until} ${then}`;
-}
-
 /** What came of a press: the model stayed, Dure doesn't know whether it
  * changed, or it changed and the agent wasn't told, with why. */
 type Failed = "unchanged" | "unconfirmed" | TeamNotice;
@@ -51,6 +35,8 @@ export interface GoOnWithModel extends NonNullable<ChatTurnFailureRecovery["goOn
 	readonly model: string;
 	/** What `failed` says, as a word. */
 	readonly outcome?: "unchanged" | "unconfirmed" | "untold";
+	/** What `waits` says, as facts. */
+	readonly wait?: { readonly after: ModelWaitAfter; readonly told: boolean };
 }
 
 /** That the model changed and the agent wasn't told, with the reason where one
@@ -75,6 +61,7 @@ export function useGoOnWithModel({
 	catalogSource,
 	busy,
 	goOn,
+	unseen = false,
 }: {
 	readonly agent: Agent;
 	readonly limit: FailureLimit | undefined;
@@ -83,6 +70,8 @@ export function useGoOnWithModel({
 	/** Its runtime changes now. */
 	readonly busy: boolean;
 	readonly goOn: GoOn | undefined;
+	/** For a surface in another app: it stays right while this one is hidden. */
+	readonly unseen?: boolean;
 }): GoOnWithModel | undefined {
 	const groups = groupsWithRoom(limit);
 	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
@@ -90,7 +79,7 @@ export function useGoOnWithModel({
 	// One that ended without applying waits for nothing: the press asks again.
 	// One asked for at another stop tells the agent nothing at this one.
 	const pending = launch?.pending?.error === undefined ? launch?.pending : undefined;
-	const waitsAfter = useWaitReason(agent, groups && goOn ? pending?.requestId : undefined);
+	const waitsAfter = useWaitReason(agent, groups && goOn ? pending?.requestId : undefined, unseen);
 	const shown = useRef(true);
 	useEffect(() => {
 		shown.current = true;
@@ -126,13 +115,16 @@ export function useGoOnWithModel({
 		const next = pending.selection.model;
 		if (group === undefined || next === null || next === launch.model) return undefined;
 		const name = modelOptions.find(({ value }) => value === next)?.label ?? next;
+		const wait = { after: modelWaitAfter(waitsAfter), told: pending.goesOnFrom === goOn.stop };
+		const [until, then] = modelWaitKeys(wait.after, wait.told);
 		return {
 			stop: goOn.stop,
 			group,
 			model: next,
 			name,
 			moving: false,
-			waits: waitsText(name, waitsAfter, pending.goesOnFrom === goOn.stop),
+			waits: `${t(until, { model: name })} ${t(then)}`,
+			wait,
 			run: () => {},
 		};
 	}

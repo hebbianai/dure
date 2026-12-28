@@ -586,6 +586,25 @@ describe("a failed turn in the conversation (#4290)", () => {
 		vi.useRealTimers();
 	});
 
+	it.each([
+		["work", true, "AfterWork", "ThenTold"],
+		["input", true, "AfterInput", "ThenToldIfCleared"],
+		["input", false, "AfterInput", "ThenTell"],
+		["a_later_word", false, "AfterRest", "ThenTell"],
+	])("says what a change of model waits for, %s, and who tells the agent then, told %s (#4621)", (after, told, until, then) => {
+		const waits = { group: "Claude and GPT models", name: "Gemini 4 Neon", after, ...(told && { told }) };
+		const { card } = draw(agent("errs", "error", { presentation: { limitResetsAtMs: Date.now() + 3_600_000, modelChangeWaits: waits } as never }));
+		if (!card) throw new Error("no card");
+		const switchAccount = vi.fn();
+		const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount: () => switchAccount, modelOffer: () => undefined });
+		const says = [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent);
+		expect(says[0]).toBe(t("agents.chat.turnFailure.groupLimit", { model: waits.group }));
+		expect(says[1]).toContain("Resets ");
+		expect(says[2]).toBe(`${t(`agents.chat.recovery.goOnWithModel${until}`, { model: waits.name })} ${t(`agents.chat.recovery.goOnWithModel${then}`)}`);
+		const buttons = [...(node?.querySelectorAll("button") ?? [])];
+		expect(buttons.map((each) => each.textContent)).toEqual([t("account.action"), t("chat.openTerminal")]);
+	});
+
 	it("adds Dure's own words on a cloud's failure", () => {
 		const detail = { key: "work.cloud.signIn", vars: { name: "Codex Cloud", provider: "Codex", version: "1" } };
 		const { says } = draw(chatAgent(), { ...lost, copy: "agents.chat.turnFailure.providerError", detail, recoveries: [] });
