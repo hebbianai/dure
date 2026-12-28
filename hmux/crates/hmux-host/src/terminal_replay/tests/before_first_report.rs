@@ -215,7 +215,8 @@ fn a_provider_at_rest_before_its_first_report_may_be_stopped() {
             (IDLE, true),
             ("state=working", false),
             ("state=blocked:kind=permission", false),
-            ("state=done", true),
+            // A turn ran, and nobody said what it left running.
+            ("state=done", false),
         ] {
             program_says(&mut replay, status);
             assert_eq!(replay.is_stop_boundary(), stops, "{status}");

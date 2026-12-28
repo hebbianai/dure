@@ -1412,8 +1412,8 @@ impl TerminalReplay {
     /// it is semantically quiescent, its turn settled on a provider error,
     /// typed or not, or it is stopped at a gate such as an expired sign-in,
     /// and nobody has answered that yet. Some providers report nothing until
-    /// their first turn (#1925): one whose program says that it rests there
-    /// has begun none, unless the Host still holds its brief. Input pending at
+    /// their first turn (#1925): one whose program says that it is idle there,
+    /// not that it is done, may end too, unless the Host still holds its brief. Input pending at
     /// the prompt, an Escape that may have interrupted a turn, or key input
     /// since it was raised (a person may be answering it in the terminal)
     /// keeps the session, except an Escape that only cancelled a limit's wait.
@@ -1427,6 +1427,7 @@ impl TerminalReplay {
                         && (!self.keys_since_raised.any() || self.escape_cancelled_limit_wait()))
                         || (state.attention == AgentRuntimeAttention::None
                             && self.held_fresh_prompt.is_none()
+                            && self.program_state() == Some(ProgramStatusState::Idle)
                             && self.rests_before_its_first_report())
                 }))
     }

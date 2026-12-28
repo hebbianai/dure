@@ -1706,8 +1706,7 @@ impl TerminalReplay {
     }
 
     /// Whether the program says that it rests at its prompt while the provider
-    /// has reported nothing since it started, and nothing was submitted there:
-    /// no turn has begun.
+    /// has reported nothing since it started, and nothing was submitted there.
     pub(super) fn rests_before_its_first_report(&self) -> bool {
         !self.launch_conversation_in_doubt
             && matches!(
