@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
 import {
-	migrateCollapsedGroups,
 	normalizeCollapsedKeys,
 	toggleCollapsedKey,
+	useSpacesCollapsedGroups,
 } from "@/lib/spaces/spacesCollapsedGroupsStore";
 
 describe("toggleCollapsedKey", () => {
@@ -35,18 +36,28 @@ describe("normalizeCollapsedKeys", () => {
 	});
 });
 
-describe("migrateCollapsedGroups", () => {
-	it("folds the unopened section once for snapshots from before it folded by default", () => {
-		expect(migrateCollapsedGroups({ collapsed: { a: true } }, 1)).toEqual({
-			collapsed: { a: true, unopened: true },
+it.each([1, 2])(
+	"loads version %i folds, keeping only Space folds on the next write",
+	async (version) => {
+		const key = "agent-ide-spaces-collapsed";
+		const collapsed = {
+			desk: true,
+			unopened: true,
+			'unopened ["project","p1"]': true,
+		};
+		localStorage.setItem(
+			key,
+			JSON.stringify({ version, state: { collapsed } }),
+		);
+		await useSpacesCollapsedGroups.persist.rehydrate();
+		expect(useSpacesCollapsedGroups.getState().collapsed).toEqual({
+			desk: true,
 		});
-		expect(migrateCollapsedGroups({ collapsed: {} }, 1)).toEqual({
-			collapsed: { unopened: true },
+		useSpacesCollapsedGroups.getState().toggle("second");
+		await vi.waitFor(() => {
+			expect(
+				JSON.parse(localStorage.getItem(key) ?? "{}").state.collapsed,
+			).toEqual({ desk: true, second: true });
 		});
-	});
-
-	it("leaves a current snapshot alone — an opened section stays open", () => {
-		const current = { collapsed: { a: true } };
-		expect(migrateCollapsedGroups(current, 2)).toBe(current);
-	});
-});
+	},
+);

@@ -1146,6 +1146,7 @@ pub struct ProviderCredentialProfileRegistry<S> {
     store: Arc<S>,
     launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
     listed_sign_ins: ListedSignIns,
+    pub(crate) lookup: dure_provider_profile::login_evidence::Memory,
     sign_ins: ProviderSignIns,
 }
 
@@ -1190,6 +1191,49 @@ where
             store,
             launch_preparer,
             listed_sign_ins: ListedSignIns::default(),
+            lookup: Default::default(),
+        }
+    }
+
+    /// Keep an expiry the account list already knows, without using the
+    /// listing itself as evidence for an automatic choice.
+    pub(crate) fn listed_expiry(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        seen: &crate::provider_login_observation::ProviderLoginObservationV1,
+        sign_in: &crate::listed_sign_ins::ListedSignIn,
+        now: i64,
+    ) {
+        if sign_in.confirmed
+            && let Some(expiry) = sign_in.login_expires_at_ms
+        {
+            let login = self.lookup.bind(
+                dure_provider_profile::login_evidence::Identity {
+                    provider: provider.clone(),
+                    profile: profile.clone(),
+                    account: seen.account.clone(),
+                    paid: seen.pay_by_use,
+                    written: sign_in.written_at_ms,
+                },
+                now,
+            );
+            login.set_expiry(expiry);
+        }
+    }
+
+    pub(crate) fn runtime_error(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        error: &crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1,
+    ) {
+        if matches!(
+            error.code.as_str(),
+            "codex_app_server_credential_unavailable" | "codex_app_server_credential_stale"
+        ) && let Ok(now) = crate::now_ms()
+        {
+            self.lookup.revoke(provider, profile, now);
         }
     }
 
@@ -1347,6 +1391,12 @@ where
             .launch_preparer
             .sign_out_profile_directory(&provider_id, &name)
             .await;
+        if let Some(registration) = &registered
+            && let Ok(now) = crate::now_ms()
+        {
+            self.lookup
+                .revoke(&provider_id, &registration.profile.execution_profile(), now);
+        }
         let removed = self
             .launch_preparer
             .remove_profile_directory(&provider_id, &name)?;
@@ -1511,6 +1561,13 @@ where
             }
             Err(error) => return Err(map_store_error(error)),
         };
+        if let Some(prior) = existing.as_ref().or(directory_owner.as_ref())
+            && prior.profile.credential_generation != stored.profile.credential_generation
+            && let Ok(now) = crate::now_ms()
+        {
+            self.lookup
+                .revoke(&provider_id, &prior.profile.execution_profile(), now);
+        }
         publish_profile_generation(
             &observation,
             &provider_id,
@@ -2548,6 +2605,37 @@ where
         }))
     }
 
+    /// Observe the same credential stores as the account listing. Only
+    /// their presence and write times can enter the suggestion cache.
+    pub(crate) async fn suggestion_stamp(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<StoredLoginV1, ProviderCredentialProfileErrorV1> {
+        let resolved = self.inspect_launch_profile(provider, profile).await?;
+        if let (Some(invocation), Some(login)) = (
+            dure_app::provider_account_invocation_v1(provider.as_str()),
+            resolved.as_ref(),
+        ) {
+            let files = invocation
+                .login_files(login.directory())
+                .map_err(|_| ProviderCredentialProfileErrorV1::StaleGeneration)?;
+            return Ok(StoredLoginV1 {
+                present: invocation.holds_login(login.directory()).ok(),
+                written_at_ms: files
+                    .iter()
+                    .filter_map(|path| file_written_at_ms(path))
+                    .max(),
+                covers_every_store: true,
+            });
+        }
+        let environment = native_provider_state_environment(provider, resolved.as_ref())?;
+        Ok(self
+            .launch_preparer
+            .stored_login(provider, &environment)
+            .await)
+    }
+
     /// Check the launch environment without preparing or copying any profile.
     pub(crate) async fn launch_sign_in(
         &self,
@@ -2640,12 +2728,20 @@ where
                 .map(|registered| registered.reference_id.clone())
                 .collect()
         });
-        self.launch_preparer.observe_login(
+        let login = self.launch_preparer.observe_login(
             provider_id,
             resolved.map(|(_, directory)| directory),
             &reference_ids,
             observed_at_ms,
-        )
+        );
+        if login.signed_in == Some(false) {
+            let profile = resolved
+                .map_or(AgentExecutionProfileV1::ProviderDefault, |(profile, _)| {
+                    profile.execution_profile()
+                });
+            self.lookup.revoke(provider_id, &profile, observed_at_ms);
+        }
+        login
     }
 
     /// What this host last recorded about each registered login, once per
@@ -2683,6 +2779,11 @@ where
             .await;
         signed_out.retain(|report| !logins.iter().any(|login| login.supersedes(report)));
         for report in &signed_out {
+            self.lookup.revoke(
+                provider_id,
+                &report.profile.execution_profile(),
+                report.signed_out_at_ms,
+            );
             for login in &mut logins {
                 login.apply_signed_out_report(report);
             }
@@ -2808,6 +2909,18 @@ where
             }
             None => ask(stored.await).await,
         };
+        if sign_in.signed_in == Some(false) {
+            self.lookup
+                .revoke(provider_id, &execution_profile, observed_at_ms);
+        } else {
+            self.listed_expiry(
+                provider_id,
+                &execution_profile,
+                &login,
+                &sign_in,
+                observed_at_ms,
+            );
+        }
         Some(observation(&sign_in))
     }
 
@@ -2863,10 +2976,16 @@ where
         else {
             return false;
         };
-        self.launch_preparer
+        let signed_out = self
+            .launch_preparer
             .login_signed_in(provider_id, &prepared.environment, observed_at_ms)
             .await
-            == Some(false)
+            == Some(false);
+        if signed_out {
+            self.lookup
+                .revoke(provider_id, execution_profile, observed_at_ms);
+        }
+        signed_out
     }
 
     /// Prepare one generation-fenced profile at the last boundary before exec.

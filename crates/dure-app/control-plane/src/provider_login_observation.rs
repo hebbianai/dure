@@ -494,12 +494,20 @@ pub(crate) struct RegisteredLoginObservationV1 {
     pub(crate) organization: Option<ProviderOrganizationV1>,
 }
 
+pub(crate) fn supersedes_report(
+    generation: &str,
+    renewed_at_ms: Option<i64>,
+    report: &ProviderRecoverySignedOutV1,
+) -> bool {
+    generation == report.profile.credential_generation
+        && renewed_at_ms > Some(report.signed_out_at_ms)
+}
+
 impl RegisteredLoginObservationV1 {
     /// Whether this login was signed in after an Agent reported it signed
     /// out, so the report no longer describes it.
     pub(crate) fn supersedes(&self, report: &ProviderRecoverySignedOutV1) -> bool {
-        self.credential_generation == report.profile.credential_generation
-            && self.renewed_at_ms > Some(report.signed_out_at_ms)
+        supersedes_report(&self.credential_generation, self.renewed_at_ms, report)
     }
 
     /// Folds a standing Agent sign-out report into this login's observation.

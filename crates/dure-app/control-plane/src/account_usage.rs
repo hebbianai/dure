@@ -254,11 +254,13 @@ async fn read_catalog<R: AccountUsageReader>(
 ) -> Option<Catalog> {
     let registered = if R::READS_REGISTERED_LOGINS {
         let provider = ProviderIdV1::new(R::PROVIDER).ok()?;
-        state
+        let registered = state
             .credential_profiles
             .registered_folders(&provider)
             .await
-            .ok()?
+            .ok()?;
+        crate::agent_spawn_preview::lookup::on_catalog(&state, &provider).await;
+        registered
     } else {
         Vec::new()
     };

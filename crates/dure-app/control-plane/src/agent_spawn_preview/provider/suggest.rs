@@ -46,11 +46,13 @@ type Answer = Result<Value, BackendDispatchError>;
 
 /// Only live callers keep their question alive. An equal concurrent caller
 /// waits for the same result. When the initializer leaves, another waiter
-/// can finish the question. No task runs after the last caller leaves.
+/// can finish the question. Only independent, bounded login and catalog
+/// reads can outlive it. They hold no pending selection or launch.
 #[derive(Default)]
 pub(crate) struct Queue {
     pending: Mutex<Vec<(Settings, Weak<OnceCell<Answer>>)>>,
     active: Mutex<()>,
+    pub(super) warmed: Mutex<std::collections::BTreeSet<dure_app::ProviderIdV1>>,
 }
 
 impl Queue {

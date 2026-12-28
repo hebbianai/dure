@@ -981,7 +981,7 @@ describe("managed conversation history launch", () => {
 			"agent-history-1",
 		);
 		expect(managedConversationLaunchFailureMessage(error)).toBe(error.message);
-		expect(error.message).toMatch(/Unopened agents|열리지 않은 에이전트/);
+		expect(error.message).toMatch(/Work|작업/);
 	});
 });
 

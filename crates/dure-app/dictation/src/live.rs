@@ -1,7 +1,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::{Captured, Reading, Speech, Stop, Transcriber, Transcript};
+use crate::{Captured, PhraseEnd, Reading, Speech, Stop, Transcriber, Transcript};
 
 /// Replace the provisional suffix on every update. Only the settled prefix
 /// can be announced or committed to a draft.
@@ -78,7 +78,8 @@ impl Live {
             self.append(input);
         }
         let sound = self.sound.as_mut()?;
-        let through = self.pause.boundary(sound);
+        let boundary = self.pause.boundary(sound);
+        let through = boundary.map(|(end, _)| end);
         let rate = usize::from(sound.channels) * sound.sample_rate as usize;
         if through.is_none() {
             // Wait for a word's worth of new sound, including after a
@@ -112,11 +113,7 @@ impl Live {
         });
         Some(Read {
             speech,
-            reading: if through.is_some() {
-                self.phrase()
-            } else {
-                Reading::Preview
-            },
+            reading: boundary.map_or(Reading::Preview, |(_, end)| self.phrase(end)),
             stop,
             send,
         })
@@ -187,9 +184,10 @@ impl Live {
         }
     }
 
-    pub fn phrase(&self) -> Reading {
+    pub fn phrase(&self, end: PhraseEnd) -> Reading {
         Reading::Phrase {
             previous_language: self.language.clone(),
+            end,
         }
     }
 
@@ -271,7 +269,8 @@ mod tests {
         assert_eq!(
             phrase.reading,
             Reading::Phrase {
-                previous_language: None
+                previous_language: None,
+                end: PhraseEnd::Pause,
             }
         );
         answer(phrase, "  자주  ", 500);
@@ -289,7 +288,8 @@ mod tests {
         assert_eq!(
             more.reading,
             Reading::Phrase {
-                previous_language: Some("ko".into())
+                previous_language: Some("ko".into()),
+                end: PhraseEnd::Pause,
             }
         );
         answer(more, "만나요", 500);
@@ -388,7 +388,13 @@ mod tests {
         assert_eq!(preview.reading, Reading::Preview);
         answer(preview, "one", 200);
         let phrase = live.poll(|| Some(audio(400, 0))).unwrap();
-        assert!(matches!(phrase.reading, Reading::Phrase { .. }));
+        assert_eq!(
+            phrase.reading,
+            Reading::Phrase {
+                previous_language: None,
+                end: PhraseEnd::Cut,
+            }
+        );
         assert_eq!(phrase.speech.samples().len(), 20_040 * 16);
         answer(phrase, "one", 500);
         let rest = live.end(audio(200, 0), &Stop::default());
@@ -456,7 +462,13 @@ mod tests {
         assert!(live.poll(|| Some(audio(30_000, 0))).is_none());
         assert!(live.poll(|| Some(audio(0, 79))).is_none());
         let read = live.poll(|| Some(audio(0, 1))).unwrap();
-        assert!(matches!(read.reading, Reading::Phrase { .. }));
+        assert_eq!(
+            read.reading,
+            Reading::Phrase {
+                previous_language: None,
+                end: PhraseEnd::Cut,
+            }
+        );
         assert_eq!(read.speech.samples().len(), 30080 * 16);
     }
 }

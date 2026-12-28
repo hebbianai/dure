@@ -1228,11 +1228,12 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
     let now_secs = now / 1000;
     write_claude_default_limit(root.path(), now_secs, 10.0, now_secs + 3600);
 
-    // Call 1 (tick 1 pre-check): claude confirmed -> check_auto_room succeeds.
-    // Call 2 (tick 1 start prepare): claude unconfirmed (timed out) -> agent_spawn_no_provider_room
+    // Suggestion pre-check (`check_auto_room`) reuses the fresh Claude usage reading (#4845)
+    // without calling `login_signed_in`, while `execute_queued_start` (`prepare`) probes it:
+    // Call 1 (tick 1 start prepare): claude unconfirmed (timed out) -> agent_spawn_no_provider_room
     //   without nextRoomAtMs (both codex and claude unconfirmed).
-    // Calls 3 & 4 (later tick once room returns): claude confirmed -> starts by itself.
-    let answers = VecDeque::from([Some(true), None, Some(true), Some(true)]);
+    // Call 2 (later tick after 1-minute cache expires): claude confirmed -> starts by itself.
+    let answers = VecDeque::from([None, Some(true)]);
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.path().to_path_buf(),
         state.store.clone(),

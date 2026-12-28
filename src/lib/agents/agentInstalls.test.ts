@@ -6,7 +6,6 @@ import {
   detectInstalledProviders,
   refreshInstalledProviders,
   useAvailableProviders,
-  useQuickStartProviders,
 } from "@/lib/agents/agentInstalls";
 import { agentLogoIds } from "@/lib/agents/agentLogos";
 import { providerGlyphShape } from "@/lib/agents/providerGlyphs";
@@ -238,22 +237,18 @@ describe("provider rollout", () => {
 		expect(availableProviders()).toContain("gemini");
 	});
 
-	it("updates launch menus and quick-start buttons when the mode changes without changing installed facts", () => {
+	it("updates launch menus when the mode changes without changing installed facts", () => {
 		useStore.setState({ installedAgents: ["gemini", "codex"] });
 		const { result } = renderHook(() => ({
 			available: useAvailableProviders(),
-			quick: useQuickStartProviders(3),
 		}));
 		expect(result.current.available).toContain("gemini");
-		expect(result.current.quick.quick).toContain("gemini");
 		act(() =>
 			useStore.setState({
 				uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
 			}),
 		);
 		expect(result.current.available).toEqual(["claude", "codex", "kimi"]);
-		expect(result.current.quick.available).toEqual(result.current.available);
-		expect(result.current.quick.quick).not.toContain("gemini");
 		expect(useStore.getState().installedAgents).toEqual(["gemini", "codex"]);
 		act(() =>
 			useStore.setState({
