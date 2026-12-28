@@ -134,6 +134,8 @@ export function parseAgentRuntimeAtRest(value) {
     choice: picked,
     askedAtMs: value.askedAtMs,
     deadlineMs: value.deadlineMs,
+    // Left out when it can't be read: the agent is then told by hand.
+    ...(typeof value.goesOnFrom === "string" && value.goesOnFrom ? { goesOnFrom: value.goesOnFrom } : {}),
     ...(value.cause === undefined ? {} : { cause: value.cause }),
   };
 }
@@ -602,6 +604,10 @@ export const agentRuntimeRestartChange = ({ selectionRevision, authority, execut
  * of refusing it while the Agent is busy (#3902). */
 export const AGENT_RUNTIME_AT_REST_CAPABILITY = "agent_runtime.transition.at_rest.v1";
 
+/** What a backend lists when a change it keeps can tell its agent to go on
+ * from its limit once the change applied (#4621). */
+export const AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY = "agent_runtime.transition.at_rest.goes_on.v1";
+
 /** What `source` launches with, a waiting change's model and effort laid over
  * it: the launch selection of a request that carries that choice on. */
 export const agentRuntimeLaunchSelectionWith = (choice, source) => ({
@@ -636,6 +642,8 @@ export function agentRuntimeTransitionBody({
       atRest: {
         ...(atRest.replaces === undefined ? {} : { replaces: atRest.replaces }),
         ...(atRest.withinMs === undefined ? {} : { withinMs: atRest.withinMs }),
+        // Declared as `agent_runtime.transition.at_rest.goes_on.v1`.
+        ...(atRest.goesOn === true ? { goesOn: true } : {}),
       },
     }),
     ...(expectedSourceRevision === undefined ? {} : { expectedSourceRevision }),

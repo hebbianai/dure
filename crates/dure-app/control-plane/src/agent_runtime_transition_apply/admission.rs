@@ -1030,7 +1030,8 @@ pub(super) async fn load_or_admit_with_activation(
         None
     } else {
         stopped_turn
-    });
+    })
+    .going_on_with_another_model(at_rest.goes_on());
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
@@ -1195,6 +1196,10 @@ async fn commit_in_place(
             );
         }
     }
+    Box::pin(super::successor_prompt::tell_changed_in_place(
+        state, &committed,
+    ))
+    .await;
     crate::agent_runtime_changes::announce(state, &target.agent_id).await;
     Ok(AdmissionOutcome::Transition(Box::new(committed), None))
 }

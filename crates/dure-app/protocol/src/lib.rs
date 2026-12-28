@@ -27,6 +27,12 @@ const _: () = assert!(
 pub const BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1: i32 =
     include!("../../../../cli/lib/backend-gateway-replaced-status.json");
 
+/// What `dure-control-plane gateway` exits with on Windows when one side runs
+/// as administrator and the other does not: they refuse each other, and only
+/// the person can start both the same way.
+pub const BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1: i32 =
+    include!("../../../../cli/lib/backend-gateway-other-rights-status.json");
+
 /// What `dure-control-plane serve` exits with when its generation already runs
 /// under another process, which holds that generation's lock (#2119). The CLI
 /// that started it waits for that owner up to its full cap. Every other serve
@@ -38,6 +44,14 @@ const _: () = assert!(
     BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1 > 2 && BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1 < 64,
     "the status must differ from the gateway's other exits (1, usage 2), the sysexits range \
      (64 and up), a Rust panic (101) and the shell's and ssh's own (126 and up)",
+);
+
+const _: () = assert!(
+    BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1 > 2
+        && BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1 < 64
+        && BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1 != BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1
+        && BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1 != SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1,
+    "the status must differ from every other exit of the control plane",
 );
 
 const _: () = assert!(

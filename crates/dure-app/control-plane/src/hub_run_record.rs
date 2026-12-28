@@ -90,10 +90,14 @@ pub struct HubLaunch {
 impl HubLaunch {
     /// Reads the reason the launcher passed and the launcher's process id.
     pub fn observed(reason: Option<&str>) -> Self {
-        let parent = unsafe { libc::getppid() };
+        #[cfg(unix)]
+        let parent = u32::try_from(unsafe { libc::getppid() }).ok();
+        // Windows keeps the ID of a parent that ended, so it names nobody.
+        #[cfg(windows)]
+        let parent: Option<u32> = None;
         Self {
             reason: HubLaunchReason::parse(reason),
-            launcher_process_id: u32::try_from(parent).ok().filter(|parent| *parent > 1),
+            launcher_process_id: parent.filter(|parent| *parent > 1),
         }
     }
 }
@@ -372,6 +376,16 @@ fn run_has_ended(backend_root: &Path, record: &HubRunRecordV1, own_generation: &
         || generation_lock::released(backend_root, &record.generation)
 }
 
+/// On Windows a run's lock alone says whether it ended: a process ID soon names
+/// another program there, which would hold the settling up for as long as it
+/// runs. A hub started in the moment between a clean stop's release of the lock
+/// and its written ending can therefore record that stop as a loss.
+#[cfg(windows)]
+fn process_exists(_process_id: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
 fn process_exists(process_id: u32) -> bool {
     let Ok(process_id) = libc::pid_t::try_from(process_id) else {
         return false;
