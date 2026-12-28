@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { prepareAntigravityPlugin } from "../../crates/dure-app/resources/managed-antigravity-plugin.mjs";
 import { controlPlanePrograms, run } from "./managed-provider-fixture.mjs";
 
@@ -91,7 +90,9 @@ try {
     DURE_QA_AGY_BIN: agy, DURE_QA_AGY_RUNTIME_ROOT: root, DURE_QA_CONTROL_PLANE_BIN: controlPlane, DURE_QA_HMUX_RUNTIME: hmuxRuntime,
     DURE_ANTIGRAVITY_HOOK_V2_PATH: reporter,
   };
-  prepareAntigravityPlugin(fileURLToPath(new URL("../../crates/dure-app/resources/", import.meta.url)), env);
+  const integration = path.join(root, "integration");
+  fs.mkdirSync(integration, { mode: 0o700 });
+  prepareAntigravityPlugin(integration, env);
   assert.match(await run(agy, ["--version"], { env }), new RegExp(`(^|\\s)${VERSION.replaceAll(".", "\\.")}(\\s|$)`, "u"), "qualify and update the pinned provider contract before changing this version");
   process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_antigravity_"], { env }));
   console.log(`The model was asked: ${observations.join(", ")}`);
