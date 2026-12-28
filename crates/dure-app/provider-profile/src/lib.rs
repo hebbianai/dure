@@ -453,8 +453,19 @@ use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
 use left_undone::{LeftUndone, report};
-pub use overlay_topology::check_provider_profile_links;
+pub use overlay_topology::{check_provider_profile_links, inspect_provider_profile_blocked_links};
 pub use platform::prepare_provider_profile_launch;
+
+/// Own entries in an account folder that block Dure's shared provider links
+/// (`credential_overlay_wrong_type` or `credential_overlay_wrong_target`),
+/// reported read-only so clients can disclose the conflict before suggesting
+/// a stop (#3530).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockedProfileLinks {
+    pub check: &'static str,
+    pub entries: Vec<String>,
+    pub more: usize,
+}
 use platform::{FileGeneration, restrict_mode};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

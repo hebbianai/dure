@@ -27,6 +27,18 @@ unsafe extern "C" {
     static AVMediaTypeAudio: *const AnyObject;
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFRunLoopDefaultMode: *const std::ffi::c_void;
+    fn CFRunLoopGetMain() -> *mut std::ffi::c_void;
+    fn CFRunLoopRunInMode(
+        mode: *const std::ffi::c_void,
+        seconds: f64,
+        return_after_source_handled: u8,
+    ) -> i32;
+    fn CFRunLoopStop(rl: *mut std::ffi::c_void);
+}
+
 /// Dure hands over the key at once, and reads the sound as it comes.
 const DURE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -70,8 +82,15 @@ pub fn serve(service: &str, socket: &Path) -> std::io::Result<bool> {
         let (events, open) = (events.clone(), Arc::clone(&open));
         move || {
             // Dure says nothing: this returns when it closes its side. A word
-            // would be somebody else's, and ends it as well.
-            let _ = from.read(&mut [0u8; 1]);
+            // would be somebody else's, and ends it as well. Retry EINTR so a
+            // signal while waiting for the person's permission answer never
+            // exits the helper early.
+            loop {
+                match from.read(&mut [0u8; 1]) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    _ => break,
+                }
+            }
             let _ = events.send(Event::Closed);
             // Nobody waits for the person's answer any more.
             if !open.load(Ordering::SeqCst) {
@@ -89,6 +108,10 @@ pub fn serve(service: &str, socket: &Path) -> std::io::Result<bool> {
     };
     let device = match microphone::open(teller) {
         Ok((device, _)) => device,
+        Err(DictationError::MicrophoneNotAllowed) => {
+            dure.tell(&Said::NotAllowed)?;
+            return Ok(true);
+        }
         Err(DictationError::MicrophoneMissing) => {
             dure.tell(&Said::NoMicrophone)?;
             return Ok(true);
@@ -117,12 +140,13 @@ pub fn serve(service: &str, socket: &Path) -> std::io::Result<bool> {
 }
 
 /// Whether the person lets this program use the microphone. The system asks
-/// them the first time, and this waits for the answer.
+/// them the first time, and this waits for the answer while pumping the main
+/// run loop so macOS permission callbacks are never stalled.
 fn allowed() -> bool {
     const NOT_ASKED: isize = 0;
     const ALLOWED: isize = 3;
-    // SAFETY: AVFoundation's constant is a live string, and both messages are
-    // sent with the types the class declares.
+    // SAFETY: AVFoundation's and CoreFoundation's constants are live globals,
+    // and both messages are sent with the types the class declares.
     unsafe {
         let status: isize =
             msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio];
@@ -132,12 +156,32 @@ fn allowed() -> bool {
         let (answer, answered) = mpsc::channel();
         let block = RcBlock::new(move |granted: Bool| {
             let _ = answer.send(granted.as_bool());
+            // SAFETY: CFRunLoopGetMain and CFRunLoopStop are thread-safe.
+            CFRunLoopStop(CFRunLoopGetMain());
         });
         let _: () = msg_send![
             class!(AVCaptureDevice),
             requestAccessForMediaType: AVMediaTypeAudio,
             completionHandler: &*block
         ];
-        answered.recv().unwrap_or(false)
+        // kCFRunLoopRunFinished: no sources or timers are registered in this mode,
+        // so CFRunLoopRunInMode returns immediately instead of sleeping.
+        const RUN_LOOP_FINISHED: i32 = 1;
+        loop {
+            match answered.try_recv() {
+                Ok(granted) => return granted,
+                Err(mpsc::TryRecvError::Disconnected) => return false,
+                Err(mpsc::TryRecvError::Empty) => {
+                    let result = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 1);
+                    if result == RUN_LOOP_FINISHED {
+                        match answered.recv_timeout(Duration::from_millis(50)) {
+                            Ok(granted) => return granted,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -133,9 +133,6 @@ export function createPersonalInbox(options: {
 	let shown: string | undefined;
 	/** The paired computers, by the places they were given in. */
 	let pairedNow: ReadonlySet<string> = new Set();
-	/** Those places, listed or not yet: an answer put back from an alert may wait
-	 *  under one this phone holds no list of. */
-	let placesNow: ReadonlySet<string> = new Set();
 	/** The servers watched now (`WATCHED_SERVERS`). */
 	let watchedNow: ReadonlySet<string> = new Set();
 	const watched = (id: string) => !isServer(id) || watchedNow.has(id);
@@ -149,7 +146,7 @@ export function createPersonalInbox(options: {
 		);
 		for (const [id, list] of keptLists(options.storage))
 			if (!entries.has(id) && pairedNow.has(placeOf(id).hubId)) kept.set(id, list);
-		keepLists(options.storage, kept, new Set([...placesNow, ...kept.keys()]));
+		keepLists(options.storage, kept, pairedNow);
 	}
 
 	/** The servers of this computer, with their entries. */
@@ -325,7 +322,6 @@ export function createPersonalInbox(options: {
 		observe(places, listed, failed) {
 			const pairedBefore = pairedNow;
 			pairedNow = new Set(places.map(({ hubId }) => hubId));
-			placesNow = new Set(places.map(({ id }) => id));
 			const serving = new Set<string>();
 			for (const { id, hubId, label } of places) {
 				const hub = listed[hubId];

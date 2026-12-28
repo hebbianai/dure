@@ -1,11 +1,12 @@
 /** What New says of a start that needs the person, with its facts behind a fold. */
 import { asRecord } from "@/lib/payloadGuards";
 import { givingMessage } from "@/lib/work/startOutcome";
-import { FOLDER_WAITING, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
+import { FOLDER_WAITING, providerRefusal, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
-import { inProgress, type NewResult } from "./newAgent";
+import { UNPROVEN } from "./newAgentCloud";
+import { inProgress, type NewFailure, type NewResult } from "./newAgent";
 
 export interface NewTrouble {
 	/** What failed, where the computer said so. It may end with a folder. */
@@ -17,6 +18,16 @@ export interface NewTrouble {
 	starting?: true;
 	/** The step, the code and the evidence, for a report. */
 	details?: string;
+}
+
+/** A refusal can arrive before the computer has a receipt to send. */
+export function newAgentRefusal(error: NewFailure, computer: string, providerId?: string): NewTrouble {
+	if (error.code === UNPROVEN) return { next: t("new.cloud.sentAgain") };
+	const step = providerRefusal(error);
+	// An older computer may have sent an explanation with no details at all.
+	// The sentences name the computer, so they need one.
+	if (!step || !computer || (error.details === undefined && error.message !== error.code)) return { next: error.message };
+	return { next: startStepSentence({ ...step, providerId }, computer, t), details: startStepDetails(step) };
 }
 
 /** `computer` is the name of the computer the agent was to start on. */

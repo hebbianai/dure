@@ -487,12 +487,20 @@ pub(crate) async fn recorded_limit_reset(
         .agent_runtime_selection(&owner.binding.agent_id)
         .await
         .ok()??;
+    let conversation =
+        crate::agent_runtime_transition_apply::terminal_conversation(state, &selection).await;
+    let model = crate::agent_runtime_transition_apply::running_model(
+        state,
+        &selection,
+        conversation.as_deref(),
+    )
+    .await;
     state
         .credential_profiles
         .observe_launch_limit_reset(
             &selection.provider_id,
             &selection.execution_profile,
-            selection.model.as_ref().map(|model| model.as_str()),
+            model.as_deref(),
             now_ms().ok()?,
         )
         .await

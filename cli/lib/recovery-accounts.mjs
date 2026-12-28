@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { isAccountFolderEntryName, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   CHECK_ERROR_SIGNED_OUT,
@@ -275,6 +276,23 @@ export function ownConversationFolders(result, providerId) {
       typeof profile.keptFolder === "string" && profile.keptFolder)
     .map(({ credentialGeneration, keptFolder, staysBehind }) => [credentialGeneration, { keptFolder,
       ...(Number.isSafeInteger(staysBehind) && staysBehind > 0 ? { staysBehind } : {}) }]));
+}
+
+/** Registered logins whose folder holds conflicting own entries where Dure
+ * links shared provider state, by credential generation, or null from a
+ * backend that predates `blockedProfiles` (#3530). Unreadable folders stay
+ * out of the list so unknown status never blocks switching. */
+export function blockedProfileFolders(result, providerId) {
+  if (!Array.isArray(result?.blockedProfiles)) return null;
+  const blocked = new Map();
+  for (const profile of result.blockedProfiles) {
+    if (profile?.providerId !== providerId || !isDureDomainIdV1(profile.credentialGeneration) ||
+        !OWN_ENTRY_CHECKS.includes(profile.check) || !Array.isArray(profile.entries) ||
+        profile.entries.length === 0 || !profile.entries.every(isAccountFolderEntryName)) continue;
+    const more = Number.isSafeInteger(profile.more) && profile.more > 0 ? profile.more : 0;
+    blocked.set(profile.credentialGeneration, { check: profile.check, names: profile.entries, more });
+  }
+  return blocked;
 }
 
 /** Shown beside a login no Agent ran on: its provider may open on one-time
