@@ -24,12 +24,10 @@ import { needsYouKey, rowRequestKey } from "./workWaits";
 /** Pending requests read for waiting chat-owned agents, keyed by `HomeRow.row.key`. */
 type HomeChatPending = Readonly<Record<string, readonly AgentChatPending[]>>;
 
-/** What chat-owned agents in error stopped on, keyed by `HomeRow.row.key`:
- * null for one whose timeline can't be read or says none. */
 /** The outcome of reading a failed chat-owned agent's timeline: a standing
  * failure, `"running"` once a new turn is under way, or `null` when no failure
  * stands (or the read failed). */
-export type HomeChatFailure = AgentChatLastFailure | "running" | null;
+type HomeChatFailure = AgentChatLastFailure | "running" | null;
 type HomeChatFailures = Readonly<Record<string, HomeChatFailure>>;
 
 /** Latest answers to chat-owned agent requests, keyed by `needsYouKey`. */
