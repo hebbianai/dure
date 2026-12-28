@@ -139,22 +139,32 @@ and two workers can share one. `dure skills get dure run` says what each exit
 code of `dure run` asks of you. For a lead it comes to this:
 
 - **Exit 0:** the brief was delivered. That doesn't mean it was understood.
+- **Exit 1:** the receipt did not succeed and says why, such as a folder the
+  person didn't trust or a login that can't be used.
+  `dure runs show AGENT_ID` says whether an agent exists all the same.
 - **Exit 2 with a retry key:** nothing confirmed a start. Run the same command
-  once more with that `--idempotency-key`, then report it. Where no start was
-  made, remove the label, so that the issue is free for another try.
-- **Exit 3:** the worker runs and only its pane didn't open. Count it, keep
-  the label and never start it again.
+  once more with that `--idempotency-key`, then report it.
+- **Exit 3:** the worker runs and only its pane didn't open. Count it and
+  never start it again.
 - **Exit 4** (among them a receipt that ends in `prompt_delivery_uncertain`
   with a `startup_gate`): the start was made and waits, mostly for the person:
   whether to trust the folder, a sign-in, a question about new hooks. Count
-  the worker, keep the label and never start another beside it. `summary.error.message`
-  says what becomes of the brief and which command shows the person the
-  waiting worker: tell them, in the tracking issue and in your session. Send
-  the brief again only where that message says so, and never answer the
-  question yourself. Until it is answered, start no more workers into that
-  project (for a sign-in: on that account), or every slot waits at the same
-  question. If they say no, report it and remove the label; don't look for a
-  way around it.
+  the worker and never start another beside it. `summary.error` (and
+  `startWait`) says what it waits for, what becomes of the brief and, where a
+  terminal shows the question, the command that shows it to the person: tell
+  them, in the tracking issue and in your session. Send the brief, or run the
+  command again, only where `summary.error` or later
+  `dure runs show AGENT_ID` says so, and never answer the question yourself.
+  Until it is answered, start no more workers into that project (for a
+  sign-in: on that account), or every slot waits at the same question. If
+  they say no to the folder, which `dure runs show AGENT_ID` or the worker's
+  Message tells you, report it and don't look for a way around it. A worker
+  that waits at a sign-in may be replaced: `dure remove AGENT_ID --yes`, then
+  dispatch its brief on another account.
+
+Keep the label wherever an agent exists (exits 0, 3 and 4, and an exit 1 that
+left one). Where none does, remove it, so that the issue is free for another
+try.
 
 Respect the cap: before each dispatch, count your workers that work or need
 attention, and start the next ready item only while that count is below the
@@ -169,6 +179,7 @@ dure wait --children any --timeout 900 --json                  # the first worke
 dure wait --children next --after CURSOR --timeout 900 --json  # the next one to settle anew
 dure wait AGENT_ID --timeout 900 --json                        # one worker
 dure ls --json                    # everyone on this backend; dure ls --help explains each field
+dure inspect AGENT_ID --json      # one worker, the same fields
 dure read AGENT_ID -n 80          # a terminal worker's screen, when a state needs explaining
 dure transcript AGENT_ID          # what a chat worker said
 gh pr list --repo OWNER/REPO --head agent/work-123 --state all \
@@ -194,10 +205,9 @@ final issue comment exists. Under the review policy a worker is also done when
 its pull request is open, green and waiting for review; the item is not, until
 §6 merges it. A finished worker stays alive and idle; it does not count toward
 the cap. Once you have recorded its result, `dure remove AGENT_ID --yes --json`
-releases its pane (needs a running app; its worktree and conversation are
-kept). Leave it if there is no app, and under the review policy keep it until
-its pull request is merged, because it may still have review feedback to
-address.
+removes it with its pane; its worktree and conversation are kept. Under the
+review policy keep it until its pull request is merged, because it may still
+have review feedback to address.
 
 Before waiting, check what the final step will need. Start preparing it early,
 for example by building the baseline while tests run.
@@ -241,22 +251,25 @@ the tracking issue still shows that item as in progress.
   Then wait again; resume an exited worker first, as above. Do not decide a
   disagreement between the reviewer and the issue yourself: label the issue
   `needs:founder` and put the question in a comment.
-- **Worker crashed before a pull request** (`exited`, nothing pushed). Resume
-  it once as above. If that fails, dispatch the item again in a new worktree,
-  `work-123-2`, and say so in the issue; the old branch stays for inspection.
-- **Worker is signed out** (`signed_out` in `dure ls`). With account recovery
-  on, Dure moves it to the next signed-in account and it goes on by itself;
-  send it no work meanwhile. `dure runs recovery AGENT_ID` says when recovery
-  keeps it where it is: then, or with recovery off, move it to another
-  account (`dure skills get dure accounts`, which also has a worker at its
-  usage limit). Start no new worker on a login that `dure recovery get` shows
-  as signed out.
+- **Worker crashed before a pull request** (`liveness.state: exited`, nothing
+  pushed; `unknown` means that its Host couldn't be asked, not that it
+  exited). Resume it once as above. If that fails, dispatch the item again in
+  a new worktree, `work-123-2`, and say so in the issue; the old branch stays
+  for inspection.
+- **Worker is signed out** (`signed_out` in `dure ls`, `startupGate: "login"`
+  with `--json`). With account recovery on, Dure moves it to the next
+  signed-in account and it goes on by itself; send it no work meanwhile.
+  `dure runs recovery AGENT_ID` says when recovery keeps it where it is:
+  then, or with recovery off, move it to another account
+  (`dure skills get dure accounts`, which also has a worker at its usage
+  limit). Start no new worker on a login that `dure recovery get PROVIDER`
+  shows as signed out.
 - **Worker's turn failed** (`attention: error`, such as the provider's API
   being unreachable, a rate limit or a server error). The provider does not
-  retry that turn. Read the screen; once the cause has passed, send one message telling
-  it to continue. Report a failure that keeps returning.
-- **Worker asks a question** (it needs input after it had been working, or
-  its final comment asks). Read the screen, or a chat worker's
+  retry that turn. Read the screen; once the cause has passed, send one
+  message telling it to continue. Report a failure that keeps returning.
+- **Worker asks a question** (`attention: input_required` after it had been
+  working, or its final comment asks). Read the screen, or a chat worker's
   `dure transcript AGENT_ID`. When the goal already answers a question in its
   final comment, answer in one message. A question it still holds open takes
   no message: a person answers it, a chat worker's in the Dure app. For that
@@ -264,11 +277,13 @@ the tracking issue still shows that item as in progress.
   put the question in a comment, and continue with other items. Product
   decisions, scope changes and anything that spends money or touches users'
   data are never yours to decide.
-- **Unsent text or an open dialog holds your messages** (`HELD` in `dure ls`,
-  a Message with outcome `held_prompts` or `dialog_open`). The worker reads
-  nothing until a person sends or clears that text, or closes what is open,
-  in its terminal: ask the user to. Dure and you never do it for them, and
-  don't send your messages again: each one joins those that wait.
+- **Unsent text or an open dialog holds your messages** (`heldPrompts` on a
+  terminal worker that needs input, `HELD` in the table; a Message with
+  outcome `held_prompts` or `dialog_open`). The worker reads nothing until a
+  person sends or clears that text, or closes what is open, in its terminal:
+  ask the user to. Dure and you never do it for them. A `--track` message
+  waits there: don't send it again, each one joins those that wait. A plain
+  send was refused and is kept nowhere: send it again once the text is gone.
 - **Everything waits for a folder answer.** §3. Report and wait; do not work
   around it with another account or provider on your own.
 - **The CLI is not what this guide says.** `dure skills status` reports
@@ -279,7 +294,8 @@ Never `/exit`, kill a PID or delete a worktree to "clean up"; `dure remove` is
 the lifecycle command for a finished worker, and it is optional. It removes the
 agent for good, so never use it on a lead: its workers and unread Messages don't
 follow. To end a session and keep the agent, use `dure stop AGENT --keep`.
-`dure runs switch-account AGENT --account ACCOUNT` moves the same agent.
+`dure runs switch-account AGENT --account ACCOUNT` previews a move of the same
+agent, and `--confirm-restart` makes it.
 
 ## 6. Merge and report
 
