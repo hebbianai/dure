@@ -2,8 +2,11 @@
 // reads them (`workAgentListing.ts`); the row, its menu and the line over the
 // conversation's box show the same one and run its two ways out.
 import { create } from "zustand";
+import { providerRefusal, startStepSentence } from "@/lib/agents/startStepWords";
+import { t } from "@/lib/i18n";
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { errorMessage } from "@/lib/payloadGuards";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { showErrorToast } from "@/lib/toast";
 import { type FailedStart, removeStart, retryStart } from "@/lib/work/failedStart";
 
@@ -82,7 +85,14 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 			await act(start);
 			return true;
 		} catch (cause) {
-			showErrorToast(errorMessage(cause));
+			const refusal = providerRefusal(cause);
+			if (refusal) {
+				const { profileId, target } = start.authority;
+				const server = target.source === "ssh"
+					? directConversations().getState().sources.find((source) => source.profile === profileId)?.server ?? target.remote.host
+					: null;
+				showErrorToast(startStepSentence({ ...refusal, providerId: start.step?.providerId }, server, t));
+			} else showErrorToast(errorMessage(cause));
 			return false;
 		} finally {
 			set(({ busy }) => ({ busy: new Set([...busy].filter((each) => each !== key)), again: { key } }));

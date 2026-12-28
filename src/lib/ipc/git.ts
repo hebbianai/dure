@@ -172,14 +172,22 @@ export const inspectCheckoutStorage = (
 	);
 
 /** Remove offered worktrees with plain `git worktree remove`, each re-checked
- *  first. One outcome per instance, in order; branches are kept. */
+ *  first. One outcome per instance, in order; branches are kept. Pass the
+ *  ignored-file digests shown to the person in `includeIgnored` only after they
+ *  reviewed the names. */
 export const reclaimWorktrees = (
 	repo: string,
 	instances: readonly GitCheckoutInstanceV1[],
 	protectedRoots: readonly string[],
+	includeIgnored: readonly string[] = [],
 ) =>
-	invoke<unknown>("reclaim_worktrees", { repo, instances, protectedRoots }).then(
-		(outcomes) => parseWorktreeReclaimOutcomes(outcomes, instances.length),
+	invoke<unknown>("reclaim_worktrees", {
+		repo,
+		instances,
+		protectedRoots,
+		...(includeIgnored.length > 0 ? { includeIgnored } : {}),
+	}).then((outcomes) =>
+		parseWorktreeReclaimOutcomes(outcomes, instances.length),
 	);
 
 /** Free space of the volume holding each local path, in order. */
