@@ -39,6 +39,9 @@ export interface ClientLinkStateV1 {
 	readonly held: number;
 	readonly failuresInARow: number;
 	readonly lastFailure: ClientLinkFailure | null;
+	/** The server was reached and accepted none of this computer's SSH keys.
+	 * `lastFailure` then says `unreachable`, as before there was this field. */
+	readonly loginDenied?: true;
 }
 
 /** Why a consent no longer holds, as the backend says it. */
@@ -174,6 +177,7 @@ function parseLink(value: unknown): ClientLinkStateV1 | undefined {
 		held,
 		failuresInARow,
 		lastFailure: lastFailure as ClientLinkFailure | null,
+		...(link.loginDenied === true ? { loginDenied: true as const } : {}),
 	};
 }
 

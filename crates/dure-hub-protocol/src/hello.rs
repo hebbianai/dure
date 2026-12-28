@@ -44,7 +44,12 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 ///    once and for how long, a command's message from a server, an agent that
 ///    rests, a message that waits for its session to run again, and quotes in
 ///    Chat.
-pub const NEWEST_PHONE_FEATURE: u16 = 4;
+/// 5. Phone 0.2.3: why an agent stopped and when it goes on, going on now or
+///    with another model, a file change as a diff before it is allowed,
+///    resuming an agent that ended, a failed start with its reason,
+///    cancelling a waiting account switch, a reply to one message in Work,
+///    and when a Claude sign-in ends.
+pub const NEWEST_PHONE_FEATURE: u16 = 5;
 
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.

@@ -162,6 +162,11 @@ function fail(code, options) {
   throw new BackendInstallError(code, options);
 }
 
+function failSsh(exchange) {
+  const detail = describeSshFailure(exchange);
+  fail("backend_install_ssh_failed", exchange?.loginDenied ? { message: detail } : { detail });
+}
+
 function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES) {
   return run(SSH_STDIN_SHELL, Buffer.from(script, "utf8"), { deadlineMs, maxResponseBytes });
 }
@@ -170,7 +175,7 @@ function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES)
 async function askHost(run, script) {
   const exchange = await runScript(run, script, FACTS_DEADLINE_MS, MAX_FACTS_BYTES);
   if (exchange?.kind !== "success") {
-    fail("backend_install_ssh_failed", { detail: describeSshFailure(exchange) });
+    failSsh(exchange);
   }
   return exchange.stdout;
 }
@@ -418,7 +423,7 @@ async function installOutcome(run, exchange, token, named) {
   const { steps, last } = hostSteps(exchange?.stdout ?? Buffer.alloc(0));
   if (exchange?.kind !== "success") {
     if (exchange?.kind !== "nonzero" || last === undefined) {
-      fail("backend_install_ssh_failed", { detail: describeSshFailure(exchange) });
+      failSsh(exchange);
     }
     const refused = stepRefusal(last, exchange.code);
     if (refused) fail(refused);
