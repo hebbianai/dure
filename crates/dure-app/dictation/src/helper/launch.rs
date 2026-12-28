@@ -11,8 +11,8 @@ use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 
 use super::handover::Counter;
 use super::wire::Key;
-use super::{copy::placed, recording::follow};
-use crate::{AudioSource, DictationError, Recording, Stop};
+use super::{copy::placed, recording::follow_with_fault_sink};
+use crate::{AudioSource, DictationError, FaultSink, Recording, Stop};
 
 /// A helper that has not connected by now will not.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -50,13 +50,23 @@ const fn signs_a_release(identity: Option<&str>) -> bool {
 pub struct HelperMicrophone {
     carried: PathBuf,
     folder: PathBuf,
+    on_fault: Option<FaultSink>,
 }
 
 impl HelperMicrophone {
     /// `carried` is the helper this app was built with, and `folder` where
     /// the copy that runs is kept.
     pub fn new(carried: PathBuf, folder: PathBuf) -> Self {
-        Self { carried, folder }
+        Self {
+            carried,
+            folder,
+            on_fault: None,
+        }
+    }
+
+    pub fn with_fault_sink(mut self, on_fault: FaultSink) -> Self {
+        self.on_fault = Some(on_fault);
+        self
     }
 
     fn connect(&self) -> std::io::Result<(UnixStream, Key)> {
@@ -97,7 +107,7 @@ impl AudioSource for HelperMicrophone {
         stop.on_stop(move || {
             let _ = ends.shutdown(Shutdown::Both);
         });
-        follow(stream, &key)
+        follow_with_fault_sink(stream, &key, self.on_fault.clone())
     }
 }
 

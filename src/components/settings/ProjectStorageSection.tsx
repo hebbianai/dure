@@ -21,11 +21,13 @@ import {
 } from "@/lib/scm/worktrees/storageRows";
 import {
 	buildOutputBytes,
+	ignoredFilesWorktrees,
 	isLowDiskSpace,
 	removableBytes,
 	removableWorktrees,
 	type VolumeSpace,
 	volumesOf,
+	type WorktreeIgnoredFiles,
 	type WorktreeReclaimHold,
 	type WorktreeReclaimSummary,
 } from "@/lib/scm/worktrees/worktreeReclaim";
@@ -33,6 +35,7 @@ import {
 	getWorktreeReclaimState,
 	inspectProjectStorage,
 	type ProjectWorktreeReclaim,
+	reclaimIgnoredProjectWorktrees,
 	reclaimProjectWorktrees,
 	subscribeWorktreeReclaim,
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
@@ -40,7 +43,10 @@ import { formatBytes } from "@/lib/usage/systemResources";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
 
-function holdLabel(hold: WorktreeReclaimHold): string {
+function holdLabel(
+	hold: WorktreeReclaimHold,
+	ignoredFiles?: WorktreeIgnoredFiles,
+): string {
 	switch (hold) {
 		case "in_use":
 			return t("settings.storage.worktrees.hold.inUse");
@@ -52,12 +58,42 @@ function holdLabel(hold: WorktreeReclaimHold): string {
 			return t("settings.storage.worktrees.hold.dirty");
 		case "detached_unreachable":
 			return t("settings.storage.worktrees.hold.detachedUnreachable");
-		case "unavailable":
+		case "ignored_files":
+			if (!ignoredFiles || ignoredFiles.entries.length === 0) {
+				return t("settings.storage.worktrees.hold.ignoredFilesFallback");
+			}
+			return ignoredFiles.more > 0
+				? t("settings.storage.worktrees.hold.ignoredFilesMore", {
+						files: ignoredFiles.entries.join(", "),
+						count: ignoredFiles.more,
+					})
+				: t("settings.storage.worktrees.hold.ignoredFiles", {
+						files: ignoredFiles.entries.join(", "),
+					});
+		default:
 			return t("settings.storage.worktrees.hold.unavailable");
 	}
 }
 
-function SummaryText({ summary }: { summary: WorktreeReclaimSummary }) {
+function SummaryText({
+	summary,
+	scan,
+}: {
+	summary: WorktreeReclaimSummary;
+	scan?: {
+		checkouts: {
+			instance: { instanceToken: string };
+			branch: string | null;
+		}[];
+	};
+}) {
+	const nameFor = (token: string, fallbackPath: string): string => {
+		const matched = scan?.checkouts.find(
+			(checkout) => checkout.instance.instanceToken === token,
+		);
+		if (!matched) return fallbackPath;
+		return matched.branch ?? t("settings.storage.worktrees.detached");
+	};
 	return (
 		<div
 			role="status"
@@ -75,12 +111,16 @@ function SummaryText({ summary }: { summary: WorktreeReclaimSummary }) {
 							})}
 				</p>
 			) : null}
-			{summary.kept.map(({ instance, hold }) => (
+			{summary.kept.map(({ instance, hold, ignoredFiles }) => (
 				<p key={instance.instanceToken}>
-					{t("settings.storage.worktrees.keptChanged", {
-						path: instance.canonicalPath,
-						reason: holdLabel(hold),
-					})}
+					{hold === "ignored_files"
+						? t("settings.storage.worktrees.keptIgnoredChanged", {
+								name: nameFor(instance.instanceToken, instance.canonicalPath),
+							})
+						: t("settings.storage.worktrees.keptChanged", {
+								path: instance.canonicalPath,
+								reason: holdLabel(hold, ignoredFiles),
+							})}
 				</p>
 			))}
 			{summary.failed.map(({ instance, message }) => (
@@ -102,7 +142,7 @@ function statusLabel(status: StorageRowStatus): string {
 				? t("settings.storage.worktrees.reason.merged")
 				: t("settings.storage.worktrees.reason.noSession");
 		case "kept":
-			return holdLabel(status.hold);
+			return holdLabel(status.hold, status.ignoredFiles);
 		case "notCreated":
 			return t("settings.storage.worktrees.notCreated");
 		case "main":
@@ -135,12 +175,11 @@ function WorktreeRow({ row }: { row: StorageRow }) {
 			</span>
 			<span
 				className={cn(
-					"w-56 shrink-0 truncate text-right",
+					"max-w-72 shrink-0 text-right [overflow-wrap:anywhere]",
 					row.status.kind === "removable"
 						? "text-foreground"
 						: "text-muted-foreground",
 				)}
-				title={statusLabel(row.status)}
 			>
 				{statusLabel(row.status)}
 			</span>
@@ -209,13 +248,45 @@ function ProjectWorktrees({
 	project: Project;
 	entry: ProjectWorktreeReclaim | undefined;
 }) {
-	const [confirming, setConfirming] = useState(false);
+	const [confirming, setConfirming] = useState<null | "clean" | "ignored">(
+		null,
+	);
 	const scan = entry?.scan;
 	const removable = scan ? removableWorktrees(scan) : [];
+	const ignored = scan
+		? ignoredFilesWorktrees(scan).filter((checkout) =>
+				Boolean(checkout.ignoredFiles?.digest),
+			)
+		: [];
 	const rows = scan ? storageRows(scan, entry?.storage) : [];
 	const busy = entry?.status === "scanning" || entry?.status === "removing";
 	const ready = entry?.status === "ready";
 	const freed = scan ? formatBytes(removableBytes(scan)) : "";
+	const ignoredFreed = formatBytes(
+		ignored.reduce((total, checkout) => total + (checkout.sizeBytes ?? 0), 0),
+	);
+	const activeConfirm =
+		confirming === "clean" && removable.length > 0
+			? "clean"
+			: confirming === "ignored" && ignored.length > 0
+				? "ignored"
+				: null;
+	const confirmQuestion =
+		activeConfirm === "ignored"
+			? ignored.length === 1
+				? t("settings.storage.worktrees.confirmIgnoredOne", {
+						size: ignoredFreed,
+					})
+				: t("settings.storage.worktrees.confirmIgnoredMany", {
+						count: ignored.length,
+						size: ignoredFreed,
+					})
+			: removable.length === 1
+				? t("settings.storage.worktrees.confirmOne", { size: freed })
+				: t("settings.storage.worktrees.confirmMany", {
+						count: removable.length,
+						size: freed,
+					});
 	return (
 		<div className="flex flex-col gap-2">
 			<div className="flex items-center gap-2">
@@ -227,15 +298,15 @@ function ProjectWorktrees({
 				</div>
 				<RefreshButton
 					busy={entry?.status === "scanning"}
-					disabled={busy}
+					disabled={busy || activeConfirm !== null}
 					onClick={() => void inspectProjectStorage(project.path)}
 				/>
-				{removable.length > 0 && !confirming ? (
+				{removable.length > 0 && activeConfirm === null ? (
 					<Button
 						variant="outline"
 						className="h-8 shrink-0 rounded-md px-3 text-xs tabular-nums"
 						disabled={!ready}
-						onClick={() => setConfirming(true)}
+						onClick={() => setConfirming("clean")}
 					>
 						{t("settings.storage.worktrees.removeCount", {
 							count: removable.length,
@@ -243,31 +314,67 @@ function ProjectWorktrees({
 						})}
 					</Button>
 				) : null}
+				{ignored.length > 0 && activeConfirm === null ? (
+					<Button
+						variant="outline"
+						className="h-8 shrink-0 rounded-md px-3 text-xs tabular-nums"
+						disabled={!ready}
+						onClick={() => setConfirming("ignored")}
+					>
+						{t("settings.storage.worktrees.removeIgnoredCount", {
+							count: ignored.length,
+							size: ignoredFreed,
+						})}
+					</Button>
+				) : null}
 			</div>
-			{confirming && scan ? (
+			{activeConfirm !== null && scan ? (
 				<InlineConfirmRow
-					question={
-						removable.length === 1
-							? t("settings.storage.worktrees.confirmOne", { size: freed })
-							: t("settings.storage.worktrees.confirmMany", {
-									count: removable.length,
-									size: freed,
-								})
-					}
+					question={confirmQuestion}
+					wholeQuestion={activeConfirm === "ignored"}
 					confirmLabel={t("settings.storage.worktrees.remove")}
 					busy={!ready}
-					onCancel={() => setConfirming(false)}
+					onCancel={() => setConfirming(null)}
 					onConfirm={() => {
-						setConfirming(false);
-						void reclaimProjectWorktrees(project.path);
+						const mode = activeConfirm;
+						setConfirming(null);
+						void (
+							mode === "ignored"
+								? reclaimIgnoredProjectWorktrees
+								: reclaimProjectWorktrees
+						)(project.path);
 					}}
-				/>
+				>
+					{activeConfirm === "ignored" ? (
+						<>
+							<span>{confirmQuestion}</span>
+							<ul className="mt-2 flex max-h-40 flex-col gap-1 overflow-y-auto border-t border-border/60 pt-2 font-normal">
+								{ignored.map((checkout) => (
+									<li
+										key={checkout.instance.instanceToken}
+										className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs"
+									>
+										<span className="font-medium text-foreground [overflow-wrap:anywhere]">
+											{checkout.branch ??
+												t("settings.storage.worktrees.detached")}
+										</span>
+										<span className="text-muted-foreground [overflow-wrap:anywhere]">
+											{holdLabel("ignored_files", checkout.ignoredFiles)}
+										</span>
+									</li>
+								))}
+							</ul>
+						</>
+					) : (
+						confirmQuestion
+					)}
+				</InlineConfirmRow>
 			) : null}
 			{entry?.status === "error" ? (
 				<ErrorText className="text-xs">{entry.message}</ErrorText>
 			) : null}
 			{entry?.status === "ready" && entry.summary ? (
-				<SummaryText summary={entry.summary} />
+				<SummaryText summary={entry.summary} scan={entry.scan} />
 			) : null}
 			{rows.length > 0 ? <WorktreeList rows={rows} /> : null}
 		</div>

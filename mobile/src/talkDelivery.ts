@@ -9,11 +9,12 @@
  * what the person has in it.
  */
 
-import { AGENT_STEP, canSendAgain, sentAgainAs } from "@/lib/team/deliveryWait";
+import { AGENT_STEP, canSendAgain, DELIVERY_WAITING, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
 import { isSentSecret, type PrincipalId, type TeamMessage, type TeamParty } from "@/lib/team/teamModel";
+import { CLOCK, formatMomentIn } from "@/lib/ui/clockMoment";
 import type { ComposerItem } from "./composerPictures";
 import { element } from "./dom";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import type { PersonalCommand } from "./personalCommands";
 import type { createTalkFiles } from "./talkFiles";
 import type { createTalkUploads } from "./talkUploads";
@@ -73,6 +74,39 @@ export interface TalkDeliveryOptions {
 	readonly words: (key: string) => string;
 	/** What a line says changed, and maybe its height. */
 	readonly changed: () => void;
+}
+
+/** What stands under a message: delivery notes, receipt, clock, and whether it waits on an agent. */
+export function messageCaption(options: {
+	readonly lines: CaptionLine[];
+	readonly message: TeamMessage;
+	readonly last: boolean;
+	readonly next?: TeamMessage;
+	readonly isOther: boolean;
+	readonly waitingAgent?: PrincipalId;
+}): { readonly lines: readonly CaptionLine[]; readonly waiting: boolean } {
+	const { lines, message, last, next, isOther, waitingAgent } = options;
+	const status = visibleReceipt(message);
+	const continues =
+		next?.author === message.author &&
+		next.deletedAtMs === undefined &&
+		visibleReceipt(next) === status;
+	const receipt =
+		status !== undefined &&
+		!isOther &&
+		message.deletedAtMs === undefined &&
+		!continues;
+	const stamp: string[] = [];
+	if (receipt) stamp.push(t(`talk.receipt.${status}`));
+	if (last || receipt)
+		stamp.push(formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs));
+	if (stamp.length > 0) lines.push({ parts: [{ text: stamp.join(" · ") }] });
+	const waiting =
+		waitingAgent !== undefined &&
+		!isOther &&
+		message.deletedAtMs === undefined &&
+		!!message.notDelivered?.some((hold) => hold.agent === waitingAgent && hold.reason === DELIVERY_WAITING);
+	return { lines, waiting };
 }
 
 export function createTalkDelivery(options: TalkDeliveryOptions) {

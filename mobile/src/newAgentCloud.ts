@@ -49,15 +49,12 @@ function refusal(code: string, cloud: string, account: string | undefined): stri
 }
 
 /** The computer can't prove any more that the cloud has nothing of the task. */
-const UNPROVEN = "agent_spawn_cloud_unproven";
+export const UNPROVEN = "agent_spawn_cloud_unproven";
 
 /** Whether the task of `attempt` may be in the cloud: New lets go of the note,
  * and nothing here sends it again. */
 export const mayBeThere = (result: NewResult | undefined, failure: NewFailure | undefined): boolean =>
 	failure?.code === UNPROVEN || (!!result && result.cloudRefused === undefined && !!cloudTrouble(result));
-
-export const failureText = (failure: NewFailure | undefined): string | undefined =>
-	failure?.code === UNPROVEN ? t("new.cloud.sentAgain") : failure?.message;
 
 /** Codes of a first message that say nothing about where it is. */
 const UNANSWERED: ReadonlySet<string | undefined> = new Set([undefined, "agent_conversation_turn_unconfirmed", "cloud_turn_failed"]);
