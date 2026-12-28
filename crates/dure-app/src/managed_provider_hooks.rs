@@ -244,15 +244,23 @@ const CURSOR: ExtensionLaunch = ExtensionLaunch {
 
 const EXTENSION_LAUNCHES: [&ExtensionLaunch; 4] = [&GEMINI, &QWEN, &ANTIGRAVITY, &CURSOR];
 
-/// An installer prints the hook path for its variable. A launch-local
-/// extension goes directly after its flag instead. Neither receives the
-/// person's arguments.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the native Windows launcher does with a provider's published file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ManagedHookStepV1 {
     pub entry: &'static str,
-    pub reporter: &'static str,
-    pub variable: Option<&'static str>,
-    pub argument: Option<&'static str>,
+    pub activation: ManagedHookActivationV1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedHookActivationV1 {
+    /// The provider loads the file itself, named directly after this flag.
+    Argument(&'static str),
+    /// Node runs the file, which installs an extension that the provider's
+    /// installations share. The variable then names this launch's reporter.
+    Installer {
+        variable: &'static str,
+        reporter: &'static str,
+    },
 }
 
 impl ManagedHookStepV1 {
@@ -272,38 +280,35 @@ impl ManagedHookStepV1 {
     /// A missing sibling must not leave Pi trying to import a broken
     /// extension, or a hook enabled without its reporter.
     pub fn files(&self) -> impl Iterator<Item = &'static str> {
-        [self.entry, REPORT.0].into_iter().chain(
-            self.variable
-                .into_iter()
-                .flat_map(|_| [HOOK_EXTENSION.0, self.reporter]),
-        )
+        let installer = match self.activation {
+            ManagedHookActivationV1::Argument(_) => None,
+            ManagedHookActivationV1::Installer { reporter, .. } => {
+                Some([HOOK_EXTENSION.0, reporter])
+            }
+        };
+        [self.entry, REPORT.0]
+            .into_iter()
+            .chain(installer.into_iter().flatten())
     }
 }
 
-impl ExtensionLaunch {
-    fn step(&self) -> ManagedHookStepV1 {
-        ManagedHookStepV1 {
-            entry: self.extension.0,
-            reporter: self.hook.0,
-            variable: Some(self.variable),
-            argument: None,
-        }
-    }
-}
-
-/// The steps of the native Windows launcher, which the Unix wrappers of the
-/// same providers share. Gemini CLI has none: it loads no extension that its
-/// own command didn't install.
+/// The step of `provider` on Windows, if it has one. Gemini CLI has none: it
+/// loads no extension that its own command didn't install.
 pub fn managed_hook_step_v1(provider: &str) -> Option<ManagedHookStepV1> {
-    if provider == "pi" {
-        return Some(ManagedHookStepV1 {
+    match provider {
+        "pi" => Some(ManagedHookStepV1 {
             entry: PI_EXTENSION_FILE,
-            reporter: PI_EXTENSION_FILE,
-            variable: None,
-            argument: Some("--extension"),
-        });
+            activation: ManagedHookActivationV1::Argument("--extension"),
+        }),
+        "qwen-code" => Some(ManagedHookStepV1 {
+            entry: QWEN.extension.0,
+            activation: ManagedHookActivationV1::Installer {
+                variable: QWEN.variable,
+                reporter: QWEN.hook.0,
+            },
+        }),
+        _ => None,
     }
-    (provider == QWEN.provider).then(|| QWEN.step())
 }
 
 /// The exit status of an installer (`managed-antigravity-plugin.mjs`) that put
@@ -394,8 +399,7 @@ fn render(
         .find(|launch| launch.provider == provider);
     let (mut files, launcher, script) = match (provider, extension_launch) {
         (_, Some(launch)) => {
-            let settings = step.clone().unwrap_or_else(|| launch.step());
-            let install = quote(&path(settings.entry));
+            let install = quote(&path(launch.extension.0));
             // A launch on a Dure account moves onto the account's folder
             // first, and the extension installs there.
             let (account, install) = match crate::provider_account_invocation_v1(provider) {
@@ -423,7 +427,7 @@ fn render(
             let script = match (takes_launch_settings(provider), &launch.beside) {
                 (true, _) => format!(
                     "#!/bin/sh\nset -eu\n{account}unset {unset}\nhook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
-                    variable = settings.variable.expect("installer variable"),
+                    variable = launch.variable,
                 ),
                 (false, None) => format!(
                     "#!/bin/sh\nset -u\n{account}unset {unset}\nif hook=$(node {install}); then\n  export {variable}=\"$hook\"\nfi\nexec \"$@\"\n",
@@ -512,14 +516,12 @@ fn render(
             (files, launch.launcher, script)
         }
         ("pi", None) => {
-            let step = step.as_ref().expect("Pi has a launch step");
             let extension = hook((
-                step.entry,
+                PI_EXTENSION_FILE,
                 include_str!("../resources/managed-pi-extension.mjs"),
             ));
             let script = format!(
-                "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" {} {} \"$@\"\n",
-                step.argument.expect("Pi takes an extension argument"),
+                "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension {} \"$@\"\n",
                 quote(&path(extension.name)),
             );
             (
@@ -1095,15 +1097,16 @@ mod launch_tests {
         for (provider, entry, variable) in [
             ("pi", "managed-pi-extension.mjs", None),
             (
+                "gemini",
+                "managed-gemini-extension.mjs",
+                Some("DURE_GEMINI_HOOK_PATH"),
+            ),
+            (
                 "qwen-code",
                 "managed-qwen-extension.mjs",
                 Some("DURE_QWEN_HOOK_PATH"),
             ),
         ] {
-            let step = managed_hook_step_v1(provider).unwrap();
-            assert_eq!(step.entry, entry);
-            assert_eq!(step.variable, variable);
-            assert_eq!(step.argument, variable.is_none().then_some("--extension"));
             let script = if let Some(variable) = variable {
                 let unset = managed_launch_selections_v1().collect::<Vec<_>>().join(" ");
                 format!(
@@ -1120,6 +1123,21 @@ mod launch_tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(unix.files.last().unwrap().contents, script.as_bytes());
+            let Some(step) = managed_hook_step_v1(provider) else {
+                assert_eq!(provider, "gemini");
+                continue;
+            };
+            assert_eq!(step.entry, entry);
+            assert_eq!(
+                step.activation,
+                variable.map_or(
+                    ManagedHookActivationV1::Argument("--extension"),
+                    |variable| ManagedHookActivationV1::Installer {
+                        variable,
+                        reporter: "managed-qwen-hook.mjs",
+                    }
+                )
+            );
             let windows = render(provider, &directory, &runtime, true)
                 .unwrap()
                 .unwrap();

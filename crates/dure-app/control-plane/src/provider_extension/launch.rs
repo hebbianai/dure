@@ -352,14 +352,15 @@ impl AgentProviderImplementation for BundledAgentProvider {
 fn separate_hook<'a>(
     provider: &ProviderIdV1,
     integration: Option<&'a ProviderRuntimeIntegrationV1>,
+    windows: bool,
 ) -> (Option<&'a ProviderRuntimeIntegrationV1>, Option<&'a str>) {
-    if cfg!(windows)
-        && let Some(settings @ ProviderRuntimeIntegrationV1::SettingsFile { .. }) = integration
-        && let Some(step) = dure_app::managed_hook_step_v1(provider.as_str())
-    {
-        return (None, step.published_path(settings));
+    if !windows {
+        return (integration, None);
     }
-    (integration, None)
+    // Another version may have published something this one has no step for.
+    let hook = dure_app::managed_hook_step_v1(provider.as_str())
+        .and_then(|step| step.published_path(integration?));
+    (None, hook)
 }
 
 impl NativeAgentProviders {
@@ -395,7 +396,7 @@ impl NativeAgentProviders {
         let provider_id = request.provider_id;
         let mut plan = native_session_plan(request, project_directory)?;
         let selected = self.native_integration(provider_id)?;
-        let (integration, hook) = separate_hook(provider_id, selected.as_ref());
+        let (integration, hook) = separate_hook(provider_id, selected.as_ref(), cfg!(windows));
         if let Some(integration) = integration {
             integrate_session_launch(
                 self.integrations.as_ref(),
@@ -437,7 +438,7 @@ impl AgentProviderImplementation for NativeAgentProviders {
         )?
         .ok_or_else(missing_launch_plan)?;
         let selected = self.native_integration(provider_id)?;
-        let (integration, hook) = separate_hook(provider_id, selected.as_ref());
+        let (integration, hook) = separate_hook(provider_id, selected.as_ref(), cfg!(windows));
         if let Some(integration) = integration {
             integrate_launch(
                 self.integrations.as_ref(),
@@ -510,4 +511,40 @@ fn structured_session_plan(
             interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_takes_only_a_step_it_knows_and_never_a_wrapper() {
+        let folder = std::env::temp_dir();
+        let path = |name| folder.join(name).to_str().unwrap().to_owned();
+        let qwen = path("managed-qwen-extension.mjs");
+        let settings =
+            |path: &str| ProviderRuntimeIntegrationV1::SettingsFile { path: path.into() };
+        let wrapper = ProviderRuntimeIntegrationV1::CommandWrapper {
+            path: path("qwen.sh"),
+        };
+        for (provider, published, hook) in [
+            ("qwen-code", settings(&qwen), Some(qwen.as_str())),
+            ("qwen-code", settings(&path("another.mjs")), None),
+            ("qwen-code", wrapper, None),
+            (
+                "gemini",
+                settings(&path("managed-gemini-extension.mjs")),
+                None,
+            ),
+        ] {
+            let provider = ProviderIdV1::new(provider).unwrap();
+            assert_eq!(
+                separate_hook(&provider, Some(&published), true),
+                (None, hook)
+            );
+            assert_eq!(separate_hook(&provider, None, true), (None, None));
+            let unix = separate_hook(&provider, Some(&published), false);
+            assert_eq!(unix, (Some(&published), None));
+        }
+    }
 }

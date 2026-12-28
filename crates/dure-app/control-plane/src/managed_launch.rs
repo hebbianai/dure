@@ -11,6 +11,7 @@ use std::os::windows::io::AsHandle as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dure_app::{ManagedHookActivationV1, ManagedHookStepV1};
 use dure_provider_adapter::managed_environment::{INHERITED_LAUNCH_KEYS, WindowsLaunch};
 use dure_provider_adapter::program_files::{starting, windows_node};
 #[cfg(windows)]
@@ -21,12 +22,12 @@ use tokio::signal::windows::{ctrl_break, ctrl_c};
 /// Runs the agent that `arguments` name to its end and returns its exit code.
 /// A setup command runs first, and when it fails its exit code is returned
 /// and the agent doesn't start.
-#[cfg(windows)]
 ///
 /// # Errors
 ///
 /// The arguments are not a launch, Git for Windows is missing for the setup
 /// command, or a program doesn't start.
+#[cfg(windows)]
 pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
     let launch = WindowsLaunch::parse(arguments)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a managed launch"))?;
@@ -50,11 +51,11 @@ pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
 /// Runs `command` to its end as if it were this process, in the same console,
 /// and returns its exit code. It ends with this process; what it started, such
 /// as a backend, does not.
-#[cfg(windows)]
 ///
 /// # Errors
 ///
 /// The program doesn't start.
+#[cfg(windows)]
 pub fn run_in_this_console(command: &mut Command) -> io::Result<i32> {
     // Ctrl+C reaches every program of the console, and is the program's to
     // answer. While someone listens for it, it doesn't end this process, and
@@ -96,50 +97,64 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
     if let Some(path) = &path {
         command.env("PATH", path);
     }
-    let node = || {
-        if script.is_some() {
+    // Qwen Code's extension is shared: its hook asks for Node in every
+    // launch, also in one of a channel that published no integration.
+    let node = if is_qwen(launch) {
+        let node = if script.is_some() {
             Ok(program)
         } else {
             windows_node(&program, search.as_deref())
-        }
-    };
-    if let Some(entry) = launch.hook {
-        if let Err(error) = apply_hook(&mut command, Path::new(entry), node, path.as_deref()) {
-            let _ = writeln!(
-                io::stderr(),
-                "Dure: starting without activity reporting ({entry}): {error}"
-            );
-        }
+        };
+        see_to_node(&mut command, node.as_deref().ok(), path.as_deref()).and(node)
     } else {
-        // A shared extension may still run its inert command in a channel
-        // that did not publish an integration.
-        use hmux_runtime_contract::windows_launch::{is_of_npm_package, windows_executable_name};
-        if windows_executable_name(launch.program).eq_ignore_ascii_case("qwen")
-            || is_of_npm_package("qwen", launch.program)
-        {
-            let _ = see_to_node(&mut command, node(), path.as_deref());
-        }
+        Err(io::ErrorKind::NotFound.into())
+    };
+    if let Some(entry) = launch.hook
+        && let Err(error) = apply_hook(&mut command, Path::new(entry), node)
+    {
+        let _ = writeln!(
+            io::stderr(),
+            "Dure: starting without activity reporting ({entry}): {error}"
+        );
     }
     command.args(launch.arguments);
     Ok(command)
 }
 
-/// The hook's shell looks for `node.exe` on the agent's PATH. Leaves out the
-/// entries that name a folder in the project, and adds the agent's own Node
-/// behind the others, so what they find stays the same.
+fn is_qwen(launch: &WindowsLaunch<'_>) -> bool {
+    use hmux_runtime_contract::windows_launch::{is_of_npm_package, windows_executable_name};
+    let installs = |entry: &str| {
+        step_of(Path::new(entry)).is_some_and(|step| {
+            matches!(step.activation, ManagedHookActivationV1::Installer { .. })
+        })
+    };
+    windows_executable_name(launch.program).eq_ignore_ascii_case("qwen")
+        || is_of_npm_package("qwen", launch.program)
+        || launch.hook.is_some_and(installs)
+}
+
+fn step_of(entry: &Path) -> Option<ManagedHookStepV1> {
+    dure_app::MANAGED_HOOK_PROVIDERS_V1
+        .into_iter()
+        .filter_map(dure_app::managed_hook_step_v1)
+        .find(|step| entry.file_name() == Some(step.entry.as_ref()))
+}
+
+/// The agent looks for the hook's `node.exe` on its PATH, and would take a
+/// relative entry from the project's folder. So the agent gets no relative
+/// entries, and its own Node behind the others when they have none.
 fn see_to_node(
     agent: &mut Command,
-    node: io::Result<PathBuf>,
+    node: Option<&Path>,
     path: Option<&std::ffi::OsStr>,
-) -> io::Result<PathBuf> {
+) -> io::Result<()> {
     let mut folders: Vec<_> = std::env::split_paths(path.unwrap_or_default())
         .filter(|folder| folder.is_absolute())
         .collect();
-    if let Some(own) = node.as_ref().ok().and_then(|node| node.parent())
+    let has_node = |folder: &PathBuf| folder.join("node.exe").is_file();
+    if let Some(own) = node.and_then(Path::parent)
         && own.is_absolute()
-        && !folders
-            .iter()
-            .any(|folder| folder.join("node.exe").is_file())
+        && !folders.iter().any(has_node)
     {
         folders.push(own.to_owned());
     }
@@ -147,56 +162,45 @@ fn see_to_node(
         "PATH",
         std::env::join_paths(folders).map_err(io::Error::other)?,
     );
-    node
+    Ok(())
 }
 
 /// Only change the agent's argv or activate a reporter after all checks
 /// succeed. The installer's stderr belongs to the agent's terminal.
-fn apply_hook(
-    agent: &mut Command,
-    entry: &Path,
-    node: impl FnOnce() -> io::Result<PathBuf>,
-    path: Option<&std::ffi::OsStr>,
-) -> io::Result<()> {
+fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> io::Result<()> {
     use dure_private_files::{assert_owner_directory, assert_owner_regular_file};
+    use std::process::Stdio;
 
     let entry = dunce::simplified(entry);
     let directory = entry
         .parent()
         .filter(|p| p.is_absolute())
         .ok_or_else(|| io::Error::other("expected an absolute hook path"))?;
-    let step = dure_app::MANAGED_HOOK_PROVIDERS_V1
-        .into_iter()
-        .filter_map(dure_app::managed_hook_step_v1)
-        .find(|step| entry.file_name() == Some(step.entry.as_ref()))
-        .ok_or_else(|| io::Error::other("unknown hook file"))?;
-    let node = step.variable.map(|_| see_to_node(agent, node(), path));
+    let step = step_of(entry).ok_or_else(|| io::Error::other("unknown hook file"))?;
     assert_owner_directory(directory).map_err(io::Error::other)?;
     for file in step.files() {
         assert_owner_regular_file(&directory.join(file)).map_err(io::Error::other)?;
     }
-    if let Some(argument) = step.argument {
-        agent.arg(argument).arg(entry);
-    } else if let (Some(variable), Some(node)) = (step.variable, node) {
-        let node = node?;
-        let mut installer = Command::new(&node);
-        clear_hooks(&mut installer);
-        let output = installer
-            .arg(entry)
-            .stderr(std::process::Stdio::inherit())
-            .output()?;
-        if !output.status.success() {
-            return Err(io::Error::other(format!(
-                "hook installer exited with {}",
-                output.status
-            )));
+    match step.activation {
+        ManagedHookActivationV1::Argument(flag) => {
+            agent.arg(flag).arg(entry);
         }
-        let answer = String::from_utf8(output.stdout).map_err(io::Error::other)?;
-        let hook = Path::new(answer.trim_end_matches(['\r', '\n']));
-        if hook != directory.join(step.reporter) {
-            return Err(io::Error::other("unexpected hook installer answer"));
+        ManagedHookActivationV1::Installer { variable, reporter } => {
+            let mut installer = Command::new(node?);
+            clear_hooks(&mut installer);
+            // Its answer is the reporter beside it, which is checked above.
+            let status = installer
+                .arg(entry)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other(format!(
+                    "hook installer exited with {status}"
+                )));
+            }
+            agent.env(variable, directory.join(reporter));
         }
-        agent.env(variable, hook);
     }
     Ok(())
 }
@@ -236,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hook_only_activates_with_private_files_and_a_valid_installer_answer() {
+    fn a_hook_only_activates_with_private_files_and_a_finished_installer() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("channel & hooks");
         dure_private_files::create_private_directory(&folder).unwrap();
@@ -262,7 +266,8 @@ mod tests {
         let prepare = |entry: &Path| {
             let mut command = Command::new(&node);
             command.arg("agent.js");
-            let result = apply_hook(&mut command, entry, || Ok(node.clone()), Some(&path));
+            see_to_node(&mut command, Some(&node), Some(&path)).unwrap();
+            let result = apply_hook(&mut command, entry, Ok(node.clone()));
             command.arg("--resume").arg("a & b");
             (command, result)
         };
@@ -300,24 +305,15 @@ mod tests {
             );
         }
         let variable = "DURE_QWEN_HOOK_PATH";
-        for script in [
-            "process.exit(9)",
-            "console.log('relative')",
-            "console.log('')",
-        ] {
-            write(&input, script.as_bytes());
-            let (command, result) = prepare(&input);
-            assert!(result.is_err());
-            assert!(
-                !command
-                    .get_envs()
-                    .any(|(key, value)| key == variable && value.is_some())
-            );
-        }
-        write(
-            &input,
-            b"console.log(process.argv[1].replace('-extension.mjs', '-hook.mjs'))",
+        write(&input, b"process.exit(9)");
+        let (command, result) = prepare(&input);
+        assert!(result.is_err());
+        assert!(
+            !command
+                .get_envs()
+                .any(|(key, value)| key == variable && value.is_some())
         );
+        write(&input, b"");
         let (command, result) = prepare(&input);
         result.unwrap();
         let env = |name: &str| {

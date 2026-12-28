@@ -649,7 +649,11 @@ pub(crate) fn prepare_managed_exec_with_prefix(
     let hook = dure_app::managed_hook_step_v1(provider_id)
         .and_then(|_| managed_hook_executable(provider_id))
         .filter(|name| command == *name || command.starts_with(&format!("{name} ")))
-        .and_then(|_| integrations::published_hook_path(provider_id, &channel).ok());
+        .and_then(|name| {
+            integrations::published_hook_path(provider_id, &channel)
+                .map_err(|error| eprintln!("starting {name} without activity reporting: {error}"))
+                .ok()
+        });
     #[cfg(windows)]
     render_managed_exec_from(
         &command,
