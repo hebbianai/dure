@@ -2916,7 +2916,7 @@ async fn limit_setup(
     claude_dialogs: &[(&str, &str)],
     converse: &[&str],
     extra: &[(&str, &str)],
-) -> (Watched, PushToken, Vec<AgentIdV1>) {
+) -> (Watched, String, Vec<AgentIdV1>) {
     let mut watched = Watched::hosting().await;
     let phone = watched.phone("aa", PushPreference::All);
     watched
@@ -3010,7 +3010,7 @@ fn limit_watch(
 ) -> (
     HostPass,
     AlertWatch,
-    tokio::sync::broadcast::Receiver<crate::phone_hub::notices::NoticeEvent>,
+    tokio::sync::mpsc::Receiver<crate::phone_hub::notices::FeedEvent>,
 ) {
     let (_, evs) = st.phone_hub.notices.join().unwrap();
     let clk = Arc::clone(&watched.clock);
