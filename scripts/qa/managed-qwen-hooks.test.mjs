@@ -101,7 +101,7 @@ test("subagent, unknown and unfenced events cannot report main activity", () => 
   }
 });
 
-test("only a registered Qwen editor restarting after its own clean end announces a move", (t) => {
+function restartFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-qwen-restart-"));
   t.after(() => fs.rmSync(root, { recursive: true }));
   const env = { ...fence, QWEN_HOME: root, DURE_QWEN_HOOK_PATH: prepareQwenExtension(root, { QWEN_HOME: root }) };
@@ -118,7 +118,8 @@ test("only a registered Qwen editor restarting after its own clean end announces
     "#!/usr/bin/env node",
     "const fs = require('node:fs');",
     "fs.writeFileSync(process.env.RECEIPT, fs.readFileSync(0).subarray(4));",
-    "process.stdout.write('XXXX' + JSON.stringify({ state: process.env.RESULT || 'completed' }));",
+    "if (process.env.RESULT === 'timeout') setTimeout(() => {}, 10000);",
+    "else process.stdout.write('XXXX' + JSON.stringify({ state: process.env.RESULT || 'completed' }));",
   ].join("\n"), { mode: 0o700 });
   fs.copyFileSync(new URL("managed-hook-report.mjs", resources), path.join(root, "managed-hook-report.mjs"));
   fs.writeFileSync(env.DURE_QWEN_HOOK_PATH, fs.readFileSync(new URL("managed-qwen-hook.mjs", resources), "utf8")
@@ -136,6 +137,11 @@ test("only a registered Qwen editor restarting after its own clean end announces
     }), "{}");
     return fs.existsSync(receipt) ? JSON.parse(fs.readFileSync(receipt)) : undefined;
   };
+  return { env, first, end, next, register, report };
+}
+
+test("only a registered Qwen editor restarting after its own clean end announces a move", (t) => {
+  const { env, first, end, next, register, report } = restartFixture(t);
   register(first.session_id);
   assert.equal(report(first).announcedByProcess, undefined);
   register(next.session_id);
@@ -169,6 +175,54 @@ test("only a registered Qwen editor restarting after its own clean end announces
   const work = report({ ...next, hook_event_name: "UserPromptSubmit" });
   assert.equal(work.announcedByProcess, undefined);
   assert.equal(work.report.working_ttl_ms, "86400000");
+});
+
+function failedStartup(t, result = "refused") {
+  const fixture = restartFixture(t);
+  const { env, first, end, next, register, report } = fixture;
+  register(first.session_id);
+  report(first);
+  report(end);
+  register(next.session_id);
+  assert.equal(report(next, { ...env, RESULT: result }).announcedByProcess, process.pid);
+  const work = event("UserPromptSubmit", { session_id: next.session_id, timestamp: "2026-09-17T10:00:03Z" });
+  return { ...fixture, work };
+}
+
+test("after a refused startup the next accepted Qwen report carries the restart", (t) => {
+  const { env, first, end, next, register, report, work } = failedStartup(t);
+  assert.equal(report(work, { ...env, QWEN_CODE: "1" }), undefined);
+  assert.equal(report(work, { ...env, HMUX_TERMINAL_EPOCH: "other" }).announcedByProcess, undefined);
+  assert.equal(report({ ...work, timestamp: end.timestamp }).announcedByProcess, undefined);
+  assert.equal(report({ ...work, session_id: first.session_id }), undefined);
+  register(next.session_id, "headless");
+  assert.equal(report(work), undefined);
+  register(next.session_id);
+  const moved = report(work);
+  assert.equal(moved.announcedByProcess, process.pid);
+  assert.equal(moved.report.activity, "working");
+  assert.equal(moved.report.conversation_identity.conversation_id, next.session_id);
+  assert.equal(report({ ...work, hook_event_name: "PreToolUse" }).announcedByProcess, undefined);
+});
+
+test("a Qwen completion can carry the restart after a timeout and a refused prompt", (t) => {
+  const { env, next, report, work } = failedStartup(t, "timeout");
+  assert.equal(report(work, { ...env, RESULT: "refused" }).announcedByProcess, process.pid);
+  const stop = event("Stop", { session_id: next.session_id, timestamp: "2026-09-17T10:00:04Z",
+    last_assistant_message: "Done" });
+  const moved = report(stop);
+  assert.equal(moved.announcedByProcess, process.pid);
+  assert.equal(moved.report.turn_completed, true);
+  assert.equal(report(stop).announcedByProcess, undefined);
+});
+
+test("an accepted Qwen end can finish one restart and authorize the next", (t) => {
+  const { end, next, register, report } = failedStartup(t);
+  const ended = report({ ...end, session_id: next.session_id, timestamp: "2026-09-17T10:00:03Z" });
+  assert.equal(ended.announcedByProcess, process.pid);
+  const third = { ...next, session_id: "dcbed437-6481-43ec-9c83-b3a10debd0ae", timestamp: "2026-09-17T10:00:04Z" };
+  register(third.session_id);
+  assert.equal(report(third).announcedByProcess, process.pid);
 });
 
 test("a launch cleans up only stale Qwen ends in its own private hook directory", (t) => {

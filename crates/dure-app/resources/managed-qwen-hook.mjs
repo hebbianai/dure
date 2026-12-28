@@ -29,7 +29,9 @@ function editor(input, environment) {
 const endFile = (fence) => fileURLToPath(import.meta.url) + "." + digest(fence) + ".ended";
 
 function restartingEditor(input, fence) {
-  if (input.hook_event_name !== "SessionStart" || input.source !== "startup" || process.ppid <= 1) return;
+  // Qwen need not repeat a lost SessionStart. The registered editor can
+  // announce the same move with its next report until one is accepted.
+  if (process.ppid <= 1 || (input.hook_event_name === "SessionStart" && input.source !== "startup")) return;
   try {
     const end = JSON.parse(fs.readFileSync(endFile(fence), "utf8"));
     if (Date.parse(input.timestamp) > end.at && input.session_id !== end.id) {
@@ -100,9 +102,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
     const file = endFile(request.expectedFence);
     try {
       if (request.announcedByProcess !== undefined) {
-        // A refused startup must leave the end for the actual editor.
         fs.unlinkSync(file);
-      } else if (event.hook_event_name === "SessionEnd" && event.reason === "prompt_input_exit"
+      }
+      // The first delivered report may itself end the replacement session.
+      if (event.hook_event_name === "SessionEnd" && event.reason === "prompt_input_exit"
         && editor(event, process.env)) {
         fs.writeFileSync(file, JSON.stringify({ id: event.session_id, at: Date.parse(event.timestamp) }),
           { mode: 0o600, flag: "wx" });
