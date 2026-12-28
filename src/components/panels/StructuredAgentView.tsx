@@ -224,7 +224,6 @@ function StructuredAgentViewContent({
 		targetAccountId: presentation.failedAccountId,
 		alternativeId: presentation.failedAlternativeAccountId,
 		choiceOf: accountChoices.choiceOf,
-		addAccount: manageAccounts ?? signIn.actions?.add,
 	});
 	const conversationFailure =
 		(localFailure?.scope === "conversation"

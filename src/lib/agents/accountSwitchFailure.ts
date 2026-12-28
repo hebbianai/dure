@@ -99,10 +99,11 @@ export class AccountSwitchFailure extends Error {
 	}
 }
 
-/** Word conflicting own entries `{ names, more }` in the app's locale, ending
- * with "Nothing was changed." (#2733, #3530). */
+/** Word conflicting own entries `{ names, more }` in the app's locale, naming
+ * `account` when known and ending with "Nothing was changed." (#2733, #3530). */
 function accountFolderConflictSentence(
 	entries: AccountFolderEntries,
+	account?: string,
 ): string {
 	const { names, more } = entries;
 	const listed = listOf(
@@ -110,18 +111,29 @@ function accountFolderConflictSentence(
 			? [...names, t("agents.accountSwitch.moreEntries", { count: more })]
 			: names,
 	);
-	return unchanged(t("agents.accountSwitch.accountFolder", { entries: listed }));
+	return unchanged(
+		account
+			? t("agents.accountSwitch.accountFolderNamed", {
+					account,
+					entries: listed,
+				})
+			: t("agents.accountSwitch.accountFolder", { entries: listed }),
+	);
 }
 
-/** Build an occupied-folder failure from a backend refusal, carrying any
- * backend-suggested alternative account (#3530). */
+/** Build an occupied-folder failure from a backend refusal, carrying the
+ * target account's display name and any backend-suggested alternative (#3530). */
 function occupiedFolderFailure(
 	entries: AccountFolderEntries,
-	options?: { refusal?: DureBackendRequestError; alternative?: string },
+	options?: {
+		account?: string;
+		refusal?: DureBackendRequestError;
+		alternative?: string;
+	},
 ): AccountSwitchFailure {
 	return new AccountSwitchFailure(
 		FOLDER_IN_USE,
-		accountFolderConflictSentence(entries),
+		accountFolderConflictSentence(entries, options?.account),
 		options?.refusal,
 		options?.alternative,
 	);
@@ -153,28 +165,25 @@ export function occupiedFolderAlternative(failure: unknown): string | undefined 
 	return undefined;
 }
 
-/** Recovery actions offered beside an occupied-folder refusal (#3530):
+/** Recovery action offered beside an occupied-folder refusal (#3530):
  * the backend's authoritative `details.alternative` (resolved only to its
- * display choice, never re-filtered against stale cached `blockedProfiles`)
- * and/or separate sign-in. Shared by Terminal, Work, and Chat switchers. */
+ * display choice, never re-filtered against stale cached `blockedProfiles`).
+ * Shared by Terminal, Work, and Chat switchers. */
 export function occupiedFolderConflictOffer({
 	failure,
 	currentAccountId,
 	targetAccountId,
 	alternativeId,
 	choiceOf,
-	addAccount,
 }: {
 	failure: string | undefined;
 	currentAccountId: string | null | undefined;
 	targetAccountId: string | null | undefined;
 	alternativeId: string | undefined;
 	choiceOf(id: string | null | undefined): AccountChoice | undefined;
-	addAccount?: () => void;
 }):
 	| {
-			readonly switchAlternative?: { readonly id: string; readonly name: string };
-			readonly addAccount?: () => void;
+			readonly switchAlternative: { readonly id: string; readonly name: string };
 	  }
 	| undefined {
 	if (!failure || !isOccupiedFolderFailure(failure)) return undefined;
@@ -191,17 +200,12 @@ export function occupiedFolderConflictOffer({
 		preferred.id !== targetCanonical
 			? preferred
 			: undefined;
-	if (!altChoice && !addAccount) return undefined;
+	if (!altChoice) return undefined;
 	return {
-		...(altChoice
-			? {
-					switchAlternative: {
-						id: altChoice.id,
-						name: accountChoiceLabel(altChoice),
-					},
-				}
-			: {}),
-		...(addAccount ? { addAccount } : {}),
+		switchAlternative: {
+			id: altChoice.id,
+			name: accountChoiceLabel(altChoice),
+		},
 	};
 }
 
@@ -230,6 +234,7 @@ function textOf(failure: unknown): string {
  * Undefined for any other failure. */
 export function accountSwitchFailureSentence(
 	failure: unknown,
+	account?: string,
 ): string | undefined {
 	if (failure instanceof AccountSwitchFailure) return failure.sentence;
 	const text = textOf(failure);
@@ -237,7 +242,7 @@ export function accountSwitchFailureSentence(
 	if (worded) return worded[2];
 	if (text === PARKED) return stopped(t("agents.accountSwitch.unfinished"));
 	const entries = accountFolderEntries(text);
-	if (entries) return accountFolderConflictSentence(entries);
+	if (entries) return accountFolderConflictSentence(entries, account);
 	return isSharingRefusal(text) ? unchanged(reason(text, {})) : undefined;
 }
 
@@ -555,7 +560,11 @@ export async function accountSwitchFailure(
 		) {
 			const entries = accountFolderEntries(error.message);
 			return entries
-				? occupiedFolderFailure(entries, { refusal: error, alternative })
+				? occupiedFolderFailure(entries, {
+						account: accountName(targetCredentialId),
+						refusal: error,
+						alternative,
+					})
 				: new AccountSwitchFailure(
 						FOLDER_IN_USE,
 						t("agents.accountSwitch.targetCheck", {

@@ -51,7 +51,7 @@ function loginStatus(
 	localUsage: boolean,
 ): string | undefined {
 	if (row.id === null) return undefined;
-	if (row.blocked) return t("agents.status.folderInUse");
+	if (row.blocked) return t("agents.status.hasOwnFiles");
 	if (row.reading?.signedIn === false)
 		return accountSignedOutText(row.reading.signedOut, provider);
 	if (row.reading && !localUsage)

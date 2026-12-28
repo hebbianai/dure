@@ -59,21 +59,18 @@ async function render() {
 				: ALL.slice(0, 3);
 	const showConflict = scene !== "menu";
 	const conflictSentence = t("agents.accountSwitch.unchanged", {
-		reason: t("agents.accountSwitch.accountFolder", {
+		reason: t("agents.accountSwitch.accountFolderNamed", {
+			account: "work",
 			entries: listOf(["skills", "sessions"]),
 		}),
 	});
 	const failure = showConflict
 		? `account_switch_folder_in_use: ${conflictSentence}`
 		: undefined;
-	const folderConflict = showConflict
-		? {
-				...(scene !== "empty"
-					? { switchAlternative: { id: "codex-spare", name: "spare" } }
-					: {}),
-				addAccount: () => {},
-			}
-		: undefined;
+	const folderConflict =
+		showConflict && scene !== "empty"
+			? { switchAlternative: { id: "codex-spare", name: "spare" } }
+			: undefined;
 
 	createRoot(document.getElementById("root") as HTMLElement).render(
 		<main

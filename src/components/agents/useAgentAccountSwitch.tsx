@@ -241,7 +241,12 @@ export function useAgentAccountSwitch({
 				targetId: targetAccountId ?? null,
 				alternativeId: occupiedFolderAlternative(error),
 			});
-			const sentence = accountSwitchFailureSentence(error);
+			const sentence = accountSwitchFailureSentence(
+				error,
+				targetAccountId !== undefined
+					? nameOfAccount(targetAccountId)
+					: undefined,
+			);
 			setAccountFailure(
 				error instanceof Error &&
 					error.message.startsWith("account_switch_folder_in_use:")
@@ -480,7 +485,6 @@ export function useAgentAccountSwitch({
 		targetAccountId: occupiedConflict?.targetId,
 		alternativeId: occupiedConflict?.alternativeId,
 		choiceOf: accountChoices.choiceOf,
-		addAccount: manageAccounts ?? signIn.actions?.add,
 	});
 
 	return {

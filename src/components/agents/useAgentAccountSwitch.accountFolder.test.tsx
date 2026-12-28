@@ -118,7 +118,8 @@ describe("a switch to an account whose folder has entries of its own (#2733, #35
 			openMenu();
 			fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
 			await waitFor(() => expect(port.switch).toHaveBeenCalledWith("work"));
-			const said = t("agents.accountSwitch.accountFolder", {
+			const said = t("agents.accountSwitch.accountFolderNamed", {
+				account: "Work",
 				entries: "skills",
 			});
 			await waitFor(() =>
@@ -135,16 +136,23 @@ describe("a switch to an account whose folder has entries of its own (#2733, #35
 				expect(menu.textContent).toContain(
 					t("work.new.switchAccount", { account: "Spare" }),
 				);
+				expect(menu.textContent).not.toContain(
+					t("agents.accountSwitch.chooseOrAdd"),
+				);
 			} else {
 				expect(menu.textContent).not.toContain(
 					t("work.new.switchAccount", { account: "Spare" }),
 				);
+				expect(menu.textContent).toContain(
+					t("agents.accountSwitch.chooseOrAdd"),
+				);
 			}
-			expect(menu.textContent).toContain(t("agents.account.signInSeparately"));
+			// "Add account…" at the bottom stays the one place to add.
+			expect(menu.textContent).toContain(t("agents.account.add"));
 		});
 	}
 
-	it("marks a blocked target from provider_recovery.get as Folder in use, lets the backend decide live, and offers Spare + separate sign-in on refusal (#3530)", async () => {
+	it("marks a blocked target from provider_recovery.get as Has its own files, lets the backend decide live, and offers Spare on refusal (#3530)", async () => {
 		const workProfile = {
 			schemaVersion: 1,
 			providerId: "codex",
@@ -188,7 +196,7 @@ describe("a switch to an account whose folder has entries of its own (#2733, #35
 		openMenu();
 		const menu = await screen.findByRole("menu");
 		await waitFor(() =>
-			expect(menu.textContent).toContain(t("agents.status.folderInUse")),
+			expect(menu.textContent).toContain(t("agents.status.hasOwnFiles")),
 		);
 		// Clicking still asks the backend live so a freshly cleared folder is
 		// never falsely blocked by a stale cache; a still-occupied folder
@@ -204,7 +212,10 @@ describe("a switch to an account whose folder has entries of its own (#2733, #35
 		openMenu();
 		const afterMenu = await screen.findByRole("menu");
 		expect(afterMenu.textContent).toContain(
-			t("agents.accountSwitch.accountFolder", { entries: "sessions" }),
+			t("agents.accountSwitch.accountFolderNamed", {
+				account: "Work",
+				entries: "sessions",
+			}),
 		);
 		// Clicking the suggested alternative switches cleanly with no extra prompt.
 		fireEvent.click(

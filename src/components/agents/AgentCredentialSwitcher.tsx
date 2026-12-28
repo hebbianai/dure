@@ -3,7 +3,6 @@ import {
 	Clock3,
 	KeyRound,
 	LogIn,
-	Plus,
 	Upload,
 	UserCog,
 	X,
@@ -98,11 +97,10 @@ interface AgentCredentialSwitcherProps {
 	/** The account on this computer a failed switch was moving to, and its
 	 * sign-in, offered beside a failure that found it signed out (#2662). */
 	signInTarget?: { name: string; signIn: () => void };
-	/** Recovery actions offered beside an occupied-folder conflict (#3530):
-	 * switch to the next account with room and/or sign in separately. */
+	/** Recovery action offered beside an occupied-folder conflict (#3530):
+	 * switch to the backend-suggested alternative account with room. */
 	folderConflict?: {
-		switchAlternative?: { id: string; name: string };
-		addAccount?: () => void;
+		switchAlternative: { id: string; name: string };
 	};
 	/** Lets the owning pane open the menu, e.g. from a sign-in recovery. */
 	open?: boolean;
@@ -169,10 +167,10 @@ export function AgentCredentialSwitcher({
 	// sign-in under the failure (#2662).
 	const signedOut =
 		signInTarget && targetSignedOutFailure(settled, signInTarget.name);
-	const occupiedFolder =
-		folderConflict &&
-		(folderConflict.switchAlternative || folderConflict.addAccount) &&
-		isOccupiedFolderFailure(settled);
+	const occupiedFolder = isOccupiedFolderFailure(settled);
+	const occupiedAlternative = occupiedFolder
+		? folderConflict?.switchAlternative
+		: undefined;
 	const failure = missingLogin || signedOut || settled;
 	const named = (account: AccountChoice) => ({
 		id: account.id,
@@ -274,7 +272,9 @@ export function AgentCredentialSwitcher({
 				label.state !== "ready" ? (
 					<>
 						<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
-							{label.header}
+							{occupiedFolder && !occupiedAlternative
+								? `${label.header} ${t("agents.accountSwitch.chooseOrAdd")}`
+								: label.header}
 						</DropdownMenuLabel>
 						{missingLogin && (
 							<>
@@ -300,31 +300,19 @@ export function AgentCredentialSwitcher({
 								<DropdownMenuSeparator />
 							</>
 						)}
-						{occupiedFolder && (
+						{occupiedAlternative && (
 							<>
-								{folderConflict.switchAlternative && (
-									<DropdownMenuItem
-										disabled={mutationDisabled}
-										onSelect={() =>
-											switchAccount(folderConflict.switchAlternative!.id)
-										}
-									>
-										<KeyRound />
-										<span className="text-xs">
-											{t("work.new.switchAccount", {
-												account: folderConflict.switchAlternative.name,
-											})}
-										</span>
-									</DropdownMenuItem>
-								)}
-								{folderConflict.addAccount && (
-									<DropdownMenuItem onSelect={folderConflict.addAccount}>
-										<Plus />
-										<span className="text-xs">
-											{t("agents.account.signInSeparately")}
-										</span>
-									</DropdownMenuItem>
-								)}
+								<DropdownMenuItem
+									disabled={mutationDisabled}
+									onSelect={() => switchAccount(occupiedAlternative.id)}
+								>
+									<KeyRound />
+									<span className="text-xs">
+										{t("work.new.switchAccount", {
+											account: occupiedAlternative.name,
+										})}
+									</span>
+								</DropdownMenuItem>
 								<DropdownMenuSeparator />
 							</>
 						)}

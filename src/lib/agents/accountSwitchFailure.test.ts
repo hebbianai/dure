@@ -337,7 +337,12 @@ describe("why an account switch did not happen (#2046)", () => {
 			alternative: "spare",
 		});
 		expect(accountSwitchFailureSentence(ownFailure)).toBe(
-			unchanged(t("agents.accountSwitch.accountFolder", { entries: "skills" })),
+			unchanged(
+				t("agents.accountSwitch.accountFolderNamed", {
+					account: "Work",
+					entries: "skills",
+				}),
+			),
 		);
 		// Survives the large-window command bridge unchanged (#3530).
 		const bridgedRefusal = agentSessionWindowCommandRefusal(ownFailure);
