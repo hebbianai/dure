@@ -17,12 +17,10 @@ import {
 	primeStructuredTerminalViewport,
 	reduceStructuredTerminalViewportRecord,
 } from "@/lib/terminal/state/structuredTerminalViewport";
-import { terminalCarrierClose } from "@/lib/terminal/state/terminalCarrierCloseDisposition";
 import { terminalIntentReceiptFailure } from "@/lib/terminal/state/terminalIntentReceiptPolicy";
 import {
 	acknowledgeTerminalIntentReceipt,
 	createTerminalIntentReceiptSequence,
-	terminalIntentReceiptPendingKinds,
 } from "@/lib/terminal/state/terminalIntentReceiptSequence";
 import { encodeTerminalViewportFollowTailIntent } from "@/lib/terminal/state/terminalViewportIntent";
 import { runTerminalRecordDelivery } from "@/lib/terminal/state/terminalRecordDelivery";
@@ -41,6 +39,7 @@ import {
 	attachStructuredTerminalRecords,
 	type StructuredTerminalCarrierRecord,
 	structuredTerminalAttachmentKey,
+	structuredTerminalPaneAccess,
 } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import type { TerminalDeliveryTiming } from "@/lib/terminal/terminalDeliveryTimingFacts";
 import { useStore } from "@/store";
@@ -60,7 +59,7 @@ import type {
 import { useStructuredTerminalAttachmentRecovery } from "./useStructuredTerminalAttachmentRecovery";
 import { useStructuredTerminalFailurePresentation } from "./useStructuredTerminalFailurePresentation";
 import { useStructuredTerminalOutboundIntents } from "./useStructuredTerminalOutboundIntents";
-import { boundRecoveryOfSizeClose, useStructuredTerminalRecoverAttachment } from "./useStructuredTerminalRecoverAttachment";
+import { useStructuredTerminalRecoverAttachment } from "./useStructuredTerminalRecoverAttachment";
 export function useStructuredTerminalViewportTransport({
 	paneApi,
 	surfaceId,
@@ -85,9 +84,10 @@ export function useStructuredTerminalViewportTransport({
 }: UseStructuredTerminalViewportTransportOptions): StructuredTerminalViewportTransport {
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	const workspaceActive = useWorkspaceRuntimeActive();
-	const [access, setAccess] = useState<HmuxStructuredTerminalAccess>(
+	const [requestedAccess, setAccess] = useState<HmuxStructuredTerminalAccess>(
 		workspaceActive ? "writer" : "hidden",
 	);
+	const access = structuredTerminalPaneAccess(binding, requestedAccess);
 	const attachmentKey = structuredTerminalAttachmentKey(binding);
 	const presentationRoleRef = useRef(presentationRole);
 	presentationRoleRef.current = presentationRole;
@@ -117,13 +117,13 @@ export function useStructuredTerminalViewportTransport({
 	};
 	const attachmentContextRef = useRef(attachmentContext);
 	attachmentContextRef.current = attachmentContext;
-	const presentedAttachmentTokenRef = useRef(attachmentToken);
+	const presentedAttachmentTokenRef = useRef<string | undefined>(attachmentToken);
+	const [stateOnlyToken, setStateOnlyToken] = useState<string>();
 	const eventCursorRef = useRef(createTerminalViewportEventCursor());
 	const recoveryHighWaterRef = useRef<AttachmentRecoveryHighWater>({
 		state: "armed",
 	});
 	const attachReconnectRef = useRef({ attachmentKey, failures: 0 });
-	const sizeClosesRef = useRef<readonly number[]>([]);
 	const failureOwnerKeyRef = useRef<string | null>(null);
 	const upstreamSequenceRef = useRef<UpstreamSequence | undefined>(undefined);
 	const selectedCapabilitiesRef = useRef<ReadonlySet<string>>(new Set());
@@ -228,6 +228,8 @@ export function useStructuredTerminalViewportTransport({
 		handleAttachFailure,
 		reportAttachmentFailure,
 		reportRecoverableFailure,
+		reportCarrierClose,
+		observeRecoveryProgress,
 		resolveFailureWithCompleteFrame,
 	} = useStructuredTerminalAttachmentRecovery({
 		attachmentKey,
@@ -284,6 +286,7 @@ export function useStructuredTerminalViewportTransport({
 			replacementAttachmentToken,
 		};
 		let attachmentLive = true;
+		let stateOnly = false;
 		let initialPresentationBarrierMarked = false;
 		let detachment: Promise<void> | undefined;
 		let detachmentFailureReported = false;
@@ -316,6 +319,7 @@ export function useStructuredTerminalViewportTransport({
 				if (upstreamSequenceRef.current?.attachment === attachment) {
 					observerIdRef.current = undefined;
 					attachedObserverRef.current = undefined;
+					if (stateOnly) setStateOnlyToken(undefined);
 				}
 			}
 			if (!detachment) {
@@ -359,7 +363,6 @@ export function useStructuredTerminalViewportTransport({
 			pendingRecoveryFailureRef.current = null;
 			failure.clear();
 		}
-		const requireInitialViewportFrame = retainLastCompletePresentation;
 		observerIdRef.current = observerId;
 		attachedObserverRef.current = undefined;
 		selectedCapabilitiesRef.current = new Set();
@@ -504,11 +507,15 @@ export function useStructuredTerminalViewportTransport({
 						sequence.lastObservedInputOutputRecordId =
 							inputOutputTiming.inputRecordId;
 					}
-					eventCursorRef.current = observeTerminalViewportEventHighWater(
-						eventCursorRef.current,
-						reduction.replica.terminalEpoch ?? "",
-						reduction.replica.frame?.frame.throughEventId ?? 0n,
-					);
+					// Alerts replay the last picture before exit, even after newer bells.
+					const through = reduction.replica.frame?.frame.throughEventId ?? 0n;
+					if (access !== "alerts" || through >= eventCursorRef.current.throughEventId) {
+						eventCursorRef.current = observeTerminalViewportEventHighWater(
+							eventCursorRef.current,
+							reduction.replica.terminalEpoch ?? "",
+							through,
+						);
+					}
 					const previousViewportTitle = replicaRef.current.frame?.frame.title;
 					replicaRef.current = reduction.replica;
 					const viewportTitle = reduction.replica.frame?.frame.title;
@@ -568,19 +575,7 @@ export function useStructuredTerminalViewportTransport({
 						resolveFailureWithCompleteFrame(attachment);
 					}
 					if (!sequence.failed) {
-						const recoveryHighWater = recoveryHighWaterRef.current;
-						if (recoveryHighWater.state === "waiting_for_seed") {
-							recoveryHighWaterRef.current = {
-								state: "waiting_for_progress",
-								projectionRevision: reduction.replica.projectionRevision,
-							};
-						} else if (
-							recoveryHighWater.state === "waiting_for_progress" &&
-							reduction.replica.projectionRevision >
-								recoveryHighWater.projectionRevision
-						) {
-							recoveryHighWaterRef.current = { state: "armed" };
-						}
+						observeRecoveryProgress("viewport", reduction.replica.projectionRevision);
 					}
 					return true;
 				}
@@ -630,6 +625,7 @@ export function useStructuredTerminalViewportTransport({
 						useStore.getState().setSessionAgent(sessionId, identity.agent);
 					},
 					agentRuntimeState: (_sessionId, state, heldDraft) => {
+						if (stateOnly) observeRecoveryProgress("runtime", state.revision);
 						runtimeObservation.publish(state);
 						onHeldDraftRef.current?.(heldDraft);
 					},
@@ -650,30 +646,22 @@ export function useStructuredTerminalViewportTransport({
 			}
 			if ((exited || record.kind === "closed") && replicaRef.current.frame) {
 				commitPresentation(attachment, exited ? endedTerminalViewport(replicaRef.current) : replicaRef.current);
+			} else if (exited && stateOnly) {
+				// End the picture on screen without adopting it as this observer's viewport.
+				const shown = lastGoodPresentationRef.current;
+				if (
+					shown?.attachmentKey === attachmentKey &&
+					shown.replica.terminalEpoch === agentRuntimeFence?.terminalEpoch
+				) {
+					setReplica(endedTerminalViewport(shown.replica));
+				}
 			}
 			if (record.kind === "provider_conversation_identity") {
 				const { sessionId, providerId } = record.identity;
 				useStore.getState().setSessionAgent(sessionId, providerId);
 				onProviderConversationIdentityRef.current?.(record.identity, binding);
 			} else if (record.kind === "closed") {
-				const sequence = upstreamSequenceRef.current;
-				const pending =
-					sequence?.attachment === attachment
-						? terminalIntentReceiptPendingKinds(sequence.receipts)
-						: null;
-				// Posture is projected from the Host, never re-derived from the code.
-				const close = terminalCarrierClose({
-					code: record.code,
-					message: record.message,
-					retryDirective: record.retryDirective,
-					pendingInput: pending?.input === true,
-				});
-				boundRecoveryOfSizeClose(record.code, sizeClosesRef, recoveryHighWaterRef);
-				if (close.disposition === "recoverable") {
-					reportRecoverableFailure(attachment, "carrier_closed", close.cause);
-				} else {
-					reportAttachmentFailure(attachment, close.cause);
-				}
+				reportCarrierClose(attachment, record, upstreamSequenceRef.current, stateOnly);
 				return false;
 			} else if (record.kind === "control" && record.body?.kind === "exit") {
 				onExitRef.current?.(decodeHmuxSessionExitReceipt(record.body.payload));
@@ -723,7 +711,7 @@ export function useStructuredTerminalViewportTransport({
 								: receipt.backendCommandUs / 1_000,
 						frontendInvokeMs: Math.max(0, performance.now() - attachStartedAt),
 					}),
-				requireInitialViewportFrame,
+				requireInitialViewportFrame: retainLastCompletePresentation,
 				signal: attachmentAbortController.signal,
 				isCurrent: () => attachmentLive && isCurrentAttachment(attachment),
 				onScreen,
@@ -767,15 +755,19 @@ export function useStructuredTerminalViewportTransport({
 					return;
 				}
 				attachReconnectRef.current.failures = 0;
-				setTerminalCellLimit(surfaceId, attachedSurface.maxCells);
-				const primed = primeStructuredTerminalViewport(
-					observerId,
-					attachedSurface,
-				);
-				selectedCapabilitiesRef.current = new Set(
-					attachedSurface.selectedCapabilities,
-				);
-				replicaRef.current = primed;
+				selectedCapabilitiesRef.current = new Set(attachedSurface.selectedCapabilities);
+				if (attachedSurface.runtimeStateOnly) {
+					// The Host has no viewport revision to prime or frame to wait for.
+					stateOnly = true;
+					// A returning writer can reuse its old token before its first frame arrives.
+					presentedAttachmentTokenRef.current = undefined;
+					setStateOnlyToken(attachmentToken);
+					onPaneConnectionStateRef.current?.("live");
+					resolveFailureWithCompleteFrame(attachment);
+				} else {
+					setTerminalCellLimit(surfaceId, attachedSurface.maxCells);
+					replicaRef.current = primeStructuredTerminalViewport(observerId, attachedSurface);
+				}
 				agentRuntimeFence = {
 					sessionId: binding.sessionId,
 					terminalEpoch: attachedSurface.terminalEpoch,
@@ -800,7 +792,7 @@ export function useStructuredTerminalViewportTransport({
 					presentedAttachmentTokenRef.current = attachment.attachmentToken;
 					markInitialPresentationBarrier();
 					setReplica(replicaRef.current);
-				} else if (!retainLastCompletePresentation) {
+				} else if (!stateOnly && !retainLastCompletePresentation) {
 					presentedAttachmentTokenRef.current = attachmentToken;
 					setReplica(replicaRef.current);
 				}
@@ -854,7 +846,8 @@ export function useStructuredTerminalViewportTransport({
 		failure,
 		handleAttachFailure,
 		reportAttachmentFailure,
-		reportRecoverableFailure,
+		reportCarrierClose,
+		observeRecoveryProgress,
 		publishPace,
 		recoveryAdmission,
 		onScreen,
@@ -868,6 +861,7 @@ export function useStructuredTerminalViewportTransport({
 		writable: access === "writer",
 		replica,
 		readLatestCompleteFrame,
+		stateOnlyAttached: stateOnlyToken === attachmentToken,
 		presentationIsCurrent:
 			presentedAttachmentTokenRef.current === attachmentToken,
 		error,

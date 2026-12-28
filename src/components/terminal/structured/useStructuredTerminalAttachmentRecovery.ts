@@ -16,7 +16,11 @@ import {
 	type TerminalFailureMessageId,
 } from "@/lib/terminal/state/terminalFailurePresentation";
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
+import { terminalCarrierClose } from "@/lib/terminal/state/terminalCarrierCloseDisposition";
+import { terminalIntentReceiptPendingKinds } from "@/lib/terminal/state/terminalIntentReceiptSequence";
+import type { StructuredTerminalAdapterRecord } from "@/lib/terminal/structuredTerminalRecord";
 import { useStore } from "@/store";
+import { boundRecoveryOfSizeClose } from "./useStructuredTerminalRecoverAttachment";
 import type {
 	AttachmentRecoveryHighWater,
 	AttachmentRecoveryDisposition,
@@ -24,6 +28,7 @@ import type {
 	PendingAttachmentRecoveryFailure,
 	RecoverableAttachmentFailureOrigin,
 	StructuredTerminalAttachmentIdentity,
+	UpstreamSequence,
 	UseStructuredTerminalViewportTransportOptions,
 } from "./structuredTerminalViewportTransportContract";
 
@@ -221,6 +226,7 @@ export function useStructuredTerminalAttachmentRecovery({
 			attachment: StructuredTerminalAttachmentIdentity,
 			origin: RecoverableAttachmentFailureOrigin,
 			cause: unknown,
+			stateOnly = false,
 		) => {
 			// A connection failure is over once a complete frame arrives; a
 			// refused input is a loss notice the frame does not undo.
@@ -254,9 +260,11 @@ export function useStructuredTerminalAttachmentRecovery({
 			const retained = lastGoodPresentationRef.current;
 			if (
 				disposition.status === "started" &&
-				retained?.attachmentKey === attachment.attachmentKey &&
-				retained.attachmentToken === attachment.attachmentToken &&
-				retained.replica.attachmentId === attachment.observerId
+				// A state-only observer is established even on a prewarmed pane.
+				(stateOnly ||
+					(retained?.attachmentKey === attachment.attachmentKey &&
+						retained.attachmentToken === attachment.attachmentToken &&
+						retained.replica.attachmentId === attachment.observerId))
 			) {
 				pendingRecoveryFailureRef.current = {
 					origin,
@@ -284,6 +292,54 @@ export function useStructuredTerminalAttachmentRecovery({
 			recoverAttachment,
 			reportFailureForAttachment,
 		],
+	);
+	// A replay alone cannot rearm recovery. Compare revisions only within
+	// the same projection when the pane switches between hidden and visible.
+	const observeRecoveryProgress = useCallback(
+		(projection: "viewport" | "runtime", revision: bigint | string) => {
+			const previous = recoveryHighWaterRef.current;
+			if (previous.state === "armed") return;
+			const projectionRevision = BigInt(revision);
+			if (
+				previous.state === "waiting_for_seed" ||
+				previous.projection !== projection
+			) {
+				recoveryHighWaterRef.current = {
+					state: "waiting_for_progress",
+					projection,
+					projectionRevision,
+				};
+			} else if (projectionRevision > previous.projectionRevision) {
+				recoveryHighWaterRef.current = { state: "armed" };
+			}
+		},
+		[recoveryHighWaterRef],
+	);
+	const sizeClosesRef = useRef<readonly number[]>([]);
+	const reportCarrierClose = useCallback(
+		(
+			attachment: StructuredTerminalAttachmentIdentity,
+			record: Extract<StructuredTerminalAdapterRecord, { kind: "closed" }>,
+			sequence: UpstreamSequence | undefined,
+			stateOnly: boolean,
+		) => {
+			const pendingInput =
+				sequence?.attachment === attachment &&
+				terminalIntentReceiptPendingKinds(sequence.receipts).input;
+			const close = terminalCarrierClose({ ...record, pendingInput });
+			boundRecoveryOfSizeClose(record.code, sizeClosesRef, recoveryHighWaterRef);
+			if (close.disposition === "recoverable") {
+				reportRecoverableFailure(
+					attachment,
+					"carrier_closed",
+					close.cause,
+					stateOnly,
+				);
+			} else {
+				reportAttachmentFailure(attachment, close.cause);
+			}
+		},
+		[recoveryHighWaterRef, reportAttachmentFailure, reportRecoverableFailure],
 	);
 	const handleAttachFailure = useCallback(
 		async ({
@@ -415,6 +471,8 @@ export function useStructuredTerminalAttachmentRecovery({
 		handleAttachFailure,
 		reportAttachmentFailure,
 		reportRecoverableFailure,
+		reportCarrierClose,
+		observeRecoveryProgress,
 		resolveFailureWithCompleteFrame,
 	};
 }

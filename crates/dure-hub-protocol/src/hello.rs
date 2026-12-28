@@ -95,6 +95,13 @@ pub struct HubHello {
     /// Only a phone that displays conversation usage asks for the longer tail.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_chat_context: bool,
+    /// This app draws where a cloud agent left its changes
+    /// ([`crate::agent_chat::AgentChatItem::CloudChanges`]). Without it the
+    /// row stays out of the timeline: an older phone reads no answer behind a
+    /// row it doesn't know, so its alert that the turn is done would lose it.
+    /// Sent with a chat timeline request; older hubs ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_cloud_changes: bool,
     /// This app answers a Chat's request from its alert, so a timeline tells
     /// it which conversation the request is in. Absent on older phones.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -977,6 +984,7 @@ impl std::fmt::Debug for HubHello {
             .field("tells_held_hosts", &self.tells_held_hosts)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
             .field("shows_chat_context", &self.shows_chat_context)
+            .field("shows_cloud_changes", &self.shows_cloud_changes)
             .field("answers_chat_alerts", &self.answers_chat_alerts)
             .finish()
     }
@@ -1041,7 +1049,8 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 /// removal notice ([`HubHello::removal_notice`]) and says that the app tells
 /// which Hosts it holds ([`HubHello::tells_held_hosts`]) and, for a chat
 /// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`])
-/// and answers alerts ([`HubHello::answers_chat_alerts`]).
+/// and, for a timeline, that it shows a cloud agent's changes
+/// ([`HubHello::shows_cloud_changes`]) and answers alerts ([`HubHello::answers_chat_alerts`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
     encode_greeting(token, request, true)
 }
@@ -1063,6 +1072,8 @@ fn encode_greeting(
                         | HubRequest::AgentChatAnswerV1 { .. }
                         | HubRequest::AgentChatAlertAnswerV1 { .. }
                 ),
+            shows_cloud_changes: from_the_phone_app
+                && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             answers_chat_alerts: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             token: token.to_string(),
@@ -1176,6 +1187,21 @@ mod tests {
                         .and_then(serde_json::Value::as_bool),
                     (enabled && timeline).then_some(true)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_phone_that_reads_a_timeline_says_it_draws_cloud_changes() {
+        for request in agent_chat_requests() {
+            let reads = matches!(request, HubRequest::AgentChatTimelineV1 { .. });
+            let phone = encode_phone_hello_for("token", request.clone()).unwrap();
+            let old = encode_hello_for("token", request).unwrap();
+            for (frame, says) in [(old, false), (phone, reads)] {
+                let hello = read_hello(&mut frame.as_slice()).unwrap();
+                assert_eq!(hello.shows_cloud_changes, says);
+                let wire = serde_json::to_value(hello).unwrap();
+                assert_eq!(wire.get("shows_cloud_changes").is_some(), says);
             }
         }
     }
@@ -2223,6 +2249,7 @@ mod tests {
                 tells_held_hosts: false,
                 shows_chat_diffs: false,
                 shows_chat_context: false,
+                shows_cloud_changes: false,
                 answers_chat_alerts: false,
             },
             MAX_HELLO_BYTES,
@@ -2270,6 +2297,7 @@ mod tests {
             tells_held_hosts: true,
             shows_chat_diffs: false,
             shows_chat_context: false,
+            shows_cloud_changes: false,
             answers_chat_alerts: false,
         };
         let rendered = format!("{hello:?}");

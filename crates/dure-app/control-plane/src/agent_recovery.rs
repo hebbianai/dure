@@ -1867,12 +1867,24 @@ async fn observe_native_failure(
             agent_runtime_transition_apply::native_source_conversation(&authority, &inspection)
         })
         .flatten();
-    let last_turn_finished_at_ms = match conversation {
-        Some(conversation) => last_turn_finished_at(state, &source, &conversation).await,
+    let last_turn_finished_at_ms = match &conversation {
+        Some(conversation) => last_turn_finished_at(state, &source, conversation).await,
         None => None,
     };
-    let limit_resets_at_ms = match &reached {
-        Some(used_up) if group => Some(used_up.resets_at_ms),
+    let limit_resets_at_ms = match (&reached, &reading) {
+        (Some(used_up), _) if group => Some(used_up.resets_at_ms),
+        (_, Some(reading)) if continues_after_reset && !reading.usage.model_weekly.is_empty() => {
+            agent_runtime_transition_apply::native::waiting_limit(
+                state,
+                reading,
+                &source,
+                conversation.as_deref(),
+                observed_at_ms,
+            )
+            .await
+            .map(|limit| limit.resets_at_ms)
+            .or_else(|| reading.limit_resets_at_ms())
+        }
         _ if continues_after_reset => {
             state
                 .credential_profiles
