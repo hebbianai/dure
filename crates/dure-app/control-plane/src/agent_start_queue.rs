@@ -393,10 +393,12 @@ impl QueuedStartHost for QueueHost<'_> {
 
 fn parse_body(value: &Value) -> Result<(da::QueuedStartCoreV1, Extras), BackendDispatchError> {
     let bad = || BackendDispatchError::terminal("agent_spawn_request_invalid");
-    Ok((
-        da::QueuedStartCoreV1::parse(value).map_err(|_| bad())?,
-        serde_json::from_value(value.clone()).map_err(|_| bad())?,
-    ))
+    let core = da::QueuedStartCoreV1::parse(value).map_err(|err| match err.refusal_message() {
+        Some(msg) => bad().with_message(&msg),
+        None => bad(),
+    })?;
+    let extras = serde_json::from_value(value.clone()).map_err(|_| bad())?;
+    Ok((core, extras))
 }
 
 fn auto_settings(core: &da::QueuedStartCoreV1) -> AutoSettings {

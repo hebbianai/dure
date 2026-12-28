@@ -373,23 +373,45 @@ pub struct QueuedStartEnqueueFlags {
     pub known_provider: bool,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum QueuedStartParseError {
+    Invalid,
+    TooLarge,
+    UnknownField(String),
+}
+
+impl QueuedStartParseError {
+    #[must_use]
+    pub fn refusal_message(&self) -> Option<String> {
+        match self {
+            Self::UnknownField(field) => {
+                let clean: String = field.chars().filter(|c| !c.is_control()).take(64).collect();
+                Some(format!(
+                    "Queued starts do not support `{clean}` yet; you can still start this work now without waiting in line."
+                ))
+            }
+            Self::Invalid | Self::TooLarge => None,
+        }
+    }
+}
+
 impl QueuedStartCoreV1 {
-    pub fn parse(value: &Value) -> Result<Self, &'static str> {
-        let obj = value.as_object().ok_or("invalid_start_body")?;
+    pub fn parse(value: &Value) -> Result<Self, QueuedStartParseError> {
+        let obj = value.as_object().ok_or(QueuedStartParseError::Invalid)?;
         if serde_json::to_vec(value)
-            .map_err(|_| "invalid_start_body")?
+            .map_err(|_| QueuedStartParseError::Invalid)?
             .len()
             > MAX_QUEUED_START_BODY_BYTES
         {
-            return Err("start_body_too_large");
+            return Err(QueuedStartParseError::TooLarge);
         }
-        if obj
+        if let Some(unknown) = obj
             .keys()
-            .any(|key| !ALLOWED_QUEUED_START_FIELDS.contains(&key.as_str()))
+            .find(|key| !ALLOWED_QUEUED_START_FIELDS.contains(&key.as_str()))
         {
-            return Err("unknown_start_field");
+            return Err(QueuedStartParseError::UnknownField(unknown.clone()));
         }
-        serde_json::from_value(value.clone()).map_err(|_| "invalid_start_body")
+        serde_json::from_value(value.clone()).map_err(|_| QueuedStartParseError::Invalid)
     }
 
     pub fn validate_for_enqueue(
@@ -1751,10 +1773,14 @@ mod tests {
             "providerId": "claude",
             "bogusField": true
         });
+        let unknown_err = QueuedStartCoreV1::parse(&unknown).err().unwrap();
         assert_eq!(
-            QueuedStartCoreV1::parse(&unknown).err(),
-            Some("unknown_start_field")
+            unknown_err,
+            QueuedStartParseError::UnknownField("bogusField".into())
         );
+        let msg = unknown_err.refusal_message().unwrap();
+        assert!(msg.contains("bogusField"));
+        assert!(msg.contains("without waiting in line"));
 
         let huge = json!({
             "schemaVersion": 1,
@@ -1765,7 +1791,7 @@ mod tests {
         });
         assert_eq!(
             QueuedStartCoreV1::parse(&huge).err(),
-            Some("start_body_too_large")
+            Some(QueuedStartParseError::TooLarge)
         );
     }
 }

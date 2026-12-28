@@ -564,6 +564,28 @@ async fn enqueue_rejects_missing_attachment_file_and_incomplete_host_pass_does_n
     .unwrap_err();
     assert_eq!(missing_file.code, "agent_spawn_request_invalid");
 
+    let unknown_field = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "queue-unknown-field",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "queue-unknown-field",
+                "note": "Check new option",
+                "place": { "kind": "no_project" },
+                "providerId": "codex",
+                "futureLaunchOption": true
+            }
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unknown_field.code, "agent_spawn_request_invalid");
+    assert!(unknown_field.message.contains("futureLaunchOption"));
+    assert!(unknown_field.message.contains("without waiting in line"));
+
     // Simulate an incomplete HostPass seeing a working agent, followed by a
     // complete pass seeing zero working agents; the stale agent must not leak.
     use crate::host_pass::HostReader;
