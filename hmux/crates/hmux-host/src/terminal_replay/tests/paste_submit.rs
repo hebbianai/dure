@@ -101,8 +101,13 @@ fn openclaude_recovers_only_the_matching_paste_once() {
                 draws(&mut replay, &draft);
                 assert!(!replay.claim_resubmit(now + LATER));
                 assert!(replay.input_reserved_for_person());
-                replay.settle_sent_message(now + 2 * LATER);
-                assert!(!replay.input_reserved_for_person_at(now + 2 * LATER));
+                let later = now + Duration::from_secs(60);
+                replay.settle_sent_message(later);
+                assert!(replay.sent_message_untaken(later));
+                assert!(replay.input_reserved_for_person_at(later));
+                assert!(!replay.claim_resubmit(later));
+                draws(&mut replay, &openclaude(width, &[""], working, false));
+                assert!(!replay.sent_message_untaken(later));
             }
         }
     }
@@ -303,6 +308,35 @@ fn a_short_qwen_write_waits_for_acknowledgement_and_never_repeats() {
 }
 
 #[test]
+fn a_qwen_label_still_on_the_line_after_enter_keeps_the_next_sender_out() {
+    for width in [40, 100] {
+        for inset in [false, true] {
+            let mut replay = ready("qwen-code", width, false);
+            let empty = qwen(width, inset, "", false, false);
+            draws(&mut replay, &empty);
+            let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
+            let id = replay.record_deferred_paste(paste).unwrap();
+            let draft = qwen(width, inset, LABEL, false, false);
+            draws(&mut replay, &draft);
+            let now = Instant::now() + LATER;
+            assert_eq!(replay.deferred_enter(id, now), Some(true));
+            replay
+                .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+                .unwrap();
+            draws(&mut replay, &draft);
+            let later = now + Duration::from_secs(60);
+            replay.settle_sent_message(later);
+            assert!(replay.sent_message_untaken(later));
+            assert!(replay.input_reserved_for_person_at(later));
+            assert_eq!(replay.deferred_enter(id, later), None);
+            assert!(!replay.claim_resubmit(later));
+            draws(&mut replay, &empty);
+            assert!(!replay.sent_message_untaken(later));
+        }
+    }
+}
+
+#[test]
 fn a_hidden_paste_cannot_acquire_a_late_enter_after_the_writer_times_out() {
     let mut replay = ready("qwen-code", 40, false);
     draws(&mut replay, &qwen(40, true, "", false, false));
@@ -317,7 +351,8 @@ fn a_hidden_paste_cannot_acquire_a_late_enter_after_the_writer_times_out() {
     assert!(!replay.claim_resubmit(later + LATER));
     assert_eq!(replay.deferred_enter(id, later + LATER), None);
     replay.settle_sent_message(later + 2 * LATER);
-    assert!(!replay.input_reserved_for_person_at(later + 2 * LATER));
+    assert!(replay.sent_message_untaken(later + 2 * LATER));
+    assert!(replay.input_reserved_for_person_at(later + 2 * LATER));
     draws(&mut replay, &qwen(40, true, "person", false, false));
     assert!(replay.input_reserved_for_person_at(later + 3 * LATER));
 }
