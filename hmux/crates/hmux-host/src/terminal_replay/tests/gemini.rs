@@ -346,6 +346,31 @@ fn a_full_gemini_editor_can_show_only_the_end_of_the_owned_paste() {
 }
 
 #[test]
+fn a_scrolled_gemini_paste_cannot_hide_two_keys_typed_during_a_gap() {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    let frame = narrow_editor(&rows, 0, true);
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &frame);
+    draws(&mut replay, b"\x1b[H\x1b[2J");
+    for key in ["a", "b"] {
+        replay.record_controller_key_input();
+        super::line_steps::types(&mut replay, key);
+    }
+    draws(&mut replay, &frame);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+
+    // The writer also checks the live draft after a successful claim.
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &frame);
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+    super::line_steps::types(&mut replay, "ab");
+    assert!(!replay.resubmit_admitted());
+}
+
+#[test]
 fn a_gemini_suffix_requires_the_full_viewport_both_rules_and_the_end_cursor() {
     let text = "x".repeat(500);
     let mut rows = vec![&text[..34]; 8];

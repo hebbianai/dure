@@ -1726,6 +1726,83 @@ fn openclaude_on_a_short_pane_needs_the_exact_tail_cursor_and_lower_rule() {
 }
 
 #[test]
+fn an_unseen_openclaude_paste_requires_a_full_match_after_the_hold_expires() {
+    let empty = openclaude(40, &[""], false, false);
+    let first = "a".repeat(36);
+    let second = tall_text(700);
+    // One whole hidden row before B leaves its last seven rows and cursor unchanged.
+    let both = format!("{first}{second}");
+    let rows = wrapped(&both, 36);
+    let body = rows[rows.len() - 7..].join("\r\n  ");
+    let rule = "─".repeat(40);
+    let tail = format!("\x1b[H\x1b[2J  {body}\r\n{rule}\r\n  fixture-model\x1b[7;19H");
+    let send = |replay: &mut TerminalReplay, text: &str| {
+        replay.record_controller_key_input();
+        replay
+            .record_written_submit(
+                SubmitWrite::Admitted,
+                ProgramStatusRead::Settled,
+                None,
+                Some(text),
+            )
+            .unwrap();
+    };
+    for tick in [false, true] {
+        for full in [false, true] {
+            let mut replay = ready_in_pane("openclaude", 40, 10, false);
+            draws(&mut replay, &empty);
+            send(&mut replay, &first);
+            draws(&mut replay, &empty);
+            let expired = Instant::now() + super::super::left_message::UNSEEN_MESSAGE_HOLD;
+            if tick {
+                replay.settle_sent_message(expired);
+            }
+            assert!(!replay.sent_message_untaken(expired));
+            if full {
+                // A complete intervening match accounts for the line again.
+                send(&mut replay, SHORT);
+                draws(&mut replay, &openclaude(40, &[SHORT], false, false));
+                assert!(replay.claim_resubmit(Instant::now() + LATER));
+                replay
+                    .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
+                    .unwrap();
+                draws(&mut replay, &empty);
+            }
+            send(&mut replay, &second);
+            draws(&mut replay, tail.as_bytes());
+            assert_eq!(replay.claim_resubmit(Instant::now() + LATER), full);
+        }
+    }
+}
+
+#[test]
+fn hermes_cannot_submit_two_identical_clipped_pastes_after_a_writer_timeout() {
+    let mut replay = ready_in_pane("hermes", 40, 15, false);
+    let empty = format!("\x1b[?2004h\x1b[?25h\x1b[14;1H{READY}\r\n ❯ ");
+    draws(&mut replay, empty.as_bytes());
+    // Both copies end at the same column and Ink shows only the first twelve rows.
+    let text = tall_text(34 * 20);
+    let first = replay
+        .record_deferred_paste(replay.deferred_paste(&text).unwrap())
+        .unwrap();
+    let expired = first + Duration::from_secs(10);
+    assert_eq!(replay.deferred_enter(first, expired), None);
+    replay.settle_sent_message(expired);
+    assert!(!replay.sent_message_untaken(expired));
+    replay.record_controller_key_input();
+    let second = replay
+        .record_deferred_paste(replay.deferred_paste(&text).unwrap())
+        .unwrap();
+    let body = wrapped(&text, 34)[..12].join("\r\n   ");
+    let frame = format!("\x1b[H\x1b[2J\x1b[3;1H{READY}\r\n ❯ {body}\x1b[15;38H");
+    draws(&mut replay, frame.as_bytes());
+    assert_eq!(
+        replay.deferred_enter(second, Instant::now() + LATER),
+        Some(false)
+    );
+}
+
+#[test]
 fn scrolled_rows_measure_the_cursor_in_cells_even_when_the_hidden_text_is_wide() {
     let mut replay = ready_in_pane("hermes", 40, 10, false);
     draws(
