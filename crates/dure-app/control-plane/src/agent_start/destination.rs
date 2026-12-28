@@ -23,16 +23,16 @@ pub(crate) const CHOOSE_PLACE_CHECKS: Duration = Duration::from_secs(45);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Request {
+pub(super) struct Request {
     schema_version: u16,
     idempotency_key: String,
-    provider_id: ProviderIdV1,
+    pub(super) provider_id: ProviderIdV1,
     execution_profile: AgentExecutionProfileV1,
     /// The person or agent named the account, so no other may take the task.
     account_fixed: bool,
     #[serde(default)]
     parent_claim: Option<AgentSpawnParentClaimV1>,
-    place: Place,
+    pub(super) place: Place,
     /// The start names no place: only the person's choice for the repository
     /// may send it to the cloud. Known since `agent_spawn.cloud_choice.v1`.
     #[serde(default)]
@@ -118,10 +118,7 @@ enum Why {
     Room,
 }
 
-pub(crate) async fn choose_place(
-    state: &ServiceState,
-    body: &Value,
-) -> Result<Value, BackendDispatchError> {
+pub(super) fn parse(body: &Value) -> Result<Request, BackendDispatchError> {
     let request: Request = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
     if request.schema_version != 1 {
         return Err(invalid());
@@ -130,6 +127,14 @@ pub(crate) async fn choose_place(
         .execution_profile
         .validate()
         .map_err(|_| invalid())?;
+    Ok(request)
+}
+
+pub(crate) async fn choose_place(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let request = parse(body)?;
     let chosen = tokio::time::timeout(CHOOSE_PLACE_CHECKS, choose(state, &request)).await;
     let chosen = match chosen.unwrap_or(Ok(Err(Why::Unreadable)))? {
         Ok(cloud) => cloud,
@@ -144,7 +149,7 @@ async fn choose(
     state: &ServiceState,
     request: &Request,
 ) -> Result<Result<Destination, Why>, BackendDispatchError> {
-    let (provider, login) = (&request.provider_id, &request.execution_profile);
+    let provider = &request.provider_id;
     // A repeated start keeps its place, whatever changed since.
     if let Some(planned) = state
         .store
@@ -184,6 +189,26 @@ async fn choose(
     } else {
         None
     };
+    check(state, request, request.only_if_chosen, set_for).await
+}
+
+/// Whether the cloud would take the task now, had the person chosen it.
+pub(super) async fn suits(
+    state: &ServiceState,
+    request: &Request,
+) -> Result<bool, BackendDispatchError> {
+    Ok(check(state, request, true, None).await?.is_ok())
+}
+
+/// The checks of a start that has no place yet. `unasked`: nobody sent it to
+/// the cloud by name.
+async fn check(
+    state: &ServiceState,
+    request: &Request,
+    unasked: bool,
+    set_for: Option<String>,
+) -> Result<Result<Destination, Why>, BackendDispatchError> {
+    let (provider, login) = (&request.provider_id, &request.execution_profile);
     if !matches!(provider.as_str(), "claude" | "codex") {
         return Ok(Err(Why::Provider));
     }
@@ -195,7 +220,7 @@ async fn choose(
     let starts_from_default = provider.as_str() == "codex";
     // Nobody named the cloud, so what the caller has only here must not be
     // missed: an agent often works in a worktree of its own in the project.
-    let asked_from = (request.only_if_chosen)
+    let asked_from = unasked
         .then(|| request.place.path().map(PathBuf::from))
         .flatten();
     let seen = tokio::task::spawn_blocking({
@@ -233,7 +258,7 @@ async fn choose(
     } else if !has_room(own.as_ref()) {
         Some(Why::Room)
     } else {
-        (request.only_if_chosen && !measured(own.as_ref(), now)).then_some(Why::Unmeasured)
+        (unasked && !measured(own.as_ref(), now)).then_some(Why::Unmeasured)
     };
     let profiles = &state.credential_profiles;
     if why.is_none() && profiles.login_signed_out(provider, login, now).await {
@@ -265,8 +290,7 @@ async fn choose(
             .await
         {
             let observed = observe(state, provider, &other, now).await;
-            why = (request.only_if_chosen && !measured(observed.as_ref(), now))
-                .then_some(Why::Unmeasured);
+            why = (unasked && !measured(observed.as_ref(), now)).then_some(Why::Unmeasured);
             taken = (Some(other), observed);
         } else {
             // Named too, so that the start doesn't choose again by other rules.

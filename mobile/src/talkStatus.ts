@@ -1,0 +1,104 @@
+/**
+ * Working turn and stale-read status line for a Work conversation (`talkView.ts`).
+ */
+
+import { programReport } from "@/lib/agents/programStatus";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { element, loader } from "./dom";
+import { currentLanguage, t } from "./i18n";
+import {
+	followWorkingMinutes,
+	type LiveTurn,
+	setWorkingTime,
+	stateWords,
+	workingWords,
+} from "./workingTurn";
+
+export interface TalkStatusOptions {
+	readonly status: HTMLElement;
+	readonly closed?: HTMLElement;
+	readonly showHint: (text: string | undefined) => void;
+	readonly computer: string;
+	readonly agentName: string;
+	readonly now: () => number;
+}
+
+export interface TalkStatusState {
+	readonly hasPages: boolean;
+	readonly stale: boolean;
+	readonly works: boolean | LiveTurn;
+	readonly readAtMs: number | undefined;
+	readonly visible: boolean;
+	readonly disposed: boolean;
+}
+
+export function createTalkStatus(options: TalkStatusOptions) {
+	const { status, closed, showHint, computer, agentName, now } = options;
+	let drawnTurn: LiveTurn | undefined;
+	let stopMinutes: (() => void) | undefined;
+
+	function showReport(report: string | undefined): void {
+		const previous = status.querySelector(".talk__report");
+		const message = programReport(report);
+		if (!message) {
+			previous?.remove();
+			return;
+		}
+		const text = ` · ${t("agents.row.programQuote", { message })}`;
+		if (!previous) status.append(element("span", "talk__report", text));
+		else if (previous.textContent !== text) previous.textContent = text;
+	}
+
+	return {
+		hasTurn: () => drawnTurn !== undefined,
+		paint({ hasPages, stale, works, readAtMs, visible, disposed }: TalkStatusState): void {
+			const turn = hasPages && !stale && typeof works === "object" ? works : undefined;
+			if (turn) {
+				// The status is a live region. Leave its loader and unchanged words
+				// mounted when a different row or just the program's report changed.
+				const words = status.querySelector<HTMLElement>(".working-turn");
+				if (!drawnTurn || !words || drawnTurn.compactingSinceMs !== turn.compactingSinceMs) {
+					status.replaceChildren(...(turn.progressUnconfirmed ? [] : [loader(12)]), workingWords(turn));
+				} else {
+					if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
+						if (turn.progressUnconfirmed) status.querySelector(".dure-loader")?.remove();
+						else status.prepend(loader(12));
+						if (words.firstChild && turn.compactingSinceMs === undefined)
+							words.firstChild.nodeValue = stateWords("working", turn);
+					}
+					if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
+						setWorkingTime(words, turn);
+				}
+				if (!drawnTurn || drawnTurn.programReport !== turn.programReport) showReport(turn.programReport);
+			} else {
+				const parts: Node[] = [];
+				if (!hasPages) {
+					if (!stale) parts.push(loader(12));
+					const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
+					parts.push(element("span", undefined, said));
+				} else if (works === true && !stale) {
+					parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+				}
+				status.replaceChildren(...parts);
+			}
+			drawnTurn = turn;
+			stopMinutes?.();
+			stopMinutes = visible && !disposed && turn?.turnClock ? followWorkingMinutes(status) : undefined;
+			status.hidden = status.childElementCount === 0;
+			const old = stale && readAtMs !== undefined ? staleText(computer, readAtMs, now()) : undefined;
+			if (closed) {
+				const said = [t("talk.gone", { agent: agentName }), ...(old ? [old] : [])];
+				closed.replaceChildren(...said.map((line) => element("p", undefined, line)));
+			} else showHint(old);
+		},
+		dispose(): void {
+			stopMinutes?.();
+			stopMinutes = undefined;
+		},
+	};
+}
+
+/** Why these words may be old: their computer can't be reached, and since when. */
+function staleText(computer: string, readAtMs: number, nowMs: number): string {
+	return t("talk.stale", { computer, time: momentLabelIn(currentLanguage(), readAtMs, nowMs) });
+}

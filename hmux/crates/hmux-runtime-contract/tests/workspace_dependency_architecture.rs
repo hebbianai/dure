@@ -176,7 +176,9 @@ fn local_edges(metadata: &Metadata) -> BTreeSet<LocalEdge> {
 fn target_edges() -> BTreeSet<LocalEdge> {
     [
         edge("hmux-cli", "hmux-client"),
-        // Shared host processor load and physical memory readings (#4429, #4841, #4860).
+        // The processor load and physical memory readings, by one rule for the
+        // CLI's status and Dure's own checks; the other Hmux crates take this
+        // leaf the same way.
         edge("hmux-cli", "hmux-local-platform"),
         edge("hmux-cli", "hmux-ssh-transport"),
         // The phone gateway answers a conversation with the phone's own hub
