@@ -509,7 +509,11 @@ fn a_remote_box_is_listed_through_the_screen() {
     // The account the screen read the box as crosses with its rows (#2247).
     assert_eq!(
         catalog.boxes,
-        [crate::catalog::HubBox::checked(REMOTE_BOX.into(), remote_account()).unwrap()]
+        [
+            crate::catalog::HubBox::checked(REMOTE_BOX.into(), remote_account())
+                .unwrap()
+                .with_label("Gate")
+        ]
     );
 
     drop(screen);

@@ -127,6 +127,43 @@ function endOfTurn(input, note) {
   };
 }
 
+/** Whether a process holds a lock on `file`, asked without waiting. */
+function isHeld(file) {
+  if (process.platform === "linux") {
+    const { ino } = fs.statSync(file);
+    return fs.readFileSync("/proc/locks", "utf8").split("\n")
+      .some((line) => /:(\d+) \d+ \S+$/u.exec(line)?.[1] === String(ino));
+  }
+  if (process.platform !== "darwin") return false;
+  const O_SHLOCK = 0x10;
+  try {
+    fs.closeSync(fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | O_SHLOCK));
+    return false;
+  } catch (error) {
+    return error.code === "EAGAIN";
+  }
+}
+
+/** What agy's locks say of the event's conversation (measured on 1.6.4).
+ * - "shown": agy holds `presence/<conversation>.lock` for the conversation its
+ *   terminal shows. It moves with the launch, `/new`, `/resume`, `/fork` and
+ *   `/clear`.
+ * - "aside": a side question (`/btw`) runs the same hooks as a conversation of
+ *   its own, but gets no lock file.
+ * - undefined: anything else, such as one the person left, where a turn may
+ *   still end and a timer may start another. */
+function placeInTerminal(input) {
+  try {
+    const presence = join(input.artifactDirectoryPath, "..", "..", "presence");
+    const own = `${input.conversationId}.lock`;
+    const locks = fs.readdirSync(presence).filter((name) => name.endsWith(".lock"));
+    if (!locks.includes(own)) return locks.length > 0 ? "aside" : undefined;
+    return isHeld(join(presence, own)) ? "shown" : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** What an agy hook event says about the agent's turn. agy (1.5.30) sends
  * every event `conversationId` and, for a subagent, the `rootConversationId`
  * of the conversation that started it. `Stop` ends the execution loop with a
@@ -137,13 +174,18 @@ function endOfTurn(input, note) {
  * usage to tell a used-up quota (#1925). A reason Dure does not know is noted
  * by its name alone, so a later version can read a quota stop from agy itself.
  * A turn that asks for an artifact's approval waits for it, until the agent's
- * next turn. */
+ * next turn. A side question is no turn of the agent's and reports nothing.
+ * The conversation the terminal shows names the agy process that runs this
+ * hook, so the Host follows it into what the person opened there. Any other
+ * names none, and the Host refuses it once it has moved on. */
 export function normalizeAntigravityReport(input, environment, note = (line) => process.stderr.write(`${line}\n`)) {
   const fence = managedFence(environment);
   if (!fence) return;
   if (!input || typeof input.conversationId !== "string" || !conversationIdPattern.test(input.conversationId)) return;
   // A subagent runs in the same terminal; only the root conversation is the agent's.
   if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
+  const place = placeInTerminal(input);
+  if (place === "aside") return;
   let outcome = { activity: "working", attention: "none", turn_completed: false };
   switch (input.hookEventName) {
     case "PreInvocation":
@@ -161,7 +203,7 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
   return managedStateReport(fence, {
     request_id: randomUUID(), ...outcome,
     conversation_identity: { provider_id: "antigravity", conversation_id: input.conversationId },
-  });
+  }, place === "shown" ? process.ppid : undefined);
 }
 
 /** What a launch that resumes `conversationId` reports of the turn the

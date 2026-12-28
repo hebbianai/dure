@@ -1,0 +1,1153 @@
+//! A context request has one queue position, one exact writing turn, and
+//! one restart journal. Only the persisted answer authorizes that restart.
+use super::*;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1 as Observed, read_locked};
+use crate::first_prompt::FirstPrompt;
+use crate::{agent_runtime_native_io as native, agent_runtime_transition_apply as transition};
+use dure_app::{
+    AgentCheckpointBindingAuthorityV1, AgentInteractionBindingV1, AgentQueuedTurnStore,
+    AgentRuntimeBindingAuthorityV1 as Authority, AgentRuntimeSelectionV1 as Selection,
+    AgentRuntimeTransitionStateV1 as Stage, AgentRuntimeTransitionStore, AgentTurnEffectStateV1,
+    WorkflowSessionGenerationV1,
+};
+use dure_app_sqlite::{ContextAction as Action, ContextStep as Step};
+
+pub(crate) const OPERATION: &str = "agent_runtime.reduce_context.v1";
+const REQUEST: &str = "Write a concise handover for your next conversation. Include your goal, what is done, what is still open, what you changed and any script that still runs in the background. Include no secrets. Reply with only the handover, not a file. Do not ask questions.";
+const STORE: &str = "agent_queue_store_failed";
+type Result<T> = std::result::Result<T, BackendDispatchError>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Ask {
+    schema_version: u16,
+    agent_id: AgentIdV1,
+    action: String,
+    episode: Option<String>,
+}
+
+fn unsupported() -> BackendDispatchError {
+    BackendDispatchError::terminal("agent_context_unsupported")
+        .with_message("This command needs a running Claude agent on this computer.")
+}
+
+fn key(prefix: &str) -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "backend_entropy_unavailable")?;
+    Ok(format!("{prefix}-{:032x}", u128::from_le_bytes(bytes)))
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_CLOCK: i64;
+}
+
+fn clock() -> Result<i64> {
+    #[cfg(test)]
+    if let Ok(now) = TEST_CLOCK.try_with(|now| *now) {
+        return Ok(now);
+    }
+    now_ms().map_err(|_| "backend_clock_invalid".into())
+}
+
+fn episode(job: &Action) -> String {
+    if matches!(job.step, Step::Uncertain(_)) {
+        format!("{}-first", job.key)
+    } else {
+        job.key.clone()
+    }
+}
+
+fn status(action: &Action) -> Value {
+    match &action.step {
+        Step::Waiting if !action.compact || action.waiting => json!({"state":"waiting"}),
+        // The Host may hold the handover behind a question the new agent asks
+        // at its start, for as long as nobody answers it.
+        Step::Starting(_) if action.terminal.is_some() => json!({"state":"starting"}),
+        Step::Uncertain(_) => json!({"state":"uncertain"}),
+        Step::Failed(reason) => json!({"state":"failed","reason":reason}),
+        _ if action.compact => json!({"state":"compacting"}),
+        _ => json!({"state":"writing"}),
+    }
+}
+
+pub(crate) async fn ask(state: &ServiceState, body: &Value) -> Result<Value> {
+    request(state, body)
+        .await
+        .map_err(|error| match error.code.as_str() {
+            STORE => error.with_message("Dure could not save the request. Try again."),
+            "agent_runtime_transition_conflict" => {
+                error.with_message("The agent is changing. Try again when it is ready.")
+            }
+            _ => error,
+        })
+}
+
+async fn request(state: &ServiceState, body: &Value) -> Result<Value> {
+    let Some(Ask {
+        agent_id: id,
+        action,
+        episode: resend,
+        ..
+    }) = serde_json::from_value(body.clone()).ok().filter(|a: &Ask| {
+        a.schema_version == 1
+            && match a.action.as_str() {
+                "handover" | "compact" => a.episode.is_none(),
+                "resend" => a.episode.is_some(),
+                _ => false,
+            }
+    })
+    else {
+        return Err(BackendDispatchError::terminal(
+            "agent_runtime_transition_request_invalid",
+        ));
+    };
+    let compact = action == "compact";
+    let _guard = state.agent_operations.acquire(&id).await;
+    if !state.is_mutation_authority() {
+        return Err("agent_runtime_transition_conflict".into());
+    }
+    let kept = state.store.context_action(&id).await.map_err(|_| STORE)?;
+    if kept.as_ref().is_some_and(|job| {
+        job.step == Step::Draining
+            || (matches!(job.step, Step::Failed(_)) && !job.messages.is_empty())
+    }) {
+        return Err("agent_runtime_transition_conflict".into());
+    }
+    if let Some(token) = resend {
+        let Some(mut job) =
+            kept.filter(|job| matches!(job.step, Step::Uncertain(_)) && episode(job) == token)
+        else {
+            return Err("agent_runtime_transition_conflict".into());
+        };
+        let queued = json!({"schemaVersion":1,"agentId":id,"action":action,"state":"queued"});
+        if reconcile_prompt(state, &mut job).await? {
+            return Ok(queued);
+        }
+        let Step::Uncertain(message) = &job.step else {
+            // The Host already holds the only copy.
+            return Ok(queued);
+        };
+        let Observed::Stable {
+            selection,
+            authority,
+        } = read_locked(state, &id).await?
+        else {
+            return Err(unsupported());
+        };
+        let retry = format!("{}-resend", job.key);
+        match *authority {
+            Authority::StructuredProtocol { binding } => {
+                let input = crate::agent_inbox::input_intent(&binding, retry, message.clone())?;
+                state
+                    .store
+                    .enqueue_agent_turn(&input, None)
+                    .await
+                    .map_err(|_| STORE)?;
+                state
+                    .agent_conversations
+                    .announce_queue_change(&binding.interaction_session_id)
+                    .await;
+            }
+            Authority::NativeCli { authority } => {
+                let inbox = terminal_inbox(state, &selection, &authority).await;
+                let mut sent = job.clone();
+                sent.step = Step::Draining;
+                deliver(state, inbox, retry, message.clone(), &job, &sent).await?;
+            }
+        }
+        finish(state, &mut job, None).await?;
+        return Ok(queued);
+    }
+    let job = if let Some(job) = kept.filter(|a| !matches!(a.step, Step::Failed(_))) {
+        if job.compact != compact {
+            return Err(
+                BackendDispatchError::terminal("agent_context_busy").with_message(if job.compact {
+                    "This agent is already compacting its conversation."
+                } else if matches!(job.step, Step::Uncertain(_)) {
+                    "Send or dismiss the saved handover first."
+                } else {
+                    "This agent is already writing a handover."
+                }),
+            );
+        }
+        job
+    } else {
+        let Observed::Stable {
+            selection,
+            authority,
+        } = read_locked(state, &id).await?
+        else {
+            return Err(unsupported());
+        };
+        if selection.provider_id.as_str() != "claude"
+            || state
+                .store
+                .agent_runs_in_cloud(&id)
+                .await
+                .map_err(|_| STORE)?
+        {
+            return Err(unsupported());
+        }
+        let now = clock()?;
+        let mut job = Action {
+            asked_at_ms: now,
+            progress_at_ms: now,
+            attempts: 0,
+            waiting: false,
+            agent: id.clone(),
+            revision: selection.revision,
+            conversation: String::new(),
+            chat: None,
+            terminal: None,
+            key: key(&action)?,
+            compact,
+            earlier: Default::default(),
+            messages: Default::default(),
+            step: Step::Waiting,
+        };
+        let input = match *authority {
+            Authority::StructuredProtocol { binding } => {
+                job.conversation = binding
+                    .provider_conversation_ref
+                    .clone()
+                    .ok_or_else(unsupported)?;
+                job.waiting = state
+                    .structured_runtimes
+                    .source_activity(&binding)
+                    .await
+                    .is_some_and(|a| a.busy_reason().is_some());
+                job.chat = Some(binding.interaction_session_id.clone());
+                Some(crate::agent_inbox::input_intent(
+                    &binding,
+                    job.key.clone(),
+                    prompt(&job),
+                )?)
+            }
+            Authority::NativeCli { authority } => {
+                let inspection =
+                    crate::agent_final_response::inspect_terminal(state, &selection, &authority)
+                        .await?
+                        .filter(|i| !i.is_exited_exact())
+                        .ok_or_else(unsupported)?;
+                job.waiting = !inspection.is_agent_at_rest();
+                job.terminal = Some(authority.binding.session_id.clone());
+                job.conversation = transition::native_source_conversation(&authority, &inspection)
+                    .ok_or_else(unsupported)?;
+                None
+            }
+        };
+        state
+            .store
+            .keep_context_action(&job, input.as_ref())
+            .await
+            .map_err(|_| STORE)?;
+        changed(state, &job).await;
+        job
+    };
+    if !matches!(job.step, Step::Uncertain(_)) {
+        state.compactions.watch_action(&id, true);
+    }
+    let mut value = status(&job);
+    value["schemaVersion"] = json!(1);
+    value["agentId"] = json!(id);
+    value["episode"] = json!(episode(&job));
+    value["action"] = json!(action);
+    Ok(value)
+}
+
+pub(crate) fn prompt(action: &Action) -> String {
+    if action.compact {
+        COMMAND.into()
+    } else {
+        REQUEST.into()
+    }
+}
+
+pub(super) async fn load(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    hide: Option<&str>,
+) -> Result<Option<Value>> {
+    let Some(mut job) = state.store.context_action(id).await.map_err(|_| STORE)? else {
+        return Ok(None);
+    };
+    if job.compact || job.step == Step::Draining {
+        return Ok(None);
+    }
+    if hide == Some(episode(&job).as_str()) || matches!(job.step, Step::Uncertain(_)) {
+        let _guard = state.agent_operations.acquire(id).await;
+        let Some(current) = state.store.context_action(id).await.map_err(|_| STORE)? else {
+            return Ok(None);
+        };
+        job = current;
+        if job.compact || job.step == Step::Draining || reconcile_prompt(state, &mut job).await? {
+            return Ok(None);
+        }
+        if hide == Some(episode(&job).as_str()) {
+            match job.step {
+                Step::Waiting if job.chat.is_some() => {
+                    if state
+                        .store
+                        .cancel_waiting_context_action(&job)
+                        .await
+                        .map_err(|_| STORE)?
+                    {
+                        state.compactions.watch_action(id, false);
+                        changed(state, &job).await;
+                        return Ok(None);
+                    }
+                }
+                Step::Waiting | Step::Failed(_) | Step::Uncertain(_) => {
+                    finish(state, &mut job, None).await?;
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+    }
+    // An app that shows no handover hides its line by `load.episode`, so
+    // that one stays the measurement's.
+    let mut handover = status(&job);
+    handover["episode"] = json!(episode(&job));
+    Ok(Some(handover))
+}
+
+async fn changed(state: &ServiceState, job: &Action) {
+    state.agent_runtime_changes.announce(&job.agent);
+    if let Some(session) = &job.chat {
+        state
+            .agent_conversations
+            .announce_queue_change(session)
+            .await;
+    }
+}
+
+async fn finish(state: &ServiceState, job: &mut Action, failure: Option<&str>) -> Result<()> {
+    if let Some(reason) = failure {
+        job.step = Step::Failed(reason.to_owned());
+        state
+            .store
+            .keep_context_action(job, None)
+            .await
+            .map_err(|_| STORE)?;
+    }
+    if !job.messages.is_empty() {
+        if job.compact || failure.is_none() {
+            job.step = Step::Draining;
+            save(state, job).await?;
+        } else {
+            changed(state, job).await;
+        }
+        state.compactions.watch_action(&job.agent, true);
+        return Ok(());
+    }
+    if job.compact || failure.is_none() {
+        state
+            .store
+            .finish_context_action(&job.agent)
+            .await
+            .map_err(|_| STORE)?;
+    }
+    state.compactions.watch_action(&job.agent, false);
+    changed(state, job).await;
+    Ok(())
+}
+
+const IDLE_LIMIT_MS: i64 = 10 * 60_000;
+
+async fn save(state: &ServiceState, job: &mut Action) -> Result<()> {
+    job.progress_at_ms = clock()?;
+    state
+        .store
+        .keep_context_action(job, None)
+        .await
+        .map_err(|_| STORE)?;
+    changed(state, job).await;
+    Ok(())
+}
+
+async fn uncertain(state: &ServiceState, job: &mut Action) -> Result<()> {
+    let (Step::Starting(text) | Step::Ready(text)) = &job.step else {
+        return Err("agent_runtime_transition_conflict".into());
+    };
+    job.step = Step::Uncertain(text.clone());
+    save(state, job).await?;
+    state.compactions.watch_action(
+        &job.agent,
+        job.terminal.is_some() && job.attempts > 0 || !job.messages.is_empty(),
+    );
+    Ok(())
+}
+
+// The Host can settle a first prompt after an earlier backend timed out
+// or lost the receipt. Only the terminal we actually sent it to can say.
+async fn reconcile_prompt(state: &ServiceState, job: &mut Action) -> Result<bool> {
+    let Step::Uncertain(message) = &job.step else {
+        return Ok(false);
+    };
+    if job.terminal.is_none() || job.attempts == 0 {
+        return Ok(false);
+    }
+    let Ok(Observed::Stable {
+        selection,
+        authority,
+    }) = read_locked(state, &job.agent).await
+    else {
+        return Ok(false);
+    };
+    let Authority::NativeCli { authority } = *authority else {
+        return Ok(false);
+    };
+    if Some(&authority.binding.session_id) != job.terminal.as_ref() {
+        return Ok(false);
+    }
+    let host = crate::agent_final_response::inspect_terminal(state, &selection, &authority)
+        .await
+        .ok()
+        .flatten();
+    match state
+        .first_prompts
+        .standing(&authority.terminal_epoch, host.as_ref())
+    {
+        FirstPrompt::Written => {
+            finish(state, job, None).await?;
+            return Ok(true);
+        }
+        FirstPrompt::Held => {
+            job.step = Step::Starting(message.clone());
+            job.waiting = true;
+            save(state, job).await?;
+            state.compactions.watch_action(&job.agent, true);
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
+// The regular at-rest tick observes running turns. Start a fresh idle
+// interval when one ends, without writing a timestamp on every tick.
+async fn waiting(state: &ServiceState, job: &mut Action, running: bool) -> Result<()> {
+    if job.waiting != running {
+        job.waiting = running;
+        return save(state, job).await;
+    }
+    if running || clock()?.saturating_sub(job.progress_at_ms) < IDLE_LIMIT_MS {
+        return Ok(());
+    }
+    if matches!(job.step, Step::Ready(_) | Step::Starting(_)) {
+        return uncertain(state, job).await;
+    }
+    finish(state, job, Some("unconfirmed")).await
+}
+
+pub(crate) async fn advance(state: &ServiceState, id: &AgentIdV1) -> Result<()> {
+    let _guard = state.agent_operations.acquire(id).await;
+    let Some(mut job) = state.store.context_action(id).await.map_err(|_| STORE)? else {
+        state.compactions.watch_action(id, false);
+        return Ok(());
+    };
+    if matches!(job.step, Step::Uncertain(_)) && reconcile_prompt(state, &mut job).await? {
+        return Ok(());
+    }
+    if matches!(
+        job.step,
+        Step::Draining | Step::Failed(_) | Step::Uncertain(_)
+    ) {
+        return drain(state, &mut job).await;
+    }
+    if matches!(job.step, Step::Ready(_) | Step::Starting(_)) {
+        return successor(state, &mut job).await;
+    }
+    let Ok(observed) = read_locked(state, id).await else {
+        return waiting(state, &mut job, false).await;
+    };
+    let Observed::Stable {
+        selection,
+        authority,
+    } = observed
+    else {
+        return finish(state, &mut job, Some("changed")).await;
+    };
+    if selection.revision != job.revision || selection.provider_id.as_str() != "claude" {
+        return finish(state, &mut job, Some("changed")).await;
+    }
+    let mut running = false;
+    let answer = match *authority {
+        Authority::StructuredProtocol { binding }
+            if Some(&binding.interaction_session_id) == job.chat.as_ref()
+                && binding.provider_conversation_ref.as_deref() == Some(&job.conversation) =>
+        {
+            let outcome = chat(state, &mut job, &binding)
+                .await
+                .unwrap_or(Outcome::Wait);
+            if matches!(outcome, Outcome::Wait | Outcome::Answer(_)) {
+                running = state
+                    .structured_runtimes
+                    .source_activity(&binding)
+                    .await
+                    .is_some_and(|a| a.busy_reason().is_some());
+            }
+            if running { Outcome::Wait } else { outcome }
+        }
+        Authority::NativeCli { authority }
+            if Some(&authority.binding.session_id) == job.terminal.as_ref() =>
+        {
+            terminal(state, &mut job, &selection, &authority, &mut running)
+                .await
+                .unwrap_or(Outcome::Wait)
+        }
+        _ => Outcome::Failed("changed"),
+    };
+    match answer {
+        Outcome::Wait => waiting(state, &mut job, running).await,
+        Outcome::Failed(reason) => finish(state, &mut job, Some(reason)).await,
+        Outcome::Compact => finish(state, &mut job, None).await,
+        Outcome::Answer(text) => {
+            job.step = Step::Ready(format!("{INTRO}{text}"));
+            job.waiting = false;
+            save(state, &mut job).await?;
+            successor(state, &mut job).await
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Wait,
+    Failed(&'static str),
+    Compact,
+    Answer(String),
+}
+
+const INTRO: &str = "This is the handover you wrote in your previous conversation.\n\n";
+/// What a terminal takes as one message.
+const TYPED_LIMIT: usize = 32 * 1024;
+const PERSON: &str = "Message from the person";
+/// The handover with its opener, and once more under the title that
+/// "Send it again" gives it.
+const HANDOVER_LIMIT: usize = TYPED_LIMIT - INTRO.len() - PERSON.len() - 2;
+/// Messages kept for a terminal without an inbox while a handover runs.
+const KEPT_MESSAGES: usize = 20;
+
+fn ends_in_question(text: &str) -> bool {
+    let Some(last) = text.lines().rev().map(str::trim).find(|s| !s.is_empty()) else {
+        return false;
+    };
+    let marker = last.split_whitespace().next().unwrap_or_default();
+    let list = matches!(marker, "-" | "+" | "*" | "•")
+        || marker
+            .strip_suffix(['.', ')'])
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    !list && last.ends_with(['?', '？', '؟'])
+}
+
+fn answer(text: Option<String>) -> Outcome {
+    match text {
+        None => Outcome::Failed("empty"),
+        Some(s) if s.trim().is_empty() => Outcome::Failed("empty"),
+        // Checked before either kind of agent may leave its source conversation.
+        Some(s) if s.len() > HANDOVER_LIMIT => Outcome::Failed("too_long"),
+        Some(s) if ends_in_question(&s) => Outcome::Failed("question"),
+        Some(s)
+            if s.chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')) =>
+        {
+            Outcome::Failed("unconfirmed")
+        }
+        Some(s) => Outcome::Answer(s),
+    }
+}
+
+async fn chat(
+    state: &ServiceState,
+    job: &mut Action,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Outcome> {
+    let input = crate::agent_inbox::input_intent(binding, job.key.clone(), prompt(job))?;
+    let Some(effect) = state
+        .store
+        .agent_input_effect(&input.interaction_session_id, &input.client_message_id)
+        .await
+        .map_err(|_| STORE)?
+    else {
+        return Ok(
+            if state
+                .store
+                .agent_input_withdrawn(&job.agent, &input.client_message_id)
+                .await
+                .map_err(|_| STORE)?
+            {
+                Outcome::Failed("interrupted")
+            } else {
+                Outcome::Wait
+            },
+        );
+    };
+    if effect.intent.turn_id != input.turn_id || effect.intent.input != input.input {
+        return Ok(Outcome::Failed("unconfirmed"));
+    }
+    match effect.state {
+        AgentTurnEffectStateV1::Prepared => return Ok(Outcome::Wait),
+        AgentTurnEffectStateV1::Accepted => {}
+        _ => return Ok(Outcome::Failed("interrupted")),
+    }
+    if job.compact {
+        return Ok(Outcome::Compact);
+    }
+    let Some(page) = crate::agent_conversation_outcome::read_tail(&state.store, binding, 8)
+        .await
+        .map_err(|_| STORE)?
+    else {
+        return Ok(Outcome::Failed("changed"));
+    };
+    if !page.pending_requests.is_empty() {
+        return Ok(Outcome::Failed("question"));
+    }
+    if page.active_turn.is_some() {
+        if job.step == Step::Waiting {
+            job.step = Step::Writing {
+                turns: 0,
+                offset: 0,
+            };
+            save(state, job).await?;
+        }
+        return Ok(Outcome::Wait);
+    }
+    if page.latest_failure.is_some() {
+        return Ok(Outcome::Failed("interrupted"));
+    }
+    let source = crate::agent_final_response::turn::Source::Chat(Box::new(binding.clone()));
+    let completed = source.read(state, None, i64::MAX).await?.turns.pop();
+    if completed.as_ref().is_some_and(|t| {
+        t.inputs.len() > 1
+            && t.inputs
+                .iter()
+                .any(|i| i.client_message_id.as_deref() == Some(&job.key))
+    }) {
+        return Ok(Outcome::Failed("interleaved"));
+    }
+    let Some(turn) = completed.filter(|t| {
+        t.chat_turn_id.as_ref() == Some(&input.turn_id)
+            && t.inputs_complete
+            && t.inputs.len() == 1
+            && t.inputs[0].taken
+            && t.inputs[0].client_message_id.as_deref() == Some(&job.key)
+    }) else {
+        return Ok(Outcome::Failed("interrupted"));
+    };
+    Ok(answer(turn.response))
+}
+
+async fn terminal(
+    state: &ServiceState,
+    job: &mut Action,
+    selection: &Selection,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    running: &mut bool,
+) -> Result<Outcome> {
+    let Some(host) =
+        crate::agent_final_response::inspect_terminal(state, selection, authority).await?
+    else {
+        return Ok(Outcome::Failed("changed"));
+    };
+    if host.is_exited_exact()
+        || transition::native_source_conversation(authority, &host).as_ref()
+            != Some(&job.conversation)
+    {
+        return Ok(Outcome::Failed("changed"));
+    }
+    let waiting = job.step == Step::Waiting;
+    if !waiting {
+        if host.awaits_person() {
+            return Ok(Outcome::Failed("question"));
+        }
+        if host.last_turn_failure().is_some() {
+            return Ok(Outcome::Failed("interrupted"));
+        }
+    }
+    if !host.is_agent_at_rest() {
+        *running = host.agent_runtime_state.is_some();
+        return Ok(Outcome::Wait);
+    }
+    let Some(count) = host.turn_completed_count() else {
+        return Ok(Outcome::Failed("unconfirmed"));
+    };
+    let roots = native::native_transcript_roots(state, selection).await?;
+    let conversation = job.conversation.clone();
+    let text = prompt(job);
+    let path = tokio::task::spawn_blocking(move || {
+        newest_conversation_file(&roots, &[], "claude", &conversation)
+    })
+    .await;
+    let Ok(Ok(path)) = path else {
+        return Ok(Outcome::Failed("unconfirmed"));
+    };
+    if waiting {
+        if !job.earlier.is_empty()
+            && state
+                .store
+                .context_has_earlier(
+                    &authority.binding.session_id,
+                    &job.earlier,
+                    crate::interaction_wake::RETRYABLE_WAKE_REASONS,
+                    clock()? - crate::interaction_wake::WAKE_RETRY_WINDOW_MS,
+                )
+                .await
+                .map_err(|_| STORE)?
+        {
+            return Ok(Outcome::Wait);
+        }
+        job.earlier.clear();
+        let Ok(meta) = tokio::fs::metadata(path).await else {
+            return Ok(Outcome::Failed("unconfirmed"));
+        };
+        // Persist before the non-transactional PTY write. Never retype an
+        // uncertain request or accept an earlier answer after a crash.
+        job.step = Step::Writing {
+            turns: count,
+            offset: meta.len(),
+        };
+        job.waiting = false;
+        save(state, job).await?;
+        if native::send(state, selection, authority, &text, Some(&job.conversation))
+            .await
+            .is_err()
+        {
+            return Ok(Outcome::Failed("unconfirmed"));
+        }
+        state
+            .compactions
+            .writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(job.agent.clone(), job.key.clone());
+        return Ok(if job.compact {
+            Outcome::Compact
+        } else {
+            Outcome::Wait
+        });
+    }
+    let Step::Writing { turns, offset } = job.step else {
+        return Ok(Outcome::Wait);
+    };
+    if count == turns {
+        return Ok(
+            if state
+                .compactions
+                .writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&job.agent)
+                == Some(&job.key)
+            {
+                Outcome::Wait
+            } else {
+                Outcome::Failed("interrupted")
+            },
+        );
+    }
+    if count != turns + 1 {
+        return Ok(Outcome::Failed("interleaved"));
+    }
+    use dure_provider_profile::transcript::final_turn::{ClaudeReplyError, claude_reply_after};
+    Ok(
+        match tokio::task::spawn_blocking(move || claude_reply_after(&path, offset, &text)).await {
+            Ok(Ok(turn)) => answer(turn.response),
+            Ok(Err(ClaudeReplyError::Interleaved)) => Outcome::Failed("interleaved"),
+            Ok(Err(ClaudeReplyError::Interrupted)) => Outcome::Failed("interrupted"),
+            _ => Outcome::Failed("unconfirmed"),
+        },
+    )
+}
+
+async fn successor(state: &ServiceState, job: &mut Action) -> Result<()> {
+    let journal = state
+        .store
+        .agent_runtime_transition_by_idempotency_key(&job.key)
+        .await
+        .map_err(|_| STORE)?;
+    let Some(journal) = journal else {
+        if matches!(job.step, Step::Starting(_)) {
+            return uncertain(state, job).await;
+        }
+        // No admission means the source has not been stopped, even if
+        // its selection cannot be read.
+        if clock()?.saturating_sub(job.progress_at_ms) >= IDLE_LIMIT_MS {
+            return finish(state, job, Some("unconfirmed")).await;
+        }
+        let current = read_locked(state, &job.agent).await?;
+        if !matches!(current, Observed::Stable { selection, .. } if selection.revision == job.revision)
+        {
+            return finish(state, job, Some("changed")).await;
+        }
+        // The existing restart owner rechecks the exact source and takes
+        // its idle-only stop. Its journal owns every effect from admission.
+        let attempt = Box::pin(transition::deferred::handover_locked(state, job)).await;
+        if attempt.is_err()
+            && state
+                .store
+                .agent_runtime_transition_by_idempotency_key(&job.key)
+                .await
+                .map_err(|_| STORE)?
+                .is_none()
+        {
+            return finish(state, job, Some("unconfirmed")).await;
+        }
+        state.compactions.runtime_changed(&job.agent);
+        return Ok(());
+    };
+    if !matches!(job.step, Step::Starting(_)) {
+        job.progress_at_ms = job.progress_at_ms.max(journal.updated_at_ms);
+    }
+    match journal.state {
+        Stage::SourceRetained => return finish(state, job, Some("changed")).await,
+        Stage::Superseded if journal.target_failure.is_none() => {
+            return finish(state, job, Some("changed")).await;
+        }
+        Stage::Superseded => return uncertain(state, job).await,
+        Stage::Admitted => {
+            if job.waiting || clock()?.saturating_sub(job.progress_at_ms) >= IDLE_LIMIT_MS {
+                // A crash can separate the stop from SourceStopped. Only a
+                // live source may be retained. Recovery owns every other case.
+                let busy = match &journal.intent.source_authority {
+                    Authority::StructuredProtocol { binding } => {
+                        let Some(runtime) = state.structured_runtimes.resolve(&binding.provider_id)
+                        else {
+                            return Ok(());
+                        };
+                        if !matches!(
+                            runtime.source_driver(binding).await,
+                            Ok(crate::structured_provider_runtime::SourceDriver::Running)
+                        ) {
+                            return Ok(());
+                        }
+                        state
+                            .structured_runtimes
+                            .source_activity(binding)
+                            .await
+                            .map(|a| a.busy_reason().is_some())
+                    }
+                    Authority::NativeCli { authority } => {
+                        crate::agent_final_response::inspect_terminal(
+                            state,
+                            &journal.intent.source,
+                            authority,
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|host| !host.is_exited_exact())
+                        .map(|host| !host.is_agent_at_rest())
+                    }
+                };
+                let Some(running) = busy else { return Ok(()) };
+                if running || job.waiting {
+                    return waiting(state, job, running).await;
+                }
+                // Retire the journal as well: it must never stop the source
+                // on a later recovery pass after the answer was discarded.
+                state
+                    .store
+                    .advance_agent_runtime_transition(
+                        &dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+                            schema_version: 1,
+                            operation_id: journal.intent.operation_id,
+                            expected_journal_revision: journal.journal_revision,
+                            advance: dure_app::AgentRuntimeTransitionAdvanceV1::source_retained(
+                                None,
+                            ),
+                            advanced_at_ms: clock()?,
+                        },
+                    )
+                    .await
+                    .map_err(|_| STORE)?;
+                return finish(state, job, Some("unconfirmed")).await;
+            }
+            return Ok(());
+        }
+        Stage::Committed => {}
+        Stage::RepairRequired | Stage::SourceStopped | Stage::TargetStarted => {
+            return waiting(state, job, false).await;
+        }
+    }
+    // The first effect belongs to the agent. Another change may already
+    // have replaced the committed runtime, including one kept for rest.
+    let Ok(Observed::Stable {
+        selection,
+        authority,
+    }) = read_locked(state, &job.agent).await
+    else {
+        return waiting(state, job, false).await;
+    };
+    match *authority {
+        Authority::StructuredProtocol { binding } => start_chat(state, job, &binding).await,
+        Authority::NativeCli { authority } => {
+            start_terminal(
+                state,
+                job,
+                &selection,
+                &authority,
+                &journal.intent.operation_id,
+            )
+            .await
+        }
+    }
+}
+
+async fn start_chat(
+    state: &ServiceState,
+    job: &mut Action,
+    binding: &AgentInteractionBindingV1,
+) -> Result<()> {
+    if binding.provider_conversation_ref.as_ref() == Some(&job.conversation) {
+        return finish(state, job, Some("changed")).await;
+    }
+    if job.chat.as_ref() != Some(&binding.interaction_session_id) {
+        return uncertain(state, job).await;
+    }
+    let first_id = format!("{}-first", job.key);
+    if let Step::Ready(message) = &job.step {
+        let first = crate::agent_inbox::input_intent(binding, first_id, message.clone())?;
+        job.step = Step::Starting(message.clone());
+        job.progress_at_ms = clock()?;
+        state
+            .store
+            .keep_context_action(job, Some(&first))
+            .await
+            .map_err(|_| STORE)?;
+        changed(state, job).await;
+        return Ok(());
+    }
+    let id = dure_app::AgentClientMessageIdV1::new(first_id).map_err(|_| STORE)?;
+    match state
+        .store
+        .agent_input_effect(&binding.interaction_session_id, &id)
+        .await
+        .map_err(|_| STORE)?
+        .map(|e| e.state)
+    {
+        Some(AgentTurnEffectStateV1::Accepted) => {}
+        None | Some(AgentTurnEffectStateV1::Prepared) => {
+            let running = state
+                .structured_runtimes
+                .source_activity(binding)
+                .await
+                .is_some_and(|a| a.busy_reason().is_some());
+            return waiting(state, job, running).await;
+        }
+        // Even Failed can be a previous backend's unacknowledged
+        // drain. Only the person may authorize another copy.
+        _ => return uncertain(state, job).await,
+    }
+
+    finish(state, job, None).await
+}
+
+async fn start_terminal(
+    state: &ServiceState,
+    job: &mut Action,
+    selection: &Selection,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    operation: &dure_app::OperationIdV1,
+) -> Result<()> {
+    let Ok(Some(host)) =
+        crate::agent_final_response::inspect_terminal(state, selection, authority).await
+    else {
+        return waiting(state, job, false).await;
+    };
+    // An older backend may have recovered the restart by resuming the source.
+    if transition::native_source_conversation(authority, &host).as_ref() == Some(&job.conversation)
+    {
+        return finish(state, job, Some("changed")).await;
+    }
+    let started = matches!(job.step, Step::Starting(_));
+    match host.first_prompt(&authority.terminal_epoch) {
+        FirstPrompt::Written if started => {}
+        _ if host.is_exited_exact() => return uncertain(state, job).await,
+        // A startup dialog can stay open indefinitely. The Host still
+        // owns the prompt, so later messages wait behind it.
+        FirstPrompt::Held => return waiting(state, job, true).await,
+        FirstPrompt::NotSaid if !started => {
+            let Step::Ready(message) = &job.step else {
+                return uncertain(state, job).await;
+            };
+            if job.attempts >= 3 {
+                return uncertain(state, job).await;
+            }
+            let request = dure_app::WorkflowPromptDeliveryRequestV1 {
+                runtime_kind_id: authority.binding.runtime_kind_id.clone(),
+                delivery_idempotency_key: format!("transition-prompt:{operation}"),
+                session: WorkflowSessionGenerationV1::from_checkpoint_authority(
+                    authority,
+                    &selection.provider_id,
+                ),
+                intent: dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent,
+                handoff: message.clone(),
+                start_wait: None,
+            };
+            // Journal the attempt before crossing the PTY boundary.
+            // A restart without a receipt must never retype it.
+            job.step = Step::Starting(message.clone());
+            job.attempts += 1;
+            save(state, job).await?;
+            if let Err(failure) = state.workflow_prompt_deliverer.deliver(request).await {
+                if failure.code == crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START {
+                    return Ok(());
+                }
+                if failure.may_have_written || job.attempts >= 3 {
+                    return uncertain(state, job).await;
+                }
+                if let Step::Starting(text) = &job.step {
+                    job.step = Step::Ready(text.clone());
+                }
+                return save(state, job).await;
+            }
+        }
+        _ => return uncertain(state, job).await,
+    }
+    finish(state, job, None).await
+}
+
+async fn terminal_inbox(
+    state: &ServiceState,
+    selection: &Selection,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> AgentInbox {
+    let session =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(authority, &selection.provider_id);
+    crate::agent_inbox::terminal_inbox(state, session).await
+}
+
+fn person_message(id: String, text: String) -> InboxMessage {
+    InboxMessage {
+        ids: InboxMessageIds {
+            interaction_id: format!("message.{id}"),
+            input_id: id,
+        },
+        title: PERSON.into(),
+        markdown: text,
+        from: None,
+        hearing: Hearing::PersonsTurn,
+        chat_notice: None,
+    }
+}
+
+/// A Dispatch can accept the message now and rebind its wake. Without
+/// one, keep the typed input in the same durable action, under the same
+/// agent lock. Adding a message must not reset the idle deadline.
+pub(crate) async fn hold_input(
+    state: &ServiceState,
+    selection: &Selection,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    text: String,
+) -> Result<Value> {
+    let inbox = terminal_inbox(state, selection, authority).await;
+    let id = key("message")?;
+    if matches!(inbox, AgentInbox::Terminal(_)) {
+        let mut job = state
+            .store
+            .context_action(&selection.agent_id)
+            .await
+            .map_err(|_| STORE)?
+            .ok_or(STORE)?;
+        // One that can't be typed later would stop all those behind it.
+        if job.messages.len() >= KEPT_MESSAGES
+            || person_message(id.clone(), text.clone()).typed().len() > TYPED_LIMIT
+        {
+            return Err(native::not_idle());
+        }
+        job.messages.push_back((id, text));
+        state
+            .store
+            .keep_context_action(&job, None)
+            .await
+            .map_err(|_| STORE)?;
+    } else {
+        inbox.deliver(state, person_message(id, text)).await?;
+    }
+    Ok(
+        json!({"schemaVersion":1,"receipt":{"terminalEpoch":authority.terminal_epoch,"state":"kept_in_inbox"}}),
+    )
+}
+
+async fn deliver(
+    state: &ServiceState,
+    inbox: AgentInbox,
+    id: String,
+    text: String,
+    before: &Action,
+    after: &Action,
+) -> Result<()> {
+    let claim = crate::agent_inbox::Typing::Context { before, after };
+    inbox
+        .deliver_with(state, person_message(id, text), false, Some(claim), None)
+        .await
+}
+
+/// Drain in order only after releasing the fence. The existing at-rest
+/// worker retries a refused head, including after a backend restart.
+async fn drain(state: &ServiceState, job: &mut Action) -> Result<()> {
+    if !job.messages.is_empty() {
+        let Observed::Stable {
+            selection,
+            authority,
+        } = read_locked(state, &job.agent).await?
+        else {
+            return Ok(());
+        };
+        let mut next = job.clone();
+        let (id, text) = next.messages.pop_front().expect("nonempty queue");
+        let inbox = match *authority {
+            Authority::NativeCli { authority } => {
+                terminal_inbox(state, &selection, &authority).await
+            }
+            Authority::StructuredProtocol { binding } => AgentInbox::Conversation(binding),
+        };
+        deliver(state, inbox, id, text, job, &next).await?;
+        state
+            .store
+            .keep_context_action(&next, None)
+            .await
+            .map_err(|_| STORE)?;
+        *job = next;
+        if !job.messages.is_empty() {
+            state.compactions.check_action(&job.agent);
+            return Ok(());
+        }
+    }
+    if job.step == Step::Draining {
+        return finish(state, job, None).await;
+    }
+    if !matches!(job.step, Step::Uncertain(_)) || job.attempts == 0 {
+        state.compactions.watch_action(&job.agent, false);
+    }
+    Ok(())
+}
+
+#[test]
+fn handover_must_fit_the_first_prompt_before_the_source_can_stop() {
+    let fits = "a".repeat(HANDOVER_LIMIT);
+    let again = person_message("again".into(), format!("{INTRO}{fits}"));
+    assert_eq!(again.typed().len(), TYPED_LIMIT);
+    assert_eq!(answer(Some(fits.clone())), Outcome::Answer(fits.clone()));
+    assert_eq!(
+        answer(Some(format!("{fits}x"))),
+        Outcome::Failed("too_long")
+    );
+    assert_eq!(
+        answer(Some("bad\u{1b}command".into())),
+        Outcome::Failed("unconfirmed")
+    );
+    for text in [
+        "Should I continue?\nPlease reply.",
+        "Open tasks\n- Should X stay?",
+        "1. What next？",
+    ] {
+        assert_eq!(answer(Some(text.into())), Outcome::Answer(text.into()));
+    }
+    assert_eq!(
+        answer(Some("What next?\n ".into())),
+        Outcome::Failed("question")
+    );
+}

@@ -26,6 +26,9 @@ const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
 /// Older hosts keep the manual list and the existing launch path.
 pub(super) const SUGGEST_PROVIDER: &str = "agent_spawn.suggest_provider.v1";
 const AGENT_LOAD: &str = "agent_runtime.load.v1";
+/// Starts a handover, and keeps a message sent during one (#4422). Without it
+/// the message goes as before.
+const REDUCE_CONTEXT: &str = "agent_runtime.reduce_context.v1";
 /// Which agent holds a conversation chosen from a history (#4193). Without it
 /// the choice goes by the app's own records, as before.
 const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
@@ -87,6 +90,11 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["team.personal_secret"],
         applies: |body| body.pointer("/held/seq").is_some(),
         capability: "agent_secret.release_once.v1",
+    },
+    BodyCapability {
+        operations: &["agent_runtime.native.input"],
+        applies: |body| body.get("keepDuringHandover").is_some(),
+        capability: REDUCE_CONTEXT,
     },
     BodyCapability {
         operations: &["agent_spawn.cloud_environments"],
@@ -427,6 +435,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | MOVE_AVAILABILITY
                     | SUGGEST_PROVIDER
                     | AGENT_LOAD
+                    | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
             ) && enabled_in_build(capability)
@@ -747,6 +756,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_runtime.reduce_context.v1",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
                 "agent_spawn.cloud_environments",
@@ -776,6 +786,10 @@ mod tests {
             super::window_operation_capability("agent_runtime.load.v1", false),
             Some(super::AGENT_LOAD)
         );
+        assert_eq!(
+            super::window_operation_capability("agent_runtime.reduce_context.v1", false),
+            Some(super::REDUCE_CONTEXT)
+        );
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
@@ -792,6 +806,7 @@ mod tests {
             super::MOVE_AVAILABILITY,
             super::SUGGEST_PROVIDER,
             super::AGENT_LOAD,
+            super::REDUCE_CONTEXT,
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
             "agent_runtime.native_session.resolve.v1",
