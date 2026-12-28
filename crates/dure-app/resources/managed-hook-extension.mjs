@@ -7,9 +7,14 @@ function unsafePermissions(stat, mask) {
   return process.platform !== "win32" && (stat.uid !== process.getuid() || (stat.mode & mask) !== 0);
 }
 
-// The three shells all pass this one quoted argument literally. Dure pins
-// node.exe on PATH and disables cmd's implicit current-directory search.
-// Restore argv[1] so the module's normal entry point reads the hook's stdin.
+// cmd looks for a program in the project's folder first. This stops it there,
+// for the hook alone: the agent's own commands may count on that search.
+// PowerShell and bash never look there.
+export const windowsHookEnvironment = { NoDefaultCurrentDirectoryInExePath: "1" };
+
+// The three shells all pass this one quoted argument literally. Dure's launcher
+// sees to a node.exe on PATH. Restore argv[1] so the module's normal entry
+// point reads the hook's stdin.
 export function windowsHookCommand(variable) {
   return `node.exe -e "const p=process.env.${variable};if(p){process.argv[1]=p;import(require('node:url').pathToFileURL(p).href)}else process.stdout.write('{}')"`;
 }
@@ -71,7 +76,11 @@ export function prepareHookExtension(directory, extensions, files, name = "dure-
         fs.writeFileSync(path.join(pending, relative), contents, { mode: 0o600, flag: "wx" });
       }
       try { fs.renameSync(pending, destination); }
-      catch (error) { if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error; }
+      catch (error) {
+        // Another launch published it meanwhile, which Windows calls EPERM.
+        if (!["EEXIST", "ENOTEMPTY"].includes(error.code)
+          && !(error.code === "EPERM" && fs.existsSync(destination))) throw error;
+      }
     } finally { fs.rmSync(pending, { recursive: true, force: true }); }
   }
   verifyExtension(destination, files);

@@ -20,7 +20,8 @@ const files = {
 };
 
 export function prepareGeminiExtension(directory, environment = process.env) {
-  const home = environment.GEMINI_CLI_HOME || environment.HOME || os.homedir();
+  // Like Gemini itself, which ignores a HOME that somebody set on Windows.
+  const home = environment.GEMINI_CLI_HOME || (!windows && environment.HOME) || os.homedir();
   if (!path.isAbsolute(home)) throw new Error("Gemini home must be absolute");
   prepareHookExtension(directory, path.join(home, ".gemini", "extensions"), files, name);
   return path.join(directory, "managed-gemini-hook.mjs");

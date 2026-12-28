@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { prepareHookExtension, windowsHookCommand } from "./managed-hook-extension.mjs";
+import { prepareHookExtension, windowsHookCommand, windowsHookEnvironment } from "./managed-hook-extension.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -14,7 +14,7 @@ const command = windows ? windowsHookCommand("DURE_QWEN_HOOK_PATH")
 const hooks = Object.fromEntries(["SessionStart", "UserPromptSubmit", "PreToolUse",
   "PostToolUse", "PostToolUseFailure", "Notification", "PermissionDenied", "Stop",
   "StopFailure", "SessionEnd"].map((event) => [event, [{ hooks: [{
-    type: "command", command, timeout: 3,
+    type: "command", command, timeout: 3, ...(windows && { env: windowsHookEnvironment }),
   }] }]]));
 const files = {
   "qwen-extension.json": JSON.stringify({ name, version: "1.0.0" }),
@@ -22,7 +22,8 @@ const files = {
 };
 
 export function prepareQwenExtension(directory, environment = process.env) {
-  const home = environment.QWEN_HOME || path.join(environment.HOME || os.homedir(), ".qwen");
+  // Like Qwen Code itself, which ignores a HOME that somebody set on Windows.
+  const home = environment.QWEN_HOME || path.join((!windows && environment.HOME) || os.homedir(), ".qwen");
   if (!path.isAbsolute(home)) throw new Error("Qwen home must be absolute");
   prepareHookExtension(directory, path.join(home, "extensions"), files, name);
   // The Windows hook never records a PID-based restart.

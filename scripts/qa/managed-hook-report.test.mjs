@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -199,9 +199,10 @@ for (const [provider, variable, home, event] of [
     copyFileSync(join(resources, "managed-" + provider + "-extension.mjs"), installer);
     copyFileSync(join(resources, "managed-hook-extension.mjs"), join(root, "managed-hook-extension.mjs"));
     const preload = join(root, "windows.cjs");
-    writeFileSync(preload, "Object.defineProperty(process, 'platform', {value:'win32'}); delete process.getuid;");
-    const install = () => spawnSync(process.execPath, ["--require", preload, installer],
-      { env: { ...process.env, [home]: root }, encoding: "utf8" });
+    writeFileSync(preload, "Object.defineProperty(process, 'platform', {value:'win32'}); delete process.getuid;"
+      + "if (process.env.TEST_PROFILE) require('node:os').homedir = () => process.env.TEST_PROFILE;");
+    const install = (environment = { [home]: root }) => spawnSync(process.execPath, ["--require", preload, installer],
+      { env: { ...process.env, ...environment }, encoding: "utf8" });
     const installed = install();
     assert.equal(installed.status, 0, installed.stderr);
     const hook = join(root, "managed-" + provider + "-hook.mjs");
@@ -212,7 +213,16 @@ for (const [provider, variable, home, event] of [
     const original = readFileSync(hooks, "utf8");
     assert.equal(install().status, 0);
     assert.equal(readFileSync(hooks, "utf8"), original);
-    const command = JSON.parse(original).hooks[event][0].hooks[0].command;
+    const { command, env: own } = JSON.parse(original).hooks[event][0].hooks[0];
+    // Gemini CLI always takes PowerShell, which never looks in the project's folder.
+    assert.deepEqual(own, provider === "qwen" ? { NoDefaultCurrentDirectoryInExePath: "1" } : undefined);
+    // The programs take the profile's folder on Windows, whatever HOME says.
+    const [profile, elsewhere] = ["profile", "elsewhere"].map((name) => join(root, name));
+    for (const folder of [profile, elsewhere]) mkdirSync(folder);
+    const plain = install({ [home]: "", HOME: elsewhere, TEST_PROFILE: profile });
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.deepEqual(readdirSync(elsewhere), []);
+    assert.deepEqual(readdirSync(profile), [provider === "gemini" ? ".gemini" : ".qwen"]);
     assert.match(command, /^node\.exe -e "[^"$`%!^\\\r\n]+"$/u);
     assert.ok(command.includes(variable));
     writeFileSync(hook, "import fs from 'node:fs'; process.stdout.write(process.argv[1] + fs.readFileSync(0));");
@@ -279,4 +289,23 @@ test("Windows reports model completion without getuid and never treats a shell a
   const end = qwen({ ...event("Stop"), prompt_id: "prompt", last_assistant_message: "Done" });
   assert.equal(end.report.turn_completed, true);
   assert.equal(end.announcedByProcess, undefined);
+});
+
+test("two launches that publish the Windows extension at once both get it", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "managed twice ")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { prepareHookExtension } = await import("../../crates/dure-app/resources/managed-hook-extension.mjs");
+  const files = { "hooks/hooks.json": "{}" };
+  const extensions = join(root, "home", "extensions");
+  const rename = fs.renameSync;
+  t.after(() => { fs.renameSync = rename; });
+  let other = true;
+  fs.renameSync = (from, to) => {
+    if (other) rename(from, to);
+    throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+  };
+  prepareHookExtension(root, extensions, files);
+  assert.equal(readFileSync(join(extensions, "dure-lifecycle-v1/hooks/hooks.json"), "utf8"), "{}");
+  other = false;
+  assert.throws(() => prepareHookExtension(root, extensions, files, "another"), /not permitted/u);
 });

@@ -18,10 +18,10 @@ use hebbian_bounded_process::{command_shell, windows_job::WindowsJob};
 #[cfg(windows)]
 use tokio::signal::windows::{ctrl_break, ctrl_c};
 
-#[cfg(windows)]
 /// Runs the agent that `arguments` name to its end and returns its exit code.
 /// A setup command runs first, and when it fails its exit code is returned
 /// and the agent doesn't start.
+#[cfg(windows)]
 ///
 /// # Errors
 ///
@@ -47,10 +47,10 @@ pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
     run_in_this_console(&mut command(&launch)?)
 }
 
-#[cfg(windows)]
 /// Runs `command` to its end as if it were this process, in the same console,
 /// and returns its exit code. It ends with this process; what it started, such
 /// as a backend, does not.
+#[cfg(windows)]
 ///
 /// # Errors
 ///
@@ -118,31 +118,36 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
             windows_executable_name(launch.program).eq_ignore_ascii_case(name)
                 || is_of_npm_package(name, launch.program)
         }) {
-            let _ = pin_node(&mut command, node(), path.as_deref());
+            let _ = see_to_node(&mut command, node(), path.as_deref());
         }
     }
     command.args(launch.arguments);
     Ok(command)
 }
 
-/// cmd normally searches the working directory before PATH. Disable that
-/// search and keep only absolute entries, even if the installer cannot run.
-fn pin_node(
+/// The hook's shell looks for `node.exe` on the agent's PATH. Leaves out the
+/// entries that name a folder in the project, and adds the agent's own Node
+/// behind the others, so what they find stays the same.
+fn see_to_node(
     agent: &mut Command,
     node: io::Result<PathBuf>,
     path: Option<&std::ffi::OsStr>,
 ) -> io::Result<PathBuf> {
-    agent.env("NoDefaultCurrentDirectoryInExePath", "1");
-    let parent = node
-        .as_ref()
-        .ok()
-        .and_then(|node| node.parent())
-        .filter(|p| p.is_absolute());
-    let folders = std::env::split_paths(path.unwrap_or_default())
-        .filter(|p| p.is_absolute() && Some(p.as_path()) != parent);
-    let pinned = std::env::join_paths(parent.map(Path::to_owned).into_iter().chain(folders))
-        .map_err(io::Error::other)?;
-    agent.env("PATH", pinned);
+    let mut folders: Vec<_> = std::env::split_paths(path.unwrap_or_default())
+        .filter(|folder| folder.is_absolute())
+        .collect();
+    if let Some(own) = node.as_ref().ok().and_then(|node| node.parent())
+        && own.is_absolute()
+        && !folders
+            .iter()
+            .any(|folder| folder.join("node.exe").is_file())
+    {
+        folders.push(own.to_owned());
+    }
+    agent.env(
+        "PATH",
+        std::env::join_paths(folders).map_err(io::Error::other)?,
+    );
     node
 }
 
@@ -166,15 +171,15 @@ fn apply_hook(
         .filter_map(dure_app::managed_hook_step_v1)
         .find(|step| entry.file_name() == Some(step.entry.as_ref()))
         .ok_or_else(|| io::Error::other("unknown hook file"))?;
-    let pinned = step.variable.map(|_| pin_node(agent, node(), path));
+    let node = step.variable.map(|_| see_to_node(agent, node(), path));
     assert_owner_directory(directory).map_err(io::Error::other)?;
     for file in step.files() {
         assert_owner_regular_file(&directory.join(file)).map_err(io::Error::other)?;
     }
     if let Some(argument) = step.argument {
         agent.arg(argument).arg(entry);
-    } else if let (Some(variable), Some(pinned)) = (step.variable, pinned) {
-        let node = pinned?;
+    } else if let (Some(variable), Some(node)) = (step.variable, node) {
+        let node = node?;
         let mut installer = Command::new(&node);
         clear_hooks(&mut installer);
         let output = installer
@@ -202,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_existing_windows_extension_gets_safe_node_lookup_even_without_a_publication() {
+    fn an_existing_windows_extension_finds_a_node_even_without_a_publication() {
         // The shared extension still has to return {} in a channel that
         // has no integration, including when its files have gone missing.
         let root = tempfile::tempdir().unwrap();
@@ -229,12 +234,10 @@ mod tests {
                     .find(|(key, _)| key.eq_ignore_ascii_case(name))
                     .and_then(|(_, value)| value)
             };
-            assert_eq!(env("NoDefaultCurrentDirectoryInExePath").unwrap(), "1");
-            let path = env("PATH").unwrap();
-            assert!(std::env::split_paths(path).all(|entry| entry.is_absolute()));
-            if file.ends_with(".js") {
-                assert_eq!(std::env::split_paths(path).next().unwrap(), root.path());
-            }
+            let folders: Vec<_> = std::env::split_paths(env("PATH").unwrap()).collect();
+            assert!(folders.iter().all(|folder| folder.is_absolute()));
+            let node = |folder: &PathBuf| folder.join("node.exe").is_file();
+            assert!(!file.ends_with(".js") || folders.iter().any(node));
         }
     }
 
@@ -333,10 +336,9 @@ mod tests {
                 .to_owned()
         };
         assert_eq!(env(variable), hook);
-        assert_eq!(env("NoDefaultCurrentDirectoryInExePath"), "1");
         assert_eq!(
             std::env::split_paths(&env("PATH")).collect::<Vec<_>>(),
-            [node.parent().unwrap(), temp.path()]
+            [temp.path(), node.parent().unwrap()]
         );
         std::fs::remove_file(folder.join("managed-hook-report.mjs")).unwrap();
         assert!(prepare(&input).1.is_err());
