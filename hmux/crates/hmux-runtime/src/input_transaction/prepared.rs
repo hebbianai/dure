@@ -161,6 +161,7 @@ impl<'a> PreparedInput<'a> {
                         host,
                         fence,
                         OperationReceiptReason::AgentRuntimeChanged,
+                        None,
                     );
                     return Ok(InputStep::Complete(InputTransaction {
                         outcome: self.failure(reason),
@@ -181,9 +182,22 @@ impl<'a> PreparedInput<'a> {
         // frame. Refuse while the sender can still retry the entire text.
         let paste = self.deferred_paste(host);
         if paste.is_some() && (scanner.is_in_paste() || !host.deferred_paste_ready()) {
+            // The guarded CLI retries UnsubmittedDraft. Chat reads that
+            // reason as proof that a person typed. Use its existing runtime
+            // recheck and count the prompt while the editor is unavailable.
+            let (reason, runtime_state) = if self.admission.agent_prompt().is_some() {
+                self.admission.agent_prompt_refusal(
+                    host,
+                    fence,
+                    OperationReceiptReason::AgentRuntimeChanged,
+                    paste.as_ref(),
+                )
+            } else {
+                (OperationReceiptReason::UnsubmittedDraft, None)
+            };
             return Ok(InputStep::Complete(InputTransaction {
-                outcome: self.failure(OperationReceiptReason::UnsubmittedDraft),
-                runtime_state: None,
+                outcome: self.failure(reason),
+                runtime_state,
                 admitted_agent_runtime_revision: None,
             }));
         }
@@ -191,7 +205,7 @@ impl<'a> PreparedInput<'a> {
         if enter && let SubmitTiming::Deferred(id) = self.submit {
             match id.and_then(|id| host.deferred_enter(fence, id, Instant::now())) {
                 // A full Unix drain can hit its read bound. On Windows
-                // the output reader must publish and go quiet first.
+                // the output reader must publish its pending bytes first.
                 Some(true) if read == ProgramStatusRead::Unsettled => {
                     return Ok(InputStep::Pending(None));
                 }

@@ -278,14 +278,6 @@ impl SessionHost {
         Ok(replay.record_deferred_paste(paste))
     }
 
-    /// A blocking ConPTY reader cannot drain on demand. Require the
-    /// same quiet interval as a key sent to a reported dialog.
-    #[cfg(windows)]
-    pub fn output_quiet(&self, now: Instant) -> bool {
-        matches!(&self.current, ProviderEpoch::Running { replay, .. }
-            if replay.output_applied(ProgramStatusRead::Unsettled, now))
-    }
-
     /// Recheck the same writer's reservation under the serialized PTY lock.
     pub fn deferred_enter(
         &mut self,

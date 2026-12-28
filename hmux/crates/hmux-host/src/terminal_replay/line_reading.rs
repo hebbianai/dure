@@ -944,6 +944,7 @@ impl super::TerminalReplay {
     // Either rule may contain text (conversation title or localised mode).
     fn qwen_editor(&self) -> Option<Editor> {
         use RowCell::{Blank, Text};
+        const VIEWPORT_ROWS: u16 = 10;
         let marker = |row: &[RowCell]| {
             let indent = row.iter().take_while(|cell| **cell == Blank).count();
             (matches!(indent, 0 | 2)
@@ -957,22 +958,33 @@ impl super::TerminalReplay {
         let footer = if self.terminal.cursor_visible() {
             None
         } else {
-            Some((cursor.saturating_sub(2)..=cursor).rev().find(|&row| {
-                self.editor_row(row)
-                    .is_some_and(|line| line.starts_with("  ➜ ") && line.contains(" · "))
-            })?)
+            // The default status preset wraps at narrow widths. With
+            // ui.statusLine disabled the mode or shortcuts row remains.
+            Some(
+                (cursor.saturating_sub(3)..=cursor)
+                    .find(|&row| self.editor_row(row).as_deref().is_some_and(qwen_footer))?,
+            )
         };
-        let mut first = match footer {
+        let last = match footer {
             None => cursor,
             Some(row) => row.checked_sub(2)?,
         };
-        let (cells, indent) = loop {
+        let mut first = last;
+        let mut rows = Vec::new();
+        let indent = loop {
             let cells = self.terminal.row_cells(first).ok()?;
-            if let Some(indent) = marker(&cells) {
-                break (cells, indent);
-            }
-            if footer.is_none() || !cells.starts_with(&[Blank, Blank]) {
+            let margin = marker(&cells);
+            // Qwen's input viewport has at most ten rows. A wrapped
+            // placeholder can leave a blank row at the right margin.
+            if margin.is_none()
+                && (!cells.starts_with(&[Blank, Blank])
+                    || rows.len() + 1 >= usize::from(VIEWPORT_ROWS))
+            {
                 return None;
+            }
+            rows.push(cells);
+            if let Some(indent) = margin {
+                break indent;
             }
             first = first.checked_sub(1)?;
         };
@@ -991,43 +1003,90 @@ impl super::TerminalReplay {
             return None;
         }
         let start = indent + 2;
-        let body = cells.get(start..)?;
         let end = usize::from(column);
-        let empty = (footer.is_some() || end == start) && qwen_hint(body);
-        let mut below = first + 1;
+        let head = rows.last()?;
+        let empty = (footer.is_some() || (first == cursor && end == start))
+            && qwen_hint(head.get(start..)?);
+        let mut below = last.checked_add(1)?;
+        // With focus the cursor is on the first row of the placeholder.
+        // Without focus we already walked up from its last row.
         loop {
             let row = self.terminal.row_cells(below).ok()?;
             if rule(&row) {
                 break;
             }
             if !empty
+                || footer.is_some()
+                || below - first >= VIEWPORT_ROWS
                 || !row.get(..start)?.iter().all(RowCell::is_blank)
-                || row.get(start..)?.iter().all(RowCell::is_blank)
             {
                 return None;
             }
             below = below.checked_add(1)?;
         }
-        if empty {
-            return footer
-                .is_none_or(|row| row == below + 1)
-                .then_some(Editor::Empty);
-        }
-        if footer.is_some() || cells.iter().any(RowCell::is_faint_text) {
+        if rows.iter().take(rows.len() - 1).any(|row| {
+            !row.get(..start)
+                .is_some_and(|prefix| prefix.iter().all(RowCell::is_blank))
+        }) {
             return None;
         }
-        let width = cells.len().checked_sub(2 * indent)?;
+        if empty {
+            return Some(Editor::Empty);
+        }
+        if footer.is_some() || rows.iter().flatten().any(RowCell::is_faint_text) {
+            return None;
+        }
+        // calculatePromptWidths in Qwen 0.24 uses 90% of the terminal
+        // minus six cells. 0.33 uses the full width minus the same six.
+        let columns = head.len();
+        let width = if indent == 0 {
+            columns * 9 / 10
+        } else {
+            columns
+        }
+        .saturating_sub(6)
+        .max(2);
         // Ink prints a styled cursor space followed by U+200B. Depending
         // on the terminal the latter is absent or joined to the cursor.
-        let tail = super::approval_dialog::text_of(cells.get(end..)?);
+        let tail = super::approval_dialog::text_of(rows.first()?.get(end..)?);
         if end <= start || !matches!(tail.trim_end_matches(' '), "" | " \u{200b}") {
             return None;
         }
-        Some(Editor::Draft {
-            width,
-            lines: vec![cells[start..end].to_vec()],
-        })
+        // Keep the visual rows for the same exact word-wrap check as Gemini.
+        for (i, row) in rows.iter_mut().enumerate() {
+            if i == 0 {
+                row.truncate(end);
+            } else {
+                row.truncate(drawn(Some(row)).len());
+            }
+            if row.len() <= start {
+                return None;
+            }
+            row.drain(..start);
+        }
+        Some(Editor::Draft { width, lines: rows })
     }
+}
+
+// Without a status preset, 0.33 translates the shortcuts hint around
+// '?'. Mode hints in 0.24 show Shift + Tab, or Tab alone on Windows.
+fn qwen_footer(line: &str) -> bool {
+    let Some(line) = line.strip_prefix("  ") else {
+        return false;
+    };
+    // 0.33 can put the same mode hint inside the bottom rule.
+    if line.starts_with(['─', '>', '*']) {
+        return false;
+    }
+    line.starts_with("➜ ")
+        || line.starts_with("⏸ ")
+        || line.starts_with('?')
+        || line.split_whitespace().nth(1) == Some("?")
+        || line.rsplit_once(" (").is_some_and(|(_, hint)| {
+            hint.split_whitespace()
+                .take(3)
+                .any(|key| key.eq_ignore_ascii_case("tab"))
+        })
 }
 
 // Qwen's cursor covers a blank cell. Ink draws the hint faint or in a

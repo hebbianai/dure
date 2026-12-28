@@ -1188,6 +1188,7 @@ impl TerminalReplay {
     pub(super) fn input_reserved_for_person_at(&self, now: Instant) -> bool {
         self.has_unsubmitted_controller_draft()
             || self.sent_message_untaken(now)
+            || self.editor_holds_input()
             || self.keys_held_for_person_at(now)
     }
 
@@ -1197,18 +1198,29 @@ impl TerminalReplay {
     pub fn input_reserved_within(&self, scope: DraftGuardScope) -> bool {
         let now = Instant::now();
         match scope {
-            DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
+            // --ignore-draft may join a draft only where the same write's
+            // Enter submits both. Gemini and OpenClaude need an empty line
+            // for recovery. Qwen accepts short messages, while a collapsed
+            // paste still requires its own empty editor before the first byte.
+            DraftGuardScope::OverDraft
+                if matches!(self.paste_editor(), None | Some(PasteEditor::Qwen)) =>
+            {
+                self.keys_held_for_person_at(now)
+            }
+            DraftGuardScope::Whole | DraftGuardScope::OverDraft => {
+                self.input_reserved_for_person_at(now)
+            }
             // The key is for the last message itself, so it doesn't wait until
             // the program has taken that.
             DraftGuardScope::QueuedPrompt => {
                 self.has_unsubmitted_controller_draft()
+                    || self.editor_holds_input()
                     || self.keys_held_for_person_at(now)
                     || !self.queued_line_cleared(now)
                     || self.pending_controller_input
                         != PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
                     || !self.working_prompt()
             }
-            DraftGuardScope::OverDraft => self.keys_held_for_person_at(now),
         }
     }
 
@@ -1225,7 +1237,6 @@ impl TerminalReplay {
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
             || self.terminal_dialog_open()
-            || self.editor_holds_input()
             || self.start_held()
             || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
@@ -1334,7 +1345,7 @@ impl TerminalReplay {
     /// key goes to the dialog the Host sees: the read settled, or the program
     /// wrote nothing for `ANSWER_QUIET`. The one proof for an approval's
     /// answer and for the person's own keys (`read_without_settling`).
-    pub(crate) fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
+    fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
         read == ProgramStatusRead::Settled
             || self
                 .last_output_at
