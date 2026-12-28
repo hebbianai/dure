@@ -1183,6 +1183,7 @@ async fn ended_ssh_script(endpoint: ProfileEndpoint, script: &str) -> DureBacken
     let known_hosts = root.join("known-hosts");
     write_owner_file(&known_hosts, b"fixture-host key\n", false);
     let mut selected = ssh_selected(endpoint);
+    selected.app_host_id = Some("my-server".into());
     selected.ssh_references.as_mut().unwrap().known_hosts_file =
         ssh_references::material_identity_with_hook(known_hosts, || {}).unwrap();
     let config = RuntimeConfig {
@@ -1273,6 +1274,19 @@ async fn ssh_drains_stderr_but_only_reports_a_login_refusal_on_status_255() {
         assert_eq!(error.code, "backend_transport_ssh_failed");
         assert_eq!(error.message.contains("Key file"), status == 255);
         assert!(!error.message.contains("hidden"));
+        assert_eq!(
+            error.details,
+            (status == 255).then(|| json!({"login": "denied"}))
+        );
+        if status == 255 {
+            assert!(
+                error
+                    .message
+                    .contains("dure profiles add remote-build --host my-server"),
+                "{}",
+                error.message
+            );
+        }
     }
 }
 
@@ -1547,6 +1561,36 @@ fn a_followed_alias_dials_the_saved_name_through_its_route_command() {
 }
 
 #[test]
+fn a_change_to_an_agent_socket_or_default_key_changes_the_login_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let ssh = home.join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    let socket = home.join("agent.sock");
+    let inputs = || ssh_login_files_at(Some(socket.as_os_str()), Some(home));
+    let empty = inputs();
+    std::fs::write(ssh.join("unrelated"), "ignored").unwrap();
+    assert_eq!(inputs(), empty);
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let agent = inputs();
+    assert_ne!(agent, empty);
+    std::fs::remove_file(&socket).unwrap();
+    let _replacement = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert_ne!(inputs(), agent);
+    drop(listener);
+    let before = inputs();
+    let key = ssh.join("id_ed25519");
+    std::fs::write(&key, "key").unwrap();
+    let present = inputs();
+    assert_ne!(present, before);
+    assert_eq!(present, inputs());
+    std::fs::write(&key, "changed key").unwrap();
+    assert_ne!(present, inputs());
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(inputs(), before);
+}
+
+#[test]
 fn auto_needs_an_agent_socket_or_a_readable_default_key() {
     let selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -1557,7 +1601,7 @@ fn auto_needs_an_agent_socket_or_a_readable_default_key() {
     let home = Some(directory.path());
     let socket = directory.path().join("agent.sock");
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    assert!(require_ssh_agent_at(&selected, Some(socket.as_os_str()), home).is_ok());
+    assert!(require_ssh_login_at(&selected, Some(socket.as_os_str()), home).is_ok());
     let file = directory.path().join("not-a-socket");
     std::fs::write(&file, "").unwrap();
     let gone = directory.path().join("gone.sock");
@@ -1567,7 +1611,7 @@ fn auto_needs_an_agent_socket_or_a_readable_default_key() {
         Some(file.as_os_str()),
         Some(gone.as_os_str()),
     ] {
-        let error = require_ssh_agent_at(&selected, missing, home).unwrap_err();
+        let error = require_ssh_login_at(&selected, missing, home).unwrap_err();
         assert_eq!(error.code, SSH_AGENT_UNAVAILABLE_CODE);
         assert!(error.message.contains("No ssh-agent") && error.message.contains("~/.ssh"));
     }
@@ -1581,14 +1625,14 @@ fn auto_needs_an_agent_socket_or_a_readable_default_key() {
     // Root can read even mode 000.
     if std::fs::File::open(&key).is_err() {
         assert_eq!(
-            require_ssh_agent_at(&selected, None, home)
+            require_ssh_login_at(&selected, None, home)
                 .unwrap_err()
                 .code,
             SSH_AGENT_UNAVAILABLE_CODE
         );
     }
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(require_ssh_agent_at(&selected, None, home).is_ok());
+    assert!(require_ssh_login_at(&selected, None, home).is_ok());
 }
 
 #[test]

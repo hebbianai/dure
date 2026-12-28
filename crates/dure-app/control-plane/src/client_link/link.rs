@@ -14,7 +14,8 @@
 //! read ended, across reconnects, so an entry is fetched once; it reads no
 //! more while it holds enough, and an idle link only waits on the remote:
 //! no timer wakes it unless something is held. A link that can't go on
-//! parks until a consent change or the slow sweep; a sweep gives it one try.
+//! parks until a consent change or the slow sweep. A refused SSH login
+//! stays parked until the profile or login material changes.
 //! Where another profile of its backend has consent too, that one's link
 //! takes over meanwhile.
 //!
@@ -47,9 +48,9 @@ use dure_app::{
 };
 use dure_backend_client::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, DureBackendTransportError, PersistentConnection,
-    RuntimeConfig, SelectedProfile, WireResponse, effective_connect_timeout_ms, parse_response,
-    request_id, require_ssh_agent_at, required_capabilities, selected_profile, serialize_request,
-    validate_wire_backend,
+    RuntimeConfig, SelectedProfile, SshLoginInputs, WireResponse, effective_connect_timeout_ms,
+    parse_response, request_id, require_ssh_login_at, required_capabilities, selected_profile,
+    serialize_request, validate_wire_backend,
 };
 use futures_util::FutureExt as _;
 use serde::Serialize;
@@ -122,6 +123,9 @@ pub(crate) enum LinkFailure {
     /// The backend answered the read with a refusal of its own, whatever it
     /// said.
     Refused,
+    /// SSH refused our credentials. Keep the local failure on the wire.
+    #[serde(rename = "local")]
+    LoginDenied,
     /// It couldn't be reached, or the connection broke.
     Unreachable,
     /// It answered with something this computer won't read: malformed, too
@@ -140,10 +144,10 @@ pub(crate) enum LinkFailure {
 impl LinkFailure {
     /// Whether retrying can't help until something changes: the link parks
     /// at once.
-    fn parks(self) -> bool {
+    pub(crate) fn parks(self) -> bool {
         matches!(
             self,
-            Self::Unsupported | Self::Malformed | Self::Moved | Self::Local
+            Self::Unsupported | Self::Malformed | Self::Moved | Self::Local | Self::LoginDenied
         )
     }
 }
@@ -569,13 +573,23 @@ pub(crate) trait RemoteOutbox: Send {
 }
 
 /// How a link ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LinkEnd {
     /// Its consent stopped holding, or this backend stopped being the
     /// authority.
     Stopped,
-    /// It can't go on until something changes.
-    Parked,
+    /// A refused login remembers which inputs failed.
+    Parked(Option<Box<SshLoginInputs>>),
+}
+
+type Parked = HashMap<LinkKey, Option<Box<SshLoginInputs>>>;
+
+fn login_inputs(home: &Path, id: &str) -> Option<Box<SshLoginInputs>> {
+    SshLoginInputs::read(
+        home,
+        id,
+        crate::owner_write_access::account_home().as_deref(),
+    )
+    .map(Box::new)
 }
 
 /// A running link, aborted when dropped: links never outlive their keeper.
@@ -617,7 +631,7 @@ fn one_for_each_backend(
     links: &Links,
     holding: &[ClientLinkConsentV1],
     running: &HashMap<LinkKey, Running>,
-    parked: &HashSet<LinkKey>,
+    parked: &Parked,
 ) -> BTreeMap<LinkKey, ClientLinkConsentV1> {
     let runs = |consent: &ClientLinkConsentV1| running.contains_key(&key_of(consent));
     let reads = |consent: &ClientLinkConsentV1| {
@@ -628,7 +642,7 @@ fn one_for_each_backend(
     };
     let mut candidates: Vec<(&ClientLinkConsentV1, Option<Reached>)> = holding
         .iter()
-        .filter(|consent| !parked.contains(&key_of(consent)))
+        .filter(|consent| !parked.contains_key(&key_of(consent)))
         .map(|consent| (consent, profile_in(home, &consent.profile_id).ok()))
         .collect();
     candidates.sort_by_key(|(consent, reached)| {
@@ -663,7 +677,7 @@ async fn first_ended(running: &mut HashMap<LinkKey, Running>) -> (LinkKey, LinkE
     std::future::poll_fn(|context| {
         for (key, link) in running.iter_mut() {
             if let Poll::Ready(end) = link.0.poll_unpin(context) {
-                return Poll::Ready((key.clone(), end.unwrap_or(LinkEnd::Parked)));
+                return Poll::Ready((key.clone(), end.unwrap_or(LinkEnd::Parked(None))));
             }
         }
         Poll::Pending
@@ -671,15 +685,9 @@ async fn first_ended(running: &mut HashMap<LinkKey, Running>) -> (LinkKey, LinkE
     .await
 }
 
-/// Keeps one link for each backend with a consent that holds
-/// ([`one_for_each_backend`]), while this backend is the mutation authority.
-/// The keeper looks again when the consents change or a link ends, when it
-/// starts, and on a slow sweep; between those it sleeps. When it looks, a
-/// link whose consent no longer holds is stopped at once, its read in flight
-/// with it, and that profile's messages that still wait to start a Chat
-/// agent's turn are taken back. A parked one begins again after a consent
-/// change, fresh, or a sweep, with its failures kept. When the consents can't
-/// be read, it changes nothing until it looks again.
+/// Reconcile links on consent changes, link exits and the slow sweep.
+/// Stop revoked links and withdraw queued turns. Leave everything alone
+/// when the consents cannot be read.
 pub(crate) async fn keep(state: Arc<ServiceState>) {
     // A backend staged to replace another serves before it is the
     // authority; it links as soon as it is.
@@ -687,21 +695,23 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
     super::forget_missing_profiles(&state).await;
     let links = Arc::clone(&state.client_links);
     let mut running: HashMap<LinkKey, Running> = HashMap::new();
-    // The links that parked since the consents last changed or a sweep.
-    let mut parked: HashSet<LinkKey> = HashSet::new();
+    let mut parked = Parked::new();
+    // A sweep can retry an offline server. Repeating the same rejected
+    // login could lock out the account, even on unrelated consent changes.
+    let revisit = |parked: &mut Parked| {
+        parked.retain(|(id, _), login| login.is_some() && *login == login_inputs(&state.home, id));
+    };
     let mut fresh = true;
     let mut sweep_at = Instant::now() + links.timing.sweep;
     let mut held = None;
     loop {
         let changed = links.changed.notified();
         tokio::pin!(changed);
-        // Changed since the last look: whatever else ends meanwhile, every
-        // link begins again.
         if changed.as_mut().enable() {
-            parked.clear();
+            revisit(&mut parked);
             fresh = true;
         }
-        let look_again_at = if look(&state, &mut running, &parked, fresh, &mut held).await {
+        let look_again_at = if look(&state, &mut running, &mut parked, fresh, &mut held).await {
             sweep_at
         } else {
             sweep_at.min(Instant::now() + RECONCILE_AGAIN)
@@ -711,8 +721,8 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
             (key, end) = first_ended(&mut running) => {
                 running.remove(&key);
                 match end {
-                    LinkEnd::Parked => {
-                        parked.insert(key);
+                    LinkEnd::Parked(login) => {
+                        parked.insert(key, login);
                         None
                     }
                     // Its consent changed: there may be a link to begin.
@@ -723,7 +733,7 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
             () = tokio::time::sleep_until(look_again_at) => Some(false),
         };
         if let Some(after_a_change) = restart {
-            parked.clear();
+            revisit(&mut parked);
             fresh = after_a_change;
             sweep_at = Instant::now() + links.timing.sweep;
         }
@@ -736,7 +746,7 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
 async fn look(
     state: &Arc<ServiceState>,
     running: &mut HashMap<LinkKey, Running>,
-    parked: &HashSet<LinkKey>,
+    parked: &mut Parked,
     fresh: bool,
     held: &mut Option<HashSet<String>>,
 ) -> bool {
@@ -761,6 +771,7 @@ async fn look(
         state.agent_manager_changes.announce_any();
     }
     *held = Some(profiles);
+    parked.retain(|(_, id), _| holding.iter().any(|consent| consent.consent_id == *id));
     let wanted = one_for_each_backend(&state.home, links, &holding, running, parked);
     // What became of entries is kept only while a remote may hand them
     // out again.
@@ -793,11 +804,7 @@ async fn look(
     // parked under a consent that holds.
     links.forget_but(|profile_id| {
         let names = |key: &LinkKey| key.0 == profile_id;
-        wanted.keys().any(names)
-            || (parked.iter().any(names)
-                && holding
-                    .iter()
-                    .any(|consent| consent.profile_id == profile_id))
+        wanted.keys().any(names) || parked.keys().any(names)
     });
     for (key, consent) in wanted {
         if running.contains_key(&key) {
@@ -834,7 +841,7 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
         Ok(client) => client,
         Err(failure) => {
             links.failed(profile_id, failure);
-            return LinkEnd::Parked;
+            return LinkEnd::Parked(None);
         }
     };
     let mut retry = timing.first_retry;
@@ -870,7 +877,12 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
             Err(failure) => failure,
         };
         if links.failed(profile_id, failure) {
-            break LinkEnd::Parked;
+            let login = if failure == LinkFailure::LoginDenied {
+                login_inputs(&state.home, profile_id)
+            } else {
+                None
+            };
+            break LinkEnd::Parked(login);
         }
         tokio::time::sleep(retry).await;
         retry = (retry * 2).min(timing.longest_retry);
@@ -1266,15 +1278,6 @@ pub(super) async fn this_client(state: &ServiceState) -> Result<ClientOutboxClie
         .map_err(|_| LinkFailure::Local)
 }
 
-/// Park an unattended link when Auto has neither an agent nor a default key.
-fn agent_ready(
-    selected: &SelectedProfile,
-    socket: Option<&std::ffi::OsStr>,
-    account_home: Option<&Path>,
-) -> Result<(), LinkFailure> {
-    require_ssh_agent_at(selected, socket, account_home).map_err(|_| LinkFailure::Local)
-}
-
 /// The remote backends' outboxes over each profile's SSH, through
 /// `dure-backend-client`, with this computer's Hmux in `config`.
 pub(crate) struct SshOutboxes {
@@ -1314,10 +1317,20 @@ pub(crate) struct ProfileLink {
     released: bool,
 }
 
-/// What is kept and told of a backend that could not be reached: this one word.
-/// The error can name the person's jump hosts and addresses.
-fn unreachable(_: DureBackendTransportError) -> LinkFailure {
-    LinkFailure::Unreachable
+// Do not carry an address, jump host or SSH diagnostic into the link state.
+impl From<DureBackendTransportError> for LinkFailure {
+    fn from(error: DureBackendTransportError) -> Self {
+        if error.login_denied() {
+            Self::LoginDenied
+        } else if matches!(
+            error.code(),
+            dure_backend_client::SSH_AGENT_UNAVAILABLE_CODE | "backend_transport_ssh_unsupported"
+        ) {
+            Self::Local
+        } else {
+            Self::Unreachable
+        }
+    }
 }
 
 /// How much longer than its wait a read may take to come back.
@@ -1338,7 +1351,7 @@ impl ProfileLink {
         holds: impl FnOnce(&ClientLinkDestinationV1, &str) -> bool,
         capability: &'static str,
     ) -> Result<Self, LinkFailure> {
-        let selected = selected_profile(home, config, Some(profile_id)).map_err(unreachable)?;
+        let selected = selected_profile(home, config, Some(profile_id))?;
         // Only where the consent was given for: the host, port and user, the
         // endpoint dialed there, or a later generation's in the same folder,
         // the backend expected, the key pinned.
@@ -1347,16 +1360,14 @@ impl ProfileLink {
         }
         let required =
             required_capabilities(&selected, capability).map_err(|_| LinkFailure::Unsupported)?;
-        agent_ready(
+        require_ssh_login_at(
             &selected,
             std::env::var_os("SSH_AUTH_SOCK").as_deref(),
             crate::owner_write_access::account_home().as_deref(),
         )?;
         let deadline =
             Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
-        let connection = PersistentConnection::connect(&selected, config, deadline)
-            .await
-            .map_err(unreachable)?;
+        let connection = PersistentConnection::connect(&selected, config, deadline).await?;
         Ok(Self {
             selected,
             required,
@@ -1377,11 +1388,7 @@ impl ProfileLink {
         let source = serialize_request(&self.selected, &id, operation, &body, &self.required, None)
             .map_err(|_| LinkFailure::Local)?;
         let deadline = Instant::now() + wait + READ_SLACK;
-        let answer = self
-            .connection
-            .exchange(&source, deadline)
-            .await
-            .map_err(unreachable)?;
+        let answer = self.connection.exchange(&source, deadline).await?;
         if answer.len() > MAX_ANSWER_BYTES {
             return Err(LinkFailure::Malformed);
         }
@@ -1481,28 +1488,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_links_failure_does_not_name_the_jump_host_that_stopped_it() {
-        let stopped = DureBackendTransportError::with_details(
-            "backend_transport_ssh_route_failed",
-            "the connection to the jump host bastion-2 was refused",
-            Some(json!({ "jumpHost": { "name": "bastion-2", "failure": "refused" } })),
-        );
-        let state = LinkState {
-            phase: LinkPhase::Retrying,
-            last_read_at_ms: None,
-            delivered: 0,
-            not_delivered: 0,
-            held: 0,
-            waiting: Vec::new(),
-            failures_in_a_row: 1,
-            last_failure: Some(unreachable(stopped)),
-        };
-        let kept = serde_json::to_value(&state).unwrap();
-        assert_eq!(kept["lastFailure"], "unreachable");
-        assert!(!kept.to_string().contains("bastion-2"), "{kept}");
-    }
-
     fn frame(selected: &SelectedProfile, kind: &str, code: &str) -> Vec<u8> {
         let expected = &selected.profile.expected;
         serde_json::to_vec(&json!({
@@ -1520,34 +1505,6 @@ mod tests {
             "error": { "code": code, "message": "no" },
         }))
         .unwrap()
-    }
-
-    #[test]
-    fn auto_parks_only_without_an_agent_and_default_keys() {
-        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
-            host: "127.0.0.1".into(),
-            port: 4681,
-        });
-        let directory = tempfile::tempdir().unwrap();
-        let home = Some(directory.path());
-        let gone = directory.path().join("agent.sock");
-        for socket in [None, Some(gone.as_os_str())] {
-            let failure = agent_ready(&selected, socket, home).unwrap_err();
-            assert_eq!(failure, LinkFailure::Local);
-            assert!(failure.parks());
-        }
-        let listening = std::os::unix::net::UnixListener::bind(&gone).unwrap();
-        assert_eq!(agent_ready(&selected, Some(gone.as_os_str()), home), Ok(()));
-        drop(listening);
-        let ssh = directory.path().join(".ssh");
-        std::fs::create_dir(&ssh).unwrap();
-        std::fs::write(ssh.join("id_rsa"), "unparsed").unwrap();
-        assert_eq!(agent_ready(&selected, None, home), Ok(()));
-        std::fs::remove_file(ssh.join("id_rsa")).unwrap();
-        selected.profile.auth = dure_backend_client::ProfileAuth::IdentityFile {
-            reference: "credential-profile:remote-build".into(),
-        };
-        assert_eq!(agent_ready(&selected, None, home), Ok(()));
     }
 
     /// A refusal the backend sent is a refusal, even one that borrows this

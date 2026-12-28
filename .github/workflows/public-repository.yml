@@ -386,6 +386,7 @@ jobs:
             (cd ~/zsh-packages && apt-get download zsh zsh-common)
           fi
           sudo dpkg --install ~/zsh-packages/*.deb
+          sudo apt-get install -y --no-install-recommends openssh-server
       - name: Prepare isolated script test user
         timeout-minutes: 10
         run: sh scripts/ci-script-test-user.sh prepare

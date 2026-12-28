@@ -707,7 +707,7 @@ function mapExchangeFailure(result, transportKind) {
   if (transportKind === "ssh") {
     if (result.kind === "unavailable") fail("backend_transport_ssh_unavailable");
     fail("backend_transport_ssh_failed", {
-      details: { context: describeSshFailure(result) },
+      details: { context: describeSshFailure(result), ...(result.loginDenied && { login: "denied" }) },
     });
   }
   if (result.code === GATEWAY_OTHER_RIGHTS_STATUS) fail("backend_transport_other_rights");

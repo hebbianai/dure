@@ -8,14 +8,15 @@ use std::time::Duration;
 
 use dure_app::{AgentQueuedTurnStore, CLIENT_LINK_CAPABILITY_V1};
 use dure_backend_client::test_support::{
-    local_profile, remote_profile, replace_catalog, replace_catalog_profiles,
+    local_profile, remote_profile, replace_catalog, replace_catalog_profiles, ssh_selected,
     write_catalog_profiles, write_ssh_reference_fixture,
 };
+use dure_backend_client::{DureBackendTransportError, ProfileEndpoint, require_ssh_login_at};
 use dure_presence::{Languages, PresenceError};
 
 use super::*;
 use crate::capability_wire::clock;
-use crate::client_link::{AskPresence, ConsentAsking, PROMPT_WAIT};
+use crate::client_link::{AskPresence, ConsentAsking, LinkFailure, PROMPT_WAIT};
 
 /// `remote-b`, another server than `remote-a`'s: the same host name on
 /// another port.
@@ -1224,6 +1225,8 @@ enum Remote {
     Silent,
     /// It can't be reached.
     Unreachable,
+    /// The SSH server refused the login.
+    LoginDenied,
     /// Its profile doesn't name the outbox's capability.
     Unsupported,
     /// It answers with more entries than a page holds.
@@ -1331,7 +1334,20 @@ impl crate::client_link::RemoteOutboxes for FakeRemotes {
                 }
             }
             match self.remote {
-                Remote::Unreachable => Err(crate::client_link::LinkFailure::Unreachable),
+                Remote::Unreachable => {
+                    let stopped = DureBackendTransportError::with_details(
+                        "backend_transport_ssh_route_failed",
+                        "the connection to the jump host bastion-2 was refused",
+                        Some(json!({ "jumpHost": { "name": "bastion-2", "failure": "refused" } })),
+                    );
+                    Err(stopped.into())
+                }
+                Remote::LoginDenied => Err(DureBackendTransportError::with_details(
+                    "backend_transport_ssh_failed",
+                    "fixture",
+                    Some(json!({"login":"denied"})),
+                )
+                .into()),
                 Remote::Unsupported => Err(crate::client_link::LinkFailure::Unsupported),
                 remote => Ok(Box::new(FakeRemote {
                     remote,
@@ -1559,7 +1575,9 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                     dure_app::CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1,
                     request.after_sequence + 16,
                 ),
-                Remote::Unreachable | Remote::Unsupported => unreachable!("never opened"),
+                Remote::Unreachable | Remote::Unsupported | Remote::LoginDenied => {
+                    unreachable!("never opened")
+                }
             };
             self.answered = true;
             cut_short.1 = true;
@@ -1793,6 +1811,9 @@ async fn an_unreachable_backend_is_tried_less_often_then_left() {
         Some(crate::client_link::LinkFailure::Unreachable)
     );
     stays_parked(&state, &log).await;
+    let kept = serde_json::to_value(state.client_links.state("remote-a").unwrap()).unwrap();
+    assert_eq!(kept["lastFailure"], "unreachable");
+    assert!(!kept.to_string().contains("bastion-2"), "{kept}");
     // Its next tries are the eight of a consent change.
     state.client_links.consents_changed();
     assert_eq!(parked_after(&state, &log, 8).await, (16, 8));
@@ -1893,6 +1914,86 @@ async fn a_parked_link_tries_again_when_a_consent_changes() {
     eventually(async || log.lock().unwrap().opens.len() == 2)
         .await
         .expect("the consent change did not wake the parked link");
+    keeper.abort();
+}
+
+#[test]
+fn a_refused_login_parks_immediately_but_a_connection_failure_retries() {
+    let failure = |details| {
+        LinkFailure::from(DureBackendTransportError::with_details(
+            "backend_transport_ssh_failed",
+            "fixture",
+            details,
+        ))
+    };
+    assert!(!failure(None).parks());
+    assert!(failure(Some(json!({"login":"denied"}))).parks());
+}
+
+#[test]
+fn auto_parks_only_without_an_agent_and_default_keys() {
+    let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = Some(directory.path());
+    let gone = directory.path().join("agent.sock");
+    for socket in [None, Some(gone.as_os_str())] {
+        let failure = require_ssh_login_at(&selected, socket, home)
+            .map_err(LinkFailure::from)
+            .unwrap_err();
+        assert_eq!(failure, LinkFailure::Local);
+        assert!(failure.parks());
+    }
+    let listening = std::os::unix::net::UnixListener::bind(&gone).unwrap();
+    assert_eq!(
+        require_ssh_login_at(&selected, Some(gone.as_os_str()), home),
+        Ok(())
+    );
+    drop(listening);
+    let ssh = directory.path().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    std::fs::write(ssh.join("id_rsa"), "unparsed").unwrap();
+    assert_eq!(require_ssh_login_at(&selected, None, home), Ok(()));
+    std::fs::remove_file(ssh.join("id_rsa")).unwrap();
+    selected.profile.auth = dure_backend_client::ProfileAuth::IdentityFile {
+        reference: "credential-profile:remote-build".into(),
+    };
+    assert_eq!(require_ssh_login_at(&selected, None, home), Ok(()));
+}
+
+/// Repeating a refused SSH login can lock the account out. Neither a sweep
+/// nor an unrelated consent change should dial again with the same profile.
+#[tokio::test]
+async fn a_refused_login_waits_across_sweeps_for_a_changed_profile() {
+    let (_root, state, log) = linked(Remote::LoginDenied).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    assert_eq!(parked_after(&state, &log, 0).await, (1, 1));
+    for _ in 0..2 {
+        sweep().await;
+        stays_parked(&state, &log).await;
+        assert_eq!(log.lock().unwrap().opens.len(), 1);
+    }
+    state.client_links.consents_changed();
+    stays_parked(&state, &log).await;
+    assert_eq!(log.lock().unwrap().opens.len(), 1);
+
+    let mut profile = remote_profile("remote-a", false);
+    profile["auth"] = json!({"kind":"ssh_agent"});
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            profile,
+            second_server(),
+        ],
+    );
+    sweep().await;
+    assert_eq!(parked_after(&state, &log, 1).await.0, 2);
+    sweep().await;
+    stays_parked(&state, &log).await;
+    assert_eq!(log.lock().unwrap().opens.len(), 2);
     keeper.abort();
 }
 

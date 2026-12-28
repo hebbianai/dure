@@ -25,30 +25,39 @@ use crate::{
 pub struct SshChild {
     process: Child,
     stderr: JoinSet<bool>,
+    profile_id: String,
+    app_host_id: Option<String>,
 }
 
 /// Remember just a match, even across reads. Never collect diagnostics,
 /// which may name private files or contain arbitrary server output.
 async fn login_denied(mut stderr: tokio::process::ChildStderr) -> bool {
-    const DENIED: &[u8] = b"Permission denied (";
-    let mut matched = 0;
+    const DENIED: [&[u8]; 2] = [b"Permission denied (", b"Too many authentication failures"];
+    let mut prefixes = [0; DENIED.len()];
+    let mut denied = false;
     let mut buffer = [0; 4096];
     while let Ok(n) = stderr.read(&mut buffer).await {
         if n == 0 {
             break;
         }
-        for &byte in &buffer[..n] {
-            if matched == DENIED.len() {
-                break;
-            }
-            if byte == DENIED[matched] {
-                matched += 1;
-            } else {
-                matched = usize::from(byte == DENIED[0]);
-            }
+        if denied {
+            continue;
         }
+        denied = DENIED.iter().zip(&mut prefixes).any(|(phrase, matched)| {
+            for &byte in &buffer[..n] {
+                if byte == phrase[*matched] {
+                    *matched += 1;
+                    if *matched == phrase.len() {
+                        return true;
+                    }
+                } else {
+                    *matched = usize::from(byte == phrase[0]);
+                }
+            }
+            false
+        });
     }
-    matched == DENIED.len()
+    denied
 }
 
 pub enum PersistentConnection {
@@ -102,9 +111,14 @@ async fn ssh_ended(
             Ok(Some(Ok(true)))
         )
     {
-        return DureBackendTransportError::new(
+        return DureBackendTransportError::with_details(
             "backend_transport_ssh_failed",
-            &ssh::login_failure(materials.identity_file().is_some()),
+            &ssh::login_failure(
+                materials.identity_file().is_some(),
+                &child.profile_id,
+                child.app_host_id.as_deref(),
+            ),
+            Some(json!({ "login": "denied" })),
         );
     }
     let details = match code {
@@ -327,7 +341,15 @@ async fn spawn_ssh(
     if let Some(pipe) = process.stderr.take() {
         stderr.spawn(login_denied(pipe));
     }
-    Ok((Box::new(SshChild { process, stderr }), materials))
+    Ok((
+        Box::new(SshChild {
+            process,
+            stderr,
+            profile_id: selected.profile.id.clone(),
+            app_host_id: selected.app_host_id.clone(),
+        }),
+        materials,
+    ))
 }
 
 /// The most a script's output may be.

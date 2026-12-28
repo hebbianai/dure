@@ -997,6 +997,21 @@ mod login {
     }
 
     #[test]
+    fn max_auth_tries_is_a_login_refusal_before_the_working_default() {
+        let mut lab = client();
+        lab.machine = Machine::start(lab.directory.path(), "limited", "MaxAuthTries 1\n");
+        std::fs::copy(lab.path("other_key"), lab.path("agent_key")).unwrap();
+        std::fs::copy(lab.path("client_key"), lab.path(".ssh/id_ed25519")).unwrap();
+        let message = dial(&lab, true, lab.machine.port).unwrap_err();
+        assert!(
+            std::fs::read_to_string(&lab.machine.log)
+                .unwrap()
+                .contains("maximum authentication attempts")
+        );
+        assert!(message.contains("Key file"), "{message}");
+    }
+
+    #[test]
     fn key_file_never_tries_a_working_default() {
         let lab = client();
         std::fs::copy(lab.path("client_key"), lab.path(".ssh/id_ed25519")).unwrap();

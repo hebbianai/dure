@@ -26,7 +26,7 @@ async function freePort() {
  * its `port`, the `identity` file that logs in, its host key as the app trusts
  * one (`trustedKey`), what it logs, and the `child` the smoke stops. `home` is
  * the client's HOME, whose `.ssh` holds the identity. */
-export async function startOwnedSshd(root, home = join(root, "home")) {
+export async function startOwnedSshd(root, home = join(root, "home"), { maxAuthTries = 6 } = {}) {
   const hostKey = join(root, "host_key");
   const identity = join(home, ".ssh", "id_ed25519");
   mkdirSync(join(home, ".ssh"), { recursive: true, mode: 0o700 });
@@ -46,6 +46,7 @@ export async function startOwnedSshd(root, home = join(root, "home")) {
       `Port ${port}`,
       `AuthorizedKeysFile ${authorized}`,
       "StrictModes no",
+      `MaxAuthTries ${maxAuthTries}`,
       "PasswordAuthentication no",
       "KbdInteractiveAuthentication no",
       "UsePAM no",
@@ -63,6 +64,10 @@ export async function startOwnedSshd(root, home = join(root, "home")) {
   try {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("sshd did not start")), 10_000);
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
       child.stderr.on("data", (chunk) => {
         log.push(chunk.toString("utf8"));
         if (log.join("").includes("Server listening")) {

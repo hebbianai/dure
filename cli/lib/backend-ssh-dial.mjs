@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { profileHostLink } from "./backend-profiles.mjs";
 import {
   readRouteRefusal,
   requireRouteCommand,
@@ -49,14 +50,20 @@ function agentSocket() {
   }
 }
 
-function loginFailure(auth) {
-  if (auth.kind === "identity_file") {
-    return "The server rejected the selected key. Check Key file for this Host and the server's authorized keys.";
+function loginFailure(profile, references) {
+  let advice;
+  if (profile.auth.kind === "identity_file") {
+    advice = "The server rejected the selected key. Check Key file for this Host and the server's authorized keys.";
+  } else if (agentSocket()) {
+    advice = "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh. " +
+      "Choose Key file for this Host, or use ssh-add to load a key with a passphrase.";
+  } else {
+    advice = "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. " +
+      "Choose Key file for this Host, or start an ssh-agent and load a key with a passphrase using ssh-add.";
   }
-  const tried = agentSocket()
-    ? "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh."
-    : "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh.";
-  return tried + " Choose Key file for this Host, or load a key with a passphrase into an ssh-agent using ssh-add.";
+  if (!references.hostLink) return advice;
+  const hostId = profileHostLink(profile, references.hostLink)?.hostId ?? "<SSH host ID>";
+  return advice + ` After changing the Host, refresh this profile with \`dure profiles add ${profile.id} --host ${hostId}\`.`;
 }
 
 /** How a failed ssh run ended and, when the result says, where it went.
@@ -145,7 +152,7 @@ export async function exchangeOverSshProfile(
     return {
       ...(exchange ?? { kind: "unavailable" }),
       destination,
-      ...(exchange?.loginDenied && { loginFailure: loginFailure(profile.auth) }),
+      ...(exchange?.loginDenied && { loginFailure: loginFailure(profile, references) }),
     };
   } finally {
     material.dispose();

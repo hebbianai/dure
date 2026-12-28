@@ -58,13 +58,20 @@ fn remote_managed_attach_does_not_initialize_local_discovery() {
 
 #[test]
 fn remote_attach_with_ssh_agent_can_log_in_with_just_a_default_key() {
+    check_default_key(false);
+    check_default_key(true);
+}
+
+fn check_default_key(linked: bool) {
     // Stop at login. No session or installed gateway is needed for this check.
     let route = route_lab::RouteLab::start_with("ForceCommand true\n");
-    std::fs::copy(
-        route.lab.path("client_key"),
-        route.home.join(".ssh/id_ed25519"),
-    )
-    .unwrap();
+    let key = route.lab.path("client_key");
+    let default = route.home.join(".ssh/id_ed25519");
+    if linked {
+        std::os::unix::fs::symlink(key, default).unwrap();
+    } else {
+        std::fs::copy(key, default).unwrap();
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_hmux"))
         .args([
             "remote-managed-attach",

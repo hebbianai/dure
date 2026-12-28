@@ -132,6 +132,9 @@ fn authentication(
                 .flat_map(|home| {
                     ["id_ed25519", "id_rsa", "id_ecdsa"].map(|name| home.join(".ssh").join(name))
                 })
+                // A dotfile manager may link a default name. Check the resolved
+                // target with the same owner-only reader as a regular key.
+                .filter_map(|path| path.canonicalize().ok())
                 .filter_map(|path| read_owner_only_utf8(&path, 1024 * 1024).ok())
                 .collect(),
         },

@@ -83,11 +83,16 @@ it.each([
 
 // OpenSSH takes ~ from the login account, ignoring HOME. Only the lab's ssh
 // sees the disposable account home provided by login_home.c, as in ssh_route.rs.
-it.runIf(process.platform === "linux").each([
-  "agent", "default", "agent then default", "neither", "locked", "refused", "unreachable", "key file",
-])("logs in through the SSH profile with %s", async (scenario) => {
+const missingLabTool = process.platform !== "linux" ? "Linux is required for the login-home fixture"
+  : spawnSync("/usr/sbin/sshd", ["-V"]).error ? "Install openssh-server for the loopback SSH tests"
+    : spawnSync("cc", ["--version"]).error ? "Install cc for the login-home fixture" : undefined;
+
+it.for([
+  "agent", "default", "agent then default", "neither", "locked", "refused", "unreachable", "key file", "max tries",
+])("logs in through the SSH profile with %s", async (scenario, { skip }) => {
+  if (missingLabTool) skip(missingLabTool);
   const root = mkdtempSync(join(tmpdir(), "dure-login-"));
-  const server = await startOwnedSshd(root, root);
+  const server = await startOwnedSshd(root, root, { maxAuthTries: scenario === "max tries" ? 1 : 6 });
   try {
     // The parent reporting a refusal must not see a developer's agent either.
     vi.stubEnv("SSH_AUTH_SOCK", undefined);
@@ -96,7 +101,7 @@ it.runIf(process.platform === "linux").each([
     execFileSync("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", other]);
     const { identity, port, trustedKey } = server;
     if (scenario === "agent") renameSync(identity, join(root, "agent_key"));
-    if (scenario === "agent then default") copyFileSync(other, join(root, "agent_key"));
+    if (scenario === "agent then default" || scenario === "max tries") copyFileSync(other, join(root, "agent_key"));
     if (scenario === "neither") rmSync(identity);
     if (scenario === "neither" || scenario === "agent") rmSync(identity + ".pub");
     if (scenario === "refused") writeFileSync(join(root, "authorized_keys"), "");
@@ -137,13 +142,16 @@ it.runIf(process.platform === "linux").each([
       if (scenario === "unreachable") {
         expect(fail).toThrow(/ssh exited with status 255$/);
       } else {
+        if (scenario === "max tries") expect(server.log.join("")).toContain("maximum authentication attempts");
         expect(fail).toThrow(/Key file/);
+        expect(fail).toThrow(expect.objectContaining({ details: expect.objectContaining({ login: "denied" }) }));
         expect(fail).not.toThrow(/Permission denied|\/tmp\//);
         if (chosen) {
           expect(fail).not.toThrow(/default keys/);
           expect(server.log.join("").includes("Failed publickey")).toBe(true);
         } else {
           expect(fail).toThrow(/No ssh-agent is running here/);
+          expect(fail).toThrow(/start an ssh-agent.*ssh-add/);
           expect(fail).toThrow(/default keys in ~\/.ssh.*passphrase.*ssh-add/);
         }
       }

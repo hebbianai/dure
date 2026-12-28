@@ -61,14 +61,10 @@ pub(crate) async fn sign_in(
             }
             let mut offers = Offers::new(session, user);
             if *agent {
-                // An agent may wait for a person. It leaves the keys their turn.
-                let left = deadline.saturating_duration_since(Instant::now());
-                let patience = if keys.is_empty() {
-                    left.saturating_sub(AGENT_REPORT)
-                } else {
-                    left / 2
-                };
-                if offers.agent_keys(Instant::now() + patience).await {
+                // The agent may be waiting for a person. A default key must
+                // not shorten that wait. Files use the time left afterwards.
+                let until = deadline.checked_sub(AGENT_REPORT).unwrap_or(deadline);
+                if offers.agent_keys(until).await {
                     return Ok(SignedIn::Yes);
                 }
                 if offers.hung_up {

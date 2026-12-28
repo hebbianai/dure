@@ -203,8 +203,15 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
     std::fs::write(lab.path("authorized_keys"), known).unwrap();
     end_connections();
     let within = Duration::from_secs(8);
-    let output = execute_bounded_over_ssh(automatic(&lab, person, "printf in"), within);
+    let mut config = automatic(&lab, person, "printf in");
+    config.connect_timeout = Duration::from_secs(5);
+    let started = Instant::now();
+    let output = execute_bounded_over_ssh(config, within);
     assert_eq!(output.unwrap().stdout, b"in");
+    assert!(
+        started.elapsed() >= Duration::from_secs(4),
+        "a default key cut the agent's wait short"
+    );
     let mut agent_only = automatic(&lab, person, "printf in");
     agent_only.authentication = SshAuthentication::Automatic {
         agent: true,
