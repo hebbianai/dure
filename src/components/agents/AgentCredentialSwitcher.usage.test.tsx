@@ -357,7 +357,7 @@ describe("pane account usage", () => {
 			const soonMs = Date.now() + 3 * 24 * 60 * 60 * 1000;
 			const farMs = Date.now() + 10 * 24 * 60 * 60 * 1000;
 			const expected = t("agents.status.signInEnds", {
-				date: new Intl.DateTimeFormat("en", {
+				date: new Intl.DateTimeFormat(currentLang(), {
 					month: "long",
 					day: "numeric",
 				}).format(new Date(soonMs)),

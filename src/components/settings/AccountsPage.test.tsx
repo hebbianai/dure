@@ -1203,6 +1203,8 @@ describe("AccountsPage sign-in state", () => {
 			);
 			// Default Claude login also offers "Sign in again" while working.
 			openStartSignIn.mockClear();
+			cleanup();
+			render(<AccountsPage />);
 			const claudeSection = within(
 				screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement,
 			);
