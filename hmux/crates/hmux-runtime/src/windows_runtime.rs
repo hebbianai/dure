@@ -173,6 +173,7 @@ fn advertised_capabilities() -> Vec<String> {
             TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
             TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
             hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY,
+            hmux_runtime_contract::TERMINAL_EXIT_TAIL_CAPABILITY,
             hmux_runtime_contract::TERMINAL_HISTORY_FIND_CAPABILITY,
             // The shared input transaction rechecks the draft under the Host
             // lock before the first byte; this Host refuses without waiting
@@ -1665,6 +1666,11 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         job_empty = true;
         drain_console(provider, output_thread)?;
         drained = true;
+        exit.best_effort(
+            "viewport",
+            lock(&state.structured_publication)
+                .and_then(|_publication| state.publish_structured_viewports_locked(true)),
+        );
         let completed = {
             let mut host = provider_exit::step("host_lock", state.host.lock())?;
             provider_exit::step(
@@ -2092,7 +2098,7 @@ impl WindowsServerState {
                 )?;
                 self.enqueue_terminal_record(client_id, receipt)?;
                 if publish_viewport {
-                    self.publish_structured_viewports_locked()?;
+                    self.publish_structured_viewports_locked(false)?;
                 }
             }
             StructuredUpstream::ViewportIntent { record } => {
@@ -2100,7 +2106,7 @@ impl WindowsServerState {
                 if let Some(receipt) = receipt {
                     self.enqueue_terminal_record(client_id, receipt)?;
                 }
-                self.publish_structured_viewports_locked()?;
+                self.publish_structured_viewports_locked(false)?;
             }
             StructuredUpstream::Unauthorized(required_capability) => {
                 self.enqueue(
@@ -2515,7 +2521,7 @@ impl WindowsServerState {
         )
     }
 
-    fn publish_structured_viewports_locked(&self) -> Result<()> {
+    fn publish_structured_viewports_locked(&self, exiting: bool) -> Result<()> {
         let subscribers = lock(&self.subscribers)?
             .iter()
             .filter_map(|(client_id, subscriber)| {
@@ -2530,8 +2536,12 @@ impl WindowsServerState {
         {
             let mut host = lock(&self.host)?;
             for (client_id, surface) in subscribers {
-                let captured = lock(&surface)
-                    .and_then(|mut surface| surface.capture(&mut host, &self.fence));
+                let captured = lock(&surface).and_then(|mut surface| {
+                    if exiting && !surface.prepare_exit() {
+                        return Ok(None);
+                    }
+                    surface.capture(&mut host, &self.fence)
+                });
                 match captured {
                     Ok(Some(mut records)) => {
                         if windows_terminal_encoding::sequence_prepared_structured_record(
@@ -2612,7 +2622,7 @@ impl WindowsServerState {
                 }
             }
         }
-        let _ = self.publish_structured_viewports_locked();
+        let _ = self.publish_structured_viewports_locked(false);
     }
 }
 
@@ -3507,7 +3517,7 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
-        state.publish_structured_viewports_locked()?;
+        state.publish_structured_viewports_locked(false)?;
         if !ingested.pty_replies.is_empty() {
             state.provider.write_all(&ingested.pty_replies)?;
         }
