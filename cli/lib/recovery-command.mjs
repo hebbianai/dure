@@ -129,6 +129,8 @@ takes over and ends the wait.
 for Claude today): at a usage limit, once no account of its own provider is
 open, a Chat agent goes on there by itself as the same agent, within the same
 organization rule, never from plan mode. It works with --enabled false too.
+Naming one account allows its provider: the accounts that provider's own
+recovery switches between count too, not only the one named.
 Set it only when the person asked for it: from then on conversations go to the
 other provider without a question. An account in a recovery group goes to no
 other provider by itself. get --json lists them as goOnWith; a put that leaves
