@@ -3,10 +3,10 @@
 //!
 //! Claude saves `/model` and `/effort` only to the running account's settings,
 //! and keeps `/effort max` in the session alone. Codex saves `/model` to the
-//! running account's config. Dure syncs each account's settings from the
+//! running account's config, and agy both to its own settings. Dure syncs each account's settings from the
 //! canonical ones before every launch, so a successor that inherits the
 //! selection would otherwise run at the defaults instead of the settings the
-//! conversation last used. Both providers record those settings on each turn.
+//! conversation last used. All three record those settings on each turn.
 
 use std::path::{Path, PathBuf};
 
@@ -426,6 +426,38 @@ mod tests {
             assert_eq!(
                 successor_launch_selection(&intent, Some(home.path().into()), None).await,
                 selection(Some("claude-sonnet-5-5"), Some("low"))
+            );
+        }
+    }
+
+    /// agy names the model and the level in one ID on each reply (#1925).
+    #[tokio::test]
+    async fn account_switch_keeps_the_model_and_level_picked_inside_antigravity() {
+        let home = tempfile::tempdir().unwrap();
+        let logs = home
+            .path()
+            .join("antigravity-cli/brain")
+            .join(CONVERSATION)
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("transcript_full.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({"type": "PLANNER_RESPONSE", "source": "MODEL",
+                    "status": "DONE", "created_at": "2026-12-28T02:01:01Z",
+                    "model": "gemini-4-carbon-xhigh", "content": "ok"})
+            ),
+        )
+        .unwrap();
+        for launched in [
+            selection(None, None),
+            selection(Some("gemini-4-neon"), Some("medium")),
+        ] {
+            let intent = account_switch("antigravity", launched);
+            assert_eq!(
+                successor_launch_selection(&intent, Some(home.path().into()), None).await,
+                selection(Some("gemini-4-carbon"), Some("xhigh"))
             );
         }
     }
