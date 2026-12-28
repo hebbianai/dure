@@ -1215,11 +1215,13 @@ pub(super) async fn failed_checks(
         .record_pull_request_events(&events)
         .await
         .unwrap();
-    state
-        .pull_requests
-        .observations()
-        .failures
-        .replace("/work", &[pr.head_branch], &events);
+    state.pull_requests.observations().failures.observe(
+        "/work",
+        &[pr.head_branch],
+        &events,
+        &[],
+        0,
+    );
     events
 }
 
@@ -1473,15 +1475,15 @@ async fn pull_request_same_answers_and_refusals_keep_the_growing_pause() {
     for seconds in [15, 30, 60, 120, 240, 480, 960, 1800, 1800] {
         failures.pass(&state).await.unwrap();
         assert_eq!(failures.expire_pause(&agent), seconds);
-        failures.replace("/work", &branches, &events);
+        failures.observe("/work", &branches, &events, &[], 0);
         if seconds > 15 {
-            failures.refused("/work", &branches);
-            failures.replace("/work", &branches, &events);
+            failures.refused("/work", &branches, false);
+            failures.observe("/work", &branches, &events, &[], 0);
         }
     }
     let mut changed = events;
     changed[1].checks.as_mut().unwrap().head_commit = "b".repeat(40);
-    failures.replace("/work", &branches, &changed);
+    failures.observe("/work", &branches, &changed, &[], 0);
     failures.pass(&state).await.unwrap();
     assert_eq!(failures.expire_pause(&agent), 15);
 }

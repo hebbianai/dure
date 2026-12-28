@@ -17,7 +17,7 @@
 //! since it last looked. With nothing watched it does nothing else, and wakes
 //! a quarter of an hour later at the latest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -219,8 +219,13 @@ impl PullRequestObserver {
                 .filter(|watch| self.next_at_ms(watch) <= now_ms)
                 .collect();
             due.sort_by_key(|watch| self.next_at_ms(watch));
+            let followers = if due.is_empty() {
+                BTreeSet::new()
+            } else {
+                io.store.following_agents().await?
+            };
             for watch in due.into_iter().take(MAX_REQUESTS_PER_PASS) {
-                self.ask(io, watch, now_ms).await?;
+                self.ask(io, watch, &followers, now_ms).await?;
                 if self.budget.held(now_ms).is_some() {
                     break;
                 }
@@ -333,6 +338,7 @@ impl PullRequestObserver {
         &mut self,
         io: &PassIo<'_>,
         watch: &RepositoryWatch,
+        followers: &BTreeSet<String>,
         now_ms: i64,
     ) -> Result<(), DomainStoreErrorV1> {
         let schedule = self
@@ -352,7 +358,17 @@ impl PullRequestObserver {
             .filter(|branch| !schedule.idle_until.contains_key(&branch.newest().run))
             .take(MAX_HEAD_BRANCHES)
             .collect();
-        let query = HeadPullRequestQuery::new(asked.iter().map(|watched| watched.branch.as_str()));
+        let mut query =
+            HeadPullRequestQuery::new(asked.iter().map(|watched| watched.branch.as_str()));
+        for branch in &asked {
+            if branch
+                .runs
+                .iter()
+                .any(|run| followers.contains(run.agent_id.as_str()))
+            {
+                query.follow(&branch.branch);
+            }
+        }
         if query.branches().is_empty() {
             // No safe branch is due.
             schedule.next_at_ms = schedule
@@ -369,6 +385,13 @@ impl PullRequestObserver {
             .await;
         let notice = match answer {
             Ok(answer) => {
+                // Compare the local switch time with submittedAt on the host's clock.
+                let offset_ms = answer
+                    .date
+                    .as_deref()
+                    .and_then(|date| chrono::DateTime::parse_from_rfc2822(date).ok())
+                    .zip(crate::now_ms().ok())
+                    .map_or(0, |(date, now)| date.timestamp_millis() - now);
                 if let Some(default) = &answer.default_branch {
                     io.observations
                         .learned()
@@ -398,6 +421,7 @@ impl PullRequestObserver {
                     query.branches(),
                     &events,
                     &answer.branches,
+                    offset_ms,
                 );
                 // Even a failed write must invalidate an obsolete head.
                 let recorded = recorded?;
@@ -442,13 +466,11 @@ impl PullRequestObserver {
             }
             Err(refusal) => {
                 let host_wide = self.budget.refused(refusal, now_ms);
-                if host_wide {
-                    io.observations.failures.retain(|_, _| false);
-                } else {
-                    io.observations
-                        .failures
-                        .refused(&watch.git_common_dir, query.branches());
-                }
+                io.observations.failures.refused(
+                    &watch.git_common_dir,
+                    query.branches(),
+                    host_wide,
+                );
                 let schedule = self
                     .schedules
                     .entry(watch.git_common_dir.clone())

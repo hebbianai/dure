@@ -6882,8 +6882,9 @@ describe("dure runs follow-checks", () => {
     f.entry.followChecks = { enabled: true, outsideReviews: [link], lastReview: { number: 12, state: "queued" } };
     const shown = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
     expect(shown.run.followChecks).toEqual(f.entry.followChecks);
-    expect(formatRunsCommand(shown)).toContain("Review from outside the repository, for a person to check: " + link);
+    expect(formatRunsCommand(shown)).toContain("Review without confirmed push access, for a person to check: " + link);
     expect(formatRunsCommand(shown)).toContain("Review on #12, waiting for the agent");
+    expect(formatRunsCommand(shown)).toContain("Follow checks and reviews on");
   });
 
   it("shows the branch before a PR, then its link, and confirms both choices", async () => {

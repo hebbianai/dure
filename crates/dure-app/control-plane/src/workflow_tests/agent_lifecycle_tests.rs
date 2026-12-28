@@ -804,7 +804,7 @@ async fn pull_request_outside_review_is_for_a_person_and_removal_stops_pending_r
     store.follow_checks(agent, true).await.unwrap();
     let events = super::terminal_inbox_tests::failed_checks(&state, agent, "run").await;
     let mut outsider = review(45, "COMMENTED");
-    outsider["authorAssociation"] = json!("NONE");
+    outsider["authorCanPushToRepository"] = json!(false);
     observe_reviews(&state, json!([outsider]), "OPEN").await;
     let observations = state.pull_requests.observations();
     assert!(

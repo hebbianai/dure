@@ -10,8 +10,9 @@
 //!
 //! GitHub's primary limit estimate (sum connection requests, divide by 100,
 //! round) at 40 branches is (40 + 200 timelines) / 100 = 2 points.
-//! With 200 review pages and 2,000 comment counts it is 24 points.
-//! We need the count to distinguish approvals with inline comments.
+//! Each followed branch adds 5 PRs x 2 pages x (1 + 10 comment counts).
+//! For 0, 1 or 3 followed branches that is 240, 350 or 570 connection
+//! requests, estimated at 2, 4 or 6 points respectively.
 //!
 //! Branch names travel as GraphQL variables (`-f b0=<branch>`), never inside
 //! the query text, and `gh` fills in the repository from the directory it runs
@@ -29,8 +30,8 @@ use super::{
 };
 use crate::Budget;
 
-const REVIEW_FIELDS: &str = "author{login} reviews(last:10){nodes{url state submittedAt \
-    author{login} viewerDidAuthor authorAssociation commit{oid} comments(first:1){totalCount}}}";
+const REVIEW_FIELDS: &str = "nodes{url state submittedAt author{login} viewerDidAuthor \
+    authorCanPushToRepository commit{oid} comments(first:1){totalCount}}";
 
 // An unknown field fails GraphQL validation before *any* resolver runs.
 // Remember the host and use the original query from the next poll on.
@@ -84,12 +85,7 @@ impl Forge {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        let mut args = query.arguments();
-        if checks_only().contains(host)
-            && let Some(text) = args.last_mut()
-        {
-            *text = text.replace(REVIEW_FIELDS, "");
-        }
+        let args = query.arguments(!checks_only().contains(host));
         let mut command = self.command(directory, &args);
         command
             .arg("--include")
@@ -140,7 +136,12 @@ impl Forge {
             return Err(ForgeUnavailable::Failed.into());
         }
         // gh can exit nonzero even when only an optional field was denied.
-        let parsed = query.parse_body(body, !output.status.success());
+        let parsed = query
+            .parse_body(body, !output.status.success())
+            .map(|mut answer| {
+                answer.date = header("date").map(str::to_owned);
+                answer
+            });
         if parsed.is_err()
             && body.contains("undefinedField")
             && let Ok(answer) = serde_json::from_str::<Value>(body)
@@ -173,6 +174,7 @@ const PULL_REQUESTS_PER_BRANCH: usize = 5;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeadPullRequestQuery {
     branches: Vec<String>,
+    followed: std::collections::BTreeSet<String>,
 }
 
 impl HeadPullRequestQuery {
@@ -195,7 +197,19 @@ impl HeadPullRequestQuery {
                 asked.push(branch);
             }
         }
-        Self { branches: asked }
+        Self {
+            branches: asked,
+            followed: Default::default(),
+        }
+    }
+
+    pub fn follow(&mut self, branch: &str) {
+        self.followed.insert(branch.to_owned());
+    }
+
+    #[must_use]
+    pub fn has_followers(&self) -> bool {
+        !self.followed.is_empty()
     }
 
     #[must_use]
@@ -206,7 +220,7 @@ impl HeadPullRequestQuery {
     /// The `gh` arguments: `api graphql`, the repository placeholders, one
     /// variable per branch, then the query.
     #[must_use]
-    pub fn arguments(&self) -> Vec<String> {
+    pub fn arguments(&self, reviews_supported: bool) -> Vec<String> {
         let mut arguments: Vec<String> =
             ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}"]
                 .map(String::from)
@@ -216,19 +230,26 @@ impl HeadPullRequestQuery {
             arguments.push(format!("b{index}={branch}"));
         }
         arguments.push("-f".into());
-        arguments.push(format!("query={}", self.text()));
+        arguments.push(format!("query={}", self.text(reviews_supported)));
         arguments
     }
 
-    fn text(&self) -> String {
+    fn text(&self, reviews_supported: bool) -> String {
         let mut variables = String::from("$owner:String!,$name:String!");
         let mut fields = String::from("nameWithOwner defaultBranchRef{name}");
         for index in 0..self.branches.len() {
             variables.push_str(&format!(",$b{index}:String!"));
+            let reviews = if reviews_supported && self.followed.contains(&self.branches[index]) {
+                format!(
+                    "author{{login}} reviews(last:10){{{REVIEW_FIELDS}}} latestOpinionatedReviews(last:10,writersOnly:true){{{REVIEW_FIELDS}}} "
+                )
+            } else {
+                String::new()
+            };
             fields.push_str(&format!(
                 " b{index}:pullRequests(headRefName:$b{index},first:{PULL_REQUESTS_PER_BRANCH},\
                  orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number url state createdAt \
-                 mergedAt closedAt isCrossRepository headRefOid statusCheckRollup{{state}} {REVIEW_FIELDS} \
+                 mergedAt closedAt isCrossRepository headRefOid statusCheckRollup{{state}} {reviews}\
                  timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){{nodes{{__typename \
                  ... on ClosedEvent{{createdAt}} ... on ReopenedEvent{{createdAt}}}}}}}}}}"
             ));
@@ -281,7 +302,7 @@ impl HeadPullRequestQuery {
                 return Err(ForgeUnavailable::Failed);
             }
             let fields = match field.as_str() {
-                Some("reviews" | "author") => &mut denied_reviews,
+                Some("reviews" | "latestOpinionatedReviews" | "author") => &mut denied_reviews,
                 Some("statusCheckRollup") => &mut denied,
                 _ => return Err(ForgeUnavailable::Failed),
             };
@@ -304,6 +325,7 @@ impl HeadPullRequestQuery {
                     pull.checks = HeadPullRequestChecks::from_node(node);
                 }
                 if pull.state == "OPEN"
+                    && !pull.is_cross_repository
                     && !denied_reviews.contains(&(alias.as_str(), position as u64))
                 {
                     pull.reviews = HeadReview::from_node(node);
@@ -313,6 +335,7 @@ impl HeadPullRequestQuery {
             branches.push((branch.clone(), pull_requests));
         }
         Ok(HeadPullRequests {
+            date: None,
             repository: name,
             default_branch: repository["defaultBranchRef"]["name"]
                 .as_str()
@@ -326,6 +349,8 @@ impl HeadPullRequestQuery {
 /// What the host said about one repository's branches.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeadPullRequests {
+    /// HTTP Date, for comparing review times to the local switch time.
+    pub date: Option<String>,
     /// The repository as the host names it, `owner/name`.
     pub repository: String,
     /// The branch pull requests merge into by default. A pull request never
@@ -371,6 +396,7 @@ pub struct HeadReview {
     pub submitted_at: String,
     pub commit: String,
     pub changes: bool,
+    pub opinionated: bool,
     pub feedback: bool,
     pub trusted: bool,
 }
@@ -379,17 +405,24 @@ impl HeadReview {
     fn from_node(pr: &Value) -> Option<Vec<Self>> {
         let author = pr["author"]["login"].as_str()?;
         let url = pr["url"].as_str()?;
+        let mut seen = std::collections::BTreeSet::new();
         Some(
             pr["reviews"]["nodes"]
                 .as_array()?
                 .iter()
+                .chain(
+                    pr["latestOpinionatedReviews"]["nodes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten(),
+                )
                 .filter_map(|r| {
                     let login = r["author"]["login"].as_str().unwrap_or_default();
                     let id = r["url"]
                         .as_str()?
                         .strip_prefix(url)?
                         .strip_prefix("#pullrequestreview-")?;
-                    if id.parse::<u64>().ok()?.to_string() != id {
+                    if id.parse::<u64>().ok()?.to_string() != id || !seen.insert(id) {
                         return None;
                     }
                     // Even when GitHub no longer has the commit or author,
@@ -408,15 +441,17 @@ impl HeadReview {
                         commit: commit.into(),
                         submitted_at: r["submittedAt"].as_str()?.into(),
                         changes,
+                        opinionated: matches!(
+                            state,
+                            "APPROVED" | "DISMISSED" | "CHANGES_REQUESTED"
+                        ),
+                        // An approval needs inline comments. We never fetch the body to detect prose alone.
                         feedback: eligible
                             && (changes
                                 || state == "COMMENTED"
                                 || (state == "APPROVED"
                                     && r["comments"]["totalCount"].as_u64()? > 0)),
-                        trusted: matches!(
-                            r["authorAssociation"].as_str()?,
-                            "OWNER" | "MEMBER" | "COLLABORATOR"
-                        ),
+                        trusted: r["authorCanPushToRepository"] == true,
                     })
                 })
                 .collect(),
@@ -481,7 +516,7 @@ mod tests {
     #[test]
     fn branches_travel_as_variables_and_never_inside_the_query_text() {
         let query = HeadPullRequestQuery::new(["agent/a", "fix\"}{evil"]);
-        let arguments = query.arguments();
+        let arguments = query.arguments(true);
 
         assert_eq!(
             arguments[..8],
@@ -509,7 +544,7 @@ mod tests {
 
     #[test]
     fn each_branch_asks_for_only_the_head_and_check_rollup_with_the_timeline() {
-        let text = HeadPullRequestQuery::new(["a", "b"]).text();
+        let text = HeadPullRequestQuery::new(["a", "b"]).text(true);
         assert_eq!(
             text.matches("headRefOid statusCheckRollup{state}").count(),
             2
@@ -520,18 +555,75 @@ mod tests {
     }
 
     #[test]
-    fn reviews_are_bounded_and_optional_and_never_ask_for_text() {
+    fn without_followers_the_query_is_byte_for_byte_the_checks_query() {
+        assert_eq!(
+            HeadPullRequestQuery::new(["a"]).text(true),
+            "query($owner:String!,$name:String!,$b0:String!){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name} b0:pullRequests(headRefName:$b0,first:5,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url state createdAt mergedAt closedAt isCrossRepository headRefOid statusCheckRollup{state} timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{__typename ... on ClosedEvent{createdAt} ... on ReopenedEvent{createdAt}}}}}} rateLimit{limit remaining resetAt}}"
+        );
+    }
+
+    #[test]
+    fn ten_outside_reviews_do_not_hide_a_writers_latest_request() {
+        let outside: Vec<_> = (1..=10).map(|n| serde_json::json!({
+            "url":format!("pr#pullrequestreview-{n}"),"author":{"login":"outsider"},
+            "viewerDidAuthor":false,"authorAssociation":"MEMBER","authorCanPushToRepository":false,
+            "state":"COMMENTED","submittedAt":"now","commit":{"oid":"a".repeat(40)}
+        })).collect();
+        let mut request = outside[0].clone();
+        request["url"] = serde_json::json!("pr#pullrequestreview-11");
+        request["state"] = serde_json::json!("CHANGES_REQUESTED");
+        request["authorCanPushToRepository"] = serde_json::json!(true);
+        let mut pr = serde_json::json!({"url":"pr","author":{"login":"author"},
+            "reviews":{"nodes":outside},"latestOpinionatedReviews":{"nodes":[request]}});
+        let parsed = HeadReview::from_node(&pr).unwrap();
+        assert_eq!(parsed.len(), 11);
+        assert_eq!(parsed.iter().filter(|r| r.trusted && r.changes).count(), 1);
+        pr["reviews"]["nodes"][0] = request;
+        assert_eq!(HeadReview::from_node(&pr).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn cross_repository_and_denied_author_never_supply_reviews() {
         let query = HeadPullRequestQuery::new(["a"]);
-        let text = query.text();
+        let mut answer = serde_json::json!({"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[
+            {"number":12,"state":"OPEN","createdAt":"now","url":"pr","isCrossRepository":true,
+             "author":{"login":"owner"},"reviews":{"nodes":[]},"headRefOid":"abc","statusCheckRollup":{"state":"FAILURE"}}]}}}});
+        for cross in [true, false] {
+            if !cross {
+                answer["data"]["repository"]["b0"]["nodes"][0]["isCrossRepository"] =
+                    serde_json::json!(false);
+                answer["errors"] =
+                    serde_json::json!([{"path":["repository","b0","nodes",0,"author"]}]);
+            }
+            let parsed = query.parse(&answer.to_string()).unwrap();
+            let pr = &parsed.branches[0].1[0];
+            assert!(pr.reviews.is_none());
+            assert_eq!(pr.checks.as_ref().unwrap().state, "FAILURE");
+        }
+    }
+
+    #[test]
+    fn reviews_are_bounded_and_optional_and_never_ask_for_text() {
+        let mut query = HeadPullRequestQuery::new(["a"]);
+        query.follow("a");
+        assert_eq!(
+            query.text(false),
+            HeadPullRequestQuery::new(["a"]).text(true)
+        );
+        let text = query.text(true);
         assert!(text.contains("reviews(last:10)"));
         assert!(text.contains("viewerDidAuthor"));
-        assert!(text.contains("authorAssociation"));
+        assert!(text.contains("authorCanPushToRepository"));
+        assert!(!text.contains("authorAssociation"));
+        assert!(text.contains("latestOpinionatedReviews(last:10,writersOnly:true)"));
         assert!(!text.contains("body") && !text.contains("title"));
         let mut answer = serde_json::json!({"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[
             {"number":12,"state":"OPEN","createdAt":"now","url":"open",
             "headRefOid":"abc","statusCheckRollup":{"state":"FAILURE"}}]}}}});
         for errors in [
             serde_json::json!([]),
+            serde_json::json!([{"path":["repository","b0","nodes",0,"author"]}]),
+            serde_json::json!([{"path":["repository","b0","nodes",0,"latestOpinionatedReviews","nodes",0,"author"]}]),
             serde_json::json!([{"path":["repository","b0","nodes",0,"reviews"]}]),
         ] {
             answer["errors"] = errors;
@@ -557,7 +649,7 @@ mod tests {
 
     #[test]
     fn each_alias_asks_for_bounded_close_and_reopen_times() {
-        let text = HeadPullRequestQuery::new(["a", "b"]).text();
+        let text = HeadPullRequestQuery::new(["a", "b"]).text(true);
         assert_eq!(
             text.matches("timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT])")
                 .count(),
@@ -631,6 +723,7 @@ mod tests {
         assert_eq!(
             query.parse(answer),
             Ok(HeadPullRequests {
+                date: None,
                 repository: "example/app".into(),
                 default_branch: Some("main".into()),
                 branches: vec![

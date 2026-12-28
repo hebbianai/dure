@@ -346,6 +346,16 @@ impl SqliteDomainStore {
         .await
     }
 
+    pub async fn following_agents(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, DomainStoreErrorV1> {
+        sqlx::query_scalar("SELECT agent_id FROM agents_following_checks")
+            .fetch_all(&self.pool)
+            .await
+            .map(|ids| ids.into_iter().collect())
+            .map_err(delivery_error)
+    }
+
     pub async fn follows_checks(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM agents_following_checks WHERE agent_id = ?1)",
@@ -402,14 +412,16 @@ impl SqliteDomainStore {
         read().await.map_err(delivery_error)
     }
 
-    /// One receipt per message. A review batch key cannot be a Git object id.
+    /// Only batches already handed over or queued reserve their IDs.
+    /// Regroup other waiting reviews if a page or the switch changes.
     pub async fn review_batches(
         &self,
         url: &str,
     ) -> Result<Vec<(String, String)>, DomainStoreErrorV1> {
         sqlx::query_as(
             "SELECT head_commit, state FROM pull_request_deliveries
-            WHERE url=?1 AND head_commit GLOB 'reviews:*' AND state <> 'withdrawn'",
+            WHERE url=?1 AND head_commit GLOB 'reviews:*'
+            AND state IN ('told','uncertain','cancelled','withdrawing','queued')",
         )
         .bind(url)
         .fetch_all(&self.pool)

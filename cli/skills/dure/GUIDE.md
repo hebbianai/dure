@@ -377,12 +377,13 @@ checks only (`reviewsSupported: false` in the command's JSON).
 Dure reports failed checks once per commit, including a failure that still
 stands when you turn following on. A new commit or a change in checks cancels
 a waiting failure. If that failure returns, Dure can send it again.
-Dure also links to reviews that ask for changes or leave comments. Only owners,
-members and collaborators can wake the agent. For outside reviews, check
-`dure runs show NAME` yourself. Dure skips reviews by the pull request author
-and the backend's GitHub account. It checks the ten most recent reviews and
-groups new ones into one message. Of earlier reviews it sends only each
-reviewer's latest review if it still asks for changes.
+Dure sends links to reviews by people who can push to the repository when
+they ask for changes or leave comments. It skips the pull request author and
+the GitHub account Dure uses. Check other reviews in `dure runs show NAME`.
+Dure groups new feedback from the ten latest reviews and up to ten reviewers’
+latest approvals or requests for changes. When you turn following on, it
+includes each reviewer’s standing request for changes. A later comment leaves
+that request in place.
 A push leaves review feedback in place. Dismissing a review cancels its
 waiting message. Closing or merging the pull request ends both kinds of delivery.
 A message you cancel stays cancelled. While GitHub cannot answer, Dure

@@ -14,7 +14,7 @@ use dure_source_control::forge::{
 /// How long one request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// What one answer may print.
-const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 
 pub(crate) type HeadPullRequestsFuture<'a> =
     Pin<Box<dyn Future<Output = Result<HeadPullRequests, ForgeRefusal>> + Send + 'a>>;
@@ -50,7 +50,13 @@ impl PullRequestForge for GhPullRequestForge {
         query: &'a HeadPullRequestQuery,
     ) -> HeadPullRequestsFuture<'a> {
         Box::pin(async move {
-            let budget = Budget::new(REQUEST_TIMEOUT, MAX_ANSWER_BYTES);
+            // Two pages per PR on up to forty followed branches can exceed 1 MiB.
+            let limit = if query.has_followers() {
+                4 * MAX_ANSWER_BYTES
+            } else {
+                MAX_ANSWER_BYTES
+            };
+            let budget = Budget::new(REQUEST_TIMEOUT, limit);
             let directory = repository.to_owned();
             let host = tokio::task::spawn_blocking(move || repository_host(&directory, budget))
                 .await
@@ -385,7 +391,8 @@ echo '{"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[{"numb
 "#,
     );
     let forge = Forge::at(gh);
-    let query = HeadPullRequestQuery::new(["agent/a"]);
+    let mut query = HeadPullRequestQuery::new(["agent/a"]);
+    query.follow("agent/a");
     let ask = || {
         forge.head_pull_requests_async(
             root.path(),

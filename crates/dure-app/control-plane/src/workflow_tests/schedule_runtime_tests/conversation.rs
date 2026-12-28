@@ -1226,14 +1226,16 @@ async fn queued_check_after_change(change: &str) {
             .pull_requests
             .observations()
             .failures
-            .refused("/work", &branches),
+            .refused("/work", &branches, false),
         "restart" | "unknown" => {
             chat.restart_for_checks().await;
             if change == "unknown" {
-                chat.state.pull_requests.observations().failures.replace(
+                chat.state.pull_requests.observations().failures.observe(
                     "/another",
                     &branches,
                     &[],
+                    &[],
+                    0,
                 );
             }
         }
@@ -1261,11 +1263,13 @@ async fn queued_check_after_change(change: &str) {
                 other[1].checks.as_mut().unwrap().state =
                     dure_app::PullRequestCheckStateV1::Running;
             }
-            chat.state
-                .pull_requests
-                .observations()
-                .failures
-                .replace(dir, &branches, &other);
+            chat.state.pull_requests.observations().failures.observe(
+                dir,
+                &branches,
+                &other,
+                &[],
+                0,
+            );
         }
     }
     chat.check_pass().await;
@@ -1284,18 +1288,20 @@ async fn queued_check_after_change(change: &str) {
     }
     if change == "close" {
         other[1].kind = dure_app::PullRequestEventKindV1::Reopened;
-        chat.state
-            .pull_requests
-            .observations()
-            .failures
-            .replace("/work", &branches, &other);
+        chat.state.pull_requests.observations().failures.observe(
+            "/work",
+            &branches,
+            &other,
+            &[],
+            0,
+        );
     }
     chat.restart_for_checks().await;
     chat.state
         .pull_requests
         .observations()
         .failures
-        .replace("/work", &branches, &events);
+        .observe("/work", &branches, &events, &[], 0);
     chat.check_pass().await;
     chat.check_pass().await;
     let after = chat.check_queue().await;
@@ -1384,34 +1390,40 @@ async fn pull_request_chat_queue_survives_a_failed_lookup_and_is_still_withdrawa
 
 #[tokio::test]
 async fn pull_request_chat_marks_the_queue_before_a_crash_after_handoff() {
-    let (mut chat, _) = sleeping_follower().await;
-    let db = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
-    )
-    .await
-    .unwrap();
-    sqlx::query("CREATE TRIGGER lose_receipt BEFORE UPDATE ON pull_request_deliveries WHEN EXISTS(SELECT 1 FROM agent_queued_turns WHERE state='queued') BEGIN SELECT RAISE(ABORT,'lost receipt'); END").execute(&db).await.unwrap();
-    let _ = chat
-        .state
-        .pull_requests
-        .observations()
-        .failures
-        .pass(&chat.state)
-        .await;
-    assert_eq!(chat.check_queue().await.len(), 1);
-    sqlx::query("DROP TRIGGER lose_receipt")
-        .execute(&db)
+    for with_review in [false, true] {
+        let (mut chat, _) = sleeping_follower().await;
+        if with_review {
+            use crate::pull_requests::tests::{observe_reviews, review};
+            observe_reviews(&chat.state, json!([review(1, "COMMENTED")]), "OPEN").await;
+        }
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
+        )
         .await
         .unwrap();
-    db.close().await;
-    chat.restart_for_checks().await;
-    chat.state
-        .store
-        .follow_checks(&chat.agent, false)
-        .await
-        .unwrap();
-    chat.check_pass().await;
-    assert!(chat.check_queue().await.is_empty());
+        sqlx::query("CREATE TRIGGER lose_receipt BEFORE UPDATE ON pull_request_deliveries WHEN EXISTS(SELECT 1 FROM agent_queued_turns WHERE state='queued') BEGIN SELECT RAISE(ABORT,'lost receipt'); END").execute(&db).await.unwrap();
+        let _ = chat
+            .state
+            .pull_requests
+            .observations()
+            .failures
+            .pass(&chat.state)
+            .await;
+        assert_eq!(chat.check_queue().await.len(), 1);
+        sqlx::query("DROP TRIGGER lose_receipt")
+            .execute(&db)
+            .await
+            .unwrap();
+        db.close().await;
+        chat.restart_for_checks().await;
+        chat.state
+            .store
+            .follow_checks(&chat.agent, false)
+            .await
+            .unwrap();
+        chat.check_pass().await;
+        assert!(chat.check_queue().await.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -1630,10 +1642,12 @@ async fn pull_request_taken_while_unknown_stays_told_when_the_conversation_chang
         .unwrap();
     db.close().await;
     let failures = &chat.state.pull_requests.observations().failures;
-    failures.replace(
+    failures.observe(
         "/work",
         &[events[0].pull_request.head_branch.clone()],
         &events,
+        &[],
+        0,
     );
     assert!(
         failures
@@ -1669,10 +1683,12 @@ async fn pull_request_cancellation_survives_losing_the_withdrawal_receipt() {
         .follow_checks(&chat.agent, true)
         .await
         .unwrap();
-    chat.state.pull_requests.observations().failures.replace(
+    chat.state.pull_requests.observations().failures.observe(
         "/work",
         &[events[0].pull_request.head_branch.clone()],
         &events,
+        &[],
+        0,
     );
     chat.check_pass().await;
     let after = chat.check_queue().await;
@@ -1844,4 +1860,86 @@ async fn pull_request_dismissing_one_review_replaces_a_batch_with_the_others() {
     assert_eq!(due.len(), 1);
     assert!(due[0].message().markdown.contains("#pullrequestreview-2"));
     assert!(!due[0].message().markdown.contains("#pullrequestreview-1"));
+}
+
+#[tokio::test]
+async fn pull_request_waiting_batch_regroups_after_switch_off_and_on() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (chat, _) = sleeping_follower().await;
+    let store = &chat.state.store;
+    let mut comment = review(2, "COMMENTED");
+    comment["submittedAt"] = json!("2020-01-01T00:00:00Z");
+    let mut request = review(1, "CHANGES_REQUESTED");
+    request["submittedAt"] = comment["submittedAt"].clone();
+    let db = chat.checks_db().await;
+    sqlx::query("UPDATE pull_request_review_starts SET since_ms=1")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    observe_reviews(&chat.state, json!([request, comment]), "OPEN").await;
+    let failures = &chat.state.pull_requests.observations().failures;
+    let due = failures.pending(store).await.unwrap();
+    assert_eq!(
+        due[0]
+            .message()
+            .markdown
+            .matches("#pullrequestreview-")
+            .count(),
+        2
+    );
+    due[0].record(&chat.state, "waiting").await.unwrap();
+    store.follow_checks(&chat.agent, false).await.unwrap();
+    store.follow_checks(&chat.agent, true).await.unwrap();
+    let due = failures.pending(store).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert!(due[0].message().markdown.contains("#pullrequestreview-1"));
+    assert!(!due[0].message().markdown.contains("#pullrequestreview-2"));
+}
+
+#[tokio::test]
+async fn pull_request_waiting_review_survives_falling_off_the_page() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (chat, _) = sleeping_follower().await;
+    let state = &chat.state;
+    let failures = &state.pull_requests.observations().failures;
+    observe_reviews(state, json!([review(1, "COMMENTED")]), "OPEN").await;
+    let due = failures.pending(&state.store).await.unwrap();
+    due[0].record(state, "waiting").await.unwrap();
+    let mut outside = review(2, "COMMENTED");
+    outside["authorCanPushToRepository"] = json!(false);
+    outside["authorAssociation"] = json!("NONE");
+    observe_reviews(state, json!([outside]), "OPEN").await;
+    let due = failures.pending(&state.store).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert!(due[0].message().markdown.contains("#pullrequestreview-1"));
+    observe_reviews(state, json!([review(1, "DISMISSED")]), "OPEN").await;
+    assert!(failures.pending(&state.store).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pull_request_unreachable_agent_records_failed_checks_before_reviews() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (chat, _) = sleeping_follower().await;
+    observe_reviews(&chat.state, json!([review(1, "COMMENTED")]), "FAILURE").await;
+    agent_runtime_close_apply::apply(
+        &chat.state,
+        "stop",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: chat.agent.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    chat.check_pass().await;
+    assert_eq!(
+        chat.state
+            .store
+            .check_delivery(CHECK_URL, &"c".repeat(40))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("unavailable")
+    );
 }

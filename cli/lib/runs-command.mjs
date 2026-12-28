@@ -24,7 +24,7 @@ import { collectConversationAgentResume, conversationAgentArgs, formatConversati
   from "./conversation-agent-resume.mjs";
 import { agentRunningConversation, conversationHolders, earlierHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
-import { followChecksLine, formatFollowChecks, requestFollowChecks, pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
+import { supportsReviews, followChecksLine, formatFollowChecks, requestFollowChecks, pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
 import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
@@ -89,10 +89,11 @@ The pullRequests field in --json keeps the last known checks even after a close 
 List names any repository the backend cannot ask.
 Follow-pr shows the agent's branch and open pull requests. It is off by default.
 On the agent's own branch, turn it on to tell the agent about failed checks and
-reviews from owners, members and collaborators. Dure includes standing failures
-and each reviewer's latest review if it asks for changes. Other reviews are for
-a person to check in show. Messages wait for the next turn and wake a resting
-agent. Off or the end of the watch cancels waiting messages.
+reviews by people who can push to the repository. Dure skips reviews by the
+pull request author and the GitHub account Dure uses. It includes failures
+and requests for changes that still stand. Use show to check other reviews
+yourself. Messages wait for the next turn and wake a resting agent.
+Off or the end of the watch cancels waiting messages.
 Show says what was sent, what waits and when a person is needed (run.followChecks
 in --json). The message grants no permissions.
 Show also prints the agent's manager when its backend keeps manager links: where a
@@ -607,7 +608,8 @@ export async function collectRunsCommand({
         named: (entry) => withSelector(registry, entry) });
       const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
+        ...launch, ...manager, ...(selected.followChecks && { reviewsSupported: supportsReviews(backend) }),
+        ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
         ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
@@ -842,7 +844,7 @@ function formatRun(report, reference, nowMs) {
       `Operation: ${run.operationId}`,
       ...formatRunLifecycleLine(run),
       ...pullRequestLines(run, nowMs),
-      ...followChecksLine(run),
+      ...followChecksLine(run, report.reviewsSupported),
       ...(run.parentAgent ? [`Parent agent: ${parentSelector ?? "not in the app's Agent list"}`] : []),
       ...(run.parent ? [`Parent session: ${show(run.parent.sessionId)} --workspace ${show(run.parent.workspaceId)}`] : []),
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
