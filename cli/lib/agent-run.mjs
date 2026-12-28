@@ -552,7 +552,7 @@ export function formatAgentRun(report, { presentation, registration } = {}) {
     registration?.state === "failed" && agentId && `registration\tfailed (${registration.error.code}); inspect with ` +
       dureCommandLine(["runs", "show", shortId(agentId), ...backendArgs]) +
       (!presentation || presentation.state === "headless"
-        ? `, or open with ${dureCommandLine(["runs", "open", shortId(agentId), ...backendArgs, "--space", "<space-id>"])}`
+        ? `, or open with ${dureCommandLine(["runs", "open", shortId(agentId), ...backendArgs])} --space <space-id>`
         : ""),
   ].filter(Boolean).join("\n");
 }
