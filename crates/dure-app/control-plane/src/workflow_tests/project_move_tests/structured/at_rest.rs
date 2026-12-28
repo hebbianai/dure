@@ -210,6 +210,50 @@ async fn a_change_that_waits_for_background_work_is_answered_with_its_names() {
 }
 
 #[tokio::test]
+async fn a_switch_into_a_healthy_chat_leaves_no_restart_to_retry_on_a_later_failure() {
+    let (_root, _destination, state, runtime) = chat("codex", false, working()).await;
+    request(&state, "switch", &chat_account_switch(), Some(json!({})))
+        .await
+        .unwrap();
+    let change = held(&state).await.unwrap();
+    state
+        .store
+        .record_restart_outcome(
+            &agent(),
+            &OperationIdV1::new("drop").unwrap(),
+            change.asked_at_ms,
+            None,
+            Some(Vec::new()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !state
+            .store
+            .restart_outcomes(&change.change_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
+    step(&state).await;
+    assert_eq!(
+        selection(&state).await.execution_profile,
+        AgentExecutionProfileV1::ProviderDefault
+    );
+    assert!(held(&state).await.is_none());
+    assert!(
+        state
+            .store
+            .settled_restart_changes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn a_busy_chat_keeps_an_account_change_and_takes_it_as_its_turn_ends() {
     for provider in ["claude", "codex"] {
         let (_root, _destination, state, runtime) = chat(provider, false, working()).await;

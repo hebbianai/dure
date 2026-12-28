@@ -46,6 +46,7 @@ mod domain_store;
 #[path = "../control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 mod generation_socket;
+mod heavy_turn;
 mod held_agent_start;
 mod issue_tracker;
 mod issue_tracker_v2;
@@ -214,6 +215,7 @@ pub use dure_app_protocol::{
     MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use generation_socket::{generation_socket_name, is_generation_socket_name};
+pub use heavy_turn::*;
 pub use held_agent_start::HeldAgentStartV1;
 pub use issue_tracker::{
     ISSUE_TRACKER_QUERY_LIMIT_V1, ISSUE_TRACKER_SCHEMA_VERSION_V1,

@@ -189,6 +189,11 @@ terminal. `dure workflow delegate` hands one task to a new worker, and
 `dure storage` shows what fills the disk and `dure storage reclaim` which
 finished worktrees can go. → storage
 
+Wrap heavy builds and test suites (`cargo test`, `cargo build`, `pnpm test`,
+`xcodebuild`) with `dure turn -- <command>` so agents on this computer take
+turns instead of slowing each other and the person down; `dure turn --list`
+shows who runs and who waits. Quick checks need no turn. → turn
+
 When Dure itself looks wrong, `dure diagnostics` says what it finds; before
 you report a defect of Dure, read `dure skills get dure-feedback`. Keep using
 the `dure` executable your session gave you. → diagnostics

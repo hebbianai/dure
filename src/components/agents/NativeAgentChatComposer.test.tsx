@@ -231,6 +231,16 @@ describe("a send the terminal didn't take (#4106)", () => {
 		expect(alert.getByRole("button", { name: t("common.retry") })).toBeTruthy();
 	});
 
+	it("routes Retry through the form that finishes dictation before Send", () => {
+		const alert = failed("backend_reconcile_cli_bootstrap_failed");
+		const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+		fireEvent.change(field, { target: { value: "again" } });
+		const request = vi.spyOn(field.form!, "requestSubmit").mockImplementation(() => {});
+		fireEvent.click(alert.getByRole("button", { name: t("common.retry") }));
+		expect(request).toHaveBeenCalledTimes(1);
+		request.mockRestore();
+	});
+
 	it("offers nothing where no terminal can be shown", () => {
 		const alert = failed("agent_runtime_native_not_idle");
 		expect(alert.queryByRole("button")).toBeNull();

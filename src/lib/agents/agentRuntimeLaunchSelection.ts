@@ -96,6 +96,10 @@ export interface AgentRuntimeLaunchSelectionView {
 		goesOnFrom?: string;
 		error?: string;
 	};
+	/** Another change waits for the agent's rest without model or effort edits
+	 * (such as a waiting account switch): a model or effort pick joins that
+	 * restart rather than applying in place (#2718). */
+	readonly restartWaiting?: true;
 	/** Takes the model and effort out of the change that waits. */
 	cancelPending?(): Promise<boolean>;
 	applyPendingNow?(): Promise<void>;

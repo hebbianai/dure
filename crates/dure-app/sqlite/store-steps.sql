@@ -2573,3 +2573,10 @@ CREATE TABLE IF NOT EXISTS agent_hand_offs (
     reporters_pending TEXT,
     PRIMARY KEY(agent_id, request_key)
 );
+
+-- step 114 -> 115 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_events ADD COLUMN started_by_agent INTEGER;
+
+-- step 115 -> 116 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_runtime_transition_requests ADD COLUMN restart_outcomes_json TEXT;
+CREATE INDEX IF NOT EXISTS agent_restart_outcomes ON agent_runtime_transition_requests(agent_id) WHERE restart_outcomes_json <> '{}';

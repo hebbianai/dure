@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { callerAgent } from "../cli/lib/caller-agent.mjs";
-import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { callerAgent, callerForRun, isCallerAgent } from "../cli/lib/caller-agent.mjs";
+import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 // Which Agent a process runs for, and its name (#2023): the app's list first,
 // else the Run record on this computer's backend.
@@ -22,6 +22,52 @@ async function identify(environment, { agents = [listed], backend = {}, recorded
 }
 
 describe("the Agent a process runs for", () => {
+  it("keeps a listed terminal headless before adoption without certifying its origin", async () => {
+    const f = sendBackend({ capabilities: ["client_link.v1"], answers: {
+      "client_link.client": refusal("client_link_agent_unknown"),
+    } });
+    const scope = { loadRegistry: () => ({ agents: [{ ...listed, sessionId: "session-term" }] }),
+      environment: TERMINAL_RUN, requestBackend: f.requestBackend, callerBackend: async () => f.backend };
+    expect(await callerForRun(scope)).toEqual({ agentCaller: true, confirmed: false });
+    expect(await isCallerAgent(scope)).toBe(true);
+    expect(await isCallerAgent({ ...scope, forStart: true })).toBe(false);
+  });
+
+  it("recognizes a confirmed Session agent even when it has no Run or listed name", async () => {
+    const f = sendBackend({ capabilities: ["client_link.v1"], answers: {
+      "client_link.client": { clientId: "computer-0123456789", agentId: "agent-term" },
+    } });
+    const scope = { loadRegistry: () => ({ agents: [] }), environment: TERMINAL_RUN,
+      requestBackend: f.requestBackend, callerBackend: async () => f.backend };
+    expect(await isCallerAgent(scope)).toBe(true);
+    expect(f.operations()).toEqual(["client_link.client"]);
+  });
+
+  it("prefers the backend's moved caller over a stale app session", async () => {
+    const { caller } = await identify(TERMINAL_RUN, { agents: [{ ...listed, sessionId: "session-term" }],
+      backend: { capabilities: ["client_link.v1"],
+        answers: { "client_link.client": { clientId: "computer-0123456789", agentId: "agent-term" } } } });
+    expect(caller.agents).toMatchObject([{ id: "agent-term", name: "worker" }]);
+  });
+
+  it("rejects an inherited Chat ID even if the app still lists it", async () => {
+    const f = sendBackend({ capabilities: ["client_link.v1"], answers: {
+      "client_link.client": refusal("client_link_agent_unknown"),
+    } });
+    const scope = { loadRegistry: () => ({ agents: [{ ...listed, id: CHAT_RUN.DURE_AGENT_ID }] }),
+      environment: CHAT_RUN, requestBackend: f.requestBackend, callerBackend: async () => f.backend };
+    expect(await callerAgent(scope)).toEqual({ source: "caller_agent", agents: [] });
+    expect(await isCallerAgent(scope)).toBe(false);
+  });
+
+  it("names a moved terminal caller by the same local lookup as a Run", async () => {
+    const { caller } = await identify(TERMINAL_RUN, { backend: {
+      capabilities: ["client_link.v1"], owners: {},
+      answers: { "client_link.client": { schemaVersion: 1, clientId: "computer-0123456789", agentId: "agent-term" } },
+    } });
+    expect(caller.agents).toMatchObject([{ id: "agent-term", name: "worker" }]);
+  });
+
   it.each([
     ["the Agent ID a Chat agent's tool shell names", { ...CHAT_RUN, DURE_AGENT_ID: "agent-1" }, "caller_agent"],
     ["the Session it runs in", { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" }, "session"],

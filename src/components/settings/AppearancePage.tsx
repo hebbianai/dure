@@ -15,21 +15,12 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { type FontFamily, systemFontFamilies } from "@/lib/ipc";
 import {
-  MAX_SPLITTER_SIZE,
-  MIN_SPLITTER_SIZE,
-  normalizeSplitterSize,
-} from "@/lib/settings/paneLayout";
-import {
   MAX_TERMINAL_LINE_HEIGHT,
   MIN_TERMINAL_LINE_HEIGHT,
   normalizeTerminalLineHeight,
   TERMINAL_LINE_HEIGHT_STEP,
 } from "@/lib/terminal/renderer/terminalFont";
-import {
-  DEFAULT_UI_PREFS,
-  useAppearancePageState,
-} from "@/components/settings/useAppearancePageState";
-
+import { useAppearancePageState } from "./useAppearancePageState";
 
 const BUNDLED_FONT_VALUE = "Geist Mono Variable";
 
@@ -175,35 +166,9 @@ export function AppearancePage() {
         <ThemeSchemePicker />
       </SettingsSection>
       {interfaceMode === "pro" && (
-        <>
-          <SettingsSection label={t("settings.appearance.section.splitPanes")}>
-            <SettingRow
-              title={t("settings.appearance.splitter.title")}
-              desc={t("settings.appearance.splitter.desc")}
-              align="center"
-            >
-              <div className="flex items-center gap-2">
-                <NumberField
-                  className="h-8 w-16 text-xs"
-                  min={MIN_SPLITTER_SIZE}
-                  max={MAX_SPLITTER_SIZE}
-                  step={1}
-                  value={ui.splitterSize}
-                  ariaLabel={t("settings.appearance.splitter.title")}
-                  onCommit={(raw) =>
-                    setUi({
-                      splitterSize: normalizeSplitterSize(raw, DEFAULT_UI_PREFS.splitterSize),
-                    })
-                  }
-                />
-                <span className="text-xs text-muted-foreground">px</span>
-              </div>
-            </SettingRow>
-          </SettingsSection>
-          <SettingsSection label={t("settings.appearance.section.statusBar")}>
-              <SettingSwitch name="appearance.resourceMonitor" checked={ui.showResourceMonitor} onChange={(v) => setUi({ showResourceMonitor: v })} />
-          </SettingsSection>
-        </>
+        <SettingsSection label={t("settings.appearance.section.statusBar")}>
+          <SettingSwitch name="appearance.resourceMonitor" checked={ui.showResourceMonitor} onChange={(v) => setUi({ showResourceMonitor: v })} />
+        </SettingsSection>
       )}
     </>
   );

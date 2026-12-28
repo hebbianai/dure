@@ -90,7 +90,10 @@ pub(crate) async fn run(
         return Err(format!("{agent} executable must be absolute").into());
     }
     crate::private_driver_socket::validate_socket_target(&endpoint)?;
-    let (program, script) = starting(&executable, std::env::var_os("PATH").as_deref())?;
+    let (program, script) = starting(
+        &executable,
+        hebbian_bounded_process::person_launch::search_path().as_deref(),
+    )?;
     let mut command = Command::new(program);
     command.args(script);
     if let Some(provider) = account {
