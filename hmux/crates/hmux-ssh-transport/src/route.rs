@@ -740,6 +740,13 @@ impl Arrival<'_> {
     }
 }
 
+/// Without a proxy profile, leave the usual config to ssh so it also
+/// reads the system file. A different home must never pick up ours.
+#[cfg(any(not(unix), test))]
+fn explicit_config<'a>(config: &'a Path, usual: &Path) -> Option<&'a Path> {
+    (config != usual).then_some(config)
+}
+
 fn home_directory() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -799,6 +806,14 @@ fn validate_user(user: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_supplied_config_is_not_replaced_by_the_ssh_clients_own() {
+        let usual = Path::new("C:/Users/Dev/.ssh/config");
+        let supplied = Path::new("C:/Other home/.ssh/config");
+        assert_eq!(explicit_config(usual, usual), None);
+        assert_eq!(explicit_config(supplied, usual), Some(supplied));
+    }
 
     #[test]
     fn an_alias_is_one_word_that_cannot_become_an_option() {

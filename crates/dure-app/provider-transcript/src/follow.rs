@@ -2,8 +2,8 @@
 //! transcript it shows while the agent writes it. The OS reports each write
 //! to the transcript's file, and each one tells the view that there is more
 //! to read; the view reads it from where its newest read ended (on the
-//! desktop, `read_provider_conversation_transcript`). Nothing is read or
-//! polled here.
+//! desktop, `read_provider_conversation_transcript`). On Windows a waiting
+//! phone also checks the length while a provider holds its writer open.
 //!
 //! One thread owns one watcher for the whole process, made for the first follow
 //! and dropped with the last. Each followed file is watched once, however
@@ -209,12 +209,54 @@ pub fn follow(
     answer.recv().map_err(|_| unavailable())?
 }
 
+/// Directory notifications on Windows can wait for the writer to close.
+/// Ask an open handle for the current length, without reading any records.
+#[cfg(any(windows, test))]
+fn file_length(path: &Path) -> std::io::Result<u64> {
+    Ok(std::fs::File::open(path)?.metadata()?.len())
+}
+
+#[cfg(any(windows, test))]
+fn wait_for_write(
+    messages: &Receiver<FollowMessage>,
+    path: &Path,
+    length: &std::cell::Cell<u64>,
+    wait: Duration,
+) -> Result<FollowMessage, RecvTimeoutError> {
+    let started = std::time::Instant::now();
+    loop {
+        let left = wait.saturating_sub(started.elapsed());
+        let message = messages.recv_timeout(left.min(Duration::from_millis(500)));
+        if matches!(
+            message,
+            Err(RecvTimeoutError::Disconnected) | Ok(FollowMessage::Ended)
+        ) {
+            return message;
+        }
+        let Ok(now) = file_length(path) else {
+            return Ok(FollowMessage::Ended);
+        };
+        let previous = length.replace(now);
+        if message.is_ok() {
+            return message;
+        }
+        if now != previous {
+            return Ok(FollowMessage::Changed);
+        }
+        if started.elapsed() >= wait {
+            return Err(RecvTimeoutError::Timeout);
+        }
+    }
+}
+
 /// One follow a phone's watch holds while the phone watches the transcript.
 /// Dropping it ends the follow.
 pub struct PhoneFollow {
     id: u64,
     path: PathBuf,
     messages: Receiver<FollowMessage>,
+    #[cfg(windows)]
+    length: std::cell::Cell<u64>,
 }
 
 impl PhoneFollow {
@@ -227,7 +269,10 @@ impl PhoneFollow {
 
     /// The next message within `wait`.
     pub fn recv_timeout(&self, wait: Duration) -> Result<FollowMessage, RecvTimeoutError> {
-        self.messages.recv_timeout(wait)
+        #[cfg(windows)]
+        return wait_for_write(&self.messages, &self.path, &self.length, wait);
+        #[cfg(not(windows))]
+        return self.messages.recv_timeout(wait);
     }
 }
 
@@ -268,8 +313,17 @@ pub fn follow_for_phone(
         window: PHONE_PAGE.into(),
         generation: 0,
     };
+    #[cfg(windows)]
+    let length = file_length(&path)
+        .map_err(|error| FollowError::new("transcript_follow_not_found", error.to_string()))?;
     let id = follow(path.clone(), conversation, page, sender)?;
-    Ok(PhoneFollow { id, path, messages })
+    Ok(PhoneFollow {
+        id,
+        path,
+        messages,
+        #[cfg(windows)]
+        length: length.into(),
+    })
 }
 
 /// Ends `window`'s follow `id`; one it does not hold, or that already
