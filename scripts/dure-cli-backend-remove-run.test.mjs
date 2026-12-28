@@ -8,7 +8,8 @@ import { BOOT_SERVICE_SCRIPT } from "../cli/lib/backend-boot-service.mjs";
 import { HOST_LEFTOVERS_SCRIPT, hostRemoveScript } from "../cli/lib/backend-remove-host.mjs";
 import { formatBackendRemoved, removalToken, removeBackend } from "../cli/lib/backend-remove-run.mjs";
 import { backendRemoveErrorReport, formatBackendRemovalPlan } from "../cli/lib/backend-remove.mjs";
-import { removeSshProfile } from "../cli/lib/backend-profile-files.mjs";
+import { persistProfile, pinKnownHosts, removeSshProfile } from "../cli/lib/backend-profile-files.mjs";
+import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { stopsDigest } from "../cli/lib/backend-stops.mjs";
 import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
 import { removalServer, removingComputer, tree } from "./lib/backend-removal-rig.mjs";
@@ -177,6 +178,24 @@ describe("carrying out the plan for removing a backend", () => {
     } });
     expect(await remove(token)).toMatchObject({ removed: { profiles: ["build", "build-2"] }, profilesLeft: [] });
     expect(profilesOf(root)).toEqual(["other"]);
+  });
+
+  it("keeps a profile reused for another server while removal runs", async () => {
+    const knownHosts = "new.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAInew\n";
+    const { root, remove, token } = await looked({ run: async () => {
+      removeSshProfile("build-2", { environment: { DURE_HOME: root } });
+      const replacement = sshBackendProfile({ id: "build-2", host: "new.example.test" });
+      await persistProfile(root, join(root, "backend-profiles.json"), replacement, {
+        hostId: "host.new", knownHosts, pin: (path) => pinKnownHosts(path, knownHosts, () => {}),
+      });
+      return DONE;
+    } });
+
+    const report = await remove(token);
+    expect(profilesOf(root)).toEqual(["other", "build-2"]);
+    expect(readFileSync(join(root, "backend-ssh", "build-2.known_hosts"), "utf8")).toBe(knownHosts);
+    expect(report).toMatchObject({ removed: { profiles: ["build"] }, profilesLeft: ["build-2"] });
+    expect(formatBackendRemoved(report)).toContain("dure profiles show build-2 --json");
   });
 
   it("doesn't take a silent backend for a stopped one, whatever an old record says", async () => {

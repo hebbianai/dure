@@ -1,11 +1,10 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
-import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
-import { WorkConversationAway } from "@/components/work/WorkConversationWait";
+import { WorkConversationAway, WorkConversationEmpty } from "@/components/work/WorkConversationWait";
 import { AgentContinuesLine } from "@/components/team/AgentContinuesLine";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
@@ -98,7 +97,7 @@ export function WorkWriteFirst({
 			className={placement === "standalone" ? "@container/chat flex min-h-0 min-w-0 flex-1 flex-col" : "@container/chat min-w-0"}
 			style={{ fontSize, lineHeight }}
 		>
-			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
+			{placement === "standalone" && <WorkConversationEmpty profile={profile} />}
 			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
 			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
 			{placement !== "conversation" && <WorkConversationAway profile={profile} />}

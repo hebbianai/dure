@@ -333,7 +333,7 @@ export async function persistProfile(
  * recorded: the consents this computer's backend keeps for it never hold
  * again. The last one takes the catalog with it, as before any profile was
  * added. Answers whether the catalog held it. */
-function removeProfileEntry(catalogPath, profileId) {
+function removeProfileEntry(catalogPath, profileId, destination) {
   const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) return false;
   const existing = parseBackendProfiles(source).profiles.find(
@@ -341,6 +341,10 @@ function removeProfileEntry(catalogPath, profileId) {
   );
   if (!existing) return false;
   if (existing.transport.kind !== "ssh") fail("backend_profiles_remove_not_ssh");
+  // A server removal can take minutes. The same ID may now name another account.
+  if (destination && !reachesSshDestination(existing.transport, destination)) {
+    fail("backend_profiles_config_changed");
+  }
   recordProfileRemoval(dirname(catalogPath), profileId);
   const document = JSON.parse(source);
   const profiles = document.profiles.filter((candidate) => candidate.id !== profileId);
@@ -384,12 +388,12 @@ function removePinnedCopy(path) {
  * a key file or known_hosts a reference names elsewhere stays where it is.
  * Answers what went.
  */
-export function removeSshProfile(profileId, { environment = process.env } = {}) {
+export function removeSshProfile(profileId, { environment = process.env } = {}, destination) {
   parseProfileId(profileId);
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);
   const removed = {
-    profile: removeProfileEntry(catalogPath, profileId),
+    profile: removeProfileEntry(catalogPath, profileId, destination),
     references: changeSshReferences(root, (references) =>
       [knownHostsReference(profileId), credentialReference(profileId)]
         .map((reference) => references.delete(reference))

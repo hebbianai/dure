@@ -47,9 +47,9 @@ use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentRecoveryStore as _, DomainStore as _,
 };
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
-use dure_hub_protocol::push::{PushApproval, PushId};
+use dure_hub_protocol::push::{PushApproval, PushChatApproval, PushId};
 use dure_phone_hub::alerts::{
-    AgentFacts, Alert, MAX_EVENT_ID_BYTES, Occasion, Producer, Raised, Subject,
+    AgentFacts, Alert, Approval, MAX_EVENT_ID_BYTES, Occasion, Producer, Raised, Subject,
 };
 use dure_phone_hub::attention::{self, Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::layout::SidebarLayout;
@@ -124,14 +124,12 @@ struct Shown {
     on: On,
     reading: Reading,
     failure: Option<crate::hmux_session_inspection::AgentRuntimeState>,
-    /// The request Allow once and Deny answer, when the Host holds one that
-    /// can be answered now.
-    answer: Option<PushApproval>,
+    /// The pending request the phone can answer now.
+    answer: Option<Approval>,
 }
 
 impl Shown {
-    /// A chat agent. Its alert answers nothing: an answer names a Host. A
-    /// tap opens the conversation, where the person answers.
+    /// The feed already names the pending request and its conversation.
     fn chat(activity: &AgentActivityV1) -> Self {
         let (reading, conversation) = chat_watch::reading(activity);
         Self {
@@ -140,7 +138,21 @@ impl Shown {
             on: On::Chat(conversation),
             reading,
             failure: None,
-            answer: None,
+            answer: activity
+                .attention_id
+                .as_ref()
+                .filter(|_| activity.attention == "approval_required")
+                .and_then(|id| {
+                    Some(Approval::Chat(PushChatApproval {
+                        interaction_session_id: activity
+                            .interaction_session_id
+                            .as_str()
+                            .to_owned()
+                            .try_into()
+                            .ok()?,
+                        request_id: id.clone().try_into().ok()?,
+                    }))
+                }),
         }
     }
 
@@ -175,7 +187,7 @@ impl Shown {
             failure: (reading.attention == AgentRuntimeAttention::Error)
                 .then(|| host.runtime.clone()),
             reading,
-            answer,
+            answer: answer.map(Approval::Terminal),
         })
     }
 }

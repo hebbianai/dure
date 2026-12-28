@@ -1,17 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { FileDiff } from "lucide-react";
 import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
 import { LoadingStatus } from "@/components/common/PanelStatus";
 import { Button } from "@/components/ui/button";
+import { useUnreachableComputer } from "@/components/work/WorkConversationWait";
 import { useWorkAgentProject, useWorkCompletedTurns, type WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { type AgentDiffStat, agentDiffStat } from "@/lib/ipc/diffReview";
-import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { statTotals } from "@/lib/scm/diff/diffReview";
 import { newDiffReviewId } from "@/lib/scm/review/diffReviewTarget";
 import { draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
-import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { composerControls } from "@/lib/team/grantedControls";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
 import { reviewLine, workReviewSource } from "@/lib/work/workReview";
@@ -33,12 +31,7 @@ export function useWorkReview(row: WorkRow, listed: TeamListedConversation | und
 	const source = row.direct && !listed ? undefined : workReviewSource(agent, project, row.direct);
 	const path = source?.hostId ? undefined : source?.cwd;
 	const profile = source?.hostId ? row.agent?.profile : undefined;
-	const unreachable = useBackendCompatibilityStore(saidUnreachable(profile));
-	// The conversation's warning can arrive before the backend status does.
-	const list = directConversations();
-	const away = useSyncExternalStore(list.subscribe, () =>
-		!!profile && list.getState().sources.some((item) => item.profile === profile && item.state === "unreachable"),
-	);
+	const { unreachable } = useUnreachableComputer(profile);
 	const key = JSON.stringify([row.key, listed?.key, source?.hostId, source?.cwd, source?.sessionId]);
 	const turns = useWorkCompletedTurns(!row.direct && path ? source?.sessionId : undefined);
 	const seq = row.direct?.newest.seq ?? turns;
@@ -62,7 +55,7 @@ export function useWorkReview(row: WorkRow, listed: TeamListedConversation | und
 		};
 	}, [open, path, onStat, seq]);
 
-	if (!source || unreachable || away) return {};
+	if (!source || unreachable) return {};
 	const totals = !source.hostId && last?.key === key ? last.totals : undefined;
 	return {
 		panel: <WorkDiff key={key} source={source} listed={listed} onStat={onStat} />,

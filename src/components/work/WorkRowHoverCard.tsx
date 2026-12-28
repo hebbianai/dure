@@ -40,10 +40,12 @@ const HOVER_CARD_SIDE_OFFSET = 8;
 export function WorkRowHoverCard({
 	row,
 	name,
+	unreachable,
 	children,
 }: {
 	row: WorkRow;
 	name: string;
+	unreachable?: string;
 	children: ReactElement;
 }) {
 	const eligible = canShowWorkRowHoverCard(row, name);
@@ -146,7 +148,7 @@ export function WorkRowHoverCard({
 							"pointer-events-none z-[100] w-68 max-w-80 p-3 text-popover-foreground duration-100 animate-in fade-in-0 zoom-in-95 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 motion-reduce:animate-none",
 						)}
 					>
-						<WorkRowHoverCardBody row={row} name={name} />
+						<WorkRowHoverCardBody row={row} name={name} unreachable={unreachable} />
 					</HoverCardPrimitive.Content>
 				</HoverCardPrimitive.Portal>
 			)}
@@ -162,7 +164,7 @@ function EnvironmentIcon({ kind }: { kind: WorkRowHoverEnvironmentKind }) {
 }
 
 /** Mounted only while the card is open so idle list rows pay zero selector cost. */
-function WorkRowHoverCardBody({ row, name }: { row: WorkRow; name: string }) {
+function WorkRowHoverCardBody({ row, name, unreachable }: { row: WorkRow; name: string; unreachable?: string }) {
 	const info = useWorkRowHoverInfo(row, name);
 
 	const hasDetails = Boolean(
@@ -181,6 +183,7 @@ function WorkRowHoverCardBody({ row, name }: { row: WorkRow; name: string }) {
 			>
 				{info.title}
 			</div>
+			{unreachable && <div className="text-muted-foreground [overflow-wrap:anywhere]">{unreachable}</div>}
 			{hasDetails && (
 				<div className="flex flex-col gap-2 text-muted-foreground">
 					{(info.repository || info.branch) && (

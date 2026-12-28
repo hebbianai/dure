@@ -9,11 +9,11 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import * as diffReview from "@/lib/ipc/diffReview";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -34,6 +34,7 @@ import {
 	managedBindingFixture,
 	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { focusByKeyboard } from "@/test/keyboardFocus";
 import type { Agent, Project, Space } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -813,15 +814,82 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		await waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith("d", "agent:d", "conversation-d"));
 	});
 
-	it.each([undefined, "unknown"] as const)("starts a kept registration only on request (observation %s)", async (state) => {
-		const start = vi.spyOn(firstStart, "startAgentFirstSessionInPane").mockResolvedValue(true);
+	it.each([
+		{ state: undefined, lang: "en", label: "Start" },
+		{ state: "unknown", lang: "ko", label: "시작" },
+	] as const)("starts a kept registration only on request (observation $state)", async ({ state, lang, label }) => {
+		const previous = currentLang();
+		await ensureLangLoaded(lang);
+		setLang(lang);
+		onTestFinished(() => setLang(previous));
+		let finish!: (result: boolean) => void;
+		const start = vi.spyOn(firstStart, "startAgentFirstSessionInPane").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+		const list = directConversations();
+		vi.spyOn(list, "getState").mockReturnValue({
+			...list.getState(), sources: [{ profile: "local", state: "ready", notSent: [] }],
+		});
 		if (state) useAgentAttention.setState({ displayStates: { kept: state } });
 		useStore.setState({ agents: [agent("kept", { started: false })] });
 		render(<WorkConversationList />);
 		expect(screen.getByText("Agent kept")).toBeTruthy();
 		expect(start).not.toHaveBeenCalled();
-		fireEvent.click(screen.getByRole("button", { name: t("common.resumeContinue") }));
+		const button = screen.getByRole("button", { name: label });
+		if (state) expect(screen.getByText("Agent kept").closest("button")?.querySelector("[data-agent-tone]")).toBeTruthy();
+		focusByKeyboard(button);
+		expect(screen.getByRole("tooltip").textContent).toBe(label);
+		fireEvent.click(button);
 		await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith("kept", "agent:kept"));
+		expect(button.getAttribute("aria-busy")).toBe("true");
+		expect(button.getAttribute("aria-label")).toBe(label);
+		// The create receipt may arrive before opening the session finishes.
+		if (!state) act(() => useStore.setState({ agents: [agent("kept", {
+			started: true, runtimeBinding: managedBindingFixture({ sessionId: "s-kept", stopFence: stopFenceFixture() }),
+		})] }));
+		expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
+		await act(async () => finish(true));
+		const after = state ? label : t("common.resumeContinue");
+		expect(screen.getByRole("button", { name: after }).hasAttribute("aria-busy")).toBe(false);
+	});
+
+	it("puts Start first in a kept agent's menu and starts the same registration", async () => {
+		const start = vi.spyOn(firstStart, "startAgentFirstSessionInPane").mockResolvedValue(true);
+		useStore.setState({ agents: [agent("kept", { started: false })] });
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(screen.getByText("Agent kept"));
+		const items = screen.getAllByRole("menuitem");
+		expect(items[0].textContent?.trim()).toBe(t("plugins.issueTracker.work.start"));
+		expect(screen.queryByRole("menuitem", { name: t("common.resumeContinue") })).toBeNull();
+		fireEvent.click(items[0]);
+		await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith("kept", "agent:kept"));
+	});
+
+	it("only calls a read timeline empty when its computer can be reached", () => {
+		const app = agent("solo");
+		const row = directRow(app);
+		const source = directSource(app, "dm")!;
+		const snapshot = { ...source.snapshot, messages: new Map([[conversationKey("org-test", "dm"), []]]) };
+		const list = directConversations();
+		const state = { ...list.getState(), sources: [{ profile: "local", state: "ready", notSent: [] }] } as const;
+		const read = vi.spyOn(list, "getState").mockReturnValue(state);
+		const show = () => (
+			<TeamChannelsProvider source={{ ...source, snapshot }}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>
+		);
+		const view = render(show());
+		const empty = () => screen.queryByText(t("work.conversation.nothingYet"));
+		expect(empty()).toBeTruthy();
+		act(() => useBackendCompatibilityStore.setState({ backends: [{ profileId: "local", remote: null, kind: "unreachable" }] }));
+		expect(empty()).toBeNull();
+		act(() => useBackendCompatibilityStore.setState({ backends: [] }));
+		expect(empty()).toBeTruthy();
+		read.mockReturnValue({ ...state, sources: [{ profile: "local", state: "unreachable", notSent: [] }] });
+		view.rerender(show());
+		expect(empty()).toBeNull();
+		expect(screen.getByText(t("agents.quickDispatch.unreachableHere"))).toBeTruthy();
+		read.mockReturnValue(state);
+		view.rerender(show());
+		expect(empty()).toBeTruthy();
 	});
 
 	it("keeps an unreachable server's quiet agent selectable without claiming it ended", () => {

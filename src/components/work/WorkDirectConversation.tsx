@@ -52,7 +52,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { useFindWorkConversation, WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { useFindWorkConversation, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -823,7 +823,7 @@ function DirectTimeline({
 				messages === undefined ? (
 					<WorkConversationWait profile={profile} onAgain={readAgain} />
 				) : (
-					<PaneEmptyState title={t("work.conversation.nothingYet")} />
+					<WorkConversationEmpty profile={profile} />
 				)
 			) : (
 				<TeamTimeline

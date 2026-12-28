@@ -1,6 +1,4 @@
 use super::*;
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 
 const CANARY: &str = "canary-6f1b";
 
@@ -32,15 +30,7 @@ fn put_day_count(home: &Path, count: u32) {
 }
 
 fn put_day_file(home: &Path, bytes: &[u8]) {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(home.join(DAY_FILE))
-        .unwrap()
-        .write_all(bytes)
-        .unwrap();
+    crate::private_record::write_bytes(&home.join(DAY_FILE), bytes).unwrap();
 }
 
 #[test]
@@ -53,7 +43,7 @@ fn utc_dates_and_the_wait_for_midnight() {
 /// date on disk, written before a notice is admitted.
 #[test]
 fn the_days_count_survives_a_restart_and_holds_only_a_number_and_a_date() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let now = Instant::now();
     let mut first = admission(home.path(), noon());
     for _ in 0..3 {
@@ -91,7 +81,7 @@ fn the_days_count_survives_a_restart_and_holds_only_a_number_and_a_date() {
 /// computer sends itself still goes (#1297).
 #[test]
 fn relays_from_servers_leave_a_share_of_the_day_to_this_computers_own_notices() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let now = Instant::now();
     let relays = DAY_LIMIT - Reserve::FOR_THIS_COMPUTER.day;
     assert_eq!((relays, PLAIN_DAY), (70, 90));
@@ -123,7 +113,7 @@ fn send_agents(hub: &mut Admission, now: &mut Instant, wall: SystemTime, server:
 
 #[test]
 fn a_busy_servers_agents_leave_room_for_others_and_for_local_notices_and_questions() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let mut hub = admission(home.path(), noon());
     let mut now = Instant::now();
     let full = || Err(Refused::RateLimited(until_tomorrow(noon())));
@@ -159,7 +149,7 @@ fn a_busy_servers_agents_leave_room_for_others_and_for_local_notices_and_questio
 
 #[test]
 fn a_server_starts_fresh_whenever_the_hubs_utc_date_changes() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let mut hub = admission(home.path(), noon());
     let mut now = Instant::now();
     for wall in [noon(), noon() + until_tomorrow(noon()), noon()] {
@@ -181,7 +171,7 @@ fn a_server_starts_fresh_whenever_the_hubs_utc_date_changes() {
 
 #[test]
 fn refused_names_cannot_displace_a_server_or_spend_the_day() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let mut hub = admission(home.path(), noon());
     let mut now = Instant::now();
     let left = Reserve::FOR_THIS_COMPUTER;
@@ -220,7 +210,7 @@ fn refused_names_cannot_displace_a_server_or_spend_the_day() {
 
 #[test]
 fn a_server_at_its_limit_spends_neither_its_burst_nor_the_hubs() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let mut hub = admission(home.path(), noon());
     let mut now = Instant::now();
     let left = Reserve::FOR_THIS_COMPUTER;
@@ -250,7 +240,7 @@ fn a_server_at_its_limit_spends_neither_its_burst_nor_the_hubs() {
 
 #[test]
 fn a_failed_day_write_spends_none_of_a_servers_share() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let missing = home.path().join("missing");
     let mut hub = admission(&missing, noon());
     let mut now = Instant::now();
@@ -346,7 +336,7 @@ fn an_unreadable_count_is_a_full_day_and_the_next_day_starts_anew() {
         br#"{"version":2,"date":"2026-12-14","count":0}"#,
         br#"{"version":1,"date":"2026-12-14","count":0,"text":"x"}"#,
     ] {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::fixture_files::private_root();
         put_day_file(home.path(), unreadable);
         let now = Instant::now();
         let mut admission = admission(home.path(), noon());
@@ -373,7 +363,7 @@ fn an_unreadable_count_is_a_full_day_and_the_next_day_starts_anew() {
 /// charged to no budget: a sender refused now still has all of its own.
 #[test]
 fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let start = Instant::now();
     let mut admission = admission(home.path(), noon());
     let admitted = (0..20)
@@ -418,7 +408,7 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
 /// spend it. All of them together stay within the same pace and day.
 #[test]
 fn a_share_of_this_computers_limits_is_kept_for_questions() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let start = Instant::now();
     let question = Reserve::NONE;
     let mut admission = admission(home.path(), noon());
@@ -508,7 +498,7 @@ fn a_share_of_this_computers_limits_is_kept_for_questions() {
 /// holds (#3151). A full day bundles messages even after a burst.
 #[test]
 fn this_computers_limit_is_named_with_how_long_it_holds() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let start = Instant::now();
     let mut admission = admission(home.path(), noon());
     for _ in 0..PLAIN_AT_ONCE {
@@ -567,7 +557,7 @@ fn summary(admission: &mut Admission, now: Instant, wall: SystemTime) -> Summary
 
 #[test]
 fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let start = Instant::now();
     put_day_count(home.path(), PLAIN_DAY - 1);
     let mut hub = admission(home.path(), noon());
@@ -619,7 +609,7 @@ fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
 
 #[test]
 fn the_timer_flushes_the_last_messages_once_and_starts_the_next_window() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let start = Instant::now();
     put_day_count(home.path(), DAY_LIMIT);
     let mut hub = admission(home.path(), noon());
@@ -641,7 +631,7 @@ fn the_timer_flushes_the_last_messages_once_and_starts_the_next_window() {
 
 #[test]
 fn a_count_that_cannot_be_written_admits_nothing() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let mut admission = Admission {
         senders: SenderBudgets::default(),
         hub: SenderBudgets::new(HUB_PACE),
@@ -728,7 +718,7 @@ fn answered(notices: &Notices, notice: &str, subscriber: &str, status: &str, rea
 /// answer that showed the notice wins.
 #[tokio::test]
 async fn every_app_is_told_once_and_the_one_that_showed_it_is_the_answer() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     assert_eq!(
         notices.desktop(notices.tell(&event("n.0"))).await,
@@ -768,7 +758,7 @@ async fn every_app_is_told_once_and_the_one_that_showed_it_is_the_answer() {
 
 #[tokio::test(start_paused = true)]
 async fn an_app_that_never_answers_costs_three_seconds_and_is_named_so() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     let (_silent, _events) = notices.join().unwrap();
     let started = tokio::time::Instant::now();
@@ -781,7 +771,7 @@ async fn an_app_that_never_answers_costs_three_seconds_and_is_named_so() {
 /// answered: that one may have shown it.
 #[tokio::test(start_paused = true)]
 async fn a_silent_app_leaves_what_another_did_not_show_unconfirmed() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     let (muted, _muted_events) = notices.join().unwrap();
     let (_silent, _silent_events) = notices.join().unwrap();
@@ -794,7 +784,7 @@ async fn a_silent_app_leaves_what_another_did_not_show_unconfirmed() {
 /// its queue is sent nothing more, and nothing waits for it.
 #[tokio::test]
 async fn an_app_that_does_not_read_is_sent_nothing_more_and_not_waited_for() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     let (stalled, _unread) = notices.join().unwrap();
     for id in 0..QUEUE {
@@ -809,7 +799,7 @@ async fn an_app_that_does_not_read_is_sent_nothing_more_and_not_waited_for() {
 
 #[test]
 fn no_more_than_eight_apps_read_the_notices() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     let joined: Vec<_> = (0..MAX_SUBSCRIBERS)
         .map(|_| notices.join().unwrap())
@@ -849,7 +839,7 @@ fn nothing_that_holds_a_notice_prints_its_text() {
         "origin": { "server": CANARY, "notice": "n.1" },
     }))
     .unwrap();
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     notices.store.keep(
         "n.1",
@@ -874,7 +864,7 @@ fn nothing_that_holds_a_notice_prints_its_text() {
 /// subscription never opened, does not keep the next one out.
 #[test]
 fn a_feed_that_closed_without_leaving_counts_no_longer() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     for _ in 0..MAX_SUBSCRIBERS * 2 {
         let (_subscriber, events) = notices.join().unwrap();
@@ -890,7 +880,7 @@ fn a_feed_that_closed_without_leaving_counts_no_longer() {
 /// A request that ends while it waits for its receipts leaves no wait behind.
 #[tokio::test]
 async fn a_wait_is_forgotten_however_the_request_ends() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     let (_subscriber, _events) = notices.join().unwrap();
     let told = notices.tell(&event("n.1"));
@@ -906,7 +896,7 @@ async fn a_wait_is_forgotten_however_the_request_ends() {
 /// forgotten, so a retry sends it.
 #[test]
 fn a_relayed_notice_is_sent_once_also_when_its_copies_overlap() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     let now = Instant::now();
     let first = notices.claim_relayed(Some("box"), "n.r1", now).unwrap();
@@ -938,7 +928,7 @@ fn a_relayed_notice_is_sent_once_also_when_its_copies_overlap() {
 /// server's, and this computer's own command's is never sent again (#1297).
 #[test]
 fn a_commands_relayed_notice_is_claimed_by_its_id_alone() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::fixture_files::private_root();
     let notices = notices(home.path());
     let now = Instant::now();
     let first = notices.claim_relayed(None, "n.c1", now).unwrap();

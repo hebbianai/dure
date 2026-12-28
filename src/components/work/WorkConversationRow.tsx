@@ -12,7 +12,8 @@ import { RowMenuButton } from "@/components/ui/icon-button";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { useWorkRowAccount } from "@/components/work/useWorkRowAccount";
 import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
-import { useWorkResume } from "@/components/work/useWorkResume";
+import { useWorkResume, workFirstStart } from "@/components/work/useWorkResume";
+import { useUnreachableComputer } from "@/components/work/WorkConversationWait";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -20,9 +21,6 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery";
 import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
-import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { managedAgentAwaitsFirstStart } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { newestIsReaders, readerMessageUnanswered, readerMessageUnconfirmed, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
@@ -59,6 +57,10 @@ const AWAY_WORDS = {
 		"work.conversations.unreachable",
 		"work.conversations.unreachableMessageWaits",
 	],
+	unreachedServer: [
+		"work.conversations.unreachableServer",
+		"work.conversations.unreachableServerMessageWaits",
+	],
 } as const;
 
 /** What the row says of its agent, from what the line under its conversation
@@ -73,7 +75,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; resumable?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
+): { words?: string; state?: string; unreachable?: string; resumable?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
 	// A message of which nobody knows whether it arrived waits for nothing:
 	// its row says that instead (`unconfirmed` below), and its agent's state
 	// is then for the row's accessible name alone.
@@ -82,9 +84,7 @@ function useAgentWords(
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
-	const unreachable = useBackendCompatibilityStore(
-		saidUnreachable(row.agent?.profile),
-	);
+	const { unreachable, server } = useUnreachableComputer(row.agent?.profile);
 	const current = useAppAgentNow(row.agent?.id, unanswered ? row.direct?.newest.atMs : undefined);
 	// Before the first observation the display fallback is "exited". An
 	// unreachable backend has not confirmed that its agent stopped.
@@ -108,8 +108,7 @@ function useAgentWords(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
 	if (!now) {
-		const app = row.agent?.app;
-		if (app?.started === false && row.agent?.session === "unreached" && managedAgentAwaitsFirstStart(app))
+		if (row.agent?.session === "unreached" && workFirstStart(row.agent.app))
 			return { resumable: true };
 		return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	}
@@ -130,17 +129,17 @@ function useAgentWords(
 			...(resting ? { state: resting, mark: "waiting" as const } : {}),
 			...(now.kind === "unreached" ? {} : { resumable: true as const }),
 		};
+		const kind = now.kind === "unreached" && server ? "unreachedServer" : now.kind;
 		const said = now.restsAfterFailure
 			? stopWords({}, undefined, now.restsAfterFailure === "limit").text
 			: !resting
-				? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
+				? t(AWAY_WORDS[kind][now.messageWaits ? 1 : 0], server ? { server } : undefined)
 				: now.messageWaits
 					? t("work.conversations.restingMessageWaits")
 					: resting;
-		const resumable = now.kind === "unreached" ? {} : { resumable: true as const };
 		return {
 			...(now.inPlace && !unconfirmed ? { words: said } : { state: said }),
-			...resumable,
+			...(now.kind === "unreached" ? { unreachable: said } : { resumable: true as const }),
 			mark: !resting
 				? undefined
 				: now.restsAfterFailure === "limit"
@@ -255,10 +254,9 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 				(waitsForLead && !row.waits
 					? t("work.conversations.waitsForLead")
 					: (said.words ?? rowWords(row))));
-	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
-	// and first in its menu.
+	// The same action and words in the time's place and first in the menu.
 	const app = said.resumable ? row.agent?.app : undefined;
-	const { resume, resuming } = useWorkResume(app);
+	const { resume, resuming, label: resumeLabel } = useWorkResume(app);
 	const profile = row.direct?.source.profile;
 	const retry =
 		failedStart && !failedStart.onlyRemove && profile !== undefined
@@ -277,8 +275,8 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 			: "pl-2";
 
 	return (
-		<WorkRowMenu row={row} {...menu} {...(resume ? { onResume: resume } : {})}>
-			<WorkRowHoverCard row={row} name={name}>
+		<WorkRowMenu row={row} {...menu} resume={resume && { run: resume, label: resumeLabel }}>
+			<WorkRowHoverCard row={row} name={name} unreachable={said.unreachable}>
 				<div className="group/work-row relative">
 					<button
 						type="button"
@@ -332,7 +330,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
-								{((compact && said.stopped) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
+								{((compact && (said.stopped || said.unreachable)) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{compact && unconfirmed && <span className="sr-only">, {unconfirmed}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
@@ -396,7 +394,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								type="button"
 								variant="ghost"
 								size="icon-xs"
-								title={t(resume ? "common.resumeContinue" : "common.retry")}
+								title={resume ? resumeLabel : t("common.retry")}
 								aria-busy={resuming || retrying || undefined}
 								className="size-[22px] text-muted-foreground"
 								onClick={goOn}
