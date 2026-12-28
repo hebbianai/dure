@@ -3,7 +3,7 @@ import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
+import { offerStands, startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -61,6 +61,7 @@ import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
+import { WorkCloudOffer } from "@/components/work/WorkCloudOffer";
 import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
 import { WorkFirstDraftLeftover, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
@@ -783,9 +784,9 @@ function DirectTimeline({
 		() => (failedStart && read ? undelivered(read, snapshot.viewer, failedStart) : read),
 		[read, failedStart, snapshot.viewer],
 	);
+	const startedIt = started?.profile === profile && started.conversation === conversationOf(key).conversation;
 	const startedHere =
-		started?.profile === profile &&
-		started.conversation === conversationOf(key).conversation &&
+		startedIt &&
 		!(messages ?? []).some((message) =>
 			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
 		);
@@ -855,6 +856,7 @@ function DirectTimeline({
 					notice={notice || undefined}
 				/>
 			)}
+			{startedIt && offerStands(started, messages, snapshot.viewer) && <WorkCloudOffer key={started.requestId} started={started} />}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}

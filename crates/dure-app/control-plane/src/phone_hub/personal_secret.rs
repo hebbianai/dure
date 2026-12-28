@@ -1584,6 +1584,7 @@ mod tests {
     /// The socket names the process at its other end as it connected:
     /// here, this test, dialing the backend's kind of socket, a path. A
     /// socket with no path names nobody.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_socket_names_the_process_that_connected_and_its_start() {
         let folder = tempfile::tempdir().unwrap();

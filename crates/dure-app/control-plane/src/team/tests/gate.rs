@@ -738,7 +738,7 @@ async fn a_store_that_cannot_be_opened_does_not_judge() {
     harbor.host.delete(&other.organization).await.unwrap();
     harbor.host.close().await;
     let directory = hosted(harbor.dure_home.path()).join(organization.as_str());
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::fixture_files::share_directory(&directory);
 
     let home = TeamHome::in_dure_home(harbor.dure_home.path());
     let host = Arc::new(TeamHost::open(home, &harbor.lock, fixed(NOW)));
@@ -1127,7 +1127,7 @@ async fn a_team_home_others_can_reach_judges_only_what_it_holds() {
     harbor.host.delete(&other.organization).await.unwrap();
     harbor.host.close().await;
     let team_home = hosted(harbor.dure_home.path());
-    fs::set_permissions(&team_home, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::fixture_files::share_directory(&team_home);
 
     let home = TeamHome::in_dure_home(harbor.dure_home.path());
     let host = Arc::new(TeamHost::open(home, &harbor.lock, fixed(NOW)));

@@ -802,6 +802,68 @@ while IFS= read -r _line; do :; done
     assert!(!material_owner.exists());
 }
 
+#[tokio::test]
+async fn a_complete_reply_survives_ssh_exiting_before_the_read() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root.path());
+    write_catalog(root.path(), remote_profile("remote-a", true));
+    let config = RuntimeConfig {
+        ssh_command: root.path().join("ssh-fixture"),
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root.path(), &config, Some("remote-a")).unwrap();
+    let expected = &selected.profile.expected;
+    let reply = response_for(
+        &json!({ "requestId": "last" }),
+        &expected.backend_id,
+        &expected.generation,
+    );
+    write_owner_file(
+        &config.ssh_command,
+        format!(
+            "#!/bin/sh\nIFS= read -r line || exit 1\nprintf '%s' '{}'\nexit 255\n",
+            String::from_utf8(reply).unwrap()
+        )
+        .as_bytes(),
+        true,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    let required = &[PERSISTENT_CAPABILITY, "client_view.authority.read"];
+    let request = serialize_request(
+        &selected,
+        "last",
+        "client_view.authority.read",
+        &json!({
+            "schemaVersion": 1,
+            "namespace": { "tenantId": "tenant-1", "userId": "user-1", "clientId": "desktop" }
+        }),
+        required,
+        None,
+    )
+    .unwrap();
+    connection.write_request(&request).await.unwrap();
+    // The link dropped after the reply reached the pipe, before our task resumed.
+    let PersistentConnection::Ssh { child, .. } = &mut connection else {
+        unreachable!()
+    };
+    let status = tokio::time::timeout_at(deadline, child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(255));
+    let frame = connection.read_frame().await.unwrap();
+    parse_response(&frame, "last", &selected, required).unwrap();
+    assert_eq!(
+        connection.read_frame().await.unwrap_err().code,
+        "backend_transport_ssh_failed"
+    );
+    connection.close().await;
+}
+
 /// The server here answers only once it was told that this side is there, and
 /// sends a frame in two parts, further apart than the signs of life (#4448).
 #[tokio::test]

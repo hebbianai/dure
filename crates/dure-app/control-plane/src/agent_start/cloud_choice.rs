@@ -51,7 +51,7 @@ fn clouds(state: &ServiceState, repository: &str) -> Vec<String> {
     dure_provider_profile::cloud_use_allowed(state.credential_profiles.dure_home(), repository)
 }
 
-async fn repository(
+pub(super) async fn repository(
     state: &ServiceState,
     place: &Place,
 ) -> Result<Option<String>, BackendDispatchError> {
@@ -59,13 +59,46 @@ async fn repository(
         return Ok(None);
     };
     let root = resolved.project.root().to_path_buf();
-    let origin = tokio::task::spawn_blocking(move || {
-        GitReader::new(&root, Budget::new(Duration::from_secs(5), 4096))
-            .read(&["remote", "get-url", "--all", "origin"])
-    })
-    .await;
-    Ok(origin
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|origin| github_repository(origin.trim()).map(str::to_owned)))
+    let within = Budget::new(Duration::from_secs(5), 4096);
+    let origin = tokio::task::spawn_blocking(move || origin(&root, within));
+    Ok(origin.await.ok().flatten())
+}
+
+fn origin(root: &Path, within: Budget) -> Option<String> {
+    let origin = GitReader::new(root, within).read(&["remote", "get-url", "--all", "origin"]);
+    github_repository(origin.ok()?.trim()).map(str::to_owned)
+}
+
+/// The IDs of the `projects` whose person chose this provider's cloud, for the
+/// phone to name it before a task is sent.
+pub(crate) async fn chosen_projects(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    projects: Vec<(String, std::path::PathBuf)>,
+) -> Vec<String> {
+    let home = state.credential_profiles.dure_home().to_path_buf();
+    let provider = provider.clone();
+    let chosen = move || {
+        let covers = |clouds: &[String]| clouds.iter().any(|cloud| cloud == provider.as_str());
+        let grants = dure_provider_profile::cloud_use_grants(&home).unwrap_or_default();
+        // Nearly always nobody chose it, and no project is read.
+        if !grants.iter().any(|grant| covers(&grant.clouds)) {
+            return Vec::new();
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        let chose = |root: &Path| {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            !left.is_zero()
+                && origin(root, Budget::new(left, 4096)).is_some_and(|name| {
+                    covers(&dure_provider_profile::cloud_use_allowed(&home, &name))
+                })
+        };
+        (projects.into_iter())
+            .filter(|(_, root)| chose(root))
+            .map(|(id, _)| id)
+            .collect()
+    };
+    tokio::task::spawn_blocking(chosen)
+        .await
+        .unwrap_or_default()
 }

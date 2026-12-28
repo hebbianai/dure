@@ -35,10 +35,17 @@ pub trait Listener: Send + Sync + 'static {
     fn fail(&self, detail: String);
 }
 
+#[derive(Default)]
+struct Buffer {
+    samples: Vec<f32>,
+    // Includes sound already handed to the reader.
+    total: usize,
+}
+
 /// The sound of one recording so far, whoever brings it.
 pub(crate) struct Heard {
     format: Format,
-    samples: Mutex<Vec<f32>>,
+    buffer: Mutex<Buffer>,
     level: AtomicU32,
     ended: OnceLock<Ended>,
     failure: Mutex<Option<String>>,
@@ -58,7 +65,7 @@ impl Heard {
     pub(crate) fn with_fault_sink(format: Format, on_fault: Option<FaultSink>) -> Self {
         Self {
             format,
-            samples: Mutex::new(Vec::new()),
+            buffer: Mutex::default(),
             level: AtomicU32::new(0),
             ended: OnceLock::new(),
             failure: Mutex::new(None),
@@ -85,10 +92,26 @@ impl Heard {
         }
     }
 
-    /// Hands over everything that was heard, and leaves nothing.
+    fn drain(&self) -> (Captured, usize) {
+        let mut buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            Captured {
+                samples: std::mem::take(&mut buffer.samples),
+                channels: self.format.channels,
+                sample_rate: self.format.sample_rate,
+            },
+            buffer.total,
+        )
+    }
+
+    pub(crate) fn pending(&self) -> Option<Captured> {
+        let (captured, _) = self.drain();
+        (!captured.samples.is_empty()).then_some(captured)
+    }
+
     pub(crate) fn take(&self) -> Result<Captured, DictationError> {
         self.flush_faults();
-        let samples = std::mem::take(&mut *self.samples.lock().unwrap_or_else(|e| e.into_inner()));
+        let (captured, total) = self.drain();
         let failure = self
             .failure
             .lock()
@@ -96,12 +119,8 @@ impl Heard {
             .take();
         // A device that failed after it heard something still heard it.
         match failure {
-            Some(detail) if samples.is_empty() => Err(DictationError::RecordingFailed(detail)),
-            _ => Ok(Captured {
-                samples,
-                channels: self.format.channels,
-                sample_rate: self.format.sample_rate,
-            }),
+            Some(detail) if total == 0 => Err(DictationError::RecordingFailed(detail)),
+            _ => Ok(captured),
         }
     }
 }
@@ -132,12 +151,14 @@ impl Listener for Heard {
         let most = LONGEST_RECORDING.as_secs() as usize
             * self.format.sample_rate as usize
             * usize::from(self.format.channels);
-        let mut samples = self.samples.lock().unwrap_or_else(|e| e.into_inner());
-        let room = most.saturating_sub(samples.len()).min(data.len());
-        samples.extend_from_slice(&data[..room]);
-        if samples.len() == most {
+        let mut buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        let room = most.saturating_sub(buffer.total).min(data.len());
+        buffer.samples.extend_from_slice(&data[..room]);
+        buffer.total += room;
+        if buffer.total == most {
             let _ = self.ended.set(Ended::Full);
         }
+        drop(buffer);
         let power: f32 = data.iter().map(|sample| sample * sample).sum();
         let level = ((power / data.len() as f32).sqrt() * LEVEL_GAIN).min(1.0);
         self.level.store(level.to_bits(), Ordering::Relaxed);
@@ -165,6 +186,27 @@ impl Listener for Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handing_off_audio_preserves_the_limit_and_prior_sound_on_failure() {
+        let format = Format {
+            channels: 1,
+            sample_rate: 10,
+        };
+        let full = Heard::new(format);
+        full.hear(&[0.25; 5_998]);
+        assert_eq!(full.pending().unwrap().samples.len(), 5_998);
+        assert!(full.pending().is_none());
+        full.hear(&[0.5, 0.75, 1.0]);
+        assert_eq!(full.ended(), Some(Ended::Full));
+        assert_eq!(full.take().unwrap().samples, [0.5, 0.75]);
+
+        let gone = Heard::new(format);
+        gone.hear(&[0.25]);
+        assert!(gone.pending().is_some());
+        gone.fail("unplugged".into());
+        assert!(gone.take().unwrap().samples.is_empty());
+    }
 
     #[test]
     fn a_device_that_stops_and_a_full_recording_both_end_and_keep_what_was_heard() {

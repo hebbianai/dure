@@ -378,16 +378,32 @@ impl HubLink {
     /// A question that writes for a phone is not asked once its permission ended, and it
     /// is closed then, which is how the screen hears of it ([`UntilStream::permission`]).
     pub fn open(&self, serves: &str, until: Instant, asks: Asks<'_>) -> Option<RequestStream> {
+        self.open_for(serves, &[], until, asks).ok()
+    }
+
+    /// Like [`Self::open`], checking `serves` and every `required` capability on
+    /// the exact screen that opens the stream so a reconnect cannot slip an
+    /// older screen past a prior `serves` check (#4837).
+    fn open_for(
+        &self,
+        serves: &str,
+        required: &[&str],
+        until: Instant,
+        asks: Asks<'_>,
+    ) -> Result<RequestStream, Unanswered> {
         if !asks.may_go_on() {
-            return None;
+            return Err(Unanswered::NotAsked);
         }
-        let (screen, stream_id) = self.to_ask("stream")?;
+        let (screen, stream_id) = self.to_ask("stream").ok_or(Unanswered::NotAsked)?;
         if !screen.serves.contains(serves) {
-            return None;
+            return Err(Unanswered::Unsupported);
+        }
+        if !required.iter().all(|cap| screen.serves.contains(*cap)) {
+            return Err(Unanswered::MissingCapability);
         }
         let (dialed, dial) = sync_channel(1);
         if !screen.expect(&stream_id, dialed) {
-            return None;
+            return Err(Unanswered::NotAsked);
         }
         // From here on the stream is given back, whatever happens.
         let mut asked = RequestStream {
@@ -397,7 +413,7 @@ impl HubLink {
             screen: Arc::downgrade(&screen),
         };
         if !self.still_asks(&screen) {
-            return None;
+            return Err(Unanswered::NotAsked);
         }
         screen.outbox.tell(ToScreen::Open {
             stream_id,
@@ -406,9 +422,9 @@ impl HubLink {
         let dial_until = until.min(Instant::now() + DIAL_LIMIT);
         let stream = dial
             .recv_timeout(dial_until.saturating_duration_since(Instant::now()))
-            .ok()?;
+            .map_err(|_| Unanswered::NotAsked)?;
         asked.stream = Some(UntilStream::new(stream, until));
-        Some(asked)
+        Ok(asked)
     }
 
     /// Ask the screen one question of the kind `serves`, and read its JSON
@@ -422,7 +438,21 @@ impl HubLink {
         question: impl FnOnce(u64) -> Result<Vec<u8>, FrameError>,
         max_answer_bytes: usize,
     ) -> Result<(A, RequestStream), Unanswered> {
-        let mut stream = self.open(serves, until, asks).ok_or(Unanswered::NotAsked)?;
+        self.ask_requiring(serves, &[], until, asks, question, max_answer_bytes)
+    }
+
+    /// Like [`Self::ask`], also requiring every capability in `required` on the
+    /// exact screen that opens the stream.
+    pub(super) fn ask_requiring<A: DeserializeOwned>(
+        &self,
+        serves: &str,
+        required: &[&str],
+        until: Instant,
+        asks: Asks<'_>,
+        question: impl FnOnce(u64) -> Result<Vec<u8>, FrameError>,
+        max_answer_bytes: usize,
+    ) -> Result<(A, RequestStream), Unanswered> {
+        let mut stream = self.open_for(serves, required, until, asks)?;
         let framed = question(stream.answer_within_ms()).map_err(|_| Unanswered::NotAsked)?;
         stream
             .write_all(&framed)
@@ -463,6 +493,10 @@ impl HubLink {
 pub(super) enum Unanswered {
     /// No screen took it, so nothing was done.
     NotAsked,
+    /// The attached screen does not serve the base stream kind.
+    Unsupported,
+    /// The attached screen serves the base kind, but lacks a required capability.
+    MissingCapability,
     /// The screen had it and left, or ran out of time. It may have acted.
     Lost,
 }
