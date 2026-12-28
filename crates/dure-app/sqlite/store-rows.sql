@@ -459,5 +459,9 @@ INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, a
 VALUES ('agent-2', NULL, 'terminal-2', 'handover-2', 1, 100, '{"asked_at_ms":100,"progress_at_ms":150,"attempts":0,"waiting":false,"agent":"agent-2","revision":2,"conversation":"old-2","chat":null,"terminal":"terminal-2","key":"handover-2","compact":false,"earlier":[],"step":{"Ready":"Message"}}');
 
 -- step 111 -> 112
+INSERT INTO child_result_terminal_deliveries (outcome_id, message_id)
+VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-results.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+
+-- step 112 -> 113
 INSERT INTO agent_hand_offs (agent_id, request_key, fingerprint, conversation_key, episode_start_ms, reserved_at_ms, reuse_id, recipient, summary, completed_at_ms, reporters_pending)
 VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, NULL, 'agent-2', 'Review the tests', 100, 'agent-3');

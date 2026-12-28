@@ -2165,6 +2165,7 @@ where
         if matching.is_some() && !source_login.allows_alternative(source) {
             return Ok(pool);
         }
+        let mut eligible = Vec::with_capacity(policy.accounts.len());
         for account in &policy.accounts {
             // A forgotten account takes no Agent, though the policy may still
             // list it: only one already on it keeps it.
@@ -2181,6 +2182,34 @@ where
                 pool.set_aside.unusable.push(account.profile.clone());
                 continue;
             }
+            eligible.push((account, target));
+        }
+        let claude_expiries: Vec<Option<i64>> = if provider_id.as_str() == "claude" {
+            futures_util::future::join_all(eligible.iter().map(|(account, target)| {
+                let generation = account.profile.credential_generation.as_str();
+                async move {
+                    let resolved = self
+                        .inspect_launch_profile(provider_id, target)
+                        .await
+                        .ok()
+                        .flatten()?;
+                    let environment =
+                        native_provider_state_environment(provider_id, Some(&resolved)).ok()?;
+                    let stored = self.launch_preparer.stored_login(provider_id, &environment);
+                    let ask = |stored| {
+                        self.listed_sign_in(provider_id, &environment, stored, observed_at_ms)
+                    };
+                    self.listed_sign_ins
+                        .sign_in(generation, observed_at_ms, |_| true, stored, ask)
+                        .await
+                        .login_expires_at_ms
+                }
+            }))
+            .await
+        } else {
+            vec![None; eligible.len()]
+        };
+        for ((account, target), login_expires_at_ms) in eligible.into_iter().zip(claude_expiries) {
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
@@ -2225,6 +2254,7 @@ where
                         observed_at_ms: window.captured_at_ms,
                     },
                     week: login.week(&models, observed_at_ms),
+                    login_expires_at_ms,
                 });
             }
             let own = login.account.is_some() && login.account == source_login.account;
@@ -2320,12 +2350,12 @@ where
         provider: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
         now: i64,
-    ) -> Result<Option<bool>, ProviderCredentialProfileErrorV1> {
+    ) -> Result<Option<ClaudeAuthStatus>, ProviderCredentialProfileErrorV1> {
         let resolved = self.inspect_launch_profile(provider, profile).await?;
         let environment = native_provider_state_environment(provider, resolved.as_ref())?;
         Ok(self
             .launch_preparer
-            .login_signed_in(provider, &environment, now)
+            .login_auth_status(provider, &environment, now)
             .await)
     }
 
