@@ -60,9 +60,9 @@ const MAX_CACHED_AGENTS: usize = 2048;
 pub(crate) struct AgentUnfinished {
     changes: AgentChangeTopic,
     terminals: Mutex<BTreeMap<AgentIdV1, ObservedTerminal>>,
-    /// Newest `(terminal_epoch, turn_completed_count)` observed for a native
-    /// terminal Agent (preferring `turns > 0`); survives hibernation and
-    /// account moves in process when no provider transcript is on disk.
+    /// Newest `(terminal_epoch, turn_completed_count)` with `turns > 0`
+    /// observed for a native terminal Agent; survives hibernation and account
+    /// moves in process when no provider transcript is on disk.
     last_terminal_turn: Mutex<BTreeMap<AgentIdV1, (String, u64)>>,
     /// Wall-clock ms at which a quiet Chat or hibernated Agent crosses `REST_AFTER_MS`.
     rest_deadlines: Mutex<BTreeMap<AgentIdV1, i64>>,
@@ -270,17 +270,16 @@ impl AgentUnfinished {
         if let Some(turns) = runtime
             .as_ref()
             .map(AgentRuntimeState::turn_completed_count)
+            .filter(|&turns| turns > 0)
         {
             let mut last = self
                 .last_terminal_turn
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if turns > 0 || !last.contains_key(agent_id) {
-                if last.len() >= MAX_CACHED_AGENTS && !last.contains_key(agent_id) {
-                    last.pop_first();
-                }
-                last.insert(agent_id.clone(), (epoch.to_owned(), turns));
+            if last.len() >= MAX_CACHED_AGENTS && !last.contains_key(agent_id) {
+                last.pop_first();
             }
+            last.insert(agent_id.clone(), (epoch.to_owned(), turns));
         }
         let initial_since = match &runtime {
             Some(r) if r.attention == AgentRuntimeAttention::Error => r
@@ -1167,13 +1166,10 @@ async fn terminal_rest_episode(
     if let Some(turns) = live_turns.filter(|&t| t > 0) {
         return Ok((format!("rest:term:{epoch}:{turns}"), true));
     }
-    // 3. In-process memory of the last observed turn (survives rest -> hibernate
+    // 3. In-process memory of the last active turn (survives rest -> hibernate
     //    and rest -> account move even without a transcript on disk).
     if let Some((prev_epoch, prev_turns)) = state.agent_unfinished.last_active_turn(agent_id) {
-        return Ok((
-            format!("rest:term:{prev_epoch}:{prev_turns}"),
-            prev_turns > 0,
-        ));
+        return Ok((format!("rest:term:{prev_epoch}:{prev_turns}"), true));
     }
     // 4. Live Host with 0 turns after a restart: trace committed transitions
     //    backwards to the originating native terminal epoch.
