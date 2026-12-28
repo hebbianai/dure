@@ -289,6 +289,27 @@ impl Listed {
         .unwrap();
     }
 
+    /// Their message `seq` goes from the conversation only, as a backend
+    /// deleted one before a delete took it out of the agent's queue.
+    async fn delete_only(&self, seq: u64) {
+        let state = &self.chat.state;
+        let (opened, home) = crate::phone_hub::personal_ops::opened(state, None)
+            .await
+            .unwrap();
+        let delete = dure_team::host::Command::Delete {
+            conversation: self.dm.clone(),
+            seq,
+            signed: None,
+        };
+        let person = crate::team::Who::Person {
+            present: Default::default(),
+        };
+        opened.run(&home, person, delete).await.unwrap();
+        pass(state, &self.opened, &mut Route::default(), &Runtimes)
+            .await
+            .unwrap();
+    }
+
     /// The number of the conversation's newest message.
     async fn newest(&self) -> u64 {
         self.row().await["newest"]["seq"].as_u64().unwrap()
@@ -378,7 +399,9 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
 /// newest message whatever had become of that message. It kept saying that
 /// nobody knows whether it arrived, on top and counted, or that it waits,
 /// of one that was gone (#3633). One thing the row still says of such a
-/// message: that it waits, while it is still on its way to the agent.
+/// message: that it waits, while it is still on its way to the agent. A
+/// delete takes it out of the agent's own queue, as "take back" does, so
+/// that it is on its way only where a delete left it there.
 #[tokio::test]
 async fn the_work_list_says_nothing_of_a_message_the_person_deleted() {
     let listed = Listed::working().await;
@@ -404,10 +427,18 @@ async fn the_work_list_says_nothing_of_a_message_the_person_deleted() {
     assert!(chat.queue().await.is_empty());
     assert_eq!(listed.says().await, [false, false, true]);
 
-    // One in the agent's queue is still on its way there: the row says that
-    // it waits, until the agent has it.
+    // One in the agent's queue leaves it, as when the person takes it back:
+    // no later turn starts with it, and the row is quiet at once.
     listed.write("queued").await;
+    assert_eq!(chat.queue().await.len(), 1);
     listed.delete(listed.newest().await).await;
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One that a delete left in the queue is still on its way there: the
+    // row says that it waits, until the agent has it.
+    listed.write("left-queued").await;
+    listed.delete_only(listed.newest().await).await;
     assert_eq!(chat.queue().await.len(), 1);
     assert_eq!(listed.says().await, [false; 3]);
     // A later one that is given to nobody does not hide it.
@@ -416,9 +447,12 @@ async fn the_work_list_says_nothing_of_a_message_the_person_deleted() {
     listed.delete(listed.newest().await).await;
     assert_eq!(chat.queue().await.len(), 1);
     assert_eq!(listed.says().await, [false; 3]);
+    let heard = chat.provider.heard().len();
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
     let drained = chat.state.agent_conversations.start_queued_turn(binding);
     drained.await.unwrap().unwrap();
+    // The agent was given that one only, not the one the delete took back.
+    assert_eq!(chat.provider.heard().len(), heard + 1);
     assert_eq!(listed.says().await, [false, false, true]);
 }
 
@@ -437,7 +471,7 @@ async fn the_work_list_reads_on_behind_a_message_the_person_deleted() {
     chat.provider.unanswered.store(false, Ordering::SeqCst);
     chat.provider.lacks_steering.store(true, Ordering::SeqCst);
     listed.write("second").await;
-    listed.delete(listed.newest().await).await;
+    listed.delete_only(listed.newest().await).await;
     assert_eq!(listed.says().await, [true, false, false]);
     // The agent has the deleted one by now: still the earlier one's word.
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
