@@ -24,8 +24,13 @@ there is that host's default login, which the child gets anyway.
 
 ```sh
 dure accounts list                 # each login: its IDs, sign-in, limits used, agents on it
+dure accounts list --running       # only agents with a confirmed live session
 dure accounts usage --hours 24     # calls and tokens per agent, for Claude and Codex
 ```
+
+Running agents come first, with the latest turn's age and model when known.
+Use `--json` for the full list. If a Host or session cannot be read, the agent's
+state is unknown. With `--running`, the text counts how many of those it omitted.
 
 An account is named by its ID or name from that list, on the backend that
 runs the agent. For a new login on a server,

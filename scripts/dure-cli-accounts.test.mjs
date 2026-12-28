@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vitest";
+import { test, vi } from "vitest";
+import { hmuxSession, hostGeneration } from "./lib/dure-session-test-fixture.mjs";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
 import { FORGET_CAPABILITY } from "../cli/lib/accounts-forget.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
@@ -504,15 +505,164 @@ test("usage distinguishes old backends, an unknown account and an empty span", a
   assert.match(empty.output[0], /No usage/u);
 });
 
-test("list names current agents across aliases without another request", async () => {
+const unknownActivity = (agent) => ({ ...agent, running: null, latestTurnAtMs: null, latestTurnAgeMs: null, model: null });
+
+test("list names current agents across aliases without another request on an older backend", async () => {
   const agents = ["Anne", "Bob", "Cal", "Dee", "Eli"].map((name, i) => ({ agentId: "a" + i, name }));
   const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "same"], ["alias", "same"]]),
     agents: { alias: agents } } }));
   assert.equal(await runAccountsCommand(["list", "codex"], f.options), true);
   assert.equal(f.requests.length, 1);
-  assert.match(f.output[0], /Anne, Bob, Cal and 2 more/u);
+  assert.ok(f.output[0].includes("Anne (unknown, last turn unknown), Bob (unknown, last turn unknown), Cal (unknown, last turn unknown) and 2 more"));
   assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
-  assert.deepEqual(JSON.parse(f.output[1]).providers[0].registeredAccounts[0].agents, agents);
+  assert.deepEqual(JSON.parse(f.output[1]).providers[0].registeredAccounts[0].agents, agents.map(unknownActivity));
+});
+
+const agent = (agentId) => ({ agentId, name: agentId.toUpperCase() });
+const turn = (agentId, minutes, model = null) => ({ agentId, selected: { model: "configured-only-model" },
+  latestTurn: { atMs: NOW - minutes * MINUTE, model } });
+const loginList = (groups, provider = "codex") => ({
+  ...listed(provider, Object.keys(groups).map((id) => [id, "g-" + id])),
+  agents: Object.fromEntries(Object.entries(groups).map(([id, ids]) => [id, ids.map(agent)])),
+});
+const activityFixture = (listings, sessions, turns, overrides = {}) => fixture((request) => {
+  const { operation } = request;
+  if (operation === "provider_recovery.get") return servesListings(listings)(request);
+  if (overrides[operation]) return overrides[operation](request);
+  const result = {
+    "sessions.list": { complete: true, sessions: sessions.map(({ id, health, chatRuntime }) =>
+      hmuxSession(id, { health, chatRuntime })) },
+    "agent_runtime.native_session.list": { sessions: sessions.filter(({ chatRuntime }) => !chatRuntime).map(({ id, generation }) => ({
+      sessionId: "session-" + id, agents: [{ agentId: id, workspaceId: "workspace-" + id, generation: hostGeneration(generation) }],
+    })) },
+    "agent_runtime.turn_model.list": { agents: turns },
+  }[operation];
+  assert.ok(result, operation);
+  return { result: { schemaVersion: 1, ...result } };
+}, "vm", ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, "sessions.list", "sessions.list.pagination_v1",
+  "agent_runtime.native_session.list.v1", "agent_runtime.turn_model.list.v1"]);
+
+test("list orders each login by live session and latest turn, preserving all earlier JSON fields and login order", async () => {
+  const listings = { codex: loginList({ work: ["old", "lost", "idle", "missing", "live", "ended"], spare: [] }) };
+  const f = activityFixture(listings, [
+    { id: "lost", health: "stale_transport" }, { id: "ended", health: "exited" }, { id: "old", health: "exited" },
+    { id: "idle", health: "healthy" }, { id: "live", health: "healthy" },
+  ], [turn("old", 14 * 1440), turn("idle", 65), turn("ended", 1), turn("missing", 2),
+    turn("live", 4, "gpt-5"), turn("lost", 3)]);
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
+  const login = (id, agents) => ({ referenceId: id, aliasReferenceIds: [], credentialGeneration: "g-" + id,
+    name: null, profileName: null, signedIn: null, usage: null, organization: null, agents, agentRan: null, recoveryListed: null });
+  const expected = (id, running, minutes, model = null) => ({ ...agent(id), running,
+    latestTurnAtMs: NOW - minutes * MINUTE, latestTurnAgeMs: minutes * MINUTE, model });
+  assert.equal(f.output[0], JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.list", backend: "vm",
+    providers: [{ providerId: "codex", policy: null, loginsObserved: true, registeredAccounts: [
+      login("work", [expected("live", true, 4, "gpt-5"), expected("idle", true, 65),
+        expected("missing", null, 2), expected("lost", null, 3), expected("ended", false, 1), expected("old", false, 14 * 1440)]),
+      login("spare", []),
+    ] }] }));
+  assert.equal(await runAccountsCommand(["list", "codex"], f.options), true);
+  assert.match(f.output[1], /Agents: LIVE \(running, 4m ago, gpt-5\), IDLE \(running, 1h ago\), MISSING \(unknown, 2m ago\) and 3 more/u);
+  assert.doesNotMatch(f.output[1], /configured-only-model/u);
+});
+
+test("list --running keeps logins and counts unknown agents only when it leaves them out", async () => {
+  assert.match(ACCOUNTS_HELP, /list .*--running/u);
+  assert.throws(() => parseAccountsCommand(["usage", "--running"]));
+  for (const unknown of [[], ["missing", "stale"]]) {
+    const f = activityFixture({ codex: loginList({ work: ["ended", ...unknown], spare: ["live"] }) }, [
+      { id: "ended", health: "exited" }, { id: "stale", health: "healthy", generation: { terminalEpoch: "older" } },
+      { id: "live", health: "healthy", chatRuntime: { agentId: "live", interactionSessionId: "chat", timelineEpoch: "epoch",
+        lifecycle: "running", activity: "working", attention: "none", turnCompletedSequence: "4",
+        executionProfile: { kind: "credential_reference", reference_id: "spare", credential_generation: "g-spare" } } },
+    ], [turn("ended", 4320)]);
+    const args = ["list", "codex", "--running", "--backend", "vm"];
+    assert.equal(await runAccountsCommand(args, f.options), true);
+    assert.match(f.output[0], /LIVE \(running, last turn unknown\)/u);
+    assert.doesNotMatch(f.output[0], /ENDED|STALE|MISSING/u);
+    assert.equal(f.output[0].includes("couldn't tell"), unknown.length > 0);
+    if (unknown.length) assert.match(f.output[0], /Left out 2 agents because Dure couldn't tell/u);
+    assert.equal(await runAccountsCommand([...args, "--json"], f.options), true);
+    assert.deepEqual(JSON.parse(f.output[1]).providers[0].registeredAccounts.map((login) => login.agents),
+      [[], [{ ...unknownActivity(agent("live")), running: true }]]);
+    assert.equal(await runAccountsCommand(["list", "codex"], f.options), true);
+    assert.match(f.output[2], /ENDED \(not running, 3d ago\)/u);
+  }
+});
+
+test("list counts running agents beyond the text limit and shares all reads across providers", async () => {
+  const ids = ["a", "b", "c", "d", "e"];
+  const f = activityFixture({ codex: loginList({ work: [...ids, "old"] }), claude: loginList({ other: ["f"] }, "claude") },
+    [...ids, "f"].map((id) => ({ id, health: "healthy" })), []);
+  assert.equal(await runAccountsCommand(["list"], f.options), true);
+  assert.match(f.output[0], /and 3 more \(2 running\)/u);
+  assert.match(f.output[0], /F \(running,/u);
+  assert.equal(f.requests.length, 7);
+  assert.equal(f.requests.find(({ request }) => request.operation === "agent_runtime.turn_model.list").request.body.agents.length, 7);
+  assert.equal(await runAccountsCommand(["list", "--running"], f.options), true);
+  assert.match(f.output[1], /and 2 more \(2 running\)/u);
+  assert.match(f.output[1], /Left out 1 agent because Dure couldn't tell/u);
+});
+
+test("list uses one batch per source for 1 or 500 agents and skips all extra reads for empty logins", async () => {
+  for (const count of [0, 1, 500]) {
+    const ids = Array.from({ length: count }, (_, i) => "a" + i);
+    const f = activityFixture({ codex: loginList({ first: ids.slice(0, 1), second: ids.slice(1) }) },
+      [{ id: "a0", health: "exited" }], ids.map((id, i) => turn(id, 20160 + i)));
+    assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
+    assert.deepEqual(f.requests.map(({ request }) => request.operation).sort(), count === 0 ? ["provider_recovery.get"] :
+      ["agent_runtime.native_session.list", "agent_runtime.turn_model.list", "provider_recovery.get", "sessions.list"]);
+    const agents = JSON.parse(f.output[0]).providers[0].registeredAccounts.flatMap((login) => login.agents);
+    assert.equal(agents.length, count);
+    if (count) {
+      assert.equal(f.requests.find(({ request }) => request.operation === "agent_runtime.turn_model.list").request.body.agents.length, count);
+      assert.equal(agents.at(-1).latestTurnAtMs, NOW - (20160 + count - 1) * MINUTE);
+    }
+  }
+});
+
+test("list finds a live agent beyond retained sessions and passes the Host conversation to the turn reader", async () => {
+  const old = hmuxSession("a", { health: "exited" });
+  const f = activityFixture({ codex: loginList({ work: ["b"] }) }, [{ id: "b", health: "healthy" }], [turn("b", 1)], {
+    "sessions.list": ({ body }) => ({ result: { schemaVersion: 1, complete: true, ...(body.page
+      ? { sessions: [old, hmuxSession("b")] }
+      : { sessions: [old], truncation: { items: true, omittedCount: 1 } }) } }),
+  });
+  assert.equal(await runAccountsCommand(["list", "codex", "--running"], f.options), true);
+  assert.match(f.output[0], /B \(running, 1m ago\)/u);
+  assert.deepEqual(f.requests.find(({ request }) => request.operation === "agent_runtime.turn_model.list").request.body.agents,
+    [{ agentId: "b", running: { sessionId: "session-b", conversationId: "conversation-1" } }]);
+});
+
+test("an unreadable model cannot inject terminal controls into agent names", async () => {
+  const f = activityFixture({ codex: loginList({ work: ["one"] }) }, [], [turn("one", 1, "model\u001b[2J")]);
+  assert.equal(await runAccountsCommand(["list", "codex"], f.options), true);
+  assert.match(f.output[0], /ONE \(unknown, 1m ago\)/u);
+  assert.doesNotMatch(f.output[0], /\u001b/u);
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
+  assert.equal(JSON.parse(f.output[1]).providers[0].registeredAccounts[0].agents[0].model, null);
+});
+
+test("unreadable answers and a backend that never finishes the optional reads still give the account list", async () => {
+  vi.useFakeTimers();
+  try {
+    for (const read of [() => ({ result: {} }), () => new Promise(() => {})]) {
+      const f = activityFixture({ codex: loginList({ work: ["one"] }) }, [], [],
+        { "sessions.list": read, "agent_runtime.turn_model.list": read });
+      const listed = runAccountsCommand(["list", "codex", "--json"], f.options);
+      await vi.advanceTimersByTimeAsync(2500);
+      assert.equal(await listed, true);
+      assert.deepEqual(JSON.parse(f.output[0]).providers[0].registeredAccounts[0].agents, [unknownActivity(agent("one"))]);
+      assert.deepEqual(f.errors, []);
+    }
+    const f = activityFixture({ codex: loginList({ work: ["one"] }) }, [{ id: "one", health: "healthy" }], [],
+      { "agent_runtime.turn_model.list": () => new Promise(() => {}) });
+    const pending = runAccountsCommand(["list", "codex"], f.options);
+    await vi.advanceTimersByTimeAsync(2500);
+    assert.equal(await pending, true);
+    assert.match(f.output[0], /ONE \(running, last turn unknown\)/u);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("the local backend advertises the capability usage requests", async () => {
@@ -549,7 +699,7 @@ test("account names with slash and wide characters survive both tables, control 
   const list = fixture(servesListings({ codex: { ...listed("codex", [["work", "g"]]), agents: { work: names.map((name, i) => ({ agentId: "a" + i, name })) } } }));
   await runAccountsCommand(["list", "codex", "--json"], list.options);
   assert.deepEqual(JSON.parse(list.output[0]).providers[0].registeredAccounts[0].agents,
-    [{ agentId: "a0", name: names[0] }, { agentId: "a1", name: names[1] }, { agentId: "a2", name: "a2" }]);
+    [{ agentId: "a0", name: names[0] }, { agentId: "a1", name: names[1] }, { agentId: "a2", name: "a2" }].map(unknownActivity));
   const usage = usageFixture([{...sample, agentName: names[0]}, {...sample,agentName:"Lead", agentId:"lead"}]);
   assert.equal(await runAccountsCommand(["usage"], usage.options), true);
   assert.match(usage.output[0], /한글\/검토 {6}2.*\nLead {11}2/u);
@@ -557,13 +707,13 @@ test("account names with slash and wide characters survive both tables, control 
   assert.equal(await runAccountsCommand(["usage"], bad.options), false);
 });
 
-test("list keeps two agents with the same name and includes only their names and IDs", async () => {
+test("list keeps two agents with the same name and excludes private fields", async () => {
   const agents = [{ agentId: "one", name: "Anne" }, { agentId: "two", name: "Anne" }];
   const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "g"]]),
     agents: { work: agents.map((a) => ({ ...a, secret: "hidden" })) } } }));
   await runAccountsCommand(["list", "codex", "--json"], f.options);
   const login = JSON.parse(f.output[0]).providers[0].registeredAccounts[0];
-  assert.deepEqual(login.agents, agents);
+  assert.deepEqual(login.agents, agents.map(unknownActivity));
   assert.ok(!("agentNames" in login));
 });
 
