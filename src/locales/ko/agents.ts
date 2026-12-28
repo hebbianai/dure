@@ -803,9 +803,9 @@ export const agents: Record<string, string> = {
 		"에이전트가 실행되는 곳에서 Codex가 ‘{account}’ 계정의 폴더를 쓰지 않아 아무것도 바뀌지 않았습니다.",
 	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
 	"agents.accountSwitch.accountFolder":
-		"해당 계정 폴더에 Dure가 프로바이더 파일을 공유하는 자리에 자체 {entries}이(가) 이미 있습니다.",
+		"해당 계정 폴더에 Dure가 프로바이더 파일을 공유하는 자리에 자체 {entries} 항목이 이미 있습니다.",
 	"agents.accountSwitch.accountFolderNamed":
-		"{account} 계정 폴더에 Dure가 프로바이더 파일을 공유하는 자리에 자체 {entries}이(가) 이미 있습니다.",
+		"{account} 계정 폴더에 Dure가 프로바이더 파일을 공유하는 자리에 자체 {entries} 항목이 이미 있습니다.",
 	"agents.accountSwitch.chooseOrAdd": "다른 계정을 선택하거나 계정을 추가하세요.",
 	"agents.accountSwitch.moreEntries": "그 밖의 {count}개",
 	"agents.accountSwitch.targetCheck": "‘{account}’ 계정을 에이전트가 실행되는 곳에서 쓸 수 없어 아무것도 바뀌지 않았습니다. {check}",
