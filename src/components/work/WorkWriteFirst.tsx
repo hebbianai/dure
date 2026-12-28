@@ -13,30 +13,12 @@ import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { chatDraftIsEmpty } from "@/lib/agents/chat/workMessageDraft";
-import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
-import type { ConversationKey } from "@/lib/team/teamModel";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import type { AgentNow } from "@/lib/work/agentNow";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { sendWriteFirstDraft, writeFirstPlace } from "@/lib/work/sendWriteFirst";
 import type { Agent } from "@/types";
-
-/** The agent can write first while the person is still drafting. A send
- * in progress keeps its draft until the backend answers. */
-export function useFirstDraftInConversation(profile: string, agentId: string | undefined, conversation: ConversationKey) {
-	const from = agentId && writeFirstPlace(profile, agentId);
-	const first = useComposerDrafts((state) => from ? state.drafts.get(from) : undefined);
-	useLayoutEffect(() => {
-		if (!from || !first || first.sending || (!first.body && !first.files.length)) return;
-		const to = draftPlace(conversation);
-		useComposerDrafts.setState((state) => {
-			if (state.drafts.get(from) !== first || state.drafts.has(to)) return state;
-			const drafts = new Map(state.drafts);
-			drafts.delete(from);
-			return { drafts: drafts.set(to, first) };
-		});
-	}, [from, first, conversation]);
-}
 
 /** A wake can replace the first box while the person writes. Move an
  * unsent draft only into an empty prompt. Keep a separate box for a

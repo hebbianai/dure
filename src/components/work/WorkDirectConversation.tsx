@@ -62,7 +62,8 @@ import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkS
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
 import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
-import { useFirstDraftInConversation, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -767,7 +768,8 @@ function DirectTimeline({
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
 	const recipient = row.direct && partyAgentId(row.direct);
-	useFirstDraftInConversation(profile, recipient, key);
+	const firstPlace = recipient ? writeFirstPlace(profile, recipient) : undefined;
+	const hasFirstDraft = useComposerDrafts((state) => firstPlace !== undefined && state.drafts.has(firstPlace));
 	const offer = actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);
@@ -854,6 +856,15 @@ function DirectTimeline({
 					name={name}
 					agent={row.agent?.app}
 					notice={notice || undefined}
+				/>
+			)}
+			{hasFirstDraft && recipient && (
+				<WorkWriteFirst
+					profile={profile}
+					agentId={recipient}
+					name={name}
+					fileContext={fileContext}
+					placement="transcript"
 				/>
 			)}
 			{/* The box comes with the conversation: one that is not read has none,

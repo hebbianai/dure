@@ -41,9 +41,16 @@ export type DraftPlace = string;
 export const draftPlace = (conversation: ConversationKey, threadRoot?: number): DraftPlace =>
 	`${conversation}:${threadRoot ?? ""}`;
 
+/** Where the first words to an agent are kept before it has a conversation:
+ * they stay while another row shows. */
+export const writeFirstPlace = (profile: string, agentId: string): DraftPlace => `first:${profile}\n${agentId}`;
+
 interface ComposerDrafts {
 	drafts: ReadonlyMap<DraftPlace, ComposerDraft>;
 	change(place: DraftPlace, change: (draft: ComposerDraft) => Partial<ComposerDraft>): void;
+	/** Moves an unsent draft into a newly-discovered empty box. Never overwrites
+	 * an existing draft, never moves a send in flight, and never copies a notice. */
+	move(from: DraftPlace, to: DraftPlace): void;
 	/** Its field goes. A notice with nothing written beside it goes too. */
 	leave(place: DraftPlace): void;
 }
@@ -62,6 +69,16 @@ export const useComposerDrafts = create<ComposerDrafts>((set) => {
 	return {
 		drafts: new Map(),
 		change: (place, change) => hold(place, (draft) => ({ ...draft, ...change(draft) })),
+		move: (from, to) =>
+			set((state) => {
+				if (from === to || state.drafts.has(to)) return state;
+				const first = state.drafts.get(from);
+				if (!first || first.sending || first.notice || (!first.body && first.files.length === 0)) return state;
+				const drafts = new Map(state.drafts);
+				drafts.delete(from);
+				drafts.set(to, first);
+				return { drafts };
+			}),
 		leave: (place) =>
 			hold(place, (draft) =>
 				draft.body || draft.files.length > 0 || draft.answers || draft.sending ? draft : EMPTY,

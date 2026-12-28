@@ -26,10 +26,11 @@ import { notServed } from "@/lib/team/client/reads";
 import type { TeamRecentPlace } from "@/lib/team/client/recentContract";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
+import { draftPlace, useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { firstMessageTime, newestIsReaders, recentAgent } from "@/lib/team/recentConversations";
-import type { TeamMessage, TeamRecentConversation, SecretSupport } from "@/lib/team/teamModel";
+import { conversationKey, type TeamMessage, type TeamRecentConversation, type SecretSupport } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
 const PAGE = 50;
@@ -528,6 +529,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	const listeners = new Set<() => void>();
 	const lists = new Map<string, { source: DirectSource; list: ReturnType<typeof createBackendList> }>();
 	const told = new Set<string>();
+	const seenConversations = new Set<string>();
 	const visibility = options.visibility ?? documentVisibility;
 	/** How many lists show, and what runs for them while the window is seen. */
 	let showing = 0;
@@ -541,21 +543,39 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 				.kept(source.profile)
 				.list()
 				.filter((post) => post.notSent);
-			return { source, notSent, ...list.read() };
+			return { source, notSent, organization: list.workspace()?.organization, ...list.read() };
 		});
-		const rows = held.flatMap(({ source, rows: own, notSent: posts }) => {
-			const notSent = new Set(posts.map((post) => post.conversation));
-			return own.map(
-				(row): DirectConversation => ({
-					...row,
-					key: directKey(source.profile, row.conversation),
-					source,
-					notSent: notSent.has(row.conversation),
-				}),
-			);
-		});
+		const organizations = new Map(
+			held.flatMap(({ source, organization }) => (organization ? [[source.profile, organization] as const] : [])),
+		);
+		const rows = held
+			.flatMap(({ source, rows: own, notSent: posts }) => {
+				const notSent = new Set(posts.map((post) => post.conversation));
+				return own.map(
+					(row): DirectConversation => ({
+						...row,
+						key: directKey(source.profile, row.conversation),
+						source,
+						notSent: notSent.has(row.conversation),
+					}),
+				);
+			})
+			.sort((a, b) => b.newest.atMs - a.newest.atMs);
+		// Decide once when a conversation first appears: carry an unsent
+		// first-message draft into its empty box before Work or Quick Message
+		// renders, without ever pulling a leftover draft in later.
+		for (const row of rows) {
+			const organization = organizations.get(row.source.profile);
+			if (!organization) continue;
+			const key = conversationKey(organization, row.conversation);
+			if (seenConversations.has(key)) continue;
+			seenConversations.add(key);
+			const agentId = row.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
+			if (!agentId) continue;
+			useComposerDrafts.getState().move(writeFirstPlace(row.source.profile, agentId), draftPlace(key));
+		}
 		state = {
-			rows: rows.sort((a, b) => b.newest.atMs - a.newest.atMs),
+			rows,
 			unread: rows.reduce((all, row) => all + row.unread, 0),
 			asking: rows.reduce((all, row) => all + (row.asking ?? 0), 0),
 			sources: held.map(({ source, state: is, rows: own, notSent, next }) => {
