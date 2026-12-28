@@ -78,7 +78,9 @@ A person can choose "Use the cloud when possible" for a GitHub repository in the
 names no place and no option that needs a computer then does the same without --cloud-if-possible.
 Only the person can turn that on or off. --here keeps one task on this computer.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
-A branch that already exists is refused before anything starts.
+A branch that already exists is refused before anything starts. Without --worktree a local
+agent works in the project's root folder, beside whoever else edits there: name one whenever
+the agent changes files.
 --name NAME names the agent, in plain words if you like: "Phone messages" gets the handle
 phone-messages, and a name without Latin letters or digits the handle agent. The app titles its
 pane and rows with that name ahead of the provider's title; --worktree NAME without --name names
