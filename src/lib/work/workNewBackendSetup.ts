@@ -18,6 +18,11 @@ export type WorkNewBackendSetup = {
 	| { message?: never; run: BackendActionRun }
 );
 
+/** Whether New offers to start in the server's terminal instead. */
+export function startsInTerminal(setup: WorkNewBackendSetup | undefined): boolean {
+	return setup?.message === "work.new.backendPassword" || setup?.message === "work.new.backendWindows";
+}
+
 /** New uses the same offer for every setup note. The catalog and watch
  * decide whether the selected Host needs one, even for a failed route. */
 export function workNewBackendSetup(

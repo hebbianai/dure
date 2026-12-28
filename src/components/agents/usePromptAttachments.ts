@@ -76,6 +76,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	// that Send even when another input (a picture, speech) finishes last.
 	function pendingRead(ticket: NonNullable<typeof capture.current>) {
 		ticket.pending++;
+		if (ticket.pending === 1) settle((current) => current + 1);
 		return (ok: boolean) => {
 			if (capture.current !== ticket) return;
 			if (!ok) ticket.submitRequested = false;
@@ -155,6 +156,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	}
 	return {
 		attachments,
+		pending: Boolean(capture.current?.pending),
 		// Resume from the next committed draft, after capture updates are visible.
 		deferSubmit() {
 			const ticket = capture.current;

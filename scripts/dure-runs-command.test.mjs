@@ -6221,7 +6221,9 @@ describe("Resume from a provider conversation ID", () => {
     const refused = { ...structuredClone(planned), state: "retry_required", lastSequence: 4, completed: [worktree],
       recovery: { kind: "retry_required", stage: "runtime_launch", failed_attempt: 1, error_code: CONFLICT, inputs: launchInputs,
         ...(refusalDetail ? { error_detail: refusalDetail } : {}) } };
-    const receipts = { applying: planned, succeeded, refused };
+    const failed = { ...structuredClone(planned), state: "failed", recovery: { kind: "none" },
+      terminalCode: "agent_spawn_discarded" };
+    const receipts = { applying: planned, succeeded, refused, failed };
     // The project root, for a preview that asks for it as dure run's does.
     const presentationProject = { projectId: plan.authority.projectId, rootId: plan.authority.rootId,
       repositoryId: plan.authority.repositoryId, root: "/work/dure" };
@@ -6531,6 +6533,93 @@ describe("Resume from a provider conversation ID", () => {
     const unnamed = await collectRunsCommand({ ...f, opts: unnamedOpts });
     expect(f.requestBackend.mock.calls[1][1].body).not.toHaveProperty("agentNameSupplied");
     expect(unnamed.conversationResume.continuation.apply).not.toContain("--name");
+  });
+
+  const displayName = "문서 (검토)";
+  function namedResume({ previewState, rename } = {}) {
+    const f = conversationFixture({ previewState });
+    f.backend.profile.expected.capabilities.push("agent_name.v1");
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_name.set") return rename?.() ??
+        { result: { schemaVersion: 1, name: displayName, changed: true } };
+      const response = await answer(profile, request);
+      if (request.operation === "agent_spawn.preview") f.planned.plan.request.agentName = request.body.agentName;
+      response.result.receipt.plan.request.agentName = f.planned.plan.request.agentName;
+      return response;
+    });
+    return { ...f, environment: {}, errorOutput: vi.fn(), opts: { ...f.opts, newAgent: true, name: displayName } };
+  }
+
+  it("keeps a display name in any language when resuming as a new Agent", async () => {
+    const f = namedResume();
+    const preview = await collectRunsCommand(f);
+    expect(preview).toMatchObject({ ok: true, conversationResume: { agentName: displayName } });
+    expect(operations(f)).toEqual(["agent_spawn.preview"]);
+    expect(formatRunsCommand(preview)).toContain(`--name '${displayName}'`);
+    const opts = parseRunsOptions(preview.conversationResume.continuation.apply.slice(1));
+    const applied = await collectRunsCommand({ ...f, opts });
+    expect(applied).toMatchObject({ ok: true, conversationResume: { state: "completed", agentName: displayName } });
+    expect(operations(f)).toEqual(["agent_spawn.preview", "agent_spawn.preview", "agent_name.set", "agent_spawn.apply"]);
+    const [first, second, naming] = f.requestBackend.mock.calls.map(([, request]) => request.body);
+    expect(first.agentName).toMatch(/^claude-resume-[a-f0-9]+$/u);
+    expect(second.agentName).toBe(first.agentName);
+    expect(naming).toEqual({ schemaVersion: 1, agentId: f.planned.plan.agentId, name: displayName, initial: true });
+  });
+
+  it("reports the same name on first launch, pending registration and completed replay", async () => {
+    const name = "  Re\ufeffview   " + "📚".repeat(54);
+    const kept = "Re\ufeffview " + "📚".repeat(52);
+    for (const [previewState, result] of [["applying", kept], ["applying", null], ["succeeded", null]]) {
+      const f = namedResume({ previewState, rename: () => ({ result: { schemaVersion: 1, name: result, changed: result !== null } }) });
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name, confirmRestart: true } });
+      expect(report).toMatchObject({ ok: true, conversationResume: { agentName: kept } });
+      expect(operations(f)).toEqual(previewState === "succeeded" ? ["agent_spawn.preview"]
+        : ["agent_spawn.preview", "agent_name.set", "agent_spawn.apply"]);
+    }
+  });
+
+  it("reports the original failure without naming a discarded Agent", async () => {
+    const f = namedResume({ previewState: "failed" });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, error: { code: "agent_spawn_discarded" } });
+    expect(operations(f)).toEqual(["agent_spawn.preview"]);
+  });
+
+  it.each(["agent_name_agent_not_found", "backend_request_invalid"])("does not launch if initial naming fails (%s)", async (code) => {
+    const f = namedResume({ rename: () => {
+      throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
+    } });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report.ok).toBe(false);
+    expect(formatRunsCommand(report)).toContain("--name");
+    expect(operations(f)).toEqual(["agent_spawn.preview", "agent_name.set"]);
+  });
+
+  it("keeps names starting with a dash as one option and binds a different name to a different handle", async () => {
+    const f = namedResume();
+    const first = await collectRunsCommand({ ...f, opts: { ...f.opts, name: "--test" } });
+    expect(parseRunsOptions(first.conversationResume.continuation.apply.slice(1)).name).toBe("--test");
+    await collectRunsCommand(f);
+    const [one, two] = f.requestBackend.mock.calls.map(([, request]) => request.body);
+    expect(one.agentName).not.toBe(two.agentName);
+  });
+
+  it.each(["  ", "a\nb", "a\u001bb"])("refuses an empty or unsafe --name before preview (%j)", async (name) => {
+    const f = namedResume();
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name } });
+    expect(report.ok).toBe(false);
+    expect(report.error.message).toContain("--name");
+    expect(operations(f)).toEqual([]);
+  });
+
+  it("explains --name on a backend without display names before planning", async () => {
+    const f = conversationFixture();
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name: displayName, newAgent: true } });
+    expect(report.ok).toBe(false);
+    expect(formatRunsCommand(report)).toContain("--name");
+    expect(report.error.message).toContain("1 to 64 lowercase");
+    expect(operations(f)).toEqual([]);
   });
 
   it("confirmed resume applies that plan once and prints the new Agent and Session", async () => {
