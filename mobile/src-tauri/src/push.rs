@@ -2037,7 +2037,6 @@ pub(super) mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
-            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),

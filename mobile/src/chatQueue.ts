@@ -222,7 +222,7 @@ export type ReturnReason =
   | "uncertain_pictures_lost";
 
 export type Delivery =
-  | { readonly kind: "sent"; readonly text: string; readonly waiting?: true }
+  | { readonly kind: "sent"; readonly text: string }
   | { readonly kind: "kept"; readonly prompt: QueuedPrompt }
   | ({ readonly kind: "returned"; readonly text: string } & Returned);
 
@@ -283,8 +283,6 @@ export function settleDelivery(prompt: QueuedPrompt, result: DeliveryResult, now
   }
   const { answer } = result;
   switch (answer.state) {
-    case "waiting":
-      return { kind: "sent", text: prompt.text, waiting: true };
     case "written_to_pty":
       return { kind: "sent", text: prompt.text };
     case "unknown":

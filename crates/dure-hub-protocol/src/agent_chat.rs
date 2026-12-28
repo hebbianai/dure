@@ -960,11 +960,6 @@ impl HubAgentChatActionResult {
 pub struct HubAgentChatWatchEvent {
     pub hub_agent_chat_version: u16,
     pub signal: WatchSignal,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::agent_context::LoadUpdate::unchanged"
-    )]
-    pub agent_load: crate::agent_context::LoadUpdate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<AgentChatRefusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -975,7 +970,6 @@ impl HubAgentChatWatchEvent {
     #[must_use]
     pub fn signal(signal: WatchSignal) -> Self {
         Self {
-            agent_load: Default::default(),
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
             signal,
             code: None,
@@ -986,7 +980,6 @@ impl HubAgentChatWatchEvent {
     #[must_use]
     pub fn refused(code: AgentChatRefusal, detail: impl Into<String>) -> Self {
         Self {
-            agent_load: Default::default(),
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
             signal: WatchSignal::Refused,
             code: Some(code),

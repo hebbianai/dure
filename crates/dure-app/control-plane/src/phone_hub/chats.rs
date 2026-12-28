@@ -147,10 +147,6 @@ impl BackendChats {
         ChatChanges::told(|tell| Forwarding(self.runtime.spawn(follow(tell))))
     }
 
-    pub(super) fn follow(&self, work: impl Future<Output = ()> + Send + 'static) -> Box<dyn Send> {
-        Box::new(Forwarding(self.runtime.spawn(work)))
-    }
-
     /// Wait for `work` for `within`. `None` when it did not end in time.
     pub(super) fn wait<T>(&self, within: Duration, work: impl Future<Output = T>) -> Option<T> {
         self.runtime
@@ -384,31 +380,11 @@ impl ChatBackend for BackendChats {
             // each as the message it was. Its own sends are the person's
             // (#2239), which the hub says.
             let send = Asked::of(&asked, &body, origin.as_ref());
-            let mut answer =
+            let answer =
                 child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
                     .await
                     .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                     .map_err(agent_conversation_api_error);
-            // Between providers the ordinary queue says "relaunching".
-            // During a handover the request ahead of this message owns
-            // that restart. Report the existing queue receipt to both
-            // generations of phone without trying delivery a second time.
-            if asked == crate::agent_conversation_api::DELIVER_INPUT_OPERATION
-                && let Ok(receipt) = &mut answer
-                && receipt["delivery"] == "relaunching"
-                && let Ok(session) = serde_json::from_value(body["interactionSessionId"].clone())
-                && let Ok(Some(binding)) = backend.agent_conversations.binding(&session).await
-                && let Ok(Some(job)) = backend.store.context_action(&binding.agent_id).await
-                && job.chat.as_ref() == Some(&session)
-                && !matches!(
-                    job.step,
-                    dure_app_sqlite::ContextStep::Failed(_)
-                        | dure_app_sqlite::ContextStep::Uncertain(_)
-                        | dure_app_sqlite::ContextStep::Draining
-                )
-            {
-                receipt["delivery"] = serde_json::json!(dure_app::AgentInputDeliveryV1::Queued);
-            }
             if let Some(send) = send {
                 send.answered(&backend, &answer);
             }
