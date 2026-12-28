@@ -34,10 +34,10 @@ use crate::claude_sdk_host_client::{
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
 mod turn_settings;
-use turn_settings::{
-    ClaudeTurnSettings, ClaudeTurnSettingsTracker, TURN_SETTINGS_EVIDENCE_KIND,
-    read_claude_turn_settings,
+use dure_provider_profile::transcript::{
+    ProviderSessionSettings, read_claude_message_turn_settings,
 };
+use turn_settings::{ClaudeTurnSettingsTracker, TURN_SETTINGS_EVIDENCE_KIND, evidence_value};
 
 /// What the ID of every row this bridge writes begins with.
 pub(crate) const ITEM_ID_PREFIX: &str = "claude-item-";
@@ -627,7 +627,7 @@ where
     async fn recorded_turn_settings(
         &self,
         target_message_ids: Vec<String>,
-    ) -> Option<ClaudeTurnSettings> {
+    ) -> Option<ProviderSessionSettings> {
         let home = self.transcript_home.clone()?;
         let session_id = match self.turn_settings.provider_session_id() {
             Some(session_id) => session_id,
@@ -640,7 +640,7 @@ where
             }
         };
         tokio::task::spawn_blocking(move || {
-            read_claude_turn_settings(&home, &session_id, &target_message_ids)
+            read_claude_message_turn_settings(&home, &session_id, &target_message_ids)
         })
         .await
         .ok()?
@@ -686,7 +686,7 @@ where
                     AgentTimelineItemBodyV1::ProviderEvidence {
                         namespace: "provider.claude".into(),
                         kind: TURN_SETTINGS_EVIDENCE_KIND.into(),
-                        value: settings.evidence(phase),
+                        value: evidence_value(phase, settings),
                     },
                     None,
                     None,

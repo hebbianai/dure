@@ -1609,6 +1609,45 @@ pub fn read_session_settings(
     .unwrap_or_default())
 }
 
+/// Reads `requestedModel` and `effort` for the newest real main-thread
+/// assistant record matching one of `message_ids` (oldest to newest) in
+/// Claude's JSONL transcript; never reads across turns (#2718).
+pub fn read_claude_message_turn_settings(
+    home: &Path,
+    session_id: &str,
+    message_ids: &[String],
+) -> Option<ProviderSessionSettings> {
+    if !safe_id(session_id) || message_ids.is_empty() {
+        return None;
+    }
+    let (_, path) = find_claude_conversation(&home.join("projects"), session_id)?;
+    for bytes in [
+        NEAR_SESSION_SETTINGS_BYTES,
+        MAX_SESSION_SETTINGS_SOURCE_BYTES,
+    ] {
+        let content = bounded_suffix(&path, bytes)?;
+        for target in message_ids.iter().rev() {
+            for line in content.lines().rev() {
+                if !line.contains(target.as_str()) {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if value.pointer("/message/id").and_then(Value::as_str) != Some(target.as_str()) {
+                    continue;
+                }
+                if let Some(settings) =
+                    claude_turn_settings(&value).filter(|s| s.model.is_some() || s.effort.is_some())
+                {
+                    return Some(settings);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// What a conversation's latest main-thread turn ran on.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderTurnRun {
