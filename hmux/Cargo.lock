@@ -1209,7 +1209,6 @@ name = "hmux-host"
 version = "0.1.0"
 dependencies = [
  "base64",
- "dure-provider-hooks",
  "fs2",
  "hmux-host",
  "hmux-local-platform",

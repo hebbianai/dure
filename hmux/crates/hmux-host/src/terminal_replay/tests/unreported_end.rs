@@ -237,15 +237,26 @@ fn only_a_turn_whose_program_is_known_to_rest_after_it_ends() {
     assert!(beside_work.semantic_idle_ms_at(now).is_some());
 }
 
+// Replay needs a matching identity and a rest. Only the timing tests
+// below need more than a tick. The provider adapter tests its own policy.
+const PROGRAM: ProgramStatusAdapter = ProgramStatusAdapter {
+    is_open_review: |_| false,
+    ends_turn: at_rest,
+    controller_turn: |app, _| {
+        let provider = match app {
+            "kimi-code" => AgentProvider::Kimi,
+            "omp" => AgentProvider::OhMyPi,
+            id => AgentProvider::from_id(id)?,
+        };
+        Some((provider, TICK))
+    },
+    silenced: false,
+    menu_row: |_| None,
+};
+
 fn program_replay() -> TerminalReplay {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
-    replay.read_program_status_with(ProgramStatusAdapter {
-        is_open_review: |_| false,
-        ends_turn: dure_provider_hooks::program_status::ends_turn,
-        controller_turn: dure_provider_hooks::program_status::controller_turn,
-        silenced: false,
-        menu_row: |_| None,
-    });
+    replay.read_program_status_with(PROGRAM);
     replay
 }
 
@@ -262,13 +273,21 @@ fn controller(provider: AgentProvider) -> TerminalReplay {
     replay
 }
 
-fn launch(replay: &mut TerminalReplay, provider: AgentProvider, args: &[&str]) {
-    let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
-    if let Some(agent) =
-        dure_provider_hooks::program_status::empty_launch_turn(provider.as_str(), &args)
-    {
-        replay.observe_empty_launch_turn(agent);
-    }
+fn controller_with_delayed_reports() -> TerminalReplay {
+    let mut replay = controller(AgentProvider::Hermes);
+    replay.read_program_status_with(ProgramStatusAdapter {
+        controller_turn: |app, state| {
+            let rest = match state {
+                ProgramStatusState::Done => Duration::from_millis(1500),
+                ProgramStatusState::Idle => Duration::from_millis(2500),
+                ProgramStatusState::Error => Duration::from_secs(120),
+                _ => TICK,
+            };
+            (app == "hermes").then_some((AgentProvider::Hermes, rest))
+        },
+        ..PROGRAM
+    });
+    replay
 }
 
 fn submit(replay: &mut TerminalReplay) {
@@ -348,7 +367,7 @@ fn controller_turns_outlast_silence_and_only_done_counts() {
 
 #[test]
 fn a_retry_or_a_brief_rest_between_queued_messages_never_publishes_waiting() {
-    let mut replay = controller(AgentProvider::Hermes);
+    let mut replay = controller_with_delayed_reports();
     submit(&mut replay);
     report(&mut replay, "hermes", "working");
     submit(&mut replay);
@@ -467,7 +486,7 @@ fn a_controller_program_cannot_end_a_hook_turn_or_outlive_exit() {
 /// read and request the earlier tick when a full poll would overshoot.
 #[test]
 fn a_report_between_ticks_sets_the_next_settlement_deadline() {
-    let mut replay = controller(AgentProvider::Hermes);
+    let mut replay = controller_with_delayed_reports();
     submit(&mut replay);
     let start = Instant::now();
     let tick = Duration::from_millis(750);
@@ -622,11 +641,6 @@ fn a_program_can_recover_from_error_without_a_submit() {
 #[test]
 fn steering_a_launch_brief_keeps_one_completion_and_no_claim_on_the_next_turn() {
     let mut replay = controller(AgentProvider::Goose);
-    launch(
-        &mut replay,
-        AgentProvider::Goose,
-        &["run", "--interactive", "--text=brief"],
-    );
     report(&mut replay, "goose", "working");
     submit(&mut replay);
     let now = passes(&mut replay, Instant::now(), Duration::from_secs(45));
@@ -647,83 +661,48 @@ fn steering_a_launch_brief_keeps_one_completion_and_no_claim_on_the_next_turn() 
 }
 
 #[test]
-fn goose_skips_only_the_empty_first_turn_in_direct_app_and_ssh_launches() {
+fn an_empty_launch_or_resume_skips_only_the_first_turn() {
     for resume in [false, true] {
         for brief in [false, true] {
-            let text = if brief {
-                "--text=task brief"
-            } else {
-                "--text="
-            };
-            let mut direct = vec!["run", "--interactive", text];
+            let mut replay = controller(AgentProvider::Goose);
+            if !brief {
+                replay.observe_empty_launch_turn(AgentProvider::Goose);
+            }
             if resume {
-                direct.extend(["--resume", "--session-id", "previous"]);
+                replay
+                    .observe_provider_conversation_identity(
+                        ProviderConversationIdentityObservation::new(
+                            "goose",
+                            "previous",
+                            ProviderConversationIdentitySource::LaunchRequest,
+                        ),
+                    )
+                    .unwrap();
             }
-            // The app quotes only words that need it. SSH quotes every word.
-            let app = format!(
-                concat!(
-                    r#"PATH='/channel/bin':"${{HOME:+$HOME/.local/bin:}}${{PATH:-}}" "#,
-                    r#"exec '/bin/sh' '-c' 'unset CARGO; export DURE_APP_CHANNEL="$1"; "#,
-                    r#"shift; exec "$@"' 'dure-managed-environment' 'dev' goose {}"#,
-                ),
-                direct
-                    .join(" ")
-                    .replace("--text=task brief", "'--text=task brief'")
+            report(&mut replay, "goose", "working");
+            assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
+            report(&mut replay, "goose", "done");
+            passes(&mut replay, Instant::now(), Duration::from_secs(3));
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
+            assert_eq!(
+                state.turn_completed_count,
+                u64::from(brief),
+                "resume={resume}, brief={brief}"
             );
-            let ssh = format!(
-                concat!(
-                    r#"export PATH="${{PATH:+$PATH:}}$HOME/.local/bin"; "#,
-                    r#"if ! command -v 'goose' >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; "#,
-                    r#"then NVM_DIR="$HOME/.nvm"; export NVM_DIR; . "$NVM_DIR/nvm.sh"; "#,
-                    "nvm use --silent node >/dev/null; fi; ",
-                    "command -v 'goose' >/dev/null 2>&1 || exit 127; exec 'goose' '{}'",
-                ),
-                direct.join("' '")
-            );
-            let setup = format!(
-                "setup && exec '/bin/sh' '-lc' '{}'",
-                ssh.replace('\'', r#"'"'"'"#)
-            );
-            for args in [
-                &direct[..],
-                &["-lc", &app],
-                &["-lc", &ssh],
-                &["-lc", &setup],
-            ] {
-                let mut replay = controller(AgentProvider::Goose);
-                launch(&mut replay, AgentProvider::Goose, args);
-                if resume {
-                    replay
-                        .observe_provider_conversation_identity(
-                            ProviderConversationIdentityObservation::new(
-                                "goose",
-                                "previous",
-                                ProviderConversationIdentitySource::LaunchRequest,
-                            ),
-                        )
-                        .unwrap();
-                }
-                report(&mut replay, "goose", "working");
-                assert_eq!(activity(&replay), AgentRuntimeActivity::Working);
-                report(&mut replay, "goose", "done");
-                passes(&mut replay, Instant::now(), Duration::from_secs(3));
-                let state = replay.agent_runtime_state().unwrap();
-                assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
-                assert_eq!(state.turn_completed_count, u64::from(brief), "{args:?}");
-                assert_eq!(state.source, AgentRuntimeStateSource::ProcessLifecycle);
-                report(&mut replay, "goose", "idle");
-                assert_eq!(replay.is_stop_boundary(), !brief);
+            assert_eq!(state.source, AgentRuntimeStateSource::ProcessLifecycle);
+            report(&mut replay, "goose", "idle");
+            assert_eq!(replay.is_stop_boundary(), !brief);
 
-                submit(&mut replay);
-                report(&mut replay, "goose", "working");
-                report(&mut replay, "goose", "done");
-                passes(&mut replay, Instant::now(), Duration::from_secs(3));
-                let state = replay.agent_runtime_state().unwrap();
-                assert_eq!(state.turn_completed_count, u64::from(brief) + 1);
-                assert!(state.last_turn_by_person);
-                report(&mut replay, "goose", "idle");
-                assert!(!replay.is_stop_boundary());
-            }
+            submit(&mut replay);
+            report(&mut replay, "goose", "working");
+            report(&mut replay, "goose", "done");
+            passes(&mut replay, Instant::now(), Duration::from_secs(3));
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.turn_completed_count, u64::from(brief) + 1);
+            assert!(state.last_turn_by_person);
+            report(&mut replay, "goose", "idle");
+            assert!(!replay.is_stop_boundary());
         }
     }
 }
@@ -732,11 +711,7 @@ fn goose_skips_only_the_empty_first_turn_in_direct_app_and_ssh_launches() {
 fn only_the_first_goose_turn_is_empty_even_if_it_fails_or_is_cancelled() {
     for end in ["done", "idle", "error"] {
         let mut replay = controller(AgentProvider::Goose);
-        launch(
-            &mut replay,
-            AgentProvider::Goose,
-            &["run", "--interactive", "--text="],
-        );
+        replay.observe_empty_launch_turn(AgentProvider::Goose);
         report(&mut replay, "goose", "working");
         report(&mut replay, "goose", end);
         let now = passes(&mut replay, Instant::now(), Duration::from_secs(1));
@@ -759,11 +734,7 @@ fn only_the_first_goose_turn_is_empty_even_if_it_fails_or_is_cancelled() {
 fn input_during_goose_startup_counts_once_whether_merged_or_taken_next() {
     for separate in [false, true] {
         let mut replay = controller(AgentProvider::Goose);
-        launch(
-            &mut replay,
-            AgentProvider::Goose,
-            &["run", "--interactive", "--text="],
-        );
+        replay.observe_empty_launch_turn(AgentProvider::Goose);
         report(&mut replay, "goose", "working");
         submit(&mut replay);
         if separate {
@@ -783,21 +754,14 @@ fn input_during_goose_startup_counts_once_whether_merged_or_taken_next() {
 #[test]
 fn idle_starts_no_turn_and_a_launch_answer_counts_without_a_host_submit() {
     use AgentProvider::{Copilot, Hermes, Kimi, OhMyPi};
-    for (provider, app, empty, brief) in [
-        (
-            Hermes,
-            "hermes",
-            &["chat", "--tui"][..],
-            &["chat", "--tui", "-q", "task brief"][..],
-        ),
-        (OhMyPi, "omp", &[], &["--", "task brief"]),
-        (Copilot, "copilot", &[], &["--interactive", "task brief"]),
-        // Kimi's brief is written by the Host (covered separately).
-        (Kimi, "kimi-code", &[], &[]),
+    for (provider, app) in [
+        (Hermes, "hermes"),
+        (OhMyPi, "omp"),
+        (Copilot, "copilot"),
+        (Kimi, "kimi-code"),
     ] {
-        for (args, answer) in [(empty, false), (brief, true)] {
+        for answer in [false, true] {
             let mut replay = controller(provider);
-            launch(&mut replay, provider, args);
             report(&mut replay, app, "idle");
             if answer {
                 report(&mut replay, app, "working");
@@ -807,7 +771,7 @@ fn idle_starts_no_turn_and_a_launch_answer_counts_without_a_host_submit() {
             assert_eq!(
                 replay.agent_runtime_state().unwrap().turn_completed_count,
                 u64::from(answer),
-                "{app} {args:?}"
+                "{app} answer={answer}"
             );
         }
     }
@@ -877,11 +841,7 @@ fn a_brief_written_by_the_host_owns_one_completion() {
 fn a_managed_launch_shows_initial_work_and_can_stop_once_idle_without_input() {
     let mut replay = program_replay();
     replay.observe_direct_agent_launch();
-    launch(
-        &mut replay,
-        AgentProvider::Goose,
-        &["run", "--interactive", "--text="],
-    );
+    replay.observe_empty_launch_turn(AgentProvider::Goose);
     replay
         .observe_agent_identity(AgentIdentityObservation::managed_launch(
             AgentProvider::Goose,

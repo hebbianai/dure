@@ -286,6 +286,61 @@ mod tests {
     }
 
     #[test]
+    fn direct_app_and_ssh_launches_skip_only_an_empty_goose_turn() {
+        for resume in [false, true] {
+            for brief in [false, true] {
+                let text = if brief {
+                    "--text=task brief"
+                } else {
+                    "--text="
+                };
+                let mut direct = vec!["run", "--interactive", text];
+                if resume {
+                    direct.extend(["--resume", "--session-id", "previous"]);
+                }
+                // The app quotes only words that need it. SSH quotes every word.
+                let app = format!(
+                    concat!(
+                        r#"PATH='/channel/bin':"${{HOME:+$HOME/.local/bin:}}${{PATH:-}}" "#,
+                        r#"exec '/bin/sh' '-c' 'unset CARGO; export DURE_APP_CHANNEL="$1"; "#,
+                        r#"shift; exec "$@"' 'dure-managed-environment' 'dev' goose {}"#,
+                    ),
+                    direct
+                        .join(" ")
+                        .replace("--text=task brief", "'--text=task brief'")
+                );
+                let ssh = format!(
+                    concat!(
+                        r#"export PATH="${{PATH:+$PATH:}}$HOME/.local/bin"; "#,
+                        r#"if ! command -v 'goose' >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; "#,
+                        r#"then NVM_DIR="$HOME/.nvm"; export NVM_DIR; . "$NVM_DIR/nvm.sh"; "#,
+                        "nvm use --silent node >/dev/null; fi; ",
+                        "command -v 'goose' >/dev/null 2>&1 || exit 127; exec 'goose' '{}'",
+                    ),
+                    direct.join("' '")
+                );
+                let setup = format!(
+                    "setup && exec '/bin/sh' '-lc' '{}'",
+                    ssh.replace('\'', r#"'"'"'"#)
+                );
+                for args in [
+                    &direct[..],
+                    &["-lc", &app],
+                    &["-lc", &ssh],
+                    &["-lc", &setup],
+                ] {
+                    let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+                    assert_eq!(
+                        empty_launch_turn("goose", &args),
+                        (!brief).then_some(AgentProvider::Goose),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_shell_must_pass_an_empty_text_word_to_goose() {
         for (command, skip) in [
             ("exec goose run --interactive --text=", true),
@@ -328,13 +383,21 @@ mod tests {
             (Goose, &empty[..], true),
             (Goose, &resume, true),
             (Goose, &text, false),
+            (Goose, &["run", "--interactive", "--text=brief"], false),
             (Goose, &instructions, false),
+            (Hermes, &["chat", "--tui"], false),
+            (Hermes, &["chat", "--tui", "-q", "task brief"], false),
             (Hermes, &["chat", "--tui", "--resume", "id"], false),
             (Hermes, &["chat", "--tui", "-q", "brief"], false),
             (Hermes, &["chat", "--tui", "-q=-literal"], false),
+            (Kimi, &[], false),
             (Kimi, &["-S", "id"], false),
+            (OhMyPi, &[], false),
+            (OhMyPi, &["--", "task brief"], false),
             (OhMyPi, &["--resume", "id"], false),
             (OhMyPi, &["--resume", "id", "--", "brief"], false),
+            (Copilot, &[], false),
+            (Copilot, &["--interactive", "task brief"], false),
             (Copilot, &["--resume=id"], false),
             (Copilot, &["--interactive", "brief"], false),
             (Copilot, &["--interactive="], false),
@@ -354,18 +417,25 @@ mod tests {
     fn measured_turns_end_on_done_or_cancellation_but_not_retry() {
         use AgentProvider::{Copilot, Goose, Hermes, Kimi, OhMyPi};
         use ProgramStatusState::{Blocked, Done, Error, Idle, Working};
-        for (app, provider, rest_ms) in [
-            ("goose", Goose, 250),
-            ("hermes", Hermes, 1500),
-            ("kimi-code", Kimi, 250),
-            ("omp", OhMyPi, 250),
-            ("copilot", Copilot, 250),
+        for (app, provider, done_ms, idle_ms, error_ms) in [
+            ("goose", Goose, 250, 250, 250),
+            ("hermes", Hermes, 1500, 2500, 120_000),
+            ("kimi-code", Kimi, 250, 250, 250),
+            ("omp", OhMyPi, 250, 250, 120_000),
+            ("copilot", Copilot, 250, 250, 250),
         ] {
-            assert_eq!(
-                controller_turn(app, Done),
-                Some((provider, Duration::from_millis(rest_ms)))
-            );
-            for state in [Working, Blocked, Error, Done, Idle] {
+            for (state, rest_ms) in [
+                (Working, 250),
+                (Blocked, 250),
+                (Error, error_ms),
+                (Done, done_ms),
+                (Idle, idle_ms),
+            ] {
+                assert_eq!(
+                    controller_turn(app, state),
+                    Some((provider, Duration::from_millis(rest_ms))),
+                    "{app}: {state:?}"
+                );
                 assert_eq!(
                     ends_turn(&status(state, None, app, "")),
                     matches!(state, Done | Idle),
