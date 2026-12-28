@@ -366,6 +366,59 @@ pub struct Learned<'a> {
     pub used_boxes: &'a [&'a str],
 }
 
+/// All desktop-owned SSH host display names learned from paired computers,
+/// ordered deterministically by computer hub id so two computers never
+/// overwrite each other across polls (#2690).
+pub fn named_box_labels(document: &HubDocument) -> Vec<HubBox> {
+    let mut computers: Vec<&HubEntry> = document
+        .hubs
+        .iter()
+        .filter(|entry| entry.account.is_none())
+        .collect();
+    computers.sort_by(|left, right| left.id.cmp(&right.id));
+    computers
+        .into_iter()
+        .flat_map(|entry| entry.boxes.iter())
+        .filter(|boxed| {
+            boxed
+                .box_label
+                .as_deref()
+                .is_some_and(|label| !label.is_empty())
+        })
+        .cloned()
+        .collect()
+}
+
+/// Applies desktop-owned SSH host display names from paired computers onto
+/// directly-paired full Hosts' stored `box_label`s (#2690). `true` when any
+/// Host's stored label changed; persisted across offline and screen-off states.
+pub fn apply_box_labels(document: &mut HubDocument) -> bool {
+    let named = named_box_labels(document);
+    if named.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for entry in &mut document.hubs {
+        let Some(account) = entry.account.as_ref() else {
+            continue;
+        };
+        let label = named.iter().find_map(|boxed| {
+            boxed
+                .account
+                .is_account_of(account)
+                .then_some(boxed.box_label.as_deref())
+                .flatten()
+        });
+        if let Some(label) = label {
+            if entry.box_label != label {
+                entry.box_label = label.to_string();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Records what an answer of computer `id` taught. `true` when a stored
 /// value changed, so the caller writes the file only then; an unknown id
 /// changes nothing.
@@ -542,6 +595,7 @@ mod tests {
     fn the_boxes_a_computer_reaches_outlive_one_failed_read() {
         let reached = |box_id: &str, user: &str| HubBox {
             box_id: box_id.into(),
+            box_label: None,
             account: HostMachine {
                 user: user.into(),
                 host_key_fingerprints: vec![format!("SHA256:{}", "A".repeat(43))],
@@ -567,6 +621,72 @@ mod tests {
         assert_eq!(said(&now, &["ssh:gate"]), (true, now.to_vec()));
         assert_eq!(said(&[], &["ssh:gate"]), (false, now.to_vec()));
         assert_eq!(said(&[], &[]), (true, Vec::new()));
+    }
+
+    #[test]
+    fn desktop_box_labels_persist_and_rename_directly_paired_hosts() {
+        let account = HostMachine {
+            user: "dev".into(),
+            host_key_fingerprints: vec![format!("SHA256:{}", "A".repeat(43))],
+        };
+        let box_named = |label: &str| {
+            HubBox {
+                box_id: "ssh:build".into(),
+                box_label: None,
+                account: account.clone(),
+            }
+            .with_label(label)
+        };
+        let mut document = HubDocument::default();
+        upsert(&mut document, entry("SHA256:a", "Laptop")).unwrap();
+
+        let labeled = box_named("Build Box");
+        assert!(learn(
+            &mut document,
+            "SHA256:a",
+            Learned {
+                boxes: std::slice::from_ref(&labeled),
+                used_boxes: &["ssh:build"],
+                ..pushed(None)
+            },
+        ));
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("hubs.json");
+        save(&path, &document).unwrap();
+        assert_eq!(load(&path).unwrap().hubs[0].boxes, vec![labeled]);
+
+        let renamed = box_named("Prod Box");
+        assert!(learn(
+            &mut document,
+            "SHA256:a",
+            Learned {
+                boxes: std::slice::from_ref(&renamed),
+                used_boxes: &["ssh:build"],
+                ..pushed(None)
+            },
+        ));
+        assert_eq!(document.hubs[0].boxes, vec![renamed]);
+
+        // A directly-paired full Host adopts the computer's display name and
+        // keeps it even after the computer's box list empties (screen-off/idle).
+        let mut host = entry("SHA256:host", "Old Pairing Label");
+        host.account = Some(account);
+        upsert(&mut document, host).unwrap();
+        assert!(apply_box_labels(&mut document));
+        assert_eq!(document.hubs[1].box_label, "Prod Box");
+        assert!(!apply_box_labels(&mut document));
+
+        assert!(learn(
+            &mut document,
+            "SHA256:a",
+            Learned {
+                boxes: &[],
+                used_boxes: &[],
+                ..pushed(None)
+            },
+        ));
+        assert!(!apply_box_labels(&mut document));
+        assert_eq!(document.hubs[1].box_label, "Prod Box");
     }
 
     /// Learned from each catalog, written only when it changed, and readable

@@ -79,7 +79,7 @@ import {
   type ServerDraft,
   confinementNote,
   draftToEntry,
-  entryToDraft,
+  entryToDraft, serverLabelEdit,
   formatEndpoint,
   sortServers,
 } from "./servers";
@@ -3716,7 +3716,7 @@ export function startApp(root: HTMLElement): () => void {
     });
     const here = trackScreen();
     try {
-      const listing = await ipc.saveServer(result.entry);
+      const listing = await ipc.saveServer(result.entry, serverLabelEdit(next));
       if (epoch !== connectionEpoch) return;
       setState({
         screen: here() ? returnTo : state.screen,

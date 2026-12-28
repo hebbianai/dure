@@ -1,0 +1,8 @@
+{
+  "held": "First prompt: Dure still holds it and types it once the agent can take it.",
+  "written": "First prompt: it has been typed into the agent's terminal since.",
+  "unknown": "{name} may not have received its first prompt. You can send it again.",
+  "person_prompt": "{name} didn't get its first prompt: something was typed in its terminal before it could be sent. Send it again if you still want it.",
+  "agent_exited": "{name} didn't get its first prompt: it ended before it could take it. Resume it, then send it again.",
+  "write_failed": "{name} didn't get its first prompt: Dure couldn't type it into its terminal. Send it again."
+}

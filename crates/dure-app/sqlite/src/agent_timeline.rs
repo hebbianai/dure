@@ -743,12 +743,21 @@ async fn replace_runtime_on(
     let next_revision = replay_revision;
     // A replacement that resumes another conversation opens a new, empty
     // timeline epoch whose history the target seeds.
-    let target_timeline_epoch = current.replacement_timeline_epoch(
-        replacement.provider_conversation_ref.as_deref(),
-        &replacement.target,
-    )?;
+    let handover = replacement.provider_conversation_ref.is_none()
+        && replacement.target_provider_id.is_none()
+        && current.provider_conversation_ref.is_some()
+        && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
+            .await?;
+    let target_timeline_epoch = if handover {
+        current.new_timeline_epoch(&replacement.target, "")?
+    } else {
+        current.replacement_timeline_epoch(
+            replacement.provider_conversation_ref.as_deref(),
+            &replacement.target,
+        )?
+    };
     let opens_timeline = target_timeline_epoch != current.timeline_epoch;
-    if opens_timeline {
+    if opens_timeline && !handover {
         crate::agent_queue::cancel_pending_on(connection, &current, replacement.replaced_at_ms)
             .await?;
     }
@@ -864,7 +873,7 @@ async fn replace_runtime_on(
     .bind(replacement.replaced_at_ms)
     .bind(target_execution_profile)
     .bind(target_timeline_epoch.as_str())
-    .bind(opens_timeline)
+    .bind(opens_timeline && !handover)
     .bind(
         replacement
             .target_provider_id
@@ -880,7 +889,11 @@ async fn replace_runtime_on(
         &replacement.target,
     )
     .await?;
-    required_binding(connection, &replacement.interaction_session_id).await
+    let target = required_binding(connection, &replacement.interaction_session_id).await?;
+    if handover {
+        crate::agent_goals::continue_handover_on(connection, &current, &target).await?;
+    }
+    Ok(target)
 }
 
 pub(crate) async fn provider_cursor(
@@ -3547,6 +3560,8 @@ pub(crate) async fn automatic_turn_ready_on(
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     Ok(binding.history_complete
+        && !crate::agent_queue::context::held(connection, &binding.interaction_session_id, true)
+            .await?
         && !crate::agent_queue::has_pending_on(connection, &binding.interaction_session_id).await?
         && active_turn_for_session(connection, binding)
             .await?

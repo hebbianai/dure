@@ -938,6 +938,7 @@ export const en: Record<string, string> = {
   "agents.recovery.goOnNow": "Go on now",
   "agents.recovery.leaveStopped": "Leave it stopped",
   "home.row.limitReached": "Limit reached · resets at {time}",
+  "home.row.heldOutsideGroup": "Waiting until {time} on {account} (kept on this account by recovery groups)",
   "home.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
   "home.row.heldPinned": "Waiting until {time} on {account}",
   "home.row.heldUnlisted": "Waiting until {time} on {account} (this account isn't on your recovery list)",
