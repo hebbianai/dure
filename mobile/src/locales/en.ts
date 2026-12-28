@@ -846,6 +846,7 @@ export const en: Record<string, string> = {
   "talk.filesLost": "Dure closed, and the files you attached here were not kept. Attach them again.",
   "talk.refused.update": "Update Dure on {computer} to send files. Your message wasn't sent.",
   "talk.refused.replyUpdate": "Update Dure on {computer} to reply to a message. Your message wasn't sent.",
+  "talk.refused.replyNotAllowed": "To reply to a specific message, allow this phone in Dure on {computer} under Settings → Phone. Remove the quote to send it now.",
   "talk.refused.noRoom": "There isn't enough room left on {computer} for your files. Your message wasn't sent.",
   "talk.refused.fileName": "A file's name can't be used on {computer}. Rename it and attach it again.",
   "talk.refused.unreadable": "A file couldn't be read. Remove it and attach it again.",

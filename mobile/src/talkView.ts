@@ -26,7 +26,7 @@ import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
 import { questionApart } from "@/lib/team/messageContent";
-import { isSentSecret, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
+import { isSecretAsk, isSentSecret, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
@@ -284,7 +284,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const REPLY_PROBLEMS: ReadonlySet<string> = new Set([
 		"talk.refused.replyUpdate",
 		"team.message.notHere",
-		"answer.phoneNotAllowed",
+		"talk.refused.replyNotAllowed",
 	]);
 
 	function pickReply(seq: number): void {
@@ -376,7 +376,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const removed = message.shownAs === "removed";
 				const answered = !gone && !removed && message.answers?.value === undefined ? message.answers?.seq : undefined;
 				const quote = answered !== undefined ? talkQuote(pages?.messages, answered) : undefined;
-				const canReply = !closed && !gone && !removed && !threaded.has(message.id);
+				const canReply = !closed && !gone && !removed && !threaded.has(message.id) && !isSecretAsk(message);
 				return {
 					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canReply]),
 					draw: () => {

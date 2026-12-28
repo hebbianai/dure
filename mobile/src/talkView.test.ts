@@ -1924,12 +1924,21 @@ describe("talkView", () => {
 			]);
 		});
 
-		it("does not offer Reply on deleted or removed messages", async () => {
+		it("does not offer Reply on deleted, removed, or password-request messages", async () => {
 			query.mockResolvedValue(
 				page([
 					message(1, "Live message."),
 					message(2, "Deleted.", { deletedAtMs: AT }),
 					message(3, "Removed.", { deletedAtMs: AT, shownAs: "removed" }),
+					message(4, "Needs token.", { ask: { state: "open", response: { kind: "secret" } } }),
+					message(5, "Token given.", { ask: { state: "answered", response: { kind: "secret" } } }),
+					message(6, "Token withdrawn.", { ask: { state: "withdrawn", response: { kind: "secret" } } }),
+					message(7, "Full secret card.", {
+						ask: {
+							state: "open",
+							response: { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" },
+						},
+					}),
 				]),
 			);
 			openWithDraft();
@@ -1937,7 +1946,7 @@ describe("talkView", () => {
 			expect(replyButtons().map((each) => each.dataset.replySeq)).toEqual(["1"]);
 		});
 
-		it("keeps an unconfirmed notice when removing the quote while text remains, and surfaces phone_not_allowed", async () => {
+		it("keeps an unconfirmed notice when removing the quote while text remains, and surfaces replyNotAllowed with a way on", async () => {
 			query.mockResolvedValue(page([message(1, "First update."), message(2, "Second update.")]));
 			command.mockImplementation(async (asked) =>
 				asked.do === "post" ? { failed: "unavailable" } : DONE,
@@ -1954,14 +1963,14 @@ describe("talkView", () => {
 			expect(replyBar().hidden).toBe(true);
 			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
 
-			// A phone not allowed to answer sees the permission guidance without downgrading.
+			// A phone not allowed to answer sees reply-specific guidance without downgrading.
 			command.mockImplementation(async (asked) =>
 				asked.do === "post" ? { failed: "phone_not_allowed" } : DONE,
 			);
 			replyButtons()[0].click();
 			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
 			await settle();
-			expect(note().textContent).toBe(t("answer.phoneNotAllowed"));
+			expect(note().textContent).toBe(t("talk.refused.replyNotAllowed", { computer: "Laptop" }));
 			expect(replyBar().hidden).toBe(false);
 			replyBarClear().click();
 			expect(note().hidden).toBe(true);

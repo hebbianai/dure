@@ -18,7 +18,7 @@ export const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
 	["invalid_body.too_long", "talk.refused.tooLong"],
 	["unknown_message", "team.message.notHere"],
-	["computer.phone_not_allowed", "answer.phoneNotAllowed"],
+	["computer.phone_not_allowed", "talk.refused.replyNotAllowed"],
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
