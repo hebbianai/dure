@@ -37,3 +37,4 @@ mod server_messages;
 mod server_workspace;
 pub mod team_commands;
 pub mod team_switch;
+pub(crate) mod work_video;

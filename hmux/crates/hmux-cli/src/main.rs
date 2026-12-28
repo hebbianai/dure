@@ -368,20 +368,26 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Capabilities => capabilities::print(json),
         Command::Pair { command } => pairing::execute(command, json),
-        Command::DiscoveryCensus => Ok(serve_catalog_census(
-            std::io::stdin().lock(),
-            std::io::stdout().lock(),
-        )?),
+        Command::DiscoveryCensus => {
+            let _ = hmux_local_platform::parent_process::exit_with();
+            Ok(serve_catalog_census(
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            )?)
+        }
         Command::ManagedAttach(args) => managed_attach::execute(args, discovery_root.as_deref()),
         Command::RemoteManagedAttach(args) => remote_managed_attach::execute(args),
         #[cfg(unix)]
         Command::SshRouteStdio(args) => ssh_route_stdio::execute(args),
         Command::Runtime { command } => runtime_status::execute(command, catalog(), json),
-        Command::ExactDiscoveryLookup => Ok(serve_exact_discovery_lookup(
-            &catalog()?,
-            std::io::stdin().lock(),
-            std::io::stdout().lock(),
-        )?),
+        Command::ExactDiscoveryLookup => {
+            let _ = hmux_local_platform::parent_process::exit_with();
+            Ok(serve_exact_discovery_lookup(
+                &catalog()?,
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            )?)
+        }
         Command::ResumeSettings(args) => {
             resume_settings::execute(&args, catalog()?.discovery_root())
         }
