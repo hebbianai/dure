@@ -32,7 +32,7 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 const GIB: u64 = 1024 * 1024 * 1024;
 
 /// How often each volume's free space is read. Disks fill over hours.
-pub(crate) const SAMPLE_INTERVAL: Duration = Duration::from_secs(5 * 60);
+pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// The fall rate looks back at most this far ...
 const RATE_WINDOW: Duration = HOUR;
 /// ... and only once its readings span this long, so one build's burst of
@@ -51,15 +51,15 @@ const MAX_EPISODE: Duration = Duration::from_secs(24 * 60 * 60);
 /// One volume's open episode, as it is kept across restarts.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PressureEpisode {
+pub struct PressureEpisode {
     /// Wall-clock start: names the episode's Messages and dates it across a
     /// restart.
-    pub(crate) opened_at_ms: i64,
-    pub(crate) lowest_free_bytes: u64,
+    pub opened_at_ms: i64,
+    pub lowest_free_bytes: u64,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum PressureChange {
+pub enum PressureChange {
     Unchanged,
     Opened,
     Closed,
@@ -67,17 +67,17 @@ pub(crate) enum PressureChange {
 
 /// When one reading was taken, on each clock.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Reading {
+pub struct Reading {
     /// Pauses while the host sleeps: for the fall rate.
-    pub(crate) at: Instant,
+    pub at: Instant,
     /// Since boot, sleep included: for the episode's age and calm hour.
-    pub(crate) since_boot: Duration,
-    pub(crate) wall_ms: i64,
+    pub since_boot: Duration,
+    pub wall_ms: i64,
 }
 
 /// One volume's recent free space and its episode.
 #[derive(Debug, Default)]
-pub(crate) struct VolumePressure {
+pub struct VolumePressure {
     /// `(read at, free bytes)`, oldest first, within the rate window.
     readings: VecDeque<(Instant, u64)>,
     episode: Option<OpenEpisode>,
@@ -95,7 +95,7 @@ struct OpenEpisode {
 impl VolumePressure {
     /// An episode that was open before the control plane restarted stays
     /// open, its age carried over from the wall clock once.
-    pub(crate) fn resumed(episode: PressureEpisode, now: Reading) -> Self {
+    pub fn resumed(episode: PressureEpisode, now: Reading) -> Self {
         let age_ms = u64::try_from(now.wall_ms.saturating_sub(episode.opened_at_ms)).unwrap_or(0);
         Self {
             readings: VecDeque::new(),
@@ -107,12 +107,12 @@ impl VolumePressure {
         }
     }
 
-    pub(crate) fn episode(&self) -> Option<&PressureEpisode> {
+    pub fn episode(&self) -> Option<&PressureEpisode> {
         self.episode.as_ref().map(|episode| &episode.kept)
     }
 
     /// Records one reading of the volume.
-    pub(crate) fn observe(&mut self, now: Reading, volume: &GitCheckoutVolume) -> PressureChange {
+    pub fn observe(&mut self, now: Reading, volume: &GitCheckoutVolume) -> PressureChange {
         self.readings.push_back((now.at, volume.free_bytes));
         while self
             .readings
@@ -159,11 +159,7 @@ impl VolumePressure {
 
     /// How many bytes an hour free space falls, when it falls fast enough to
     /// reach the low line within the horizon.
-    pub(crate) fn fast_fall_per_hour(
-        &self,
-        at: Instant,
-        volume: &GitCheckoutVolume,
-    ) -> Option<u64> {
+    pub fn fast_fall_per_hour(&self, at: Instant, volume: &GitCheckoutVolume) -> Option<u64> {
         let (oldest_at, oldest_free) = *self.readings.front()?;
         let span = at.duration_since(oldest_at);
         if span < MIN_RATE_SPAN {
@@ -185,16 +181,16 @@ fn gib(bytes: u64) -> String {
 /// One reclaimable `CACHEDIR.TAG` build output folder named in a disk-pressure
 /// warning so the reader can free space immediately (#2685).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ReclaimableBuildOutputHint {
-    pub(crate) project_id: String,
-    pub(crate) path: String,
-    pub(crate) size_bytes: u64,
+pub struct ReclaimableBuildOutputHint {
+    pub project_id: String,
+    pub path: String,
+    pub size_bytes: u64,
 }
 
 /// The warning a lead receives: a title and a Markdown body, both saying what
 /// is true at this reading.
 #[cfg(test)]
-pub(crate) fn warning_message(
+fn warning_message(
     volume: &GitCheckoutVolume,
     fall_per_hour: Option<u64>,
     project_names: &[String],
@@ -202,7 +198,7 @@ pub(crate) fn warning_message(
     warning_message_with_candidates(volume, fall_per_hour, project_names, &[])
 }
 
-pub(crate) fn warning_message_with_candidates(
+pub fn warning_message_with_candidates(
     volume: &GitCheckoutVolume,
     fall_per_hour: Option<u64>,
     project_names: &[String],

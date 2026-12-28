@@ -512,11 +512,6 @@ pub(crate) struct PreparedManagedExec(Vec<String>);
 
 #[cfg(windows)]
 impl PreparedManagedExec {
-    pub(crate) fn with_shell_argument(mut self, argument: &str) -> Self {
-        self.0.push(argument.to_string());
-        self
-    }
-
     pub(crate) fn into_command_template(self, _shell: &Path) -> Vec<String> {
         self.0
     }
@@ -562,12 +557,6 @@ fn render_managed_exec_from(
 
 #[cfg(unix)]
 impl PreparedManagedExec {
-    pub(crate) fn with_shell_argument(mut self, argument: &str) -> Self {
-        self.0.push(' ');
-        self.0.push_str(&shell_words::quote(argument));
-        self
-    }
-
     pub(crate) fn into_command_template(self, shell: &Path) -> Vec<String> {
         vec![
             shell.to_string_lossy().into_owned(),

@@ -290,6 +290,26 @@ describe("a failed turn's actions", () => {
 		).toBeTruthy();
 	});
 
+	it("say one time: when it goes on by itself, else when the limit resets (#4621)", () => {
+		const resetsAtMs = new Date(2026, 10, 26, 3, 8).getTime();
+		const continuesAtMs = resetsAtMs + 120_000;
+		const surface = (goesOn: boolean) => (
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{ ...recoveryHandlers(false), limit: { resetsAtMs }, ...(goesOn && { continuesAtMs }) }}
+			/>
+		);
+		const resets = t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) });
+		const goesOn = t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLang()) });
+		const view = render(surface(false));
+		expect(screen.getByText(resets)).toBeTruthy();
+		expect(screen.queryByText(goesOn)).toBeNull();
+		view.rerender(surface(true));
+		expect(screen.queryByText(resets)).toBeNull();
+		// The buttons start below the sentence.
+		expect(screen.getByText(goesOn).className).toContain("basis-full");
+	});
+
 	it("say why recovery keeps a waiting conversation on its own account", () => {
 		const continuesAtMs = new Date(2026, 10, 26, 3, 10).getTime();
 		render(

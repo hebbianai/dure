@@ -172,6 +172,19 @@ pub struct PushApproval {
     pub terminal_epoch: PushId,
 }
 
+/// Chat request ids are unique within one interaction session. The agent
+/// and paired computer are already named by the surrounding alert.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PushChatApproval {
+    pub interaction_session_id: PushId,
+    pub request_id: PushId,
+}
+
+/// Separate from terminal approvals so earlier phones offer neither action.
+pub const PUSH_CHAT_APPROVAL_CATEGORY: &str = "dure.chat.request";
+pub const PUSH_WHOLE_CHAT_APPROVAL_CATEGORY: &str = "dure.chat.request.whole";
+
 /// The category the push service gives an alert about a [`PushApproval`]. The
 /// service never sees the request, so the alert may not show it: its only
 /// action is Deny, and a tap opens the agent. Not `dure.approval`, under which
@@ -216,6 +229,13 @@ pub struct PushAlertContext {
     /// The approval Allow once and Deny answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<PushApproval>,
+    /// The Chat permission this alert answers, instead of a Host approval.
+    #[serde(
+        default,
+        rename = "chatApproval",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub chat_approval: Option<PushChatApproval>,
     /// The process a reply from a finished turn's alert reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<PushReply>,
@@ -239,6 +259,10 @@ impl PushAlertContext {
         else {
             return Self::default();
         };
+        if context.contains_key("approval") && context.contains_key("chatApproval") {
+            context.remove("approval");
+            context.remove("chatApproval");
+        }
         let mut field = |name: &str| context.remove(name).unwrap_or_default();
         let kind = serde_json::from_value(field("kind")).ok();
         Self {
@@ -248,6 +272,9 @@ impl PushAlertContext {
                 .ok()
                 .filter(|hub| crate::fingerprint::is_fingerprint(hub)),
             approval: serde_json::from_value(field("approval")).ok(),
+            chat_approval: serde_json::from_value(field("chatApproval"))
+                .ok()
+                .filter(|_| kind == Some(PushKind::Approval)),
             reply: serde_json::from_value(field("reply")).ok(),
             // Only a message is about a notice.
             notice: serde_json::from_value::<PushId>(field("notice"))
@@ -503,6 +530,31 @@ mod tests {
             serde_json::to_value(PushKind::Input).unwrap(),
             serde_json::json!("input")
         );
+    }
+
+    #[test]
+    fn chat_approval_round_trips_without_changing_older_alerts() {
+        use serde_json::json;
+        let read = |dure| {
+            let bytes = serde_json::to_vec(&json!({"dure": dure})).unwrap();
+            serde_json::to_value(PushAlertContext::from_payload(&bytes)).unwrap()
+        };
+        let old =
+            json!({"session":"agent","kind":"approval","hub":crate::fingerprint::of_der(b"hub")});
+        assert_eq!(read(old.clone()), old);
+        let mut alert = old.clone();
+        alert["chatApproval"] = json!({"interactionSessionId":"chat-1","requestId":"ask-2"});
+        assert_eq!(read(alert.clone()), alert);
+        for bad in [
+            json!({"interactionSessionId":"chat-1","requestId":"a b"}),
+            json!({"interactionSessionId":"/tmp","requestId":"ask-2"}),
+            json!({"interactionSessionId":"chat-1","requestId":"ask-2","tool":"ls"}),
+            json!({"requestId":"ask-2"}),
+            json!("ask-2"),
+        ] {
+            alert["chatApproval"] = bad;
+            assert_eq!(read(alert.clone()), old);
+        }
     }
 
     #[test]

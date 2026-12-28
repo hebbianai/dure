@@ -3109,7 +3109,7 @@ async fn a_steer_the_host_never_answered_says_so() {
     let temp_dir = TempDir::new().unwrap();
     let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
     let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
-    let (near, mut far) = tokio::net::UnixStream::pair().unwrap();
+    let (near, mut far) = crate::fixture_stream::pair().await;
     let (host, _events, _terminal) = ClaudeDch1Client::from_stream(near, "host-generation-1");
     let bridge = ClaudeTimelineBridge::new(
         Arc::new(AgentConversationService::new(Arc::clone(&store))),
@@ -3499,7 +3499,7 @@ impl StartOverHost {
         let store = fixture(&root.path().join("domain.sqlite")).await;
         let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
         let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
-        let (near, host) = dure_backend_client::local_stream::LocalStream::pair().unwrap();
+        let (near, host) = crate::fixture_stream::pair().await;
         let (client, _, _) = ClaudeDch1Client::from_stream(near, "host-generation-1");
         let bridge = ClaudeTimelineBridge::new(
             Arc::clone(&service),
