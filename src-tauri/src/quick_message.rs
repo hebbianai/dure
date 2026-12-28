@@ -5,6 +5,8 @@
 //! under [`QUICK_MESSAGE_LABEL`], and it is never a full window: it opens no
 //! window and calls none of the full windows' commands.
 
+#[cfg(all(target_os = "macos", not(test)))]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -124,6 +126,10 @@ pub(crate) struct QuickMessage {
     /// macOS: what tells where the person is has been started.
     #[cfg(all(target_os = "macos", not(test)))]
     watched: AtomicBool,
+    /// macOS: dictation is opening from the box and macOS may ask for
+    /// microphone permission over it.
+    #[cfg(all(target_os = "macos", not(test)))]
+    opening_dictation: AtomicUsize,
     /// Linux: the box was shown and has had no word of the focus since.
     #[cfg(all(target_os = "linux", not(test)))]
     comes_up: AtomicBool,
@@ -245,12 +251,20 @@ fn came_to_the_front<R: Runtime>(app: &AppHandle<R>, who: Option<(panel::Owner, 
     let Some(state) = app.try_state::<QuickMessage>() else {
         return;
     };
+    let helper_came = matches!(who, Some((panel::Owner::Helper, _)));
     let came = who.map_or(panel::Came::Left, |(owner, pid)| {
         lock(&state.over).came(owner, pid)
     });
     match came {
         panel::Came::Left => person_left(app),
         panel::Came::Back => person_back(app),
+        panel::Came::Stays if helper_came && state.opening_dictation.load(Ordering::SeqCst) > 0 => {
+            if let Ok(Some(quick)) = state.window(app) {
+                if quick.is_visible().unwrap_or(false) {
+                    unfloat(&quick);
+                }
+            }
+        }
         panel::Came::Stays => {}
     }
 }
@@ -277,8 +291,18 @@ fn person_back<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// macOS: lets a question of the system's show in front of the box. The box
+/// floats again once the question gives the front back, dictation finishes
+/// opening, or the box next shows.
+#[cfg(target_os = "macos")]
+pub(super) fn unfloat<R: Runtime>(quick: &WebviewWindow<R>) {
+    if let Err(error) = quick.set_always_on_top(false) {
+        eprintln!("[quick-message] the box may cover the system's question: {error}");
+    }
+}
+
 /// macOS: the box is over every window again, after a question of the
-/// system's that it made room for (`capture`).
+/// system's that it made room for (`capture` or dictation permission).
 #[cfg(all(target_os = "macos", not(test)))]
 fn float<R: Runtime>(quick: &WebviewWindow<R>) {
     if let Err(error) = quick.set_always_on_top(true) {
@@ -286,22 +310,181 @@ fn float<R: Runtime>(quick: &WebviewWindow<R>) {
     }
 }
 
-/// macOS: a key or a press reached `window`, one of the app's own. In the
-/// box they had left, the person is back in it.
+/// What macOS should restore on the box once `dictation_start` settles.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DictationOpenAction {
+    float: bool,
+    take_keys: bool,
+    back_in_box: bool,
+}
+
+/// Decides whether to re-float, reclaim panel keys, and clear `away` when
+/// dictation finishes opening from the box. `reclaim_keys` is true when the
+/// user answered a permission prompt or recording opened (`Ok` or
+/// `MicrophoneNotAllowed`); false on cancel/timeout/other errors so walking
+/// away from an unanswered prompt never steals focus from another app.
+#[cfg(any(target_os = "macos", test))]
+fn after_dictation_open(visible: bool, away: bool, reclaim_keys: bool) -> DictationOpenAction {
+    if !visible || (away && !reclaim_keys) {
+        return DictationOpenAction {
+            float: false,
+            take_keys: false,
+            back_in_box: false,
+        };
+    }
+    DictationOpenAction {
+        float: true,
+        take_keys: true,
+        back_in_box: away,
+    }
+}
+
+/// Guard held while `dictation_start` is opening from the quick message box.
+/// On macOS it makes room for the microphone permission dialog before opening
+/// and restores floating, non-activating panel keys, and `away` when finished.
+pub(crate) struct DictationOpening<R: Runtime> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    app: Option<AppHandle<R>>,
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    _runtime: std::marker::PhantomData<R>,
+}
+
+/// Marks dictation as opening from the box. When `may_prompt` is true on
+/// macOS, drops `always_on_top` so the system microphone permission alert is
+/// not hidden behind the floating panel.
+pub(crate) fn dictation_opening<R: Runtime>(
+    app: &AppHandle<R>,
+    may_prompt: bool,
+) -> DictationOpening<R> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        if let Some(state) = app.try_state::<QuickMessage>() {
+            state.opening_dictation.fetch_add(1, Ordering::SeqCst);
+        }
+        if may_prompt {
+            let handle = app.clone();
+            if let Err(error) = on_main(app, move || {
+                let Some(state) = handle.try_state::<QuickMessage>() else {
+                    return;
+                };
+                if let Ok(Some(quick)) = state.window(&handle) {
+                    if quick.is_visible().unwrap_or(false) {
+                        unfloat(&quick);
+                    }
+                }
+            }) {
+                eprintln!("[quick-message] the box may cover the system's question: {error}");
+            }
+        }
+        DictationOpening {
+            app: Some(app.clone()),
+        }
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        let _ = (app, may_prompt);
+        DictationOpening {
+            _runtime: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<R: Runtime> DictationOpening<R> {
+    /// Ends the opening phase before `dictation_start` replies to the page.
+    /// Runs synchronously on the macOS main thread so `in-box` and panel keys
+    /// are restored before the frontend leaves `opening`.
+    pub(crate) fn finish(mut self, reclaim_keys: bool) {
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(app) = self.app.take() {
+            if let Some(state) = app.try_state::<QuickMessage>() {
+                state.opening_dictation.fetch_sub(1, Ordering::SeqCst);
+            }
+            let handle = app.clone();
+            if let Err(error) = on_main(&app, move || {
+                finish_dictation_opening(&handle, reclaim_keys);
+            }) {
+                eprintln!("[quick-message] the box stayed unfloated after dictation: {error}");
+            }
+        }
+        #[cfg(not(all(target_os = "macos", not(test))))]
+        {
+            let _ = (&mut self, reclaim_keys);
+        }
+    }
+}
+
+impl<R: Runtime> Drop for DictationOpening<R> {
+    fn drop(&mut self) {
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(app) = self.app.take() {
+            if let Some(state) = app.try_state::<QuickMessage>() {
+                state.opening_dictation.fetch_sub(1, Ordering::SeqCst);
+            }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                finish_dictation_opening(&handle, false);
+            });
+        }
+    }
+}
+
 #[cfg(all(target_os = "macos", not(test)))]
-fn person_touched<R: Runtime>(app: &AppHandle<R>, window: *mut std::ffi::c_void) {
+fn finish_dictation_opening<R: Runtime>(app: &AppHandle<R>, reclaim_keys: bool) {
     let Some(state) = app.try_state::<QuickMessage>() else {
         return;
     };
-    if !state.away.load(Ordering::SeqCst) || window.is_null() {
+    let Ok(Some(quick)) = state.window(app) else {
+        return;
+    };
+    let action = after_dictation_open(
+        quick.is_visible().unwrap_or(false),
+        state.away.load(Ordering::SeqCst),
+        reclaim_keys,
+    );
+    if action.float {
+        float(&quick);
+    }
+    if action.take_keys {
+        if let Err(error) = panel::take_keys(&quick) {
+            eprintln!("[quick-message] the box did not get the keys back: {error}");
+        }
+    }
+    if action.back_in_box {
+        state.person_is(app, true);
+    }
+}
+
+/// macOS: a key or a press reached `window`, one of the app's own. In the
+/// box they had left, the person is back in it; a press on another of the
+/// app's own windows leaves the box even while a helper was dismissing.
+#[cfg(all(target_os = "macos", not(test)))]
+fn person_touched<R: Runtime>(app: &AppHandle<R>, window: *mut std::ffi::c_void, pressed: bool) {
+    let Some(state) = app.try_state::<QuickMessage>() else {
+        return;
+    };
+    if window.is_null() {
         return;
     }
-    let in_box = matches!(
-        state.window(app),
-        Ok(Some(quick)) if quick.is_visible().unwrap_or(false) && quick.ns_window().is_ok_and(|own| own == window)
-    );
-    if in_box {
-        state.person_is(app, true);
+    let Ok(Some(quick)) = state.window(app) else {
+        return;
+    };
+    if !quick.is_visible().unwrap_or(false) {
+        return;
+    }
+    if quick.ns_window().is_ok_and(|own| own == window) {
+        if state.away.load(Ordering::SeqCst) {
+            state.person_is(app, true);
+        }
+        return;
+    }
+    if pressed && !state.away.load(Ordering::SeqCst) {
+        let other_window = app.webview_windows().into_iter().any(|(label, other)| {
+            label != QUICK_MESSAGE_LABEL && other.ns_window().is_ok_and(|own| own == window)
+        });
+        if other_window {
+            person_left(app);
+        }
     }
 }
 
@@ -705,11 +888,19 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
             }
         }
         // macOS: the keys came to the box, or to another of the app's
-        // windows while the box is on screen.
+        // windows while the box is on screen. When a helper is dismissing and
+        // returning activation to this app, AppKit briefly focuses the main
+        // window before `NSWorkspaceDidActivateApplicationNotification` runs
+        // `person_back`; an actual click on that window still leaves via
+        // `person_touched`.
         #[cfg(all(target_os = "macos", not(test)))]
         WindowEvent::Focused(true) if quick => state.person_is(app, true),
         #[cfg(all(target_os = "macos", not(test)))]
-        WindowEvent::Focused(true) => person_left(app),
+        WindowEvent::Focused(true) => {
+            if !lock(&state.over).helper_in_front() {
+                person_left(app);
+            }
+        }
         // A box that hides loses the focus too; only one still on screen
         // lost it to something else.
         WindowEvent::Focused(false) if quick && window.is_visible().unwrap_or(false) => {
@@ -1406,6 +1597,37 @@ mod tests {
             serde_json::to_value(InBox { in_box: false }).unwrap(),
             json!({ "inBox": false })
         );
+    }
+
+    #[test]
+    fn after_dictation_open_restores_the_box_without_stealing_focus_after_a_walk_away() {
+        let none = DictationOpenAction {
+            float: false,
+            take_keys: false,
+            back_in_box: false,
+        };
+        let restore = DictationOpenAction {
+            float: true,
+            take_keys: true,
+            back_in_box: false,
+        };
+        let reclaim = DictationOpenAction {
+            float: true,
+            take_keys: true,
+            back_in_box: true,
+        };
+        // Hidden while opening: never touch the box.
+        assert_eq!(after_dictation_open(false, false, true), none);
+        assert_eq!(after_dictation_open(false, true, true), none);
+        assert_eq!(after_dictation_open(false, false, false), none);
+        // Still visible and person never left: re-float and ensure keys.
+        assert_eq!(after_dictation_open(true, false, true), restore);
+        assert_eq!(after_dictation_open(true, false, false), restore);
+        // Visible, away was set during the prompt, and user answered Allow or Don't Allow:
+        // re-float, reclaim panel keys non-activating, and clear away / emit in-box(true).
+        assert_eq!(after_dictation_open(true, true, true), reclaim);
+        // Visible, away was set, and opening failed/timed out/cancelled: do not steal focus.
+        assert_eq!(after_dictation_open(true, true, false), none);
     }
 
     #[test]

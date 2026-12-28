@@ -27,6 +27,13 @@ const HELPER: &str = if signs_a_release(option_env!("APPLE_SIGNING_IDENTITY")) {
 } else {
     DEVELOPMENT_HELPER
 };
+/// The bundle identifier of the helper app this build opens: release under a
+/// Developer ID, development otherwise (scripts/lib/macos-dictation-helper.mjs).
+pub const HELPER_BUNDLE_ID: &str = if signs_a_release(option_env!("APPLE_SIGNING_IDENTITY")) {
+    "io.hebbian.ade.dictation"
+} else {
+    "io.hebbian.ade.dev.dictation"
+};
 
 const fn signs_a_release(identity: Option<&str>) -> bool {
     const DEVELOPER_ID: &[u8] = b"Developer ID Application: ";
@@ -197,5 +204,11 @@ mod tests {
         ] {
             assert!(!signs_a_release(other), "{other:?}");
         }
+        let expected_bundle_id = if signs_a_release(option_env!("APPLE_SIGNING_IDENTITY")) {
+            "io.hebbian.ade.dictation"
+        } else {
+            "io.hebbian.ade.dev.dictation"
+        };
+        assert_eq!(HELPER_BUNDLE_ID, expected_bundle_id);
     }
 }

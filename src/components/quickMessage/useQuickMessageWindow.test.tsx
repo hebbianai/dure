@@ -610,4 +610,53 @@ describe("dictation opening in the quick message box (#4878)", () => {
 		await personInQuickBox(false);
 		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
 	});
+
+	it("hides on macOS when opening fails while unfocused, and releases refocusing if stopped externally", async () => {
+		dictationIpc.holdStart = true;
+		await shownInFront();
+		fireEvent.click(mic());
+		await settleQuickWindow();
+		await personInQuickBox(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await act(async () => dictationIpc.startGate?.reject("microphone_unavailable"));
+		await settleQuickWindow();
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
+
+		// Now test external stop before in-box(true) arrives after Allow.
+		cleanup();
+		quickWindow.reset();
+		dictationIpc.reset();
+		dictationIpc.holdStart = true;
+		vi.useFakeTimers();
+		await shownInFront();
+		fireEvent.click(mic());
+		await settleQuickWindow();
+		await personInQuickBox(false);
+		await act(async () => dictationIpc.startGate?.resolve());
+		await settleQuickWindow();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// Stopped externally while still refocusing (no inBox(true) arrived):
+		// polling sees recording === null and releases the hold cleanly.
+		dictationIpc.recording = null;
+		await wait(150);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("reclaims window focus on Allow off macOS unless a picture is being taken", async () => {
+		setDesktopPlatform("windows");
+		dictationIpc.holdStart = true;
+		await shownInFront();
+		fireEvent.click(mic());
+		await settleQuickWindow();
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await act(async () => dictationIpc.startGate?.resolve());
+		await settleQuickWindow();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		expect(quickWindow.takeFocus).toHaveBeenCalledTimes(1);
+		await focusQuickWindow(true);
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type QuickMessageSession, useQuickMessageMirror } from "@/components/quickMessage/useQuickMessageMirror";
+import type { MicrophonePhase } from "@/lib/dictation/dictationProvider";
 import {
 	onQuickMessageHidden,
 	onQuickMessageInBox,
@@ -30,6 +31,10 @@ const ANSWER_MS = 2_000;
  * such a key is down and gives it back at its release. */
 const OTHER_PROGRAMS_KEY_MS = 200;
 
+function takeFocus() {
+	quickMessageTakeFocus().catch((error) => console.warn("[quick-message] could not take the focus back", error));
+}
+
 /** The quick message box's window (#3098) and the main window, joined: what
  * the box says goes in order, with the state its words were taken from. One
  * time it comes from hidden is one showing, numbered, though both the
@@ -48,6 +53,9 @@ export function useQuickMessageWindow(me: string): {
 	 * the draft or none taken: the box does not close under it meanwhile,
 	 * and closes then if its window lost the focus (quickMessageFocus.ts). */
 	taking(on: boolean): void;
+	/** Dictation is opening the microphone, listening, or idle: the box stays
+	 * open while opening so a system permission prompt does not close it. */
+	microphone(phase: MicrophonePhase): void;
 	/** Whether the box's draft still takes what was read or taken for it: a
 	 * box the person closed takes nothing more, but for one that hid with a
 	 * Send on its way. */
@@ -70,6 +78,9 @@ export function useQuickMessageWindow(me: string): {
 	const step = useCallback((event: QuickFocusEvent) => {
 		const next = quickFocusAfter(focus.current, event);
 		focus.current = next.focus;
+		// macOS panels reclaim keys natively via panel::take_keys; calling
+		// setFocus() there activates Dure across full-screen Spaces.
+		if (next.takeFocus && detectDesktopPlatform() !== "macos") takeFocus();
 		return next.hide;
 	}, []);
 	const told = useRef(Promise.resolve());
@@ -259,9 +270,7 @@ export function useQuickMessageWindow(me: string): {
 			// Linux: a window manager may give the focus to another window
 			// when the picker closes, and leave the box on top without it,
 			// where Esc never reaches it.
-			if (linux && event.type !== "click") {
-				quickMessageTakeFocus().catch((error) => console.warn("[quick-message] could not take the focus back", error));
-			}
+			if (linux && event.type !== "click") takeFocus();
 		};
 		const touched = () => step({ kind: "touched" });
 		const pickerEvents = ["click", "change", "cancel"] as const;
@@ -313,6 +322,12 @@ export function useQuickMessageWindow(me: string): {
 		},
 		[step, onItsWay],
 	);
+	const microphone = useCallback(
+		(phase: MicrophonePhase) => {
+			if (step({ kind: "microphone", phase, sending: onItsWay() })) now.current.hide();
+		},
+		[step, onItsWay],
+	);
 	const takesIn = useCallback(() => !hidden.current || leaving.current, []);
 	const held = useCallback(
 		(on: boolean) => {
@@ -325,5 +340,5 @@ export function useQuickMessageWindow(me: string): {
 		},
 		[left, step, onItsWay],
 	);
-	return { session, shown, opening, taking, takesIn, held };
+	return { session, shown, opening, taking, microphone, takesIn, held };
 }

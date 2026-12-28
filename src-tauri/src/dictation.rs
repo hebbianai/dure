@@ -6,7 +6,7 @@
 //! traits. Speech is read on this computer and is never sent anywhere: the
 //! one request this module makes is the download of the model's file.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -85,6 +85,9 @@ pub(crate) struct DictationState {
     turns: Mutex<Turns>,
     shelf: OnceLock<Shelf>,
     download: Arc<Download>,
+    /// True once a recording has opened or reported `microphone_not_allowed` in
+    /// this app run, so macOS will not show the first-time permission prompt.
+    permission_answered: AtomicBool,
 }
 
 /// Whose turn it is to dictate. A turn begins with the press, before anything
@@ -395,6 +398,16 @@ pub(crate) async fn dictation_model_download<R: Runtime>(app: AppHandle<R>) -> R
     Ok(())
 }
 
+/// Whether the result of `dictation_start` means the system microphone
+/// permission question has been answered (Allow or Don't Allow, or already
+/// decided), rather than cancelled, timed out, or failed before an answer.
+fn permission_answered(result: &Result<(), String>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(code) => code == DictationError::MicrophoneNotAllowed.code(),
+    }
+}
+
 /// Opens the microphone for `turn`, a number the caller makes up and names to
 /// `dictation_finish` and `dictation_cancel`.
 #[tauri::command]
@@ -407,6 +420,10 @@ pub(crate) async fn dictation_start<R: Runtime>(
     let stop = lock(&state.turns)
         .begin(webview.label(), turn)
         .ok_or_else(|| refused(DictationError::AlreadyRecording))?;
+    let opening = (webview.label() == crate::quick_message::QUICK_MESSAGE_LABEL).then(|| {
+        let may_prompt = !state.permission_answered.load(Ordering::Relaxed);
+        crate::quick_message::dictation_opening(&app, may_prompt)
+    });
     let state_of = app.clone();
     let started = aside(app.clone(), move |dictation| {
         // One whose turn has ended and that nobody closed yet.
@@ -428,6 +445,13 @@ pub(crate) async fn dictation_start<R: Runtime>(
     .await;
     if started.is_err() {
         lock(&state.turns).end(turn);
+    }
+    let answered = permission_answered(&started);
+    if answered {
+        state.permission_answered.store(true, Ordering::Relaxed);
+    }
+    if let Some(opening) = opening {
+        opening.finish(answered);
     }
     started
 }
@@ -640,6 +664,23 @@ mod tests {
         let port = serve(200, vec![7; 1024]);
         let stopped = fetch_locally(port, &mut |_| Err(DictationError::ModelCorrupt));
         assert_eq!(stopped, Err(DictationError::ModelCorrupt));
+    }
+
+    #[test]
+    fn only_success_and_not_allowed_count_as_a_permission_answer() {
+        assert!(permission_answered(&Ok(())));
+        assert!(permission_answered(&Err(
+            DictationError::MicrophoneNotAllowed.code().to_owned()
+        )));
+        for code in [
+            DictationError::NotRecording.code(),
+            DictationError::AlreadyRecording.code(),
+            DictationError::MicrophoneMissing.code(),
+            DictationError::MicrophoneUnavailable("timeout".into()).code(),
+            DictationError::ModelMissing.code(),
+        ] {
+            assert!(!permission_answered(&Err(code.to_owned())), "{code}");
+        }
     }
 
     #[test]

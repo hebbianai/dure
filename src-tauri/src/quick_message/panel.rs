@@ -45,10 +45,11 @@ pub(super) enum Owner {
 
 impl Owner {
     /// Another program by what the system says of it: whether it has a place
-    /// in the Dock (`regular`), and where it is installed.
-    pub(super) fn of(regular: bool, path: Option<&str>) -> Self {
+    /// in the Dock (`regular`), where it is installed, and whether it is one
+    /// of this app's own helpers (`own_helper`, such as Dure Dictation).
+    pub(super) fn of(regular: bool, path: Option<&str>, own_helper: bool) -> Self {
         let helps = |path: &str| path.starts_with("/System/") || path.contains("/Input Methods/");
-        if !regular && path.is_some_and(helps) {
+        if !regular && (own_helper || path.is_some_and(helps)) {
             Self::Helper
         } else {
             Self::App
@@ -94,18 +95,31 @@ impl Front {
             return Came::Stays;
         }
         let helper = std::mem::take(&mut self.helper);
-        let same = self.last.replace((owner, pid)) == Some((owner, pid));
+        let prev = self.last.replace((owner, pid));
+        let same = prev == Some((owner, pid));
+        let back = self.back;
         if owner == Owner::App {
             self.back = Some(pid);
         }
         match owner {
-            _ if same && helper => Came::Back,
+            _ if helper
+                && (same
+                    || owner == Owner::Own
+                    || (matches!(prev, Some((Owner::Own, _))) && back == Some(pid))) =>
+            {
+                Came::Back
+            }
             // The one that has the front already says so again: the word of a
             // switch made just before the box showed comes late.
             _ if same => Came::Stays,
             Owner::Own => Came::Stays,
             Owner::App | Owner::Helper => Came::Left,
         }
+    }
+
+    /// Whether a helper currently holds the front over what the box shows on.
+    pub(super) fn helper_in_front(&self) -> bool {
+        self.helper
     }
 
     /// The box is about to show over what has the front now. Over one of this
@@ -145,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_program_of_the_system_or_an_input_method_is_a_helper() {
+    fn only_a_program_of_the_system_or_an_input_method_or_own_helper_is_a_helper() {
         let helpers = [
             "/System/Library/Input Methods/CharacterPalette.app",
             "/System/Library/CoreServices/UserNotificationCenter.app",
@@ -153,16 +167,36 @@ mod tests {
             "/Users/someone/Library/Input Methods/Other.app",
         ];
         for path in helpers {
-            assert_eq!(Owner::of(false, Some(path)), Owner::Helper, "{path}");
+            assert_eq!(Owner::of(false, Some(path), false), Owner::Helper, "{path}");
         }
-        // An app that only lives in the menu bar has windows to go to.
+        // This app's own background helper (such as Dure Dictation.app) runs
+        // from outside /System/, and is still a helper.
         assert_eq!(
-            Owner::of(false, Some("/Applications/Menu Notes.app")),
+            Owner::of(
+                false,
+                Some("/Users/someone/.dure/dictation/helper/Dure Dictation.app"),
+                true,
+            ),
+            Owner::Helper
+        );
+        assert_eq!(Owner::of(false, None, true), Owner::Helper);
+        // A regular app in the Dock is never a helper.
+        assert_eq!(
+            Owner::of(
+                true,
+                Some("/Users/someone/.dure/dictation/helper/Dure Dictation.app"),
+                true,
+            ),
             Owner::App
         );
-        assert_eq!(Owner::of(false, None), Owner::App);
+        // An app that only lives in the menu bar has windows to go to.
         assert_eq!(
-            Owner::of(true, Some("/System/Applications/TextEdit.app")),
+            Owner::of(false, Some("/Applications/Menu Notes.app"), false),
+            Owner::App
+        );
+        assert_eq!(Owner::of(false, None, false), Owner::App);
+        assert_eq!(
+            Owner::of(true, Some("/System/Applications/TextEdit.app"), false),
             Owner::App
         );
     }
@@ -199,15 +233,18 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_returning_to_the_app_under_a_clicked_box_or_to_this_app_gives_the_box_its_keys_back()
-    {
+    fn a_helper_returning_to_the_app_under_a_clicked_box_or_to_this_app_gives_the_box_its_keys_back(
+    ) {
         // Clicked in the box over App 1 (Own came forward), then a permission
         // prompt took the front and gave it back to App 1.
         let mut front = over(Owner::App, 1);
         front.box_shows();
+        assert!(!front.helper_in_front());
         assert_eq!(front.came(Owner::Own, 9), Came::Stays);
         assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
+        assert!(front.helper_in_front());
         assert_eq!(front.came(Owner::App, 1), Came::Back);
+        assert!(!front.helper_in_front());
         // Going from that helper to a third app still leaves the box.
         assert_eq!(front.came(Owner::Own, 9), Came::Stays);
         assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
@@ -217,6 +254,12 @@ mod tests {
         front.box_shows();
         assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
         assert_eq!(front.came(Owner::Own, 9), Came::Back);
+        // Shown over this app directly (back cleared), returning to another app leaves it.
+        let mut front = over(Owner::App, 1);
+        assert_eq!(front.came(Owner::Own, 9), Came::Stays);
+        front.box_shows();
+        assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
+        assert_eq!(front.came(Owner::App, 1), Came::Left);
     }
 
     #[test]

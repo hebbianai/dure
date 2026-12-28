@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useShownToPerson } from "@/components/workspace/PaneShownContext";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
+import type { MicrophonePhase } from "@/lib/dictation/dictationProvider";
 import { withDictation } from "@/lib/dictation/dictationText";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { composingKey } from "@/lib/ui/imeComposition";
@@ -64,6 +65,7 @@ const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border bor
  * the end of the draft, through the same `onValueChange` as typing. */
 export function ChatComposerShell({
 	onSubmit,
+	onMicrophone,
 	notices,
 	popover,
 	header,
@@ -77,6 +79,8 @@ export function ChatComposerShell({
 	floating = false,
 }: {
 	onSubmit(): void;
+	/** Called when the composer's microphone opens, starts listening, or stops. */
+	onMicrophone?(phase: MicrophonePhase): void;
 	/** The same column as the timeline above it. */
 	layout?: ChatColumnLayout;
 	notices?: ReactNode;
@@ -105,6 +109,7 @@ export function ChatComposerShell({
 	const dictation = useDictation({
 		onScreen: useShownToPerson(),
 		locked,
+		onMicrophone,
 		onText: (said) => {
 			noteUserInput();
 			onValueChange(withDictation(draft.current, said));

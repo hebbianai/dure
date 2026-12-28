@@ -22,6 +22,7 @@ import { useQuickMessagePicture } from "@/components/quickMessage/useQuickMessag
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import type { MicrophonePhase } from "@/lib/dictation/dictationProvider";
 import { t } from "@/lib/i18n";
 import {
 	mirrorFiles,
@@ -63,6 +64,7 @@ export function QuickMessageBox({
 	opening = false,
 	picture,
 	onTaking,
+	onMicrophone,
 	takesIn,
 	onSendHeld,
 }: {
@@ -75,6 +77,8 @@ export function QuickMessageBox({
 	picture?: QuickPicturePort;
 	/** A picture is being taken for the draft, or that ended. */
 	onTaking?(on: boolean): void;
+	/** The box's microphone began opening, started listening, or went idle. */
+	onMicrophone?(phase: MicrophonePhase): void;
 	/** Whether the box's draft still takes what was read or taken for it:
 	 * a box the person closed takes nothing more. Not said: it does. */
 	takesIn?(): boolean;
@@ -302,6 +306,7 @@ export function QuickMessageBox({
 			<ChatComposerShell
 				floating
 				onSubmit={send}
+				onMicrophone={onMicrophone}
 				notices={
 					<>
 						{opening && !state && (

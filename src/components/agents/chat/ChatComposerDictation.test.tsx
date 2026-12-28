@@ -4,7 +4,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposerDictationButton, ChatComposerDictationLine } from "@/components/agents/chat/ChatComposerDictation";
 import { useDictation } from "@/components/agents/chat/useDictation";
-import type { DictationProvider, DictationStatus } from "@/lib/dictation/dictationProvider";
+import type { DictationProvider, DictationStatus, MicrophonePhase } from "@/lib/dictation/dictationProvider";
 import { withDictation } from "@/lib/dictation/dictationText";
 import { t } from "@/lib/i18n";
 import { dismissToast, subscribeToast, type ToastItem } from "@/lib/toast";
@@ -61,15 +61,18 @@ function Composer({
 	provider,
 	disabled,
 	onScreen,
+	onMicrophone,
 }: {
 	provider: DictationProvider;
 	disabled?: boolean;
 	onScreen?: boolean;
+	onMicrophone?(phase: MicrophonePhase): void;
 }) {
 	const [draft, setDraft] = useState("fix this");
 	const dictation = useDictation({
 		provider,
 		onScreen,
+		onMicrophone,
 		locked: disabled,
 		onText: (said) => setDraft((now) => withDictation(now, said)),
 	});
@@ -402,5 +405,66 @@ describe("composer dictation", () => {
 		view.unmount();
 		render(<Composer provider={provider} disabled />);
 		expect(off()).toBe(true);
+	});
+
+	it("reports microphone opening, listening, and idle across finish, cancel, error, external stop, and unmount (#4878)", async () => {
+		// Normal start + finish.
+		const phases: MicrophonePhase[] = [];
+		const normal = fakeProvider();
+		const view = render(<Composer provider={normal.provider} onMicrophone={(phase) => phases.push(phase)} />);
+		await press();
+		await press();
+		expect(phases).toEqual(["opening", "listening", "idle"]);
+		view.unmount();
+
+		// Start rejection.
+		phases.length = 0;
+		const refused = fakeProvider();
+		refused.state.refuse = "microphone_not_allowed";
+		const refusedView = render(<Composer provider={refused.provider} onMicrophone={(phase) => phases.push(phase)} />);
+		await press();
+		expect(phases).toEqual(["opening", "idle"]);
+		refusedView.unmount();
+
+		// Cancel during opening via second click.
+		phases.length = 0;
+		const cancelling = fakeProvider();
+		let openGate = () => {};
+		const slow: DictationProvider = {
+			...cancelling.provider,
+			start: (turn) => new Promise((resolve) => (openGate = () => void cancelling.provider.start(turn).then(resolve))),
+		};
+		const cancelView = render(<Composer provider={slow} onMicrophone={(phase) => phases.push(phase)} />);
+		await press();
+		expect(phases).toEqual(["opening"]);
+		await press();
+		expect(phases).toEqual(["opening", "idle"]);
+		openGate();
+		await wait(0);
+		expect(phases).toEqual(["opening", "idle"]);
+		cancelView.unmount();
+
+		// External stop while listening.
+		phases.length = 0;
+		const external = fakeProvider();
+		const externalView = render(<Composer provider={external.provider} onMicrophone={(phase) => phases.push(phase)} />);
+		await press();
+		expect(phases).toEqual(["opening", "listening"]);
+		external.state.status = { ...external.state.status, recording: null };
+		await wait(150);
+		expect(phases).toEqual(["opening", "listening", "idle"]);
+		externalView.unmount();
+
+		// Unmount while opening.
+		phases.length = 0;
+		const unmounting = fakeProvider();
+		const pending: DictationProvider = {
+			...unmounting.provider,
+			start: () => new Promise(() => {}),
+		};
+		const unmountView = render(<Composer provider={pending} onMicrophone={(phase) => phases.push(phase)} />);
+		await press();
+		unmountView.unmount();
+		expect(phases).toEqual(["opening", "idle"]);
 	});
 });
