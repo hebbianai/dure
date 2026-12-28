@@ -100,7 +100,7 @@ pub(super) trait Vault: SignInStore<Token = Zeroizing<Vec<u8>>> {
 
 impl Vault for SystemSignIns {
     fn temporary_only(&self) -> bool {
-        self.store().is_err()
+        self.store().is_ok_and(|store| store.absent())
     }
     fn index(&self, slot: bool) -> Result<Option<Index>> {
         match self
@@ -111,7 +111,6 @@ impl Vault for SystemSignIns {
                 .map(Some)
                 .map_err(|_| STORAGE),
             Err(StoreError::Missing) => Ok(None),
-
             Err(_) => Err(STORAGE),
         }
     }
@@ -213,7 +212,7 @@ impl<S: Vault> Accounts<S> {
             return Ok(token);
         }
         self.begin_removal(id)?;
-        Err(STORAGE)
+        Err("unavailable")
     }
 
     // The add is the commit. A second desktop cannot concurrently edit this

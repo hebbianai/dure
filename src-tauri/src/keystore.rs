@@ -240,6 +240,16 @@ impl Keystore {
         self.class
     }
 
+    /// An installed but locked store may already contain grants. Only
+    /// positive evidence of absence allows a temporary account instead.
+    pub(crate) fn absent(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Place::System(platform::Store::Login(Some(path))) = &self.place {
+            return matches!(path.try_exists(), Ok(false));
+        }
+        self.class == Class::File
+    }
+
     /// Keeps a new item. It always makes one: an item that is already there
     /// keeps the access its maker gave it, so a program that made one first
     /// could read a secret written into it.

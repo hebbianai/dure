@@ -81,14 +81,17 @@ fn read(
     project: &relay::Project,
     call: impl FnOnce(&[u8]) -> std::result::Result<Answer, oauth::Error>,
 ) -> Answer {
-    let Ok((revision, token)) = with_accounts(app, |book| {
+    let loaded = with_accounts(app, |book| {
         let row = book.find(id)?;
         if !row.active() || !row.projects.contains(project) {
             return Err("unavailable");
         }
         Ok((book.revision, book.token(id)?))
-    }) else {
-        return Answer::Unavailable;
+    });
+    let (revision, token) = match loaded {
+        Ok(pair) => pair,
+        Err("unavailable") => return Answer::Unavailable,
+        Err(_) => return Answer::Retry,
     };
     let answer = call(&token);
     with_accounts(app, |book| {
@@ -105,7 +108,7 @@ fn read(
             Err(_) => Answer::Retry,
         })
     })
-    .unwrap_or(Answer::Unavailable)
+    .unwrap_or(Answer::Retry)
 }
 
 fn get_thread(
