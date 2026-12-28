@@ -7,6 +7,16 @@ use sqlx::Row;
 use crate::error::{map_sqlx, serialization, storage};
 use dure_app::DomainStoreErrorV1;
 
+/// Links each single-child terminal outcome ID (`message.child-result.<digest>`)
+/// that was delivered inside a coalesced batch Message to that batch's
+/// `interaction_id` (`message.child-results.<digest>`), so restarts, `Resting`
+/// wakes, and terminal-to-Chat handoffs track every child durably (#4626).
+pub(crate) const CREATE_TERMINAL_CHILD_DELIVERIES: &str =
+    "CREATE TABLE IF NOT EXISTS child_result_terminal_deliveries (
+    outcome_id TEXT PRIMARY KEY NOT NULL,
+    message_id TEXT NOT NULL
+)";
+
 #[derive(Clone, Debug)]
 pub struct OrchestrationMessageProgressV1 {
     pub receipt: DeliveryReceipt,
@@ -65,6 +75,166 @@ impl crate::SqliteDomainStore {
                 })
             })
             .collect()
+    }
+
+    /// Records which terminal inbox Message (`message_id`) carried each
+    /// single-child outcome ID (`outcome_id`).
+    pub async fn record_terminal_child_deliveries(
+        &self,
+        entries: &[(String, String)],
+    ) -> Result<(), DomainStoreErrorV1> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|error| map_sqlx("write_terminal_child_deliveries", error))?;
+        for (outcome_id, message_id) in entries {
+            sqlx::query(
+                "INSERT OR REPLACE INTO child_result_terminal_deliveries (outcome_id, message_id) \
+                 VALUES (?1, ?2)",
+            )
+            .bind(outcome_id)
+            .bind(message_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| map_sqlx("write_terminal_child_deliveries", error))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|error| map_sqlx("write_terminal_child_deliveries", error))
+    }
+
+    async fn terminal_child_delivery_message_id(
+        &self,
+        outcome_id: &str,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT message_id FROM child_result_terminal_deliveries WHERE outcome_id = ?1",
+        )
+        .bind(outcome_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_terminal_child_delivery", error))
+    }
+
+    /// Whether a terminal parent's inbox already received this child outcome,
+    /// either as its own Message or inside a coalesced batch Message (#4626).
+    pub async fn terminal_child_outcome_delivered(
+        &self,
+        outcome_id: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        if !self
+            .orchestration_message_progress(outcome_id)
+            .await?
+            .is_empty()
+        {
+            return Ok(true);
+        }
+        let Some(message_id) = self.terminal_child_delivery_message_id(outcome_id).await? else {
+            return Ok(false);
+        };
+        Ok(!self
+            .orchestration_message_progress(&message_id)
+            .await?
+            .is_empty())
+    }
+
+    /// Whether a terminal parent already read this child outcome in its inbox,
+    /// either as its own Message or inside a coalesced batch Message (#4626).
+    pub async fn terminal_child_outcome_read(
+        &self,
+        outcome_id: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        if self.orchestration_message_read(outcome_id).await? {
+            return Ok(true);
+        }
+        let Some(message_id) = self.terminal_child_delivery_message_id(outcome_id).await? else {
+            return Ok(false);
+        };
+        self.orchestration_message_read(&message_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStore};
+    use tempfile::TempDir;
+
+    use crate::SqliteDomainStore;
+
+    #[tokio::test]
+    async fn terminal_child_deliveries_survive_reopen_and_v111_migration() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let original = SqliteDomainStore::open(&path).await.unwrap();
+        for statement in [
+            "DROP TABLE IF EXISTS child_result_terminal_deliveries",
+            "UPDATE store_metadata SET schema_version = 111, min_reader_version = 111, min_writer_version = 111",
+        ] {
+            sqlx::query(statement)
+                .execute(&original.pool)
+                .await
+                .unwrap();
+        }
+        original.close().await;
+
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
+        let outcome_a = "message.child-result.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
+        let outcome_b = "message.child-result.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
+        let batch = "message.child-results.cccccccccccccccccccccccccccccccc".to_owned();
+        assert_eq!(
+            migrated
+                .terminal_child_delivery_message_id(&outcome_a)
+                .await
+                .unwrap(),
+            None
+        );
+        migrated
+            .record_terminal_child_deliveries(&[
+                (outcome_a.clone(), batch.clone()),
+                (outcome_b.clone(), batch.clone()),
+            ])
+            .await
+            .unwrap();
+        migrated.close().await;
+
+        let reopened = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            reopened
+                .terminal_child_delivery_message_id(&outcome_a)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(batch.as_str())
+        );
+        assert_eq!(
+            reopened
+                .terminal_child_delivery_message_id(&outcome_b)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(batch.as_str())
+        );
+        // Without an actual opened inbox Message, progress/read remain false.
+        assert!(
+            !reopened
+                .terminal_child_outcome_delivered(&outcome_a)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !reopened
+                .terminal_child_outcome_read(&outcome_a)
+                .await
+                .unwrap()
+        );
     }
 }
 
