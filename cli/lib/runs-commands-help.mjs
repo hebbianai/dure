@@ -79,8 +79,10 @@ and what started it, where its backend records that
 (runtime.projectionContext.lastStart in --json). For Claude and Codex it names
 the model and effort the agent's latest turn ran on, as the provider recorded
 them, and warns when that is not the model the agent is set to (turnModel in
---json: latestTurn, selected, and differs for the warning). It counts messages
-that wait behind a handover or may not have arrived (waitingMessages in
+--json: latestTurn, selected, and differs for the warning).
+When the Host is gone and another agent runs the conversation, show names that
+agent instead of a turn on the superseded Run (supersededBy in --json).
+It counts messages that wait behind a handover or may not have arrived (waitingMessages in
 --json).` },
     { about: ["show"], text: `For a Run that did not launch, show gives the launch state, stage and error.
 It says when folder trust awaits a person (launch in --json). It prints open,
@@ -166,7 +168,8 @@ rename, --name takes plain words in any language.` },
     { about: ["resume"], text: `New terminal agents start in the registered project root (--project, --path
 or current directory) or its existing Git worktree at --worktree PATH, which
 selects the project unless --project is given. Use the original folder and
-owning --account as for dure run. A session holding the conversation blocks
+owning --account as for dure run. A Claude conversation that started in a
+subfolder of the checkout resumes there while it exists. A session holding the conversation blocks
 a start and keeps running. Preview records the plan. Its exact Apply with
 --confirm-restart starts the agent and prints its ID. A running local app
 lists it as for dure run.` },

@@ -1,0 +1,75 @@
+────────────────────────────────────────────────────────────────────────────────
+
+✔ Color | ● Size | ◯ Review
+
+Which size?
+
+❯ 1. Small
+     Small option
+  2. Large
+     Large option
+  3. Type something...
+
+Enter to select | Arrow keys to navigate | 1-9 quick select | n notes | c chat |
+ Esc to cancel
+---
+────────────────────────────────────────────────────────────────────────────────
+
+✔ Color | ✔ Size | ● Shape | ◯ Review
+
+Which shape?
+
+❯ 1. Round
+     Round option
+  2. Square
+     Square option
+  3. Type something...
+
+Enter to select | Arrow keys to navigate | 1-9 quick select | n notes | c chat |
+ Esc to cancel
+---
+────────────────────────────────────────────────────────────────────────────────
+
+✔ Color | ✔ Size | ✔ Shape | ● Review
+
+1. Which color?
+   Red
+
+2. Which size?
+   Small
+
+3. Which shape?
+   Round
+
+❯ 1. Submit
+  2. Cancel
+
+← to go back and edit
+---
+✔ Color | ● Size | ◯ Review
+
+Which size?
+
+❯ 1. Small
+     Small option
+  2. Large
+     Large option
+  3. Type something...
+
+Enter to select | Arrow keys to navigate
+ | 1-9 quick select | n notes | c chat |
+ Esc to cancel
+---
+
+✔ Color | ✔ Size | ● Review
+
+1. Which color?
+   Red
+
+2. Which size?
+   Small
+
+❯ 1. Submit
+  2. Cancel
+
+← to go back and edit

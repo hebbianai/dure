@@ -2,6 +2,7 @@ import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { switchAdmissionRequest } from "./backend-admission.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
@@ -39,7 +40,7 @@ import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-mess
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
-import { exactRunRetry, namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
+import { exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openHolder, runCommandLine, runReference, supersededMessage, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
@@ -123,12 +124,13 @@ function withTypedRunsError(subreport) {
 
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
-  requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
+  requestBackend: requestOnce = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
   presentRuntime = presentAgentRuntime, watch = watchStart, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
   currentDirectory = process.cwd, signal, environment = process.env, now, pause,
   errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
   const [action, selector] = opts.rest;
+  const requestBackend = action === "switch-account" ? switchAdmissionRequest(requestOnce, { pause, signal, now }) : requestOnce;
   const base = { schemaVersion: 1, apiVersion: "dure.runs/v1", action };
   // What was asked, so text can repeat the request for the same Agent.
   const chosenBackend = opts.backendSpecified ? { backendProfileId: opts.backend } : {};
@@ -294,7 +296,7 @@ export async function collectRunsCommand({
       const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
         command, run, settle, permissionOverride }));
-      const report = { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
+      const report = { ...base, ok: recovery.ok, ...owner(), recovery, ...(recovery.supersededBy && { supersededBy: recovery.supersededBy }), ...(!recovery.ok ? { error: recovery.error } : {}) };
       return opts.confirmRestart && recovery.state !== "unchanged" ? withStartWait(report, selected, backend) : report;
     }
     const app = action === "open" ? (typeof descriptor === "function" ? descriptor() : descriptor) : undefined;
@@ -325,19 +327,19 @@ export async function collectRunsCommand({
           resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
         } : undefined }));
-      return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch,
-        ...(!accountSwitch.ok ? { error: accountSwitch.error } : {}) };
+      return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch, ...(accountSwitch.supersededBy && { supersededBy: accountSwitch.supersededBy }), ...(!accountSwitch.ok ? { error: accountSwitch.error } : {}) };
     }
     if (action === "show") {
       const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, runtime.result);
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
-      const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
+      const supersededBy = namedAgent(runtime.result.supersededBy);
+      const [turnModel] = supersededBy ? [] : await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
         ...launch, ...manager, ...(selected.followChecks && { reviewsSupported: supportsReviews(backend) }),
         ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
-        ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
+        ...(supersededBy && { supersededBy }), ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
         ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
@@ -512,6 +514,7 @@ function runsReportText(report, nowMs) {
   if (report.conversationResume) return report.conversationResume.keepsAgent
     ? formatConversationAgentResume(report.conversationResume) : formatRunConversationResume(report.conversationResume);
   const reference = runReference(report);
+  if (report.supersededBy && !report.ok) return formatSupersededRefusal(report, reference);
   if (report.projectMove) return formatAgentProjectMove(report.projectMove, reference);
   if (report.accountSwitch) return formatRunAccountSwitch(report.accountSwitch, reference);
   if (!report.ok) return withAgentId([
@@ -568,7 +571,7 @@ function formatRun(report, reference, nowMs) {
   const hasRuntime = runtime.state !== "unmanaged";
   const applying = runtime.pendingNativeRehost?.state === "applying";
   return withAgentId([
-    ...(hasRuntime ? [
+    ...(report.supersededBy ? [`${reference.name}: ${supersededMessage(report.supersededBy)}`] : hasRuntime ? [
       `${reference.name}: ${applying ? "applying" : runtimeStateLabel(runtime)} runtime selection`,
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
@@ -586,7 +589,7 @@ function formatRun(report, reference, nowMs) {
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
     ] : ["No Run record: launched, resumed or imported by the app."]),
     ...formatAgentManager(report, show),
-    ...(hasRuntime ? [
+    ...(report.supersededBy ? [openHolder(report.supersededBy, reference)] : hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
       ...nativeRehostLines(runtime.pendingNativeRehost, report.continuation),
       ...(report.resumeRefusal ? [report.resumeRefusal.message] : [
