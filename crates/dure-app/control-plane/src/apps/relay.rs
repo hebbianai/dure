@@ -156,13 +156,11 @@ mod tests {
 
     #[test]
     fn snapshots_follow_the_registered_folder_and_durable_scope_not_the_profile_or_slug() {
-        let home = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
+        let home = crate::fixture_files::private_root();
+        let other = crate::fixture_files::private_root();
         let scope = crate::backend_scope::load_or_create(home.path()).unwrap();
         let switched = crate::backend_scope::load_or_create(other.path()).unwrap();
         let register_root = |root: &std::path::Path| {
-            std::fs::set_permissions(root, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-                .unwrap();
             let path = root.join("backend-projects.json");
             crate::project_catalog::register_project(
                 &path,
