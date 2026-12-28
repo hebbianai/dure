@@ -44,8 +44,7 @@
 //! ([`dure_app::cut_turn_only_messages`]). A message its sender deleted
 //! while the turn held it is no message of the turn any more (#4937): the
 //! notice leaves it out, takes the second ID of the first that is left, and
-//! is not given where none is. One deleted while the notice waits leaves it
-//! in the store's write of the delete (#5005). A second ID has none of its own,
+//! is not given where none is. A second ID has none of its own,
 //! so the store does not queue this notice again, and when the turn it began
 //! or joined is cut too, the agent is told of that cut in the plain words,
 //! once.
@@ -144,8 +143,7 @@ pub(super) async fn tell(
     // Given with the messages of the turn, it shows as those.
     let plain = cut.input_id.clone();
     let (input_id, markdown) = cut.input();
-    let with_messages = input_id != plain;
-    let chat_notice = (!with_messages).then(AgentNoticeV1::cut_turn);
+    let chat_notice = (input_id == plain).then(AgentNoticeV1::cut_turn);
     AgentInbox::Conversation(binding.clone())
         .deliver(
             state,
@@ -163,20 +161,6 @@ pub(super) async fn tell(
         )
         .await
         .map_err(|_| Stalled::owed("agent_cut_turn_tell_failed"))?;
-    // A message its sender deleted while the notice was put together is
-    // withdrawn by now: the notice that waits goes on without it (#5005).
-    if with_messages {
-        let session = &binding.interaction_session_id;
-        let left_out = state
-            .store
-            .leave_withdrawn_out_of_waiting_notices(session, now);
-        if left_out.await.unwrap_or(false) {
-            state
-                .agent_conversations
-                .announce_queue_change(session)
-                .await;
-        }
-    }
     Ok(true)
 }
 
