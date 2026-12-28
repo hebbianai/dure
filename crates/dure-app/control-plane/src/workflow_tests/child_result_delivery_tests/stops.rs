@@ -38,6 +38,22 @@ pub(super) async fn stop(state: &ServiceState, agent: &AgentIdV1) {
         .unwrap();
 }
 
+pub(super) async fn stop_terminal(
+    state: &mut ServiceState,
+    agent: &AgentIdV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) {
+    let attempt_id = format!("stop-{agent}");
+    let intent =
+        agent_runtime_close_apply::prepare_close_intent(state, &attempt_id, &stop_body(agent))
+            .await
+            .unwrap();
+    let op = &intent.operation_id;
+    let receipt = stop_receipt(authority, op, Boundary::Unfenced);
+    let _calls = install_stop_broker(state, op, receipt, Boundary::Unfenced);
+    stop(state, agent).await;
+}
+
 pub(super) async fn finish_chat_turn(
     state: &mut ServiceState,
     agent: &AgentIdV1,

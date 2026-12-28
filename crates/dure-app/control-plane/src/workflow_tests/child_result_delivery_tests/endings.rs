@@ -1,5 +1,5 @@
 use super::super::inbox_digest_tests::worker_read;
-use super::stops::{finish_chat_turn, stop, stop_via_api};
+use super::stops::{finish_chat_turn, stop_terminal, stop_via_api};
 use super::*;
 
 async fn spawn_for_session(
@@ -53,7 +53,7 @@ async fn opened_interaction_ids(
 /// control plane sends no duplicate.
 #[tokio::test]
 async fn several_children_ending_together_send_one_message_and_one_wake_to_terminal_lead() {
-    let (_root, state, _, wakes) = fixture_with_delivery(
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed; 3],
         vec![DeliveryOutcome::Succeed; 3],
     )
@@ -69,8 +69,8 @@ async fn several_children_ending_together_send_one_message_and_one_wake_to_termi
     // Mix of Stopped (a, b) and Exited (c) ending together.
     report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
     report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
-    stop(&state, &a.plan.agent_id).await;
-    stop(&state, &b.plan.agent_id).await;
+    stop_terminal(&mut state, &a.plan.agent_id, &auth_a).await;
+    stop_terminal(&mut state, &b.plan.agent_id, &auth_b).await;
     report_child(&state, &auth_c, "exited", "waiting", ("none", None), "1");
 
     let mut deliveries = ChildResultDeliveries::new(&state);
@@ -123,7 +123,7 @@ async fn several_children_ending_together_send_one_message_and_one_wake_to_termi
 /// Message when no sibling remains.
 #[tokio::test]
 async fn children_ending_shortly_apart_while_a_sibling_works_coalesce_after_the_window() {
-    let (_root, state, _, wakes) = fixture_with_delivery(
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed; 3],
         vec![DeliveryOutcome::Succeed; 4],
     )
@@ -145,7 +145,7 @@ async fn children_ending_shortly_apart_while_a_sibling_works_coalesce_after_the_
     let mut pass = HostPass::default();
 
     // Tick 1: alpha stops while beta and gamma still work -> held.
-    stop(&state, &alpha.plan.agent_id).await;
+    stop_terminal(&mut state, &alpha.plan.agent_id, &auth_alpha).await;
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -360,7 +360,7 @@ async fn a_previously_delivered_single_ending_is_not_reannounced_with_a_later_si
 /// batch.
 #[tokio::test]
 async fn an_open_request_is_not_delayed_or_merged_into_an_ending_batch() {
-    let (_root, state, _, wakes) = fixture_with_delivery(
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed; 2],
         vec![DeliveryOutcome::Succeed; 3],
     )
@@ -373,7 +373,7 @@ async fn an_open_request_is_not_delayed_or_merged_into_an_ending_batch() {
     let (asking, auth_asking) = spawn_for_session(&state, "asking").await;
 
     report_child(&state, &auth_ended, "ready", "working", ("none", None), "0");
-    stop(&state, &ended.plan.agent_id).await;
+    stop_terminal(&mut state, &ended.plan.agent_id, &auth_ended).await;
     report_child(
         &state,
         &auth_asking,
@@ -481,7 +481,7 @@ async fn a_chat_child_that_resumes_during_the_ending_window_sends_no_stale_endin
 async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_restart() {
     // 1. Superset after restart: {a, b} flush while c works -> restart + c ends -> only c sent.
     {
-        let (_root, state, _, wakes) = fixture_with_delivery(
+        let (_root, mut state, _, wakes) = fixture_with_delivery(
             vec![LaunchOutcome::Succeed; 3],
             vec![DeliveryOutcome::Succeed; 4],
         )
@@ -495,7 +495,7 @@ async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_re
         let (c, auth_c) = spawn_for_session(&state, "sup-c").await;
 
         report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
-        stop(&state, &a.plan.agent_id).await;
+        stop_terminal(&mut state, &a.plan.agent_id, &auth_a).await;
         report_child(&state, &auth_b, "exited", "waiting", ("none", None), "0");
         report_child(&state, &auth_c, "ready", "working", ("none", None), "0");
 
@@ -538,7 +538,7 @@ async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_re
     // 2. Subset after restart: {chat-a (SessionEnded), b (Stopped)} flush together ->
     // chat-a resumes -> restart -> b is not re-sent alone.
     {
-        let (_root, state, _, wakes) = fixture_with_delivery(
+        let (_root, mut state, _, wakes) = fixture_with_delivery(
             vec![LaunchOutcome::Succeed; 2],
             vec![DeliveryOutcome::Succeed; 3],
         )
@@ -564,7 +564,7 @@ async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_re
             )
             .await;
         report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
-        stop(&state, &b.plan.agent_id).await;
+        stop_terminal(&mut state, &b.plan.agent_id, &auth_b).await;
 
         child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
             .await
@@ -602,7 +602,7 @@ async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_re
 /// Chat is not told about those children again in Chat.
 #[tokio::test]
 async fn a_lead_that_read_a_coalesced_batch_in_terminal_is_not_retold_after_moving_to_chat() {
-    let (_root, state, _, wakes) = fixture_with_delivery(
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed; 2],
         vec![DeliveryOutcome::Succeed; 2],
     )
@@ -617,8 +617,8 @@ async fn a_lead_that_read_a_coalesced_batch_in_terminal_is_not_retold_after_movi
 
     report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
     report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
-    stop(&state, &a.plan.agent_id).await;
-    stop(&state, &b.plan.agent_id).await;
+    stop_terminal(&mut state, &a.plan.agent_id, &auth_a).await;
+    stop_terminal(&mut state, &b.plan.agent_id, &auth_b).await;
 
     child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
@@ -655,7 +655,7 @@ async fn a_lead_that_read_a_coalesced_batch_in_terminal_is_not_retold_after_movi
 /// third child ends before the next pass, only the third child is told.
 #[tokio::test]
 async fn an_interrupted_pass_after_opening_a_batch_only_reports_a_new_third_child() {
-    let (_root, state, _, wakes) = fixture_with_delivery(
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed; 3],
         vec![DeliveryOutcome::Succeed; 4],
     )
@@ -669,7 +669,7 @@ async fn an_interrupted_pass_after_opening_a_batch_only_reports_a_new_third_chil
     let (c, auth_c) = spawn_for_session(&state, "cut-c").await;
 
     report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
-    stop(&state, &a.plan.agent_id).await;
+    stop_terminal(&mut state, &a.plan.agent_id, &auth_a).await;
     report_child(&state, &auth_b, "exited", "waiting", ("none", None), "0");
     report_child(&state, &auth_c, "ready", "working", ("none", None), "0");
 
