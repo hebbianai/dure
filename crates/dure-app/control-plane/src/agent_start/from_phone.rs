@@ -90,7 +90,7 @@ async fn account_name(state: &ServiceState, body: &Value, id: &str) -> String {
         let store = &state.store;
         let profile = (store.provider_credential_profile(&provider, id).await).ok()??;
         let names = store.provider_account_names(&provider).await.ok()?;
-        let generation = Some(profile.credential_generation.as_str());
+        let generation = Some(profile.profile.credential_generation.as_str());
         Some(account_label(&names, id, generation).to_owned())
     };
     name.await.unwrap_or_else(|| id.to_owned())
@@ -149,7 +149,7 @@ pub(crate) async fn end_refused(
     let agent_id = refused.plan.agent_id.clone();
     if refused.state != AgentSpawnJournalStateV1::Failed {
         // The lead hears of the agent that has the task, not of this one's end.
-        if refused.plan.request.parent_claim.is_some() {
+        if refused.plan.request.parent_agent.is_some() {
             let quiet = json!({ "schemaVersion": 1, "operationId": refused.operation_id, "notify": "none" });
             let _ = child_result_policy::invoke(state, child_result_policy::PUT_OPERATION, &quiet)
                 .await;
