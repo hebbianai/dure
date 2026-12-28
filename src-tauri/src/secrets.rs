@@ -4,8 +4,8 @@ use sysinfo::{Pid, ProcessesToUpdate, System};
 
 #[cfg(windows)]
 use hmux_client::{
-    exact_local_process_generation, probe_local_process_generation, LocalProcessGenerationStatus,
-    ProcessDescriptor,
+    LocalProcessGenerationStatus, ProcessDescriptor, exact_local_process_generation,
+    probe_local_process_generation,
 };
 
 const SSH_SECRET_SERVICE: &str = "ai.hebbian.HebbianIDE.ssh";
@@ -32,6 +32,15 @@ impl SecretId {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn entry(id: &SecretId) -> Result<crate::keystore::linux::Entry<'_>, String> {
+    Ok(crate::keystore::linux::Entry::new(
+        SSH_SECRET_SERVICE,
+        id.as_str(),
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
 fn entry(id: &SecretId) -> Result<keyring::Entry, String> {
     keyring::Entry::new(SSH_SECRET_SERVICE, id.as_str())
         .map_err(|error| format!("open system credential store: {error}"))
@@ -162,8 +171,8 @@ pub fn delete_ssh_secret(id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        copy_source_value, copy_ssh_secret, ssh_credential_process_generation,
-        ssh_credential_process_generation_definitely_dead, SecretId, SSH_SECRET_SOURCE_MISSING,
+        SSH_SECRET_SOURCE_MISSING, SecretId, copy_source_value, copy_ssh_secret,
+        ssh_credential_process_generation, ssh_credential_process_generation_definitely_dead,
     };
 
     #[test]
