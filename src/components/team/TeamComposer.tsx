@@ -292,6 +292,8 @@ export function MessageComposer({
 
 	return (
 		<ChatComposerShell
+			key={here}
+			holdSubmit={attachments.holdSubmit}
 			to={to}
 			layout={layout}
 			onSubmit={() => void submit()}

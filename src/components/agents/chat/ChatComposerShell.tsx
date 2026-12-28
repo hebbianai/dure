@@ -63,6 +63,7 @@ const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border bor
  * the cursor and joins the saved draft on Stop. */
 export function ChatComposerShell({
 	onSubmit,
+	holdSubmit,
 	notices,
 	popover,
 	header,
@@ -76,6 +77,7 @@ export function ChatComposerShell({
 	floating = false,
 }: {
 	onSubmit(): void;
+	holdSubmit?(): ((ok: boolean) => void) | undefined;
 	/** The same column as the timeline above it. */
 	layout?: ChatColumnLayout;
 	notices?: ReactNode;
@@ -98,7 +100,7 @@ export function ChatComposerShell({
 	const Place = floating ? Fragment : ChatComposerPlace;
 	const locked = Boolean(textarea.disabled || textarea.readOnly);
 	const { ref, ...field } = textarea;
-	const draft = useDictatedDraft({ value, onValueChange, onSubmit, locked, inputRef: ref });
+	const draft = useDictatedDraft({ value, onValueChange, onSubmit, holdSubmit, locked, inputRef: ref });
 	const { dictation } = draft;
 	const mirror = useRef<HTMLDivElement>(null);
 	const preview = draft.parts?.some((p) => p.kind === "provisional");
@@ -139,7 +141,9 @@ export function ChatComposerShell({
 						{to}
 						{header}
 						<ChatComposerDictationLine dictation={dictation} />
-						<div className="sr-only" role="status">{draft.announcement}</div>
+						<div className="sr-only" role="status">
+							{draft.announcement && <span key={draft.announcement.id}>{draft.announcement.text}</span>}
+						</div>
 						{/* The grid mirror owns intrinsic height without a geometry read;
 						    the sentinel preserves an empty trailing line. */}
 						<div className="grid min-w-0">
@@ -158,26 +162,34 @@ export function ChatComposerShell({
 								ref={draft.field}
 								value={draft.value}
 								onChange={(event) => draft.change(event.target.value, event.target.selectionStart)}
-								onCompositionStart={() => draft.setComposing(true)}
-								onCompositionEnd={() => draft.setComposing(false)}
+								placeholder={t("agents.chat.composerPlaceholder")}
+								aria-label={t("agents.chat.composerLabel")}
+								{...field}
+								onCompositionStart={(event) => {
+									draft.setComposing(true);
+									field.onCompositionStart?.(event);
+								}}
+								onCompositionEnd={(event) => {
+									draft.setComposing(false);
+									field.onCompositionEnd?.(event);
+								}}
 								onScroll={(event) => {
+									field.onScroll?.(event);
 									if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop;
 								}}
 								onKeyDown={(event) => {
+									if (composingKey(event.nativeEvent)) return;
 									// Before the caller's own Escape, which may close the box.
 									stopOnEscape(event);
 									if (event.defaultPrevented) return;
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
-									if (event.key === "Enter" && !event.shiftKey && !composingKey(event.nativeEvent)) {
+									if (event.key === "Enter" && !event.shiftKey) {
 										event.preventDefault();
 										draft.submit();
 									}
 								}}
-								placeholder={t("agents.chat.composerPlaceholder")}
-								aria-label={t("agents.chat.composerLabel")}
 								className={cn("col-start-1 row-start-1 h-full max-h-40 min-h-7 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1 text-[length:inherit] shadow-none focus-visible:ring-0 dark:bg-transparent dark:disabled:bg-transparent", preview && "text-transparent caret-foreground transition-none")}
-								{...field}
 							/>
 						</div>
 						{/* Wrap instead of truncating: in a narrow pane three pills

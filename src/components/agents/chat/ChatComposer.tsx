@@ -1,3 +1,4 @@
+import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { AgentLoadLine } from "@/components/agents/chat/AgentLoadLine";
 import type { IDockviewPanelProps } from "dockview-react";
 import { CornerUpLeft, Square, X, Zap } from "lucide-react";
@@ -143,6 +144,8 @@ export function ChatComposer({
 		!launchControlsPresentation.hidden.has("launch-model");
 	const {
 		draft,
+		draftEpoch,
+		holdSubmit,
 		setDraft,
 		mayEditDraft,
 		draftMoving,
@@ -232,6 +235,8 @@ export function ChatComposer({
 
 	return (
 		<ChatComposerShell
+			key={`${session.draftIdentity.agentId}:${agentChatDraftKey(session.draftIdentity)}:${draftEpoch}`}
+			holdSubmit={holdSubmit}
 			onSubmit={() => void submit()}
 			notices={
 				<>

@@ -433,6 +433,7 @@ function NewComposer({
 		<>
 			{!shown.body.trim() && shown.files.length === 0 && !state.attempt && <WorkNewGreeting />}
 			<ChatComposerShell
+				holdSubmit={attachments.holdSubmit}
 				onSubmit={() => void submit()}
 				notices={
 					<>

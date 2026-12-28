@@ -127,6 +127,7 @@ export function NativeAgentChatComposer({
 		empty,
 	} = send;
 	const draft = chatDraft.draft.text;
+	const draftKey = `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`;
 	const attachments = usePromptAttachments({
 		attachments: chatDraft.draft.attachments,
 		setAttachments: chatDraft.setAttachments,
@@ -134,7 +135,7 @@ export function NativeAgentChatComposer({
 		// when a send starts, the draft moves or the generation ends is dropped.
 		scope:
 			sessionBinding && !sending && !chatDraft.moving
-				? `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`
+				? draftKey
 				: null,
 		onError: setAttachmentError,
 		onAttach: () => setAttachmentError(undefined),
@@ -152,6 +153,8 @@ export function NativeAgentChatComposer({
 
 	return (
 		<ChatComposerShell
+			key={draftKey}
+			holdSubmit={attachments.holdSubmit}
 			onSubmit={() => void submit()}
 			notices={
 				<>

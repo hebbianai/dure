@@ -6,7 +6,7 @@ import {
 	type DictationStatus,
 	nativeDictation,
 } from "@/lib/dictation/dictationProvider";
-import { dictationFailure, withDictation } from "@/lib/dictation/dictationText";
+import { dictationFailure } from "@/lib/dictation/dictationText";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast, showToast } from "@/lib/toast";
@@ -50,7 +50,7 @@ export function useDictation({
 	locked = false,
 	provider = nativeDictation,
 }: {
-	/** Receives what was said, once, when there was something. */
+	/** Receives the final text once, including a successful reading of silence. */
 	onText(text: string): void;
 	/** A composer nobody sees listens to nobody. */
 	onScreen?: boolean;
@@ -60,7 +60,7 @@ export function useDictation({
 }): Dictation {
 	const [phase, setPhase] = useState<DictationPhase>("idle");
 	const [status, setStatus] = useState<DictationStatus | null>(null);
-	const [held, setHeld] = useState("");
+	const [held, setHeld] = useState<string>();
 	const [slow, setSlow] = useState(false);
 	const current = useRef(phase);
 	current.current = phase;
@@ -133,11 +133,14 @@ export function useDictation({
 			const { text } = read;
 			if (!text.trim()) {
 				if (cut === "gone") failed("recording_failed");
-				else showToast(t("agents.chat.dictation.heardNothing"));
+				else {
+					showToast(t("agents.chat.dictation.heardNothing"));
+					if (!gone.current) setHeld("");
+				}
 				return;
 			}
 			if (gone.current) offerCopy(text);
-			else setHeld((now) => withDictation(now, text));
+			else setHeld(text.trim());
 			if (cut === "full") showToast(t("agents.chat.dictation.full"), FULL_NOTICE_MS);
 			else if (cut) showErrorToast(t("agents.chat.dictation.microphoneStopped"));
 		},
@@ -166,8 +169,8 @@ export function useDictation({
 	}, [provider, run, finish, release]);
 
 	useLayoutEffect(() => {
-		if (!held || locked) return;
-		setHeld("");
+		if (held === undefined || locked) return;
+		setHeld(undefined);
 		deliver.current(held);
 	}, [held, locked]);
 
@@ -176,7 +179,7 @@ export function useDictation({
 	}, [provider, failed]);
 
 	const cancel = useCallback(() => {
-		setHeld("");
+		setHeld(undefined);
 		if (current.current === "asking") setPhase("idle");
 		leave.current?.();
 		release();
@@ -245,8 +248,8 @@ export function useDictation({
 	}, [release]);
 
 	const open = phase === "opening" || phase === "listening";
-	const cancellable = open || phase === "reading" || !!held;
-	return { available: provider.available(), phase: held ? "reading" : phase, open, cancellable, slow, status, toggle, download, cancel };
+	const cancellable = open || phase === "reading" || held !== undefined;
+	return { available: provider.available(), phase: held !== undefined ? "reading" : phase, open, cancellable, slow, status, toggle, download, cancel };
 }
 
 /** Its own among all composers of all windows. */

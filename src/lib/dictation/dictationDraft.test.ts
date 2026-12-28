@@ -34,4 +34,13 @@ describe("speech in a draft", () => {
 		expect(typedText(erased.parts)).toBe("go");
 		expect(draftText(followDictation(erased, { settled: "go", provisional: "" }, caret(2)).draft.parts)).toBe("go");
 	});
+
+	it("keeps a cursor moved to the start and a correction of the whole guess", () => {
+		const first = followDictation(typedDraft(""), { settled: "", provisional: "cap" }, caret(0));
+		const next = followDictation(first.draft, { settled: "", provisional: "cat" }, caret(0));
+		expect(next.selection).toEqual(caret(0));
+		const edit = editDictation(next.draft, "car", 3, { start: 0, end: 3 });
+		const last = followDictation(edit, { settled: "cat", provisional: "" }, caret(3));
+		expect(draftText(last.draft.parts)).toBe("car");
+	});
 });
