@@ -324,6 +324,7 @@ async fn agent_load_uses_current_child_names_and_counts_one_delivery_per_batch()
             sender: None,
             stopped_by: None,
             provider: None,
+            from_provider: None,
             summary: None,
         };
         let intent = input_intent(binding, format!("children-{n}"), "done".into()).unwrap();

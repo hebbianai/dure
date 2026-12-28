@@ -160,6 +160,7 @@ impl Agy {
                         .collect(),
                     continue_after_reset,
                     groups: Vec::new(),
+                    go_on_with: None,
                 },
                 100,
             )
