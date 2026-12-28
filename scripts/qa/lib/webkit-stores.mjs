@@ -18,6 +18,7 @@ const apps = new Map([
   ["dev.dure.webview-storage-qa", "fixture"],
 ]);
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/iu;
+const legacyQuietMs = 7 * 24 * 60 * 60 * 1000;
 
 function discover(library, scope, recovered = []) {
   const groups = new Map();
@@ -60,16 +61,23 @@ function storagePath(target) {
   return target.claim?.quarantine ?? target.path;
 }
 
-function checkTrees(group) {
+function checkTrees(group, now) {
+  let newestWriteMs = -Infinity;
   for (const target of group.targets) {
     const path = storagePath(target);
     if (!directDirectory(path)) throw new Error("missing directory");
-    const origins = inspectWebKitTree(path, group.legacy);
+    const { origins, newestWriteMs: written } = inspectWebKitTree(path, group.legacy);
     if (group.legacy && target.data && !origins) throw new Error("no proven origins");
+    if (written > newestWriteMs) newestWriteMs = written;
+  }
+  if (group.legacy && (!Number.isFinite(newestWriteMs) || now - newestWriteMs < legacyQuietMs)) {
+    const error = new Error("written recently");
+    error.reason = "written recently";
+    throw error;
   }
 }
 
-function plan(group, record, scope) {
+function plan(group, record, scope, now) {
   const { targets, kind, outcome } = group;
   group.legacy = record === undefined;
   if (scope && (record?.pid !== process.ppid || record.kind !== kind)) {
@@ -85,9 +93,9 @@ function plan(group, record, scope) {
   }
   try {
     for (const target of targets) target.generation = directoryGeneration(storagePath(target));
-    checkTrees(group);
-  } catch {
-    return outcome("kept", "unsafe directory or unverified origins");
+    checkTrees(group, now);
+  } catch (error) {
+    return outcome("kept", error?.reason ?? "unsafe directory or unverified origins");
   }
   return true;
 }
@@ -104,7 +112,7 @@ function rollback(group, authority, reason) {
   group.outcome("failed", restored ? reason : "restore incomplete, retry qa:webkit:gc --apply");
 }
 
-function applyBatch(batch, { library, rootGeneration, authority, isClosed }) {
+function applyBatch(batch, { library, rootGeneration, authority, isClosed, clock }) {
   const claimed = [];
   for (const group of batch) {
     group.newClaims = [];
@@ -116,10 +124,10 @@ function applyBatch(batch, { library, rootGeneration, authority, isClosed }) {
         });
         group.newClaims.push(target.claim);
       }
-      checkTrees(group);
+      checkTrees(group, clock());
       claimed.push(group);
-    } catch {
-      rollback(group, authority, "directory changed or claim failed");
+    } catch (error) {
+      rollback(group, authority, error?.reason ?? "directory changed or claim failed");
     }
   }
   if (!claimed.length) return;
@@ -145,8 +153,9 @@ function applyBatch(batch, { library, rootGeneration, authority, isClosed }) {
 }
 
 export function cleanupStores(roots, {
-  apply = false, scope, isClosed, authority = directoryGenerationAuthority,
+  apply = false, scope, isClosed, authority = directoryGenerationAuthority, now = Date.now,
 } = {}) {
+  const clock = typeof now === "function" ? now : () => now;
   const { library, registry } = webKitRoots(roots);
   if (!directDirectory(library)) return [];
   const rootGeneration = directoryIdentity(library);
@@ -165,7 +174,7 @@ export function cleanupStores(roots, {
   for (const group of groups) {
     const paths = group.targets.map(({ path }) => relative(library, path));
     group.outcome = (action, reason) => { report.push({ action, paths, reason }); };
-    if (plan(group, recorded.get(group.id), scope)) candidates.push(group);
+    if (plan(group, recorded.get(group.id), scope, clock())) candidates.push(group);
   }
   if (!candidates.length) return report;
   const probes = scope ? candidates.flatMap(({ targets }) => targets.map(storagePath)) : [library];
@@ -195,12 +204,12 @@ export function cleanupStores(roots, {
     batch.push(group);
     descriptors += group.targets.length;
     if (descriptors >= 32) {
-      applyBatch(batch, { library, rootGeneration, authority, isClosed });
+      applyBatch(batch, { library, rootGeneration, authority, isClosed, clock });
       batch.length = 0;
       descriptors = 0;
     }
   }
-  if (batch.length) applyBatch(batch, { library, rootGeneration, authority, isClosed });
+  if (batch.length) applyBatch(batch, { library, rootGeneration, authority, isClosed, clock });
   return report;
 }
 

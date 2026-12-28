@@ -54,10 +54,14 @@ function loopbackFile(path) {
 
 const originContainers = new Set(["Origins", "Default", "OriginStorageManager", "CacheStorage"]);
 
-// Inspect every origin, including partitioned subdirectories. Unknown or
-// incomplete origin records veto the whole store even after a positive match.
+// Inspect every origin, including partitioned subdirectories, and measure the
+// newest write time across the tree. Unknown or incomplete origin records veto
+// the whole store even after a positive match.
 export function inspectWebKitTree(root, legacy) {
-  const device = fs.lstatSync(root).dev;
+  const rootStat = fs.lstatSync(root);
+  const device = rootStat.dev;
+  let newestFileMs = -Infinity;
+  let newestDirMs = rootStat.mtimeMs;
   function visit(directory, container, covered = false) {
     let origins = 0;
     const entries = fs.readdirSync(directory);
@@ -70,11 +74,13 @@ export function inspectWebKitTree(root, legacy) {
       if (stat.dev !== device || (!stat.isDirectory() && !stat.isFile())) {
         throw new Error("unsafe WebKit entry");
       }
+      if (name === ".DS_Store" && stat.isFile()) continue;
+      if (stat.isFile() && stat.mtimeMs > newestFileMs) newestFileMs = stat.mtimeMs;
+      if (stat.isDirectory() && stat.mtimeMs > newestDirMs) newestDirMs = stat.mtimeMs;
       if (!legacy) {
         if (stat.isDirectory()) visit(path);
         continue;
       }
-      if (name === ".DS_Store" && stat.isFile()) continue;
       if (name === "origin") {
         if (!stat.isFile() || !loopbackFile(path)) throw new Error("unproven origin");
         origins++;
@@ -104,5 +110,6 @@ export function inspectWebKitTree(root, legacy) {
     }
     return origins;
   }
-  return visit(root);
+  const origins = visit(root);
+  return { origins, newestWriteMs: Number.isFinite(newestFileMs) ? newestFileMs : newestDirMs };
 }

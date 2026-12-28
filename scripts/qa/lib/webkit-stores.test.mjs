@@ -31,6 +31,17 @@ function origin(store, value) {
   return store;
 }
 
+const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+function ageTree(path, when = eightDaysAgo) {
+  for (const entry of fs.readdirSync(path, { withFileTypes: true })) {
+    const child = join(path, entry.name);
+    if (entry.isDirectory()) ageTree(child, when);
+    else if (entry.isFile()) fs.utimesSync(child, when, when);
+  }
+  fs.utimesSync(path, when, when);
+  return path;
+}
+
 function command(args, environment = env) {
   return spawnSync(process.execPath, args, { encoding: "utf8", env: environment });
 }
@@ -117,7 +128,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
 
   test("shares one live file table during planning and bounds post-claim probes", () => {
     for (let index = 0; index < 12; index++) {
-      origin(join(stores, index.toString(16).padStart(32, "0")), "http://localhost");
+      ageTree(origin(join(stores, index.toString(16).padStart(32, "0")), "http://localhost"));
     }
     const log = () => fs.readFileSync(join(root, "lsof.log"), "utf8").trim().split("\n");
     expect(clean().match(/would remove/gu)).toHaveLength(12);
@@ -125,6 +136,52 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     expect(clean("--apply").match(/removed/gu)).toHaveLength(12);
     expect(log()).toHaveLength(3);
     expect(log().join(" ")).not.toContain("+D");
+  });
+
+  test("keeps unrecorded stores written within seven days across store or caches and rechecks after claim", () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    // 1. Recent file in the unrecorded store itself -> kept ("written recently").
+    const recentStore = ageTree(origin(join(stores, other), "http://localhost"), twoHoursAgo);
+    // 2. Old unrecorded store with a recent file in its paired cache -> kept ("written recently").
+    const secondId = "12345678-abcd-1234-5678-000000000002";
+    const oldStore = ageTree(origin(join(stores, secondId), "http://localhost"));
+    const recentCache = directory(caches, secondId);
+    fs.writeFileSync(join(recentCache, "blob"), "data");
+    ageTree(recentCache, twoHoursAgo);
+    // 3. Recorded exited store written just now -> no 7-day wait, removed immediately.
+    record();
+    const recordedStore = origin(join(stores, uuid), "http://localhost");
+    const recordedCache = directory(caches, uuid);
+    const plan = clean();
+    expect(plan).toContain(`kept  WebKit/dure/WebsiteDataStore/${other} (written recently)`);
+    expect(plan).toContain(`kept  WebKit/dure/WebsiteDataStore/${secondId} (written recently)`);
+    expect(plan).toContain(`kept  Caches/dure/WebKit/WebsiteDataStore/${secondId} (written recently)`);
+    expect(plan).toContain(`would remove  WebKit/dure/WebsiteDataStore/${uuid}`);
+    clean("--apply");
+    expect(fs.existsSync(recentStore)).toBe(true);
+    expect(fs.existsSync(oldStore)).toBe(true);
+    expect(fs.existsSync(recentCache)).toBe(true);
+    expect(fs.existsSync(recordedStore)).toBe(false);
+    expect(fs.existsSync(recordedCache)).toBe(false);
+    // 4. Old unrecorded store + cache that receives a write before post-claim recheck -> rolled back.
+    ageTree(recentCache);
+    const claim = (request) => {
+      const claimed = directoryGenerationAuthority.claim(request);
+      if (request.path === recentCache) fs.writeFileSync(join(claimed.quarantine, "late"), "x");
+      return claimed;
+    };
+    const report = cleanupStores({ library, registry }, {
+      apply: true,
+      isClosed: () => true,
+      authority: { ...directoryGenerationAuthority, claim },
+    });
+    expect(report).toContainEqual(expect.objectContaining({
+      action: "failed",
+      paths: [`WebKit/dure/WebsiteDataStore/${secondId}`, `Caches/dure/WebKit/WebsiteDataStore/${secondId}`],
+      reason: "written recently",
+    }));
+    expect(fs.existsSync(oldStore)).toBe(true);
+    expect(fs.existsSync(recentCache)).toBe(true);
   });
 
   test("uses the macOS account home even with a disposable HOME", () => {
@@ -186,15 +243,18 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
 
   test.each(["prepared", "isolated", "removing"])(
     "rechecks the store and cache before recovering a %s transaction", (state) => {
-      const data = origin(join(stores, uuid), "http://localhost");
-      const cache = directory(caches, uuid);
+      const data = ageTree(origin(join(stores, uuid), "http://localhost"));
+      const cache = ageTree(directory(caches, uuid));
       const claim = directoryGenerationAuthority.claim({
         root: library, rootGeneration: directoryIdentity(library), path: data, generation: directoryGeneration(data),
       });
       const manifest = join(claim.transaction, "claim.json");
       const value = JSON.parse(fs.readFileSync(manifest, "utf8"));
       fs.writeFileSync(manifest, JSON.stringify({ ...value, state }));
-      if (state === "removing") fs.writeFileSync(join(claim.quarantine, "partial"), "");
+      if (state === "removing") {
+        fs.writeFileSync(join(claim.quarantine, "partial"), "");
+        ageTree(claim.quarantine);
+      }
       const before = fs.readFileSync(manifest);
       expect(clean()).toContain("would remove");
       expect(fs.readFileSync(manifest)).toEqual(before);
@@ -215,7 +275,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
   test("never uses a recovery claim to bypass ownership or origin checks", () => {
     const claims = [join(stores, "Default"), join(stores, uuid),
       join(library, "WebKit/io.hebbian.ade/WebsiteDataStore", other)].map((path) => {
-      origin(path, path.endsWith(uuid) ? "https://example.org" : "http://localhost");
+      ageTree(origin(path, path.endsWith(uuid) ? "https://example.org" : "http://localhost"));
       return directoryGenerationAuthority.claim({
         root: library, rootGeneration: directoryIdentity(library), path, generation: directoryGeneration(path),
       });
@@ -228,7 +288,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     record();
     const data = directory(stores, uuid);
     const cache = directory(caches, uuid);
-    const healthy = origin(join(stores, other), "http://localhost");
+    const healthy = ageTree(origin(join(stores, other), "http://localhost"));
     const restore = vi.fn((claim) => {
       if (claim.path === cache) throw new Error("injected failure");
       return directoryGenerationAuthority.restore(claim);
@@ -255,7 +315,8 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     fs.writeFileSync(join(directory(legacy, "LocalStorage"), "http_localhost_5151.localstorage"), "");
     origin(join(legacy, "Origins/top/client"), binaryOrigin("localhost", "[::1]"));
     origin(join(legacy, "OriginStorageManager/site"), "https://[::1]:444");
-    const legacyCache = directory(library, "Caches/dure/WebKit/NetworkCache", other);
+    ageTree(legacy);
+    const legacyCache = ageTree(directory(library, "Caches/dure/WebKit/NetworkCache", other));
     const keep = [
       directory(caches, "Shared"), directory(caches, other.slice(0, -1) + "2"),
       directory(stores, "Default"), directory(stores, other.slice(0, -1) + "3"),
@@ -288,10 +349,12 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
       const store = directory(stores, other.slice(0, -2) + String(index).padStart(2, "0"));
       directory(store, "IndexedDB/http_127.0.0.1_1234");
       origin(join(store, "Origins/top/client"), value);
+      ageTree(store);
     }
     const mixed = origin(join(stores, uuid), "http://localhost");
     directory(mixed, "IndexedDB/v1/https_remote.example_443");
-    const cache = directory(caches, uuid);
+    ageTree(mixed);
+    const cache = ageTree(directory(caches, uuid));
     clean("--apply");
     expect(fs.readdirSync(stores)).toHaveLength(values.length + 1);
     expect(fs.existsSync(cache)).toBe(true);
@@ -308,6 +371,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
       } else {
         origin(join(store, kind, "site"), "http://[::1]:5173");
       }
+      ageTree(store);
       clean("--apply");
       expect(fs.readdirSync(stores)).toEqual([]);
     },
@@ -320,8 +384,8 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     env.FIRST = join(parent, uuid);
     env.SECOND = join(parent, other);
     for (const name of [uuid, other]) {
-      origin(join(stores, name), "http://127.0.0.1:1234");
-      directory(caches, name);
+      ageTree(origin(join(stores, name), "http://127.0.0.1:1234"));
+      ageTree(directory(caches, name));
     }
     clean("--apply");
     for (const name of [uuid, other]) {
@@ -335,7 +399,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
       record();
       fs.writeFileSync(join(root, "lsof"), `#!/bin/sh\n${probe}\n`);
       directory(stores, uuid);
-      origin(join(stores, other), "http://localhost");
+      ageTree(origin(join(stores, other), "http://localhost"));
       clean("--apply");
       expect(fs.readdirSync(stores)).toHaveLength(2);
     },
@@ -408,7 +472,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
   });
 
   test("refuses a replacement directory after planning", () => {
-    const data = origin(join(stores, uuid), "http://localhost");
+    const data = ageTree(origin(join(stores, uuid), "http://localhost"));
     const saved = join(root, "saved");
     const report = cleanupStores({ library, registry }, {
       apply: true,
@@ -426,8 +490,10 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
   test("rejects missing origin metadata alongside valid origins", () => {
     const data = origin(join(stores, uuid), "http://localhost");
     directory(data, "Origins/top/missing");
+    ageTree(data);
     const ambiguous = origin(join(stores, other), "http://localhost");
     fs.writeFileSync(join(ambiguous, "Origins.json"), "https://example.org");
+    ageTree(ambiguous);
     clean("--apply");
     expect(fs.existsSync(data)).toBe(true);
     expect(fs.existsSync(ambiguous)).toBe(true);

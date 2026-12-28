@@ -77,9 +77,12 @@ and shared directories, installed and development bundle IDs, and live
 runners. The onboarding launcher uses a development instance so its journal
 survives restarts.
 
-An unrecorded store needs at least one known origin. All recognized
-LocalStorage and IndexedDB names and WebKit `origin` records, including both
-origins in a binary record, must resolve to `127.0.0.1`, `localhost` or `[::1]`.
+An unrecorded store needs at least one known origin and at least seven days
+since the newest file write across the store and all of its paired caches
+(checked again after claiming, before removal; recorded stores need no wait).
+All recognized LocalStorage and IndexedDB names and WebKit `origin` records,
+including both origins in a binary record, must resolve to `127.0.0.1`,
+`localhost` or `[::1]`.
 An unrecorded cache alone is insufficient. Symlinks, ambiguous origins, an
 open file in either directory or an inconclusive `lsof` check preserve the
 pair. The command scans the live open-file table once for planning and
