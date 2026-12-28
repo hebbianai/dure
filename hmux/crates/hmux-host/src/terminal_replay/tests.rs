@@ -1801,6 +1801,90 @@ fn hidden_framed_editor() -> String {
     format!("\x1b[?25l\x1b[H{rule}\r\n>   Message\r\n{rule}\x1b[2;3H")
 }
 
+/// The first message waits for the editor. As Qwen Code 0.33.1 draws it in a
+/// terminal of 60 columns, and what else may stand there.
+#[test]
+fn qwens_editor_two_columns_in_takes_the_first_message() {
+    let rule = "─".repeat(56);
+    let label = "────── ⏸ Ask permissions (shift + tab to cycle) ──";
+    let named = "  ──────────────────────────────────── Fix login bug ──";
+    let marker =
+        "\x1b[39m  \x1b[38;5;183m> \x1b[4m\x1b[39m \x1b[0m\x1b[38;5;145m Type your message";
+    for (above, line, below, column, takes_it) in [
+        (format!("  {rule}"), marker, format!("  {rule}"), 5, true),
+        (format!("  {rule}"), marker, format!("  {label}"), 5, true),
+        (named.into(), marker, format!("  {label}"), 5, true),
+        (rule.clone(), ">   Message", label.into(), 3, true),
+        // Another place of the cursor, text typed before it, no rule, words
+        // that only start and end alike, another frame, a menu.
+        (format!("  {rule}"), marker, format!("  {label}"), 3, false),
+        (
+            format!("  {rule}"),
+            "  > hello",
+            format!("  {label}"),
+            10,
+            false,
+        ),
+        (format!("  {rule}"), marker, "  ─ ─".into(), 5, false),
+        ("  a".into(), marker, "  a b a".into(), 5, false),
+        (
+            "  Trust this folder?".into(),
+            marker,
+            format!("  {rule}"),
+            5,
+            false,
+        ),
+        (
+            format!("  {rule}"),
+            marker,
+            "  Enter to confirm".into(),
+            5,
+            false,
+        ),
+        (rule.clone(), marker, rule.clone(), 5, false),
+        (
+            format!("  {rule}"),
+            "  > 1. Allow",
+            format!("  {rule}"),
+            5,
+            false,
+        ),
+        (
+            format!("    {rule}"),
+            "    >   Message",
+            format!("    {rule}"),
+            7,
+            false,
+        ),
+    ] {
+        let mut replay =
+            TerminalReplay::new(fence(), 4, 60, TerminalReplayLimits::default()).unwrap();
+        replay
+            .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+                AgentProvider::QwenCode.as_str(),
+                "conversation-1",
+                ProviderConversationIdentitySource::ProviderEvent,
+            ))
+            .unwrap();
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        let screen = format!("\x1b[?1049h\x1b[H{above}\r\n{line}\r\n{below}\x1b[2;{column}H");
+        replay.ingest_output(screen.as_bytes()).unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+            if takes_it {
+                AgentPromptAdmission::Eligible
+            } else {
+                AgentPromptAdmission::Pending
+            },
+            "{above} / {line} / {below} at {column}"
+        );
+    }
+}
+
 #[test]
 fn text_typed_after_a_startup_answer_remains_the_persons_draft() {
     for move_cursor in [false, true] {

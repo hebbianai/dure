@@ -23,7 +23,7 @@ import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { Button, ConfirmationButton } from "@/components/ui/button";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { compactDuration } from "@/lib/ui/moment";
 import {
   claudeCollectorInstall,
@@ -43,7 +43,6 @@ import {
   providerSummaryCounts,
   providersInScope,
   SCANNABLE_PROVIDERS,
-  toggleScanning,
   type UsageScope,
 } from "@/lib/usage/usageScope";
 import { cn } from "@/lib/utils";
@@ -99,25 +98,6 @@ function MiniStat({ icon: Icon, value, label, detail }: { icon: typeof Bot; valu
   );
 }
 
-/** 스캔 대상 토글 버튼. 디자인의 primary/outline 두 벌이 곧 켜짐/꺼짐 상태다. */
-function ScanToggle({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={on}
-      onClick={onClick}
-      className={cn(
-        "flex h-8 shrink-0 items-center justify-center rounded-md px-3 text-xs font-medium",
-        on
-          ? "bg-primary text-primary-foreground hover:bg-primary/90"
-          : "border border-input bg-glass-chrome text-foreground hover:bg-glass-tint-hover",
-      )}
-    >
-      {on ? t("settings.stats.providers.scanning", { name: label }) : t("settings.stats.providers.enable", { name: label })}
-    </button>
-  );
-}
-
 /** 스캔 상태 한 줄.
  *
  *  성공 시각만 들고 "있으면 갱신, 없으면 스캔 중"으로 가르면, 스캔이 실패해도
@@ -168,7 +148,7 @@ function ScanStatusLine({
 
 /** 통계 및 사용량 페이지 — 상단 누적 통계 + 로그 스캔 기반 토큰 사용량. */
 export function StatsPage() {
-  const { stats, accounts, savedScan, setUi, savedDays } = useStatsPageState();
+  const { stats, accounts, providers, savedScan, setUi, savedDays } = useStatsPageState();
   const days = normalizeScanDays(savedDays);
   const setDays = (n: number) => setUi({ usageScanDays: n });
   const [scope, setScope] = useState<UsageScope>("overview");
@@ -182,8 +162,14 @@ export function StatsPage() {
   const loadSeq = useRef(0);
   const load = useCallback((forDays: number) => {
     const seq = ++loadSeq.current;
+    if (!providers.length) {
+      setData(null);
+      setUpdatedAt(null);
+      setScan({ phase: "idle" });
+      return;
+    }
     setScan({ phase: "scanning", startedAt: Date.now(), days: forDays });
-    usageStats(forDays)
+    usageStats(forDays, providers)
       .then((d) => {
         if (seq !== loadSeq.current) return;
         setData(d);
@@ -195,7 +181,7 @@ export function StatsPage() {
         // 실패를 '스캔 중'으로 남겨두면 영원히 도는 것처럼 보인다.
         setScan({ phase: "failed", message: String(error) });
       });
-  }, []);
+  }, [providers]);
 
   const cancelScan = () => {
     // 백엔드 명령 자체를 중단시킬 수는 없다(취소 가능한 IPC가 아니다). 세대를
@@ -220,13 +206,12 @@ export function StatsPage() {
   );
   const [installing, setInstalling] = useState(false);
 
-  // 스코프와 스캔 스위치가 함께 어떤 공급자를 집계할지 정한다.
-  const shown = providersInScope(scope, savedScan);
+  const shown = providersInScope(scope, providers);
   const totals = {
     claude: data?.claude.total ?? 0,
     codex: data?.codex.total ?? 0,
   };
-  const counts = providerSummaryCounts(savedScan, totals);
+  const counts = providerSummaryCounts(providers, totals);
 
   const usage = data
     ? summarizeUsage(
@@ -357,12 +342,26 @@ export function StatsPage() {
                     </ConfirmationButton>
                   )}
                   <RefreshButton
+                    disabled={!providers.length}
                     busy={scan.phase === "scanning"}
                     onClick={() => load(days)}
                   />
                   </div>
                 </div>
-                <ScanStatusLine scan={scan} updatedAt={updatedAt} onRetry={() => load(days)} />
+                {providers.length > 0 && <ScanStatusLine scan={scan} updatedAt={updatedAt} onRetry={() => load(days)} />}
+                {offProviders.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    {offProviders.length === 1
+                      ? t("settings.stats.providers.excluded", { name: usageProviderName(offProviders[0]) })
+                      : t("settings.stats.providers.excludedMany", { names: listOf(offProviders.map(usageProviderName)) })}
+                    <Button type="button" size="xs" variant="outline"
+                      onClick={() => setUi({ usageScanProviders: [...SCANNABLE_PROVIDERS] })}>
+                      {offProviders.length === 1
+                        ? t("settings.stats.providers.include", { name: usageProviderName(offProviders[0]) })
+                        : t("settings.stats.providers.includeAll")}
+                    </Button>
+                  </div>
+                )}
               </div>
 
               {scope !== "overview" ? (
@@ -390,20 +389,8 @@ export function StatsPage() {
                 <div className="flex flex-col gap-1">
                   <span className="text-sm font-medium text-foreground">{t("settings.stats.usage.startTitle")}</span>
                   <span className="text-xs text-muted-foreground">
-                    {offProviders.length > 0
-                      ? t("settings.stats.usage.enableProvidersHint")
-                      : t("settings.stats.usage.autoAggregateHint")}
+                    {t("settings.stats.usage.autoAggregateHint")}
                   </span>
-                  <div className="flex flex-wrap gap-[10px] pt-[10px]">
-                    {SCANNABLE_PROVIDERS.map((p) => (
-                      <ScanToggle
-                        key={p}
-                        label={usageProviderName(p)}
-                        on={isScanning(savedScan, p)}
-                        onClick={() => setUi({ usageScanProviders: toggleScanning(savedScan, p) })}
-                      />
-                    ))}
-                  </div>
                 </div>
               ) : (
                 <>
@@ -474,9 +461,11 @@ export function StatsPage() {
                       </dl>
                     </Card>
                   </div>
-                  <p className="border-t border-border pt-3 text-[11px] leading-relaxed text-muted-foreground">
-                    {t("settings.stats.usage.codexCaveat")}
-                  </p>
+                  {shown.includes("codex") && (
+                    <p className="border-t border-border pt-3 text-[11px] leading-relaxed text-muted-foreground">
+                      {t("settings.stats.usage.codexCaveat")}
+                    </p>
+                  )}
                 </>
               )}
             </Card>
@@ -499,7 +488,6 @@ export function StatsPage() {
                   label={usageProviderName(p)}
                   provider={p}
                   s={data?.[p] ?? EMPTY_STATS}
-                  scanning={isScanning(savedScan, p)}
                   pct={totalTokens > 0 ? ((data?.[p].total ?? 0) / totalTokens) * 100 : 0}
                 />
               ))}

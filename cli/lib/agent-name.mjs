@@ -2,7 +2,7 @@
 // backend that runs it (agent_name.v1). Its Runs list it as `givenName`.
 import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
-import { callerAgent } from "./caller-agent.mjs";
+import { isCallerAgent } from "./caller-agent.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { AGENT_NAME_CAPABILITY } from "./listed-agent-names.mjs";
 import { localBackend } from "./run-parent.mjs";
@@ -15,16 +15,6 @@ const RENAME_REFUSALS = Object.freeze({
     "Nothing was changed.",
 });
 
-/** Whether an agent of this computer asks a server, which can't look up its
- * claim: a Chat agent's tool shell, or a Session callerAgent finds an Agent
- * in or can't say about. */
-async function agentAsks({ environment, loadRegistry, callerBackend, requestBackend }) {
-  const claim = callerClaim(environment);
-  if (!claim || claim.agentId) return Boolean(claim);
-  const caller = await callerAgent({ loadRegistry, environment, callerBackend, requestBackend });
-  return caller.agents.length > 0 || caller.unread !== undefined;
-}
-
 /** Renames the Agent `agentId`: as the agent whose shell this is, else as a
  * person. The local backend looks the shell's claim up (callerClaim); a
  * server, which can't, is told `by: "agent"`. `called` words a refusal. */
@@ -33,8 +23,11 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
   const unsupported = backendCapabilityUnsupported(backend, AGENT_NAME_CAPABILITY, "keep agent names");
   if (unsupported) return { error: unsupported };
   const local = localBackend(backend);
-  const caller = local ? callerClaim(environment) : undefined;
-  const byAgent = !local && await agentAsks({ environment, loadRegistry, callerBackend, requestBackend });
+  const claim = callerClaim(environment);
+  const caller = local ? claim : undefined;
+  // A Chat claim alone can give up a person's rename privilege without a read.
+  const byAgent = !local && (claim?.agentId !== undefined ||
+    await isCallerAgent({ environment, loadRegistry, callerBackend, requestBackend }));
   let response;
   try {
     response = await requestBackend(backend.profile, {

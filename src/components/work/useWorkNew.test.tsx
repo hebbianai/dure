@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/LazyQuickDispatchOverlay";
+import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
+import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWorkNew } from "@/components/work/useWorkNew";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
@@ -84,6 +88,24 @@ beforeEach(() => {
 	});
 });
 afterEach(cleanup);
+
+it("opens the same Work draft from a Space request and a repository's provider options", () => {
+	useWindowSidebarStore.getState().setTab("spaces");
+	render(<LazyQuickDispatchOverlay />);
+	act(() => requestQuickDispatch());
+	expect(useWindowSidebarStore.getState().tab).toBe("work");
+	expect(useWorkNewStore.getState().open).toBe(true);
+	act(() => {
+		useWorkNewStore.getState().close();
+		useWindowSidebarStore.getState().setTab("spaces");
+	});
+	render(<WorktreeAgentDialog desktopId="desk" host={{ id: "ssh", name: "Server" }}
+		initialPath="/repo" initialProvider="kimi" onClose={vi.fn()} />);
+	expect(useWindowSidebarStore.getState().tab).toBe("work");
+	expect(useWorkNewStore.getState()).toMatchObject({
+		open: true, choices: { provider: "kimi", hostId: "ssh", folderPath: "/repo" },
+	});
+});
 
 describe("useWorkNew Auto provider selection (N4)", () => {
 	it("prefers the first installed provider in Auto mode", () => {

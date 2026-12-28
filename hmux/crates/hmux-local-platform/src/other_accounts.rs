@@ -153,17 +153,26 @@ mod tests {
                 .unwrap();
             assert!(done.status.success(), "{done:?}");
         };
-        let count = || {
+        // The ids of the enabled accounts. The test follows its own account by
+        // id, not a count of all of them: a shared machine, such as CI's,
+        // adds accounts of its own meanwhile (two did on 12-28).
+        let enabled = || {
             let accounts = local_accounts().unwrap();
-            accounts.iter().filter(|account| account.enabled).count()
+            accounts
+                .iter()
+                .filter(|account| account.enabled)
+                .map(|account| account.id)
+                .collect::<std::collections::BTreeSet<_>>()
         };
-        let before = count();
+        let before = enabled();
         net(&["dureother", "Aa1!dure-test", "/add"]);
-        let made = (count(), another_account_can_sign_in());
+        let made = (enabled(), another_account_can_sign_in());
         net(&["dureother", "/active:no"]);
-        let disabled = count();
+        let disabled = enabled();
         net(&["dureother", "/delete"]);
-        assert_eq!((made.0, disabled), (before + 1, before));
+        let gone: Vec<_> = made.0.difference(&disabled).collect();
+        assert_eq!(gone.len(), 1, "one account was disabled: {gone:?}");
+        assert!(!before.contains(gone[0]), "the new account counted");
         assert!(made.1.unwrap());
     }
 }
