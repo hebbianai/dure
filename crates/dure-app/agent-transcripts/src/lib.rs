@@ -19,6 +19,7 @@
 //! the process's one registry, which the reader crate owns so that a server's
 //! gateway follows with the same code.
 
+pub mod handover;
 pub use dure_provider_transcript::{follow, person_home};
 
 use dure_provider_profile::background_work::{BackgroundWorkList, read_claude_background_work};
