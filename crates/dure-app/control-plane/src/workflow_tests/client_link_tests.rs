@@ -2009,6 +2009,29 @@ async fn a_refused_login_retries_less_often_up_to_six_hours() {
     keeper.abort();
 }
 
+/// A laptop comes back online while its agent is still locked: the failures
+/// of the outage don't lengthen the first wait after a refusal.
+#[tokio::test]
+async fn a_refused_login_after_an_outage_is_retried_after_one_sweep() {
+    let timing = crate::client_link::LinkTiming {
+        sweep: crate::client_link::LinkTiming::STANDARD.sweep,
+        ..FAST
+    };
+    let (_root, state, log) = linked_with(Remote::LoginDenied, true, timing).await;
+    log.lock().unwrap().unreachable = vec!["remote-a".into()];
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    assert_eq!(parked_after(&state, &log, 0).await, (8, 8));
+    log.lock().unwrap().unreachable.clear();
+    clock_advances(timing.sweep).await;
+    assert_eq!(parked_after(&state, &log, 8).await, (9, 9));
+    clock_advances(timing.sweep - Duration::from_secs(60)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(log.lock().unwrap().opens.len(), 9);
+    clock_advances(Duration::from_secs(60)).await;
+    assert_eq!(parked_after(&state, &log, 9).await, (10, 10));
+    keeper.abort();
+}
+
 #[tokio::test]
 async fn a_refused_login_retries_at_once_after_consent_is_turned_off_and_on() {
     let (_root, state, log) = linked(Remote::LoginDenied).await;

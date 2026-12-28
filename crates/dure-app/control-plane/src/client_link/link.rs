@@ -262,6 +262,8 @@ struct ProfileState {
 
 struct LoginPause {
     inputs: Option<Box<SshLoginInputs>>,
+    /// Refusals only: an outage before one must not lengthen its wait.
+    refusals: u32,
     until: Instant,
 }
 
@@ -503,16 +505,18 @@ impl Links {
         {
             return; // Another connection in flight already counted it.
         }
+        let refusals = profile.denied.as_ref().map_or(0, |pause| pause.refusals);
         let link = &mut profile.link;
         link.last_failure = Some(LinkFailure::LoginDenied);
         let wait = self
             .timing
             .sweep
-            .saturating_mul(2_u32.saturating_pow(link.failures_in_a_row))
+            .saturating_mul(2_u32.saturating_pow(refusals))
             .min(Duration::from_secs(6 * 60 * 60));
         link.failures_in_a_row = link.failures_in_a_row.saturating_add(1);
         profile.denied = Some(LoginPause {
             inputs,
+            refusals: refusals.saturating_add(1),
             until: now + wait,
         });
     }
