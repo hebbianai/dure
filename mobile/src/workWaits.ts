@@ -33,7 +33,7 @@ import {
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import { allowRefusals } from "./allowRefusals";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
-import { limitResetsText, needsPersonParts } from "./agentRowText";
+import { continuesAfterResetText, limitResetsText, needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element, withMessageLang } from "./dom";
@@ -43,7 +43,7 @@ import { type KeyAskCard, keyAskKey, renderKeyAskCard } from "./homeKeyAsk";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import type { ModelOfferPress } from "./modelOfferPresses";
-import { createRequestPresses } from "./requestPress";
+import { createRequestPresses, type RequestPresses } from "./requestPress";
 import type { TextPart } from "./textParts";
 import "./agentChatView.css";
 import "./workWaits.css";
@@ -243,7 +243,7 @@ function failureSentences(
 	const { failure, view } = card;
 	const atLimit = stoppedAtLimit(card);
 	const group = (offered ?? waits)?.group;
-	const resets = group !== undefined || atLimit ? limitResetsText(view.limitResetsAtMs) : undefined;
+	const resets = group !== undefined || atLimit ? (continuesAfterResetText(view.continuesAtMs) ?? limitResetsText(view.limitResetsAtMs)) : undefined;
 	if (group !== undefined) {
 		const [until, then] = waits ? modelWaitKeys(waits.after, waits.told === true) : [];
 		return [
@@ -279,6 +279,8 @@ export function renderFailureRow(
 	card: NeedsYouCard,
 	actions: WaitActions,
 	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
+	/** The presses that place this card, where the list doesn't. */
+	placed: RequestPresses = presses,
 ): HTMLElement {
 	const key = needsYouKey(card);
 	const answer = chatAnswers[key];
@@ -308,7 +310,7 @@ export function renderFailureRow(
 			t(press.moving ? "agents.chat.recovery.goOnWithModelMoving" : "agents.chat.recovery.goOnWithModel", { model: offered.name }),
 		);
 		goOn.type = "button";
-		presses.wire(goOn, key, () => press.moving, press.run);
+		placed.wire(goOn, key, () => press.moving, press.run);
 		item.append(goOn);
 	}
 	const switchAccount = atLimit ? actions.switchAccount?.(card) : undefined;

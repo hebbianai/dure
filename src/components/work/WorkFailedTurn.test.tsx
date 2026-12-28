@@ -838,6 +838,10 @@ it("offers the model to a terminal agent that goes on by itself after the reset,
 	// It still says that it goes on by itself, and no other time.
 	expect(screen.queryByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }))).toBeNull();
 	expect(screen.getByText(t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLang()) }), { exact: false })).toBeTruthy();
+	// The phone is offered the same.
+	const phone = render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer).toMatchObject({ group: claudeGroup, model: "gemini-4-neon" }));
+	phone.unmount();
 	await press(withNeon);
 	expect(switched).toHaveBeenCalledOnce();
 	expect(calls.tell).toHaveBeenCalledOnce();

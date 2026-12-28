@@ -4,6 +4,7 @@ import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { AgentChatLastFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
@@ -166,6 +167,38 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 			{ key: talkKey("cut") },
 		);
 	};
+
+	it("offers the model to an agent that goes on by itself after its limit's reset, with one time (#4621)", () => {
+		const goOnWithModel = { group: "Claude and GPT models", stop: "turn-5", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+		const waits = { continuesAtMs: now + 3_600_000, limitResetsAtMs: now + 3_480_000 };
+		const read = (presentation: object, state = "waiting") => {
+			const node = card(state, presentation);
+			return {
+				node,
+				says: [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent),
+				buttons: [...(node?.querySelectorAll("button") ?? [])],
+			};
+		};
+		const offered = read({ ...waits, goOnWithModel });
+		expect(offered.says).toEqual([
+			t("agents.chat.turnFailure.groupLimit", { model: goOnWithModel.group }),
+			t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(waits.continuesAtMs, "en", now) }),
+		]);
+		expect(offered.buttons.map((each) => each.textContent)).toEqual([t("agents.chat.recovery.goOnWithModel", { model: goOnWithModel.name })]);
+		// A card that just came takes no press yet, nor does one with another offer.
+		expect(offered.buttons[0]?.disabled).toBe(true);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(offered.buttons[0]?.disabled).toBe(false);
+		expect(read({ ...waits, goOnWithModel }).buttons[0]?.disabled).toBe(false);
+		expect(read({ ...waits, goOnWithModel: { ...goOnWithModel, stop: "turn-6" } }).buttons[0]?.disabled).toBe(true);
+
+		const modelChangeWaits = { group: goOnWithModel.group, name: goOnWithModel.name, after: "work", told: true };
+		expect(read({ ...waits, modelChangeWaits }).says[2]).toContain(t("agents.chat.recovery.goOnWithModelThenTold"));
+		// Without a model it needs nobody, and one that waits for no reset has no card.
+		expect(read(waits).node).toBeUndefined();
+		expect(read({ goOnWithModel }).node).toBeUndefined();
+		expect(read({ ...waits, goOnWithModel }, "working").node).toBeUndefined();
+	});
 
 	it("says that an agent with another model wasn't told to go on, and nothing beside another card (#4621)", () => {
 		const goOnUntold = true;
