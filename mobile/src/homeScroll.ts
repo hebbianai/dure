@@ -125,10 +125,13 @@ export function preserveHomeScroll(
 	root: HTMLElement,
 	render: () => void,
 ): void {
-	const previous = root.querySelector(".home__body");
-	const top = previous?.scrollTop ?? 0;
-	const read = previous ? placesRead(previous) : [];
+	// A narrow phone hides the sidebar while reading a match. A hidden
+	// scroll owner cannot hold a scrollTop, even across another render.
+	const previous = root.querySelector<HTMLElement>(".home__body");
+	const saved = previous?.dataset.searchTop;
+	const top = saved !== undefined && !previous?.getClientRects().length ? Number(saved) : previous?.scrollTop ?? 0;
 	const searching = root.querySelector(".work-search__input") !== null;
+	const read = previous && !searching ? placesRead(previous) : [];
 	const focused =
 		document.activeElement instanceof HTMLElement &&
 		root.contains(document.activeElement)
@@ -142,6 +145,13 @@ export function preserveHomeScroll(
 		previous !== null &&
 		(root.querySelector(".work-search__input") !== null) === searching;
 	if (same) refocus?.(root)?.focus({ preventScroll: true });
-	const body = root.querySelector(".home__body");
-	if (body && same) restoreReading(body, top, read);
+	const body = root.querySelector<HTMLElement>(".home__body");
+	if (!body || !same) return;
+	if (!searching) {
+		restoreReading(body, top, read);
+		return;
+	}
+	// With no visible anchor, restoreReading would snap to the first result.
+	if (body.closest(".workspace--detail") && !body.getClientRects().length) body.dataset.searchTop = String(top);
+	else body.scrollTop = top;
 }

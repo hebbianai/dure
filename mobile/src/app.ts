@@ -896,9 +896,11 @@ export function startApp(root: HTMLElement): () => void {
     if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
-    // Search and a failed start's sheet close with the list, and the conversation now open is the one the app opens on next time.
+    // A message keeps its search beside it and on the way back to Work.
     const isList = (screen: State["screen"]) => screen.kind === "home" || screen.kind === "sessions";
-    if (!isList(state.screen)) state = { ...state, workSearch: undefined, ...(isList(prior) ? { failedStartKey: undefined } : {}) };
+    const match = state.screen.kind === "talk" && state.screen.talk.match !== undefined;
+    if (!isList(state.screen)) state = { ...state, workSearch: match ? state.workSearch : undefined, ...(isList(prior) ? { failedStartKey: undefined } : {}) };
+    if (!state.workSearch) home.messages.stop();
     const open = conversationOf(state.screen);
     if (open && !sameConversation(open, state.lastConversation)) {
       state = { ...state, lastConversation: open };
@@ -2365,13 +2367,11 @@ export function startApp(root: HTMLElement): () => void {
         // The conversation beside the list in a wide window, or under it.
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
           (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
-        search: state.workSearch,
+        search: state.workSearch, messages: home.messages,
         // The computers sheet's rows, and how many of them answer.
         computers: footComputers(computers),
         unread,
-        // Not having asked and having asked and found nothing are different
-        // facts, and so is "no server answered". `census.ts` owns that
-        // distinction; this passes its answer through.
+        // The census distinguishes an empty list from an unanswered request.
         emptyMessage:
           reports === undefined
             ? t("아직 세션 목록을 받지 않았습니다")

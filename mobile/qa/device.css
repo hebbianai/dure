@@ -55,6 +55,8 @@
   --background: #fff;
   --foreground: oklch(0.205 0 0);
   --muted-foreground: oklch(0.523 0 0);
+  --surface-sunken: #fdfdfd;
+  --input: oklch(0 0 0 / 10%);
   --primary: var(--foreground);
   --primary-foreground: var(--background);
   --glass-pane: var(--background);

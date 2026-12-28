@@ -84,7 +84,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
   const view = createTalkView({
-    row,
+    row, match: talk.match,
     computer: source.label,
     terminal: () => {
       if (!agentId || !asks || !deps.place?.(source.id)?.reachable) return undefined;
@@ -275,7 +275,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
   } | undefined;
   const keyOf = (screen: ChatOnlyScreen) =>
     "talk" in screen
-      ? screen.talk.key
+      ? (screen.talk.match === undefined ? screen.talk.key : JSON.stringify([screen.talk.key, screen.talk.match]))
       : JSON.stringify([screen.source.id, screen.source.boxId, screen.session.session_id]);
   /** Those left while an answer is on its way, by their rows' keys. */
   const leaving = new Map<string, ChatOnlyController>();

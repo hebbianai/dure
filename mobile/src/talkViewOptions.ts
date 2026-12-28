@@ -12,6 +12,7 @@ import type { QuestionDraft, Unanswered } from "./talkQuestion";
 export interface TalkViewOptions {
 	/** The conversation, as the list had it when it was opened. */
 	readonly row: PersonalTalk["row"];
+	readonly match?: number;
 	/** What the person calls the computer that keeps it. */
 	readonly computer: string;
 	/** Whether files go with an answer, and open from a message: not yet on a

@@ -720,6 +720,76 @@ describe("the Work list over the last conversation", () => {
 		expect(root.querySelector(".work-row--current")).not.toBeNull();
 	});
 
+	it("opens an older Work match in an ended conversation and returns to the same results", async () => {
+		const kept = computer();
+		const first = kept.messages[0];
+		kept.messages.push({ ...first, id: "m-2", seq: 2, body: "Check the **pool timeout**." });
+		for (let seq = 3; seq <= 90; seq++) kept.messages.push({ ...first, id: `m-${seq}`, seq, body: `Reply ${seq}` });
+		const invoke = native.invoke.getMockImplementation()!;
+		const searches: unknown[] = [];
+		native.invoke.mockImplementation(async (command, args) => {
+			if (command === "hub_open") return { ...probe(true), personal_search_v1: true, sessions: [] };
+			const query = (args as { input?: { query?: { read: string; range: "latest" | { after: number } } } })?.input?.query;
+			if (query?.read === "search") {
+				searches.push(query);
+				return { result: { answer: { answer: "found", with: { hits: [kept.messages[1]], complete: true } } } };
+			}
+			if (query?.read === "timeline") {
+				const start = query.range === "latest" ? 40 : query.range.after;
+				const messages = kept.messages.slice(start, start + 50);
+				return { result: { answer: { answer: "messages", with: { messages, more: true } } } };
+			}
+			if (query?.read === "recent") {
+				const recent = await invoke(command, args) as { result: { answer: { with: { items: { with: object[] }[] } } } };
+				Object.assign(recent.result.answer.with.items[0].with[0], { here: false, project: "Atlas" });
+				return recent;
+			}
+			return invoke(command, args);
+		});
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.notify).toBeDefined());
+		kept.notify?.("changed");
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Reply 90"));
+		root.querySelector<HTMLButtonElement>(".work-search")!.click();
+		const input = () => root.querySelector<HTMLInputElement>(".work-search__input")!;
+		input().value = "pool timeout";
+		input().dispatchEvent(new Event("input"));
+		const match = () => root.querySelector<HTMLButtonElement>(".work-match");
+		await vi.waitFor(() => expect(match()?.textContent).toContain("Check the pool timeout."));
+		expect(match()?.querySelector("mark")?.textContent).toBe("pool");
+		expect(match()?.textContent).toContain("Atlas");
+		expect(match()?.textContent).toContain("Laptop");
+		const list = () => root.querySelector<HTMLElement>(".home__body")!;
+		list().scrollTop = 318;
+		match()!.click();
+		const target = () => root.querySelector('.talk [data-seq="2"]');
+		await vi.waitFor(() => expect(target()?.classList.contains("talk__match")).toBe(true));
+		expect(document.activeElement).toBe(target());
+		expect(root.querySelector(".talk")?.textContent).toContain("A or B?");
+		expect(root.querySelector(".talk")?.textContent).toContain("Reply 3");
+		expect(root.querySelector(".talk textarea")).toBeNull();
+		expect(native.invoke.mock.calls.map(([name]) => name)).not.toContain("hub_personal_command");
+		expect(native.invoke.mock.calls.map(([name]) => name)).not.toContain("attach_hub_session");
+		root.querySelector<HTMLButtonElement>(".list-back")!.click();
+		expect(input().value).toBe("pool timeout");
+		expect(list().scrollTop).toBe(318);
+		expect(match()?.textContent).toContain("Check the pool timeout.");
+		expect(searches).toEqual([{ read: "search", text: "pool timeout", kinds: ["dm"], limit: 50 }]);
+	});
+
+	it("still filters rows and names the older computer without sending it a search", async () => {
+		await open();
+		root.querySelector<HTMLButtonElement>(".work-search")!.click();
+		const input = root.querySelector<HTMLInputElement>(".work-search__input")!;
+		input.value = "login";
+		input.dispatchEvent(new Event("input"));
+		expect(root.querySelector(".work-row__name")?.textContent).toBe("login-fix");
+		await vi.waitFor(() => expect(root.querySelector(".work-results [role=status]")?.textContent).toContain("Laptop"));
+		expect(native.invoke.mock.calls).not.toContainEqual(["hub_personal_query", expect.objectContaining({
+			input: expect.objectContaining({ query: expect.objectContaining({ read: "search" }) }),
+		})]);
+	});
+
 	it("leaves Search for the list when a row is opened from it", async () => {
 		await open();
 		root.querySelector<HTMLButtonElement>(".work-search")?.click();

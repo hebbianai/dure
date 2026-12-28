@@ -12,6 +12,7 @@
  * - `finished`: a quiet agent, with `&open` and `&light` for captures;
  * - `search`: Search open, with `&search=<words>` typed and
  *   `&scope=waiting|working|pinned` taken;
+ * - `messages`: same-named agents and a computer that could not be searched;
  * - `servers`: the list at what agents on two servers the laptop reaches
  *   said (#2824), one of them with a long name;
  * - `computers`: the computers sheet over the list, a server the laptop
@@ -28,7 +29,7 @@
  */
 import "../src/styles.css";
 import "./device.css";
-import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
+import { type RecentSource, recentKey, recentList } from "@/lib/team/recentConversations";
 import { noChoices } from "@/lib/work/workSections";
 import { keepWorkChoices, keptWorkChoices } from "../src/personalKept";
 import { renderRemoveAgentConfirm } from "../src/agentRemove";
@@ -133,6 +134,29 @@ let model: CensusModel = {
 		: {}),
 	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
 };
+
+if (scene === "messages") {
+	const replies = [
+		"The timeout only affects invoices with more than a thousand rows.",
+		"The import timeout is now 30 seconds. I added a test for large files.",
+	];
+	const hits = recentList(fixture.said ?? []).filter(({ row }) =>
+		["cnv-billing-lead", "cnv-atlas-lead"].includes(row.conversation),
+	).map((talk, index) => ({
+		talk: { ...talk, row: { ...talk.row, with: talk.row.with.map((party) => ({ ...party, name: "review" })) } },
+		message: {
+			id: `reply-${index}`, conversation: talk.row.conversation, seq: 1, author: talk.row.newest.author,
+			body: replies[index], createdAtMs: now - (index + 1) * 32 * MINUTE, replies: 0, mentions: [], clientId: `post-${index}`,
+		},
+	}));
+	model = { ...model, search: { query: "timeout" }, messages: {
+		look: ({ query }, show) => show({
+			hits: hits.filter(({ message }) => query && message.body.includes(query)),
+			missed: query ? [{ computer: "Workshop", why: "away" }] : [], more: false, pending: false,
+		}),
+		stop: () => {},
+	} };
+}
 
 if (scene === "declined-restart") {
 	// The same ended Run comes back from the computer. Read the phone's saved choice afresh.

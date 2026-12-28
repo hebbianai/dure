@@ -1635,6 +1635,33 @@ describe("Search", () => {
     expect(screen.querySelector(".work-search__input")).toBe(input);
   });
 
+  it("distinguishes matches with the same name, project and computer and opens each by its own sequence", () => {
+    const openTalk = vi.fn();
+    const hits = ["one", "two"].map((id, index) => {
+      const row = said(id, "Done", 1, {
+        with: [{ principal: id, kind: "agent", agentId: id, name: "review", project: "Atlas" }],
+      });
+      return {
+        talk: { key: recentKey("h1", row.conversation), row, source: inbox([row])[0] },
+        message: { id, conversation: row.conversation, seq: index + 1, author: id, body: "A timeout.", mentions: [], clientId: id, createdAtMs: NOW, replies: 0 },
+      };
+    });
+    const screen = renderHomeScreen({
+      ...both({ query: "timeout" }),
+      messages: { look: (_, show) => show({ hits, pending: false, more: false, missed: [] }), stop: vi.fn() },
+    }, { ...noActions, openTalk }, NOW);
+    const buttons = [...screen.querySelectorAll<HTMLButtonElement>(".work-match")];
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].textContent).not.toBe(buttons[1].textContent);
+    for (const [index, button] of buttons.entries()) {
+      expect(button.textContent).toContain("review");
+      expect(button.textContent).toContain("Atlas");
+      expect(button.querySelector("time")?.dateTime).toBe(new Date(NOW).toISOString());
+      button.click();
+      expect(openTalk).toHaveBeenLastCalledWith({ ...hits[index].talk, match: index + 1 });
+    }
+  });
+
   it("clears its words with the clear button, and closes with Cancel", () => {
     const search = vi.fn();
     const typed = vi.fn();

@@ -563,6 +563,25 @@ describe("talkView", () => {
 		styles.remove();
 	});
 
+	it("holds a Work match across a watch update without marking later messages read or caching a partial page", async () => {
+		query.mockResolvedValue(page([message(71, "Before"), message(72, "Target"), message(73, "After")], true));
+		open({ match: 72 });
+		await settle();
+		expect(query).toHaveBeenCalledWith(expect.objectContaining({ read: "timeline", range: { after: 61 } }));
+		expect(words()).toEqual(["Before", "Target", "After"]);
+		expect(host.querySelector(".talk__match")?.getAttribute("data-seq")).toBe("72");
+		view!.told();
+		await settle();
+		expect(words()).toContain("Target");
+		expect(command).not.toHaveBeenCalled();
+		expect(keep).not.toHaveBeenCalled();
+		query.mockResolvedValue(page([message(150, "Current")], true));
+		host.querySelector<HTMLButtonElement>(".talk__latest")!.click();
+		await settle();
+		expect(words()).toEqual(["Current"]);
+		expect(sent("mark_read")).toEqual([{ do: "mark_read", conversation: "cnv-1", seq: 150 }]);
+	});
+
 	it("shows the messages, where the new ones begin, and marks them read", async () => {
 		open();
 		await settle();

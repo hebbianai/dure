@@ -307,6 +307,7 @@ export interface HubSessions extends ListedBoxes {
   readonly personal?: true;
   /** It takes what the person chose or filled in for an agent's question there. */
   readonly personalAnswers?: true;
+  readonly personalSearchV1?: true;
   readonly secretV1?: true;
   readonly secretUntilV1?: true;
   /** It says which message is a newer version of which. */

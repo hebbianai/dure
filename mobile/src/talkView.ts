@@ -93,7 +93,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		return { ...read, messages: read.messages.map(({ threadRoot: _, ...message }) => message) };
 	};
 
-	const keptPage = options.kept && readPage(options.kept.answer);
+	let match = options.match;
+	let jumped = false;
+	const keptPage = match === undefined && options.kept ? readPage(options.kept.answer) : undefined;
 	let pages: MessageWindow | undefined = keptPage && withNewest(undefined, keptPage);
 	let readAtMs = pages && options.kept?.readAtMs;
 	/** The last read did not go through. */
@@ -170,6 +172,16 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		refresh: () => void refresh(),
 	});
 	const { input, send, note, outgoing, status } = frame;
+	const latest = element("button", "agent-chat__older talk__latest", t("talk.match.latest"));
+	latest.type = "button";
+	latest.hidden = match === undefined;
+	latest.addEventListener("click", () => {
+		match = undefined;
+		latest.remove();
+		frame.pin();
+		void refresh();
+	});
+	if (match !== undefined) frame.scroll.after(latest);
 	const files = createTalkFiles({
 		conversation: row.conversation,
 		computer,
@@ -324,7 +336,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const fold = versions.fold(message, item.versions, pages?.older === true);
 				const { newer } = item;
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, message.seq === match]),
 					draw: () => {
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
@@ -357,6 +369,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						}
 						if (fold) drawn.append(fold.draw());
 						if (newer !== undefined) drawn.append(versions.newer(newer));
+						if (message.seq === match) drawn.classList.add("talk__match");
 						drawn.dataset.seq = String(message.seq);
 						return drawn;
 					},
@@ -441,7 +454,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	}
 
 	function paintStatus(): void {
-		const turn = pages && !stale && typeof works === "object" ? works : undefined;
+		const turn = pages && match === undefined && !stale && typeof works === "object" ? works : undefined;
 		if (turn) {
 			// The status is a live region. Leave its loader and unchanged words
 			// mounted when a different row or just the program's report changed.
@@ -464,7 +477,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				if (!stale) parts.push(loader(12));
 				const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
 				parts.push(element("span", undefined, said));
-			} else if (works === true && !stale) {
+			} else if (match !== undefined && !pages.messages.some((message) => message.seq === match)) {
+				parts.push(element("span", undefined, t("talk.match.missing")));
+			} else if (works === true && !stale && match === undefined) {
 				parts.push(loader(12), element("span", undefined, t("chat.status.working")));
 			}
 			status.replaceChildren(...parts);
@@ -536,12 +551,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		// An older loaded page can still show a wait after newer messages arrive.
 		// Follow that page, one bounded read at a time.
 		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]) || hasUnansweredReceipt([message]));
-		const range = waiting ? { after: waiting.seq - 1 } : "latest";
+		// Read around a selected message even if the newest page is far away.
+		const target = match;
+		const range = target !== undefined ? { after: Math.max(0, target - 11) } : waiting ? { after: waiting.seq - 1 } : "latest";
 		const read = await ask(range);
-		if (disposed) return;
+		if (disposed || target !== match) return;
 		stale = read === undefined;
 		if (read) {
 			pages = range === "latest" ? withNewest(pages, read.page) : withPage(pages, range, read.page);
+			if (match !== undefined && range !== "latest" && range.after === 0) pages = { ...pages, older: false };
 			if (range === "latest") {
 				posted = posted.filter((one) => !taken.includes(one));
 				readAtMs = now();
@@ -550,15 +568,21 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (!sending && arrived(answer)) settle();
 		}
 		paint();
+		if (visible && read && match !== undefined && !jumped && frame.list.querySelector(".talk__match")) {
+			jumped = true;
+			frame.goTo(match);
+			frame.stay();
+		}
 		if (visible && read) void secrets?.read();
 		if (read) versions.reached();
 		followWait();
-		void markRead();
+		if (match === undefined) void markRead();
 	}
 
 	async function ask(range: TeamRange): Promise<{ page: TeamMessagePage; answer: unknown } | undefined> {
 		try {
-			reads = options.reads?.();
+			// A previous version must stand in its place when search found it.
+			reads = match === undefined ? options.reads?.() : undefined;
 			const outcome = await options.query({
 				read: "timeline",
 				conversation: row.conversation,
@@ -676,6 +700,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		lost = [];
 		input.value = "";
 		picker.clear();
+		match = undefined;
+		latest.remove();
 		frame.pin();
 		paint();
 		// Until more is known, a person who leaves finds it all here, and an
@@ -766,7 +792,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** Its computer was listed since, and says more of a message than it was asked for. */
 	function readMore(): void {
-		if (visible && (pages || reading) && options.reads?.()?.join() !== reads?.join()) void refresh();
+		if (visible && match === undefined && (pages || reading) && options.reads?.()?.join() !== reads?.join()) void refresh();
 	}
 
 	older.addEventListener("click", () => void showOlder());

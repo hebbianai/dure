@@ -129,7 +129,24 @@
   color: var(--primary-foreground);
 }
 
+.work-match__excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font: 400 calc(14 * var(--type))/1.42 var(--font-ui);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.work-match mark {
+  background: transparent;
+  color: var(--foreground);
+  font-weight: 600;
+}
+
 .work-search__none {
+  overflow-wrap: anywhere;
   margin: 4px 8px;
   color: var(--muted-foreground);
   font: 400 calc(13 * var(--type))/1.4 var(--font-ui);

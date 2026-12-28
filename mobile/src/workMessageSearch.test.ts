@@ -1,0 +1,84 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { PersonalOutcome, PersonalQuery } from "./personalCommands";
+import { createWorkMessageSearch, type WorkMatches } from "./workMessageSearch";
+
+const place = (id: string) => ({ id, hubId: id, label: id });
+const hub = (id: string) => ({
+	hubId: id, hubLabel: id, sessions: [], reachable: true, personal: true as const, personalSearchV1: true as const,
+});
+const page = (answer: string, data: object) => ({ result: { answer: { answer, with: data } } });
+const found = (body: string, createdAtMs = 1) => page("found", {
+	complete: true, hits: [{ id: "m-1", conversation: "same", seq: 1, body, author: "prn-agent", createdAtMs }],
+});
+const recent = (project: string) => page("recent", { items: [{
+	conversation: "same", kind: "dm", with: [{ principal: "prn-agent", kind: "agent", name: "review", project }],
+	newest: { seq: 60, atMs: 100, author: "prn-agent", text: "Done" },
+}] });
+const query = vi.fn<(id: string, query: PersonalQuery) => Promise<PersonalOutcome>>();
+let result: WorkMatches;
+const show = (next: WorkMatches) => { result = next; };
+beforeEach(() => { vi.useFakeTimers(); query.mockReset(); });
+afterEach(() => { vi.useRealTimers(); });
+
+it("keeps same-named agents and matching conversation IDs separate, including past the recent page", async () => {
+	const search = createWorkMessageSearch(query);
+	const hubs = { Desk: hub("Desk"), Lab: hub("Lab"), Broken: hub("Broken"), Away: { ...hub("Away"), reachable: false } };
+	search.observe(Object.keys(hubs).map(place), hubs, {}, new Map());
+	query.mockImplementation(async (id, asked) => {
+		if (id === "Broken") throw new Error("failed");
+		if (asked.read === "recent") return asked.after ? recent(id === "Desk" ? "Atlas" : "Beacon")
+			: page("recent", { items: [], next: { atMs: 100, conversation: "newer" } });
+		return found("pool timeout", id === "Desk" ? 1 : 2);
+	});
+	search.look({ query: "pool" }, show);
+	search.look({ query: " pool\ttimeout " }, show);
+	expect(query).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(300);
+	expect(query.mock.calls.filter(([, asked]) => asked.read === "search")).toHaveLength(3);
+	expect(query.mock.calls.some(([id]) => id === "Away")).toBe(false);
+	expect(result.hits.map(({ talk }) => [talk.source.id, talk.row.with[0].name, talk.row.with[0].project]))
+		.toEqual([["Lab", "review", "Beacon"], ["Desk", "review", "Atlas"]]);
+	expect(result.missed.map(({ computer }) => computer).sort()).toEqual(["Away", "Broken"]);
+	expect(result.pending).toBe(false);
+});
+
+it("searches a shared account once through the pairing that supports it", async () => {
+	const search = createWorkMessageSearch(query);
+	const holder = { hubId: "old", label: "Desk" };
+	search.observe([place("old"), place("new")], {
+		old: { ...hub("old"), personalSearchV1: undefined }, new: hub("new"),
+	}, {}, new Map([["old", holder], ["new", holder]]));
+	query.mockImplementation(async (_, asked) => asked.read === "search" ? found("timeout") : recent("Atlas"));
+	search.look({ query: "timeout" }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	expect(query.mock.calls.map(([id]) => id)).toEqual(["new", "new"]);
+	expect(result.hits[0].talk.source.id).toBe("new");
+	expect(result.missed).toEqual([]);
+});
+
+it("discards late answers on a new query, changed account or removed pairing", async () => {
+	const search = createWorkMessageSearch(query);
+	const observe = (user: string) => search.observe([place("Desk")], {
+		Desk: { ...hub("Desk"), account: { user, host_key_fingerprints: ["key"] } },
+	}, {}, new Map());
+	const finish: (() => void)[] = [];
+	query.mockImplementation(async (_, asked) => asked.read === "search"
+		? new Promise((resolve) => finish.push(() => resolve(found(asked.text))))
+		: recent("Atlas"));
+	observe("first");
+	search.look({ query: "private" }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	search.look({ query: "new" }, show);
+	finish[0]();
+	await vi.advanceTimersByTimeAsync(300);
+	expect(result.hits).toEqual([]);
+	observe("second");
+	finish[1]();
+	await vi.advanceTimersByTimeAsync(300);
+	expect(result.hits).toEqual([]);
+	finish[2]();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(result.hits.map(({ message }) => message.body)).toEqual(["new"]);
+	search.observe([], {}, {}, new Map());
+	expect(result.hits).toEqual([]);
+});
