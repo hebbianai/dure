@@ -811,4 +811,40 @@ describe("dure storage refusals", () => {
     expect(stale.status).toBe(0);
     expect(stale.text).toContain("kept .worktrees/has-env: ignored files: .env, .env.local and 3 more");
   });
+
+  it("offers and removes worktrees whose size was not measured in time without printing 0 KiB", async () => {
+    const partial = structuredClone(inspected);
+    partial.repositories[0].storage.checkouts = [
+      { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+      linked("sized", 0, { reason: "merged", sizeBytes: 12 * GIB }),
+      linked("unsized", 0, { reason: "no_session", sizeBytes: null }),
+    ];
+    partial.repositories.pop();
+    const { text: plan } = await run(["reclaim"], backend(partial));
+    expect(plan).toContain("Reclaimable 2 worktrees, at least 12.0 GiB");
+    expect(plan).toContain("   12.0 GiB  .worktrees/sized    merged");
+    expect(plan).toContain("          —  .worktrees/unsized  no session");
+    expect(plan).not.toContain("0 KiB");
+
+    const allUnsized = structuredClone(partial);
+    allUnsized.repositories[0].storage.checkouts = [
+      { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+      linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+    ];
+    const { text: storageText } = await run([], backend(allUnsized));
+    expect(storageText).toContain("  Reclaimable 1 worktree\n");
+    expect(storageText).not.toContain("Reclaimable 1 worktree, 0 KiB");
+
+    const { text: unsizedPlan } = await run(["reclaim"], backend(allUnsized));
+    expect(unsizedPlan).toContain("Reclaimable 1 worktree\n          —  .worktrees/unsized  merged");
+
+    const { text: jsonPlan } = await run(["reclaim", "--json"], backend(allUnsized));
+    expect(JSON.parse(jsonPlan).reclaimable[0].sizeBytes).toBeNull();
+
+    const fake = backend(allUnsized);
+    const { status, text: removed } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(0);
+    expect(removed).toContain("removed .worktrees/unsized (31.0 GiB)");
+    expect(fake.requests[1].operation).toBe("storage.reclaim");
+  });
 });

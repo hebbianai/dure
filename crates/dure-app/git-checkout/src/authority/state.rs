@@ -725,8 +725,7 @@ pub(super) fn validate_state(
                 "checkout-use reservation disagrees with its initial claim",
             ));
         }
-        let expected = digest_fields(
-            &authority.repository,
+        let expected = authority.digest_fields_local(
             RESERVATION_DOMAIN,
             &[
                 &authority.path_digest,
@@ -752,8 +751,7 @@ pub(super) fn validate_state(
         let instance_digest = state
             .instance_digest()
             .ok_or_else(|| state_error("checkout-use permit lost its instance digest"))?;
-        let expected = digest_fields(
-            &authority.repository,
+        let expected = authority.digest_fields_local(
             PERMIT_DOMAIN,
             &[
                 &authority.path_digest,

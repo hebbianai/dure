@@ -211,6 +211,19 @@ function sum(values) {
   return values.reduce((total, value) => total + value, 0);
 }
 
+function formatWorktreeTotal(checkouts) {
+  const known = checkouts
+    .map((checkout) => checkout.reclaim.sizeBytes)
+    .filter((size) => typeof size === "number");
+  if (known.length === 0) return "";
+  const total = formatBytes(sum(known));
+  return known.length === checkouts.length ? `, ${total}` : `, at least ${total}`;
+}
+
+function formatWorktreeRowSize(sizeBytes) {
+  return typeof sizeBytes === "number" ? formatBytes(sizeBytes) : "—";
+}
+
 function matchingWorktrees(result, predicate, includeIgnored = false) {
   return result.repositories.flatMap((repository) =>
     repository.storage
@@ -335,15 +348,15 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
   const reclaimable = storage.checkouts.filter(isReclaimable);
   if (reclaimable.length > 0) {
     lines.push(
-      `  Reclaimable ${reclaimable.length} worktree${reclaimable.length === 1 ? "" : "s"}, ` +
-        formatBytes(sum(reclaimable.map((checkout) => checkout.reclaim.sizeBytes ?? 0))),
+      `  Reclaimable ${reclaimable.length} worktree${reclaimable.length === 1 ? "" : "s"}` +
+        formatWorktreeTotal(reclaimable),
     );
   }
   const ignored = storage.checkouts.filter(isIgnoredFilesHeld);
   if (ignored.length > 0) {
     lines.push(
-      `  Kept for ignored files ${ignored.length} worktree${ignored.length === 1 ? "" : "s"}, ` +
-        formatBytes(sum(ignored.map((checkout) => checkout.reclaim.sizeBytes ?? 0))),
+      `  Kept for ignored files ${ignored.length} worktree${ignored.length === 1 ? "" : "s"}` +
+        formatWorktreeTotal(ignored),
     );
   }
   const buildOutputs = storage.checkouts.flatMap((checkout) => checkout.reclaimableBuildOutputs ?? []);
@@ -429,13 +442,13 @@ function reclaimCommand(project, backendId, includeIgnored = false) {
 
 function worktreePlanSection(heading, rows, detail) {
   if (rows.length === 0) return [];
-  const total = sum(rows.map((row) => row.checkout.reclaim.sizeBytes ?? 0));
+  const total = formatWorktreeTotal(rows.map((row) => row.checkout));
   const width = Math.max(...rows.map((row) => row.label.length));
   return [
-    `${heading} ${rows.length} worktree${rows.length === 1 ? "" : "s"}, ${formatBytes(total)}`,
+    `${heading} ${rows.length} worktree${rows.length === 1 ? "" : "s"}${total}`,
     ...rows.map(
       (row) =>
-        `  ${formatBytes(row.checkout.reclaim.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(width)}  ${detail(row)}`,
+        `  ${formatWorktreeRowSize(row.checkout.reclaim.sizeBytes).padStart(9)}  ${row.label.padEnd(width)}  ${detail(row)}`,
     ),
   ];
 }
