@@ -257,8 +257,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },
-    scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions"],
-    about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
+    scenes: [
+      "waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions",
+      "claude-menu", "claude-turn-menu", "claude-turn-picked", "claude-confirmed", "claude-narrow",
+    ],
+    about: "A Codex or Claude Chat that takes a pick of its model and effort without a restart: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
   },
   "grok-model-catalog": {
     page: "scripts/qa/grok-model-catalog.fixture.html",
