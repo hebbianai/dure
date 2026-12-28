@@ -380,7 +380,8 @@ const EDITED: &str = "run the tests and fmt";
 /// that began it, one steered into it and an edit of the first: no exit
 /// status says that they went unread, so the store queues none again. The
 /// control plane gives them in one notice, under the second ID of the first,
-/// which waits here ahead of other input: the notice and that input.
+/// which waits here ahead of other input: the notice as the queue keeps it,
+/// and that input.
 /// `deleted_before` is deleted while the turn still holds the messages, and
 /// with `turn_runs` a turn of the new runtime runs when the notice is queued.
 async fn notice_of_a_cut_waits(
@@ -437,7 +438,7 @@ async fn notice_of_a_cut_waits(
         requested_at_ms: 165,
         ..start_turn()
     };
-    store.enqueue_agent_turn(&whole, None).await.unwrap();
+    let whole = store.enqueue_agent_turn(&whole, None).await.unwrap().intent;
     let behind = AgentStartTurnIntentV1 {
         runtime: runtime(2),
         requested_at_ms: 166,
@@ -551,13 +552,23 @@ async fn the_notice_of_a_cut_that_waits_goes_on_without_a_message_deleted_since(
 /// took is. A message deleted then leaves the notice once it waits again
 /// (#5005): when a cloud thread that is busy gives the start back, and when
 /// a running turn's provider refuses the notice as a steer, which leaves it
-/// waiting under a second ID of its own.
+/// waiting under a second ID of its own. The first message's second ID is
+/// the notice's, so the delete leaves the notice withdrawn under its own,
+/// and given back it goes on under the next message's.
 #[tokio::test]
 async fn a_message_deleted_while_a_provider_was_given_the_notice_leaves_it_once_it_waits_again() {
     let first = start_turn().input;
-    let left = dure_app::cut_notice_with_messages(&[first.as_str(), EDITED]);
-    let (session, steered) = (session(), id("client-message-steered"));
-    for busy in [true, false] {
+    let session = session();
+    for (busy, deleted, left) in [
+        (true, "client-message-steered", vec![first.as_str(), EDITED]),
+        (
+            false,
+            "client-message-steered",
+            vec![first.as_str(), EDITED],
+        ),
+        (true, "client-message-1", vec![STEERED]),
+        (false, "client-message-1", vec![STEERED]),
+    ] {
         let root = TempDir::new().unwrap();
         let store = provision(&root.path().join("given-notice.sqlite")).await;
         let (whole, behind) = notice_of_a_cut_waits(&store, None, !busy).await;
@@ -573,8 +584,9 @@ async fn a_message_deleted_while_a_provider_was_given_the_notice_leaves_it_once_
         let given = given.unwrap().expect("the provider is given the notice");
         assert_eq!(given.intent.client_message_id, whole.client_message_id);
 
-        let changed = store.withdraw_held_agent_input(&session, &steered, 191);
-        assert!(!changed.await.unwrap(), "busy {busy}");
+        let message = id(deleted);
+        let changed = store.withdraw_held_agent_input(&session, &message, 191);
+        assert!(!changed.await.unwrap(), "busy {busy}, {deleted}");
         let kept = store.inspect_agent_input(&session, &whole.client_message_id);
         assert_eq!(kept.await.unwrap().unwrap().intent().input, whole.input);
 
@@ -597,44 +609,42 @@ async fn a_message_deleted_while_a_provider_was_given_the_notice_leaves_it_once_
             .complete_agent_turn_effect_with_admission(&refused, admission)
             .await
             .unwrap();
-        let waits = if busy {
-            vec![
-                (whole.client_message_id.to_string(), left.clone()),
-                words(&behind),
-            ]
-        } else {
-            vec![
-                words(&behind),
-                ("client-message-1-queued-queued".to_string(), left.clone()),
-            ]
+        let under = match (deleted == "client-message-1", busy) {
+            (true, _) => "client-message-steered-queued",
+            (false, true) => "client-message-1-queued",
+            (false, false) => "client-message-1-queued-queued",
         };
-        assert_eq!(waiting_words(&store).await, waits, "busy {busy}");
+        let notice = (under.to_string(), dure_app::cut_notice_with_messages(&left));
+        // The start keeps its place ahead of what was queued behind it, and
+        // the refused steer waits behind that.
+        let waits = if busy {
+            vec![notice, words(&behind)]
+        } else {
+            vec![words(&behind), notice]
+        };
+        assert_eq!(waiting_words(&store).await, waits, "busy {busy}, {deleted}");
     }
 }
 
 /// The conversation put the notice together before the sender of one of its
-/// messages deleted that message, and queued it after: the message's words
-/// are in the notice that waits (#5005). Asked once the notice is queued, the
-/// store takes out what is withdrawn by then.
+/// messages deleted that message, and queued it after. The write that queues
+/// it leaves out what is withdrawn by then (#5005), and answers with the
+/// notice as it waits.
 #[tokio::test]
-async fn a_notice_queued_after_a_message_of_it_was_deleted_goes_on_without_that_message() {
+async fn a_notice_queued_after_a_message_of_it_was_deleted_waits_without_that_message() {
     let first = start_turn().input;
-    let session = session();
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("late-notice.sqlite")).await;
     let deleted = Some("client-message-steered");
-    let (whole, behind) = notice_of_a_cut_waits(&store, deleted, false).await;
-    assert_eq!(waiting_words(&store).await, [words(&whole), words(&behind)]);
-
-    let changed = store.leave_out_of_waiting_notices(&session, None, 170);
-    assert!(changed.await.unwrap());
-    let left = dure_app::cut_notice_with_messages(&[first.as_str(), EDITED]);
+    let (queued, behind) = notice_of_a_cut_waits(&store, deleted, false).await;
+    assert_eq!(
+        queued.input,
+        dure_app::cut_notice_with_messages(&[first.as_str(), EDITED])
+    );
     assert_eq!(
         waiting_words(&store).await,
-        [(whole.client_message_id.to_string(), left), words(&behind)]
+        [words(&queued), words(&behind)]
     );
-    let again = store.leave_out_of_waiting_notices(&session, None, 171);
-    assert!(!again.await.unwrap());
 }
 
 /// The frozen provider had taken the person's message and a second one,

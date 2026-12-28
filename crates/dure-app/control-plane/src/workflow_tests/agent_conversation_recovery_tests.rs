@@ -3104,8 +3104,14 @@ async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
         })
         .await;
         let whole = waits().await;
+        // Each delete changes what the queue shows, also where the same
+        // input says less and no row says so: its readers are told.
+        let mut changes = state.agent_conversations.service().subscribe();
+        let mut announced = Vec::new();
         for message in &deleted {
             sender_deletes(&state, &binding, message).await;
+            announced.push(changes.try_recv().is_ok());
+            while changes.try_recv().is_ok() {}
         }
         let waiting = waits().await;
         // The next step starts what waits, and one after it would tell of
@@ -3142,6 +3148,7 @@ async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
             .map(|(id, messages)| (id.to_string(), notice(&messages)))
             .collect();
         assert_eq!(waiting, left, "{deleted:?}");
+        assert!(announced.iter().all(|told| *told), "{deleted:?}");
         let (ids, texts): (Vec<_>, Vec<_>) = left.into_iter().unzip();
         assert_eq!(heard, texts, "{deleted:?}");
         assert_eq!(
