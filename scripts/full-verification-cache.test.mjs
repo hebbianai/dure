@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +26,7 @@ import {
 
 const MiB = 1024 ** 2;
 const RUST = "0123456789abcdef";
+const ZSTD = spawnSync("zstd", ["--version"]).status === 0;
 // Tuesday, 22 December 2026, at the night's start; that week began on Sunday the 20th.
 const TUESDAY = new Date("2026-12-22T14:23:00Z");
 const SUNDAY = new Date("2026-12-27T14:23:00Z");
@@ -196,6 +197,11 @@ describe("what a copy keeps", () => {
     write(path.join(from, "debug/deps/libserde-1.rlib"), "x".repeat(4096));
     write(path.join(from, "CACHEDIR.TAG"), "tag");
     const archive = path.join(root, ARCHIVE);
+    // As the Mac runs it, where zstd is; without it the part keeps no copy.
+    if (!ZSTD) {
+      await expect(packFolder(from, archive)).rejects.toThrow();
+      return;
+    }
     await packFolder(from, archive);
     expect(fs.statSync(archive).size).toBeLessThan(4096);
     const to = path.join(root, "unpacked");
@@ -304,6 +310,19 @@ describe("the part's summary line", () => {
 });
 
 describe("a night of a Mac part", () => {
+  // The archive as tar alone, so that these run where zstd is not; the test
+  // above packs with zstd.
+  const tarred = (args) =>
+    new Promise((resolve, reject) => {
+      const { status, stderr } = spawnSync("tar", args, { encoding: "utf8" });
+      if (status === 0) resolve();
+      else reject(new Error(stderr.trim().split("\n")[0] || `tar exited with ${status}`));
+    });
+  const pack = (folder, archive) => tarred(["-cf", archive, "-C", folder, "."]);
+  const unpack = (archive, folder) => {
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    return tarred(["-xf", archive, "-C", folder]);
+  };
   const night = ({ event = "schedule", now = TUESDAY, copies = [] } = {}) => {
     const root = scratch();
     const cwd = path.join(root, "repository");
@@ -336,7 +355,7 @@ describe("a night of a Mac part", () => {
       }
       return Response.json({ artifacts: copies.map((name, index) => ({ id: 80 + index, name, expired: false, workflow_run: { id: 8 } })) });
     };
-    const step = (command, extra = {}) => run(command, "app-core", { environment: { ...environment, ...extra }, now, fetch, cwd });
+    const step = (command, extra = {}) => run(command, "app-core", { environment: { ...environment, ...extra }, now, fetch, cwd, pack, unpack });
     const outputs = () =>
       Object.fromEntries(
         fs
@@ -351,7 +370,7 @@ describe("a night of a Mac part", () => {
       const from = path.join(root, "last-night");
       for (const [file, text] of Object.entries(files)) write(path.join(from, file), text);
       fs.mkdirSync(path.join(temp, DOWNLOAD));
-      await packFolder(from, path.join(temp, DOWNLOAD, ARCHIVE));
+      await pack(from, path.join(temp, DOWNLOAD, ARCHIVE));
     };
     const keys = cacheKeys({ part: "app-core", workflowText: "name: Full verification of main\n", lockfiles: [], target, now });
     return { step, outputs, summary, target, temp, download, network, restoreKey: keys.restoreKey };
@@ -373,8 +392,10 @@ describe("a night of a Mac part", () => {
     await step("pack");
     expect(outputs().save).toBe("true");
     const unpacked = path.join(temp, "check");
-    await unpackArchive(path.join(temp, ARCHIVE), unpacked);
+    await unpack(path.join(temp, ARCHIVE), unpacked);
     expect(tree(unpacked)).toEqual(["debug/deps/libproc_macro2-3.rlib", "debug/deps/libserde-1.rlib"]);
+    // The unpacked folder goes once it is packed, for room on the runner's disk.
+    expect(fs.existsSync(path.join(temp, STAGING))).toBe(false);
     await step("report", { JOB_STATUS: "success", ARTIFACT_ID: "91" });
     expect(summary()).toBe("**Build cache:** Used the week's newest copy; cargo rebuilt what changed since. Saved tonight's copy, 0 MiB.");
   });
@@ -411,7 +432,9 @@ describe("a night of a Mac part", () => {
   });
 
   it("builds clean on the Sunday night run, reads no copy, and saves the week's first", async () => {
-    const { step, outputs, summary, target, restoreKey } = night({ now: SUNDAY, copies: ["anything"] });
+    // A copy that would fit the week is there, and is not read.
+    const week = night({ now: SUNDAY }).restoreKey;
+    const { step, outputs, summary, target, restoreKey } = night({ now: SUNDAY, copies: [`${week}000000000000`] });
     await step("plan");
     expect(outputs()).toEqual({
       restore: "false",
@@ -434,6 +457,10 @@ describe("a night of a Mac part", () => {
     write(path.join(failed.target, "debug/deps/libserde-1.rlib"), "built");
     await failed.step("pack");
     expect(failed.outputs().save).toBe("true");
+    await failed.step("report", { JOB_STATUS: "failure", ARTIFACT_ID: "95" });
+    expect(failed.summary()).toBe(
+      "**Build cache:** Not used: no copy yet this week for this part, toolchain and workflow, so a clean build. Saved tonight's copy, 0 MiB.",
+    );
     const { step, outputs, summary, target } = night();
     await step("plan");
     // The part stopped before cargo built anything but the target's tag.
@@ -469,7 +496,7 @@ describe("a night of a Mac part", () => {
     await broken.step("adopt");
     expect(tree(broken.target)).toEqual([]);
     await broken.step("report", { JOB_STATUS: "success" });
-    expect(broken.summary()).toMatch(/^\*\*Build cache:\*\* Not used: the week's newest copy could not be unpacked \(.+\), so a clean build\./);
+    expect(broken.summary()).toMatch(/^\*\*Build cache:\*\* Not used: the week's newest copy could not be unpacked \(.+\S\), so a clean build\./);
   });
 
   it("saves nothing from a run started by hand", async () => {

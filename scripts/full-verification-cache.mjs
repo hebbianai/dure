@@ -204,7 +204,7 @@ function pipeline(script, args, { timeoutMs = PACK_MS } = {}) {
     child.on("close", (status, signal) => {
       clearTimeout(timer);
       if (status === 0) resolve();
-      else reject(new Error(signal ? `it ran out of time after ${timeoutMs / 60_000} minutes` : errors.trim().split("\n")[0] || `it exited with ${status}`));
+      else reject(new Error(signal ? `it ran out of time after ${timeoutMs / 60_000} minutes` : errors.trim().split("\n")[0].trim() || `it exited with ${status}`));
     });
   });
 }
@@ -323,7 +323,9 @@ export async function run(
       output({ restore: false }, environment);
     }
   } else if (command === "adopt") {
-    // After the restore step: the copy it downloaded goes into the target.
+    // After the restore step: the copy it downloaded goes into the target. A
+    // step that ends before it says what it used keeps this line.
+    record({ used: "Not used: the downloaded copy could not be taken in, so a clean build" });
     try {
       await unpack(path.join(temp, DOWNLOAD, ARCHIVE), staging);
       try {
@@ -356,6 +358,8 @@ export async function run(
         throw new Error(`tonight's copy could not be packed (${message(error)})`);
       }
       decision = { save: true, size: fs.statSync(archive).size };
+      // Room on the runner's disk for the upload.
+      remove(staging);
     } catch (error) {
       decision = { save: false, reason: `No copy saved: ${message(error)}` };
     }
