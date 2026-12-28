@@ -106,8 +106,7 @@ that (runtime.projectionContext.lastStart in --json).
 For Claude and Codex it names the model and effort the agent's latest turn ran on, as
 the provider recorded them, and warns when that is not the model the agent is set to
 (turnModel in --json: latestTurn, selected, and differs for the warning).
-It says how many messages wait behind a handover for an agent without an inbox, and how
-many may not have arrived (waitingMessages in --json). It never prints their text.
+It counts messages that wait behind a handover or may not have arrived (waitingMessages in --json).
 For a Run that did not launch, show names the launch state, the stage and the error,
 and says when it waits for the person to trust its folder (launch in --json). It
 prints the open, switch-account and resume commands only for an Agent whose runtime
@@ -639,10 +638,9 @@ export async function collectRunsCommand({
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
       const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
-      const waitingMessages = await readWaitingMessages(backend, selected.agentId, { requestBackend });
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, ...(turnModel ? { turnModel } : {}),
-        ...(waitingMessages && { waitingMessages }), ...(refused && { resumeRefusal: refused }),
+        ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
+        ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
         ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
@@ -878,8 +876,7 @@ function formatRun(report, reference, nowMs) {
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report, reference),
     ...formatLastStart(runtime, nowMs),
-    ...formatTurnModel(report.turnModel, nowMs),
-    ...formatWaitingMessages(report.waitingMessages),
+    ...formatTurnModel(report.turnModel, nowMs), ...formatWaitingMessages(report.waitingMessages),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
       `Operation: ${run.operationId}`,

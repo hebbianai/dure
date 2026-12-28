@@ -58,6 +58,6 @@ describe("dure runs show says what waits behind a handover (#4782)", () => {
 
   it("says nothing when the request fails", async () => {
     const backend = { profile: { id: "local", expected: { capabilities: [CAPABILITY] } } };
-    expect(await readWaitingMessages(backend, "agent-1", { requestBackend: async () => { throw new Error("gone"); } })).toBeNull();
+    expect(await readWaitingMessages(backend, "agent-1", { requestBackend: async () => { throw new Error("gone"); } })).toEqual({});
   });
 });

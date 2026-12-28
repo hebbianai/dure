@@ -6,13 +6,13 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 const CAPABILITY = "agent_runtime.load.v1";
 const count = (value) => Number.isSafeInteger(value) && value > 0 ? value : 0;
 
-/** The counts, or null when there are none or the backend cannot say, as one
- * that predates them. */
+/** The report's `waitingMessages`, the counts, or nothing when there are none
+ * or the backend cannot say, as one that predates them. */
 export async function readWaitingMessages(backend, agentId, {
   requestBackend = performBackendProfileRequest,
 } = {}) {
   const profile = backend?.profile;
-  if (!profile || backend.error || !profile.expected?.capabilities?.includes(CAPABILITY)) return null;
+  if (!profile || backend.error || !profile.expected?.capabilities?.includes(CAPABILITY)) return {};
   try {
     const response = await requestBackend(profile, {
       operation: CAPABILITY,
@@ -22,14 +22,14 @@ export async function readWaitingMessages(backend, agentId, {
     const messages = response?.result?.load?.messages;
     const waiting = count(messages?.waiting);
     const unconfirmed = count(messages?.unconfirmed?.count);
-    if (!waiting && !unconfirmed) return null;
-    return {
+    if (!waiting && !unconfirmed) return {};
+    return { waitingMessages: {
       ...(waiting && { waiting }),
       ...(unconfirmed && { unconfirmed: { count: unconfirmed,
         state: messages.unconfirmed.state === "other_conversation" ? "other_conversation" : "uncertain" } }),
-    };
+    } };
   } catch {
-    return null;
+    return {};
   }
 }
 
