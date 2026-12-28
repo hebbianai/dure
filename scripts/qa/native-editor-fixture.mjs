@@ -117,7 +117,7 @@ export async function checkEditor({ provider, binary, version, args = [], config
     const request = Buffer.from(JSON.stringify({
       schema: "hmux-managed-create-v1", schemaVersion: 1, idempotencyKey: sessionId,
       sessionId, workspaceId: sessionId + "-workspace", providerId: provider, permissionMode: "default",
-      providerCwd: workspace, initialRows: 40, initialColumns: 100,
+      providerCwd: workspace, initialRows: 40, initialColumns: provider === "command-code" ? 80 : 100,
       command: ["python3", bridge, executable, ...args],
     }));
     const frame = Buffer.alloc(4 + request.length);
@@ -195,7 +195,13 @@ export async function checkEditor({ provider, binary, version, args = [], config
       advanceModel, editorIdle, reportsFocus: false, multilineLong });
     const examples = provider === "continue" ? ["ask @bob"] :
       ["Tell me what happens after /clear", "Tell me what happens after /quit", "review @src/app"];
+    const mention = "@src/app.py\n고쳐줘";
+    if (provider === "cline") examples.push(mention);
+    if (provider === "command-code") {
+      examples.push("review @", ...[78, 153, 225, 297, 299, 300].map((n) => "x".repeat(n)));
+    }
     for (const text of [
+      "/Users/x/log.txt shows an error",
       "Please explain how this project maps an incoming message to a running editor and how the editor handles a terminal with a narrow width for developers.",
       "See src/" + "a".repeat(96), ...examples,
     ]) {
@@ -204,7 +210,15 @@ export async function checkEditor({ provider, binary, version, args = [], config
       await advanceModel();
       await waitFor(() => editorIdle(count), "completed literal message");
       assert.equal(requests.length, count);
-      assert.equal(prompt(requests.at(-1)), text);
+      if (text === mention) {
+        // Cline attaches the referenced file as a separate context block.
+        const content = lastUserContent(requests.at(-1));
+        assert.equal(content.length, 2);
+        assert.equal(content[0].text, text);
+        assert.match(content[1].text, /^<file_content [^>]*app\.py">/);
+      } else {
+        assert.equal(prompt(requests.at(-1)), text);
+      }
     }
     // Interrupt a real stream. Its cancellation proves Escape reached
     // the agent before the follow-up, even without a turn hook.

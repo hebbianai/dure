@@ -208,13 +208,17 @@ fn a_managed_editor_must_be_identified_before_the_first_byte() {
 }
 
 #[test]
-fn autocomplete_guard_is_inside_the_body_or_refuses_before_the_first_byte() {
+fn autocomplete_guard_is_inside_the_body_once_even_when_a_write_would_block() {
     let path = format!("See src/{}", "a".repeat(96));
-    let padded = format!("\x1b[200~{path} \x1b[201~");
+    let wrapped = format!("\x1b[200~{path}\x1b[201~");
     let limit = "word ".repeat(59) + "limit";
     let unpadded = format!("\x1b[200~{limit}\x1b[201~");
+    let slash = format!("{:<50}", "/clear");
+    let indented = format!("{:<50}", "  /clear");
+    let file = "/Users/x/log.txt shows an error";
+    let literal = format!("{file:<50}");
     for (provider, text, body) in [
-        ("command-code", path.as_str(), Some(padded.as_str())),
+        ("command-code", path.as_str(), Some(wrapped.as_str())),
         ("command-code", limit.as_str(), Some(unpadded.as_str())),
         (
             "cline",
@@ -233,10 +237,47 @@ fn autocomplete_guard_is_inside_the_body_or_refuses_before_the_first_byte() {
         ),
         ("continue", "ask @bob", Some("ask @bob ")),
         ("continue", "ask @bob ", Some("ask @bob ")),
-        ("continue", "/clear", None),
-        ("continue", "  /clear", None),
-        ("cline", "/quit", None),
-        ("command-code", "/clear", None),
+        ("continue", "/clear", Some(slash.as_str())),
+        ("continue", "  /clear", Some(indented.as_str())),
+        ("continue", file, Some(literal.as_str())),
+        ("cline", "/quit", Some("\x1b[200~/quit \x1b[201~")),
+        (
+            "cline",
+            file,
+            Some("\x1b[200~/Users/x/log.txt shows an error\x1b[201~"),
+        ),
+        (
+            "cline",
+            "@src/app.py\n고쳐줘",
+            Some("\x1b[200~@src/app.py\n고쳐줘 \x1b[201~"),
+        ),
+        (
+            "cline",
+            "@src/app.py\t고쳐줘",
+            Some("\x1b[200~@src/app.py\t고쳐줘 \x1b[201~"),
+        ),
+        (
+            "cline",
+            "review @src/app done",
+            Some("\x1b[200~review @src/app done\x1b[201~"),
+        ),
+        ("command-code", "/clear", Some("\x1b[200~/clear \x1b[201~")),
+        (
+            "command-code",
+            file,
+            Some("\x1b[200~/Users/x/log.txt shows an error\x1b[201~"),
+        ),
+        (
+            "command-code",
+            "review @",
+            Some("\x1b[200~review @ \x1b[201~"),
+        ),
+        (
+            "command-code",
+            "review @ ",
+            Some("\x1b[200~review @ \x1b[201~"),
+        ),
+        ("command-code", "  ", None),
         (
             "command-code",
             "review @src/app",
@@ -267,6 +308,28 @@ fn autocomplete_guard_is_inside_the_body_or_refuses_before_the_first_byte() {
         )
         .unwrap();
         let mut scanner = SubmitScanner::default();
+        #[cfg(unix)]
+        if let Some(expected) = body {
+            for _ in 0..2 {
+                let step = writer
+                    .advance(
+                        &mut host,
+                        &fence(),
+                        &mut scanner,
+                        ProgramStatusRead::Settled,
+                        |chunk| {
+                            assert_eq!(chunk, expected.as_bytes(), "{provider} {text}");
+                            PtyWriteOutcome::nonblocking(
+                                chunk.len(),
+                                Err(io::ErrorKind::WouldBlock.into()),
+                            )
+                        },
+                    )
+                    .unwrap();
+                assert!(matches!(step, InputStep::Pending(None)));
+                assert_eq!(writer.bytes_written(), 0);
+            }
+        }
         let mut bytes = Vec::new();
         let result = writer
             .advance(

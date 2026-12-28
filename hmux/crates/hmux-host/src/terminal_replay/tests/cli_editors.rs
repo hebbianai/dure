@@ -789,6 +789,7 @@ fn a_picker_must_close_before_enter_even_if_the_words_match() {
         ("cline", "Tell me what happens after /quit"),
         ("cline", "review @src/app"),
         ("continue", "ask @bob"),
+        ("cline", "/cle"),
     ] {
         let mut replay = ready(provider, 40, false);
         draws(&mut replay, &interrupted(provider));
@@ -856,35 +857,92 @@ fn whitespace_inside_a_paste_label_is_significant() {
 }
 
 #[test]
-fn an_old_box_without_a_live_cursor_cannot_take_enter() {
+fn continue_still_requires_a_live_cursor_and_a_closed_menu() {
     let edge = "─".repeat(38);
-    for provider in ["continue", "command-code"] {
-        let mut replay = ready(provider, 40, false);
-        draws(&mut replay, &interrupted(provider));
-        let id = reserve(&mut replay, "Second turn");
-        let old = if provider == "continue" {
-            frame(
-                provider,
-                &format!(
-                    "╭{edge}╮\n│ ● {:35}│\n╰{edge}╯\n ◉ Continue CLI",
-                    "Second turn"
-                ),
-                (5, 1),
-            )
-        } else {
-            command_code_frame("Second turn", "")
-        };
-        draws(&mut replay, &old);
-        assert_ne!(
-            replay.deferred_enter(id, Instant::now() + SETTLE),
-            Some(true),
-            "{provider}"
+    let mut replay = ready("continue", 40, false);
+    draws(&mut replay, &interrupted("continue"));
+    let id = reserve(&mut replay, "/cle");
+    for (cursor, menu, accepted) in [
+        (" ", "", false),
+        (
+            CARET,
+            "    /clear\n  ↑/↓ to navigate, Enter to select\n",
+            false,
+        ),
+        (CARET, "", true),
+    ] {
+        let rows = format!(
+            "╭{edge}╮\n│ ● {:34}{cursor}│\n╰{edge}╯\n{menu} ◉ Continue CLI",
+            "/cle"
+        );
+        draws(
+            &mut replay,
+            &frame("continue", &rows, (rows.lines().count() + 1, 1)),
+        );
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE) == Some(true),
+            accepted
         );
     }
 }
 
 #[test]
-fn a_long_word_needs_every_glyph_and_a_live_end_cursor() {
+fn cline_mention_survives_a_line_break_until_a_literal_space() {
+    let bar = "─".repeat(40);
+    let rows = format!("{bar}\n❯ @src/app.py\n  고쳐줘\n{bar}\n ○ Plan ● Act");
+    for (column, accepted) in [(9, false), (10, true)] {
+        let mut replay = ready("cline", 40, false);
+        draws(&mut replay, &interrupted("cline"));
+        let id = reserve(&mut replay, "@src/app.py\n고쳐줘");
+        draws(&mut replay, &frame("cline", &rows, (3, column)));
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE) == Some(true),
+            accepted
+        );
+    }
+}
+
+#[test]
+fn command_code_can_lose_the_inverse_cursor_at_any_wrap() {
+    for width in [40u16, 80, 100] {
+        let bar = "─".repeat(width.into());
+        let empty = frame(
+            "command-code",
+            &format!("{bar}\n❯ \x1b[7mA\x1b[27;2msk\x1b[0m\n{bar}"),
+            (5, 1),
+        );
+        for len in 60..=300 {
+            let mut replay = ready("command-code", width, false);
+            let text = "x".repeat(len);
+            draws(&mut replay, &empty);
+            let id = reserve(&mut replay, &text);
+            // Ink can drop the entire inverse span, leaving just the
+            // marker, wrapped text and a blank line above the lower rule.
+            let padded = format!("  {text}");
+            let body = padded
+                .as_bytes()
+                .chunks(width.into())
+                .map(|chunk| std::str::from_utf8(chunk).unwrap())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let rows = format!("{bar}\n❯ {}\n\n{bar}", &body[2..]);
+            draws(
+                &mut replay,
+                &frame("command-code", &rows, (rows.lines().count() + 2, 1)),
+            );
+            assert_eq!(
+                replay.deferred_enter(id, Instant::now() + SETTLE),
+                Some(true),
+                "{len} characters at {width} columns"
+            );
+            replay.record_controller_key_input();
+            assert_eq!(replay.deferred_enter(id, Instant::now() + SETTLE), None);
+        }
+    }
+}
+
+#[test]
+fn a_long_word_needs_every_glyph_even_when_ink_loses_the_cursor() {
     let bar = "─".repeat(40);
     let text = format!("See src/{}", "a".repeat(96));
     let mut replay = ready("cline", 40, false);
@@ -912,8 +970,18 @@ fn a_long_word_needs_every_glyph_and_a_live_end_cursor() {
         "a".repeat(40),
         "a".repeat(22)
     );
+    for wrong in [wrapped.replacen('a', "", 1), format!("{wrapped}x")] {
+        let mut replay = ready("command-code", 40, false);
+        draws(&mut replay, &interrupted("command-code"));
+        let id = reserve(&mut replay, &text);
+        draws(&mut replay, &command_code_frame(&wrong, ""));
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true)
+        );
+    }
     draws(&mut replay, &command_code_frame(&wrapped, ""));
-    assert_ne!(
+    assert_eq!(
         replay.deferred_enter(id, Instant::now() + SETTLE),
         Some(true)
     );
