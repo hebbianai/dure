@@ -236,6 +236,7 @@ fn chat_answer(page: &AgentChatTimeline) -> Option<String> {
             } => return answer_line(text),
             AgentChatItem::ConversationSummary { .. }
             | AgentChatItem::SkippedHooks { .. }
+            | AgentChatItem::CloudChanges { .. }
             | AgentChatItem::Status {
                 state: AgentChatStatus::SessionExited,
                 ..

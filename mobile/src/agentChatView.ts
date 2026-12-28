@@ -76,6 +76,7 @@ import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
+import { type CloudNotNow, cloudChangesRow, type CloudQuestion, knownPlace, pushMessage, waitingChanges } from "./cloudChanges";
 import { summaryRow } from "./chatSummaryRow";
 import { gatherToolRuns, isToolRun } from "./chatTools";
 import { toolRunRow } from "./chatToolRun";
@@ -103,6 +104,8 @@ export interface AgentChatViewOptions {
   readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer | undefined>;
   /** The Allows this agent's computer refused, shared with its Needs you card. */
   readonly refusals: AllowRefusals;
+  /** Which question about its changes in the cloud got Not now. */
+  readonly cloudNotNow: CloudNotNow;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
@@ -173,6 +176,8 @@ interface ItemRowContext {
   readonly unconfirmed?: string;
   readonly recover: (recovery: AgentChatRecovery) => void;
   readonly onRemove?: () => void;
+  /** Whether to bring its changes out of the cloud, while that is open. */
+  readonly question?: CloudQuestion;
 }
 
 /** A person's message, or one of theirs that waits: their words with the files
@@ -186,7 +191,11 @@ function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLEl
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
   const { copyText, opened, failure, presses, unconfirmed, recover, onRemove } = context;
   const heldCaption = item.kind === "message" && item.held ? context.compacting ?? t("agentChat.held") : undefined;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, unconfirmed, heldCaption]), draw });
+  const { question } = context;
+  const row = (draw: () => HTMLElement): LogRow => ({
+    key: JSON.stringify([item, failure, unconfirmed, heldCaption, question]),
+    draw,
+  });
   switch (item.kind) {
     case "message": {
       if (item.text.trim() === "") return undefined;
@@ -229,6 +238,8 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
       const skipped = parseSkippedHooks({ count: item.count, hooks: item.hooks ?? [] });
       return skipped && row(() => skippedHooksRow(skipped, opened, `hooks:${item.sequence}`));
     }
+    case "cloud_changes":
+      return knownPlace(item) ? row(() => cloudChangesRow(item, question, presses)) : undefined;
     default:
       return undefined;
   }
@@ -253,6 +264,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   /** The failure Try again was pressed on, until the timeline moves past it:
    * a read the computer answered before the message arrived still shows it. */
   let retried: number | undefined;
+  /** The changes that the person had pushed, and that press's own ID: it stays
+   * the same until an answer to it came, so a second press can't push twice. */
+  let brought: { readonly sequence: number; readonly actionId: string; sent: boolean } | undefined;
   let interrupting = false;
   let answering: string | undefined;
   let loadingOlder = false;
@@ -326,6 +340,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const resets = stoppedAtLimit() ? limitResetsText(options.limitResetsAtMs?.()) : undefined;
     const standing = timeline && standingFailure(timeline);
     const repairs = standing === undefined || options.closed ? undefined : options.repairs?.();
+    const waiting = timeline && !options.closed && sending === undefined ? waitingChanges(timeline) : undefined;
+    const asks = waiting && !options.cloudNotNow.is(waiting) && !(brought?.sent && brought.sequence === waiting.sequence)
+      ? waiting
+      : undefined;
     const drawn = JSON.stringify([
       timeline?.items,
       timeline?.live_text,
@@ -338,6 +356,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       retried,
       resets,
       repairs,
+      asks?.sequence,
+      fallback,
     ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
@@ -369,6 +389,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
               if (sequence !== undefined) recover(sequence, recovery);
             },
             ...(options.onRemove && !quiet ? { onRemove: options.onRemove } : {}),
+            ...(asks && item.kind === "cloud_changes" && item.sequence === asks.sequence
+              ? { question: { off: fallback !== undefined, bring: () => void bring(asks), notNow: () => {
+                  options.cloudNotNow.keep(asks);
+                  paint();
+                } } }
+              : {}),
           });
           return row ? [row] : [];
         }),
@@ -757,30 +783,54 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   /** Send `text` as the person's message: the composer's, or a failed turn's again. */
-  const sendMessage = async (text: string) => {
+  const sendMessage = async (text: string, id = actionId()) => {
+    let result: AgentChatActionAnswer | undefined;
     sending = text;
     notice = undefined;
     frame.pin();
     paint();
     try {
-      const result = await options.act({ kind: "send", actionId: actionId(), text });
-      if (disposed) return;
+      result = await options.act({ kind: "send", actionId: id, text });
+      if (disposed) return result;
       notice = result && actionNotice("send", result);
     } catch {
-      if (disposed) return;
+      if (disposed) return result;
       notice = actionError("send");
     } finally {
       sending = undefined;
     }
+    return result;
+  };
+  /** The same, given back to the box where it did not go. */
+  const sendWords = async (text: string) => {
+    await sendMessage(text);
+    if (disposed) return;
     if (notice?.giveBack) giveBack(text);
     paint();
     void refresh();
   };
+
+  /** Ask the agent to push `changes`. Where that did not go, the question
+   * stands again, so the box stays as the person left it. */
+  async function bring(changes: NonNullable<ReturnType<typeof waitingChanges>>): Promise<void> {
+    const text = pushMessage(changes);
+    if (!canSend(text)) return;
+    const press = brought?.sequence === changes.sequence
+      ? brought
+      : { sequence: changes.sequence, actionId: actionId(), sent: false };
+    brought = press;
+    const result = await sendMessage(text, press.actionId);
+    if (disposed) return;
+    if (result?.state === "done") press.sent = true;
+    else if (result?.state === "refused") brought = undefined;
+    paint();
+    void refresh();
+  }
   send.addEventListener("click", () => {
     const text = input.value;
     if (!canSend(text)) return;
     input.value = "";
-    void sendMessage(text);
+    void sendWords(text);
   });
   input.addEventListener("input", () => {
     send.disabled = !canSend(input.value);
@@ -791,7 +841,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   function recover(sequence: number, recovery: AgentChatRecovery): void {
     if (recovery.kind === "retry" && canSend(recovery.text)) {
       retried = sequence;
-      void sendMessage(recovery.text);
+      void sendWords(recovery.text);
     }
   }
 

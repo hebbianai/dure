@@ -2021,6 +2021,55 @@ fn skipped_hooks_cross_as_their_row() {
     );
 }
 
+/// Where a cloud agent's changes are crosses with the branch (#4429), and
+/// neither the commit nor the repository's name does.
+#[test]
+fn a_cloud_agents_changes_cross_as_their_row() {
+    let evidence = |namespace: &str, kind: &str, value: Value| {
+        json!({"type": "provider_evidence", "namespace": namespace, "kind": kind,
+            "value": value})
+    };
+    let result =
+        json!({"branch": "codex/dure-1", "commit": "a".repeat(40), "state": "own_commits"});
+    let long =
+        json!({"branch": "b".repeat(MAX_AGENT_CHAT_LABEL_BYTES + 1), "repository": "private"});
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(vec![
+            row(
+                7,
+                evidence(
+                    "dure",
+                    "cloud_changes_waiting",
+                    json!({"branch": "codex/dure-1", "repository": "public", "name": "owner/name"}),
+                ),
+            ),
+            row(8, evidence("dure", "cloud_result", result.clone())),
+            row(9, evidence("provider.codex", "cloud_result", result)),
+            row(10, evidence("dure", "cloud_changes_waiting", long)),
+        ])),
+        "agent-1",
+        None,
+        None,
+    ));
+    let changes = |sequence, place, seen_by| AgentChatItem::CloudChanges {
+        sequence,
+        place,
+        branch: "codex/dure-1".into(),
+        seen_by,
+    };
+    assert_eq!(
+        timeline.items[3..],
+        [
+            changes(
+                7,
+                AgentChatChangesPlace::Waiting,
+                Some(AgentChatBranchSeenBy::Public),
+            ),
+            changes(8, AgentChatChangesPlace::OwnCommits, None),
+        ]
+    );
+}
+
 /// What a Codex Chat's runtime runs at (#2718) stays on the desktop: the
 /// hub, this one and one that predates the row, draws nothing for it,
 /// leaves the messages around it whole, and counts it as no activity.
