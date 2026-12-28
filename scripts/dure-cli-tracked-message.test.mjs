@@ -269,6 +269,28 @@ test("a Session reading its own inbox learns why its messages have no wake line 
   expect(inboxReadWakeNotice(undefined)).toBeUndefined();
 });
 
+test("a message wait reports a signed-out wake from interaction progress until the inbox reads it", async () => {
+  const wake = { state: "queued_until_next_turn", reasonCode: "provider_wake_signed_out", updatedAtMs: 2 };
+  const delivery = { receiptId: "delivery-abc", eventCursor: 1, participant: "worker", state: "queued", wake };
+  const progress = { delivery, queuedAtMs: 1, observedAtMs: null, acknowledgedAtMs: null };
+  const { backend } = recordingBackend({
+    "interaction.progress": ({ interactionId }) => ({ interactionId, acceptedAtMs: 1, deliveries: [progress] }),
+  });
+  const tracking = { session: { ...generation, sessionId: "session", workspaceId: "workspace" },
+    backendId: "local", query: { schemaVersion: 1, authority: context.target.authority,
+      interactionId: "message", participant: "author", readCapability: context.interactionCapability } };
+  const wait = (until) => collectWait(parseWaitArguments(["--message", "receipt", "--until", until, "--timeout", "0"]), {
+    tracking, backend, queryMessage: (options) => queryTrackedMessage({ ...options, querySession: async () => live }),
+  });
+  expect(await wait("observed")).toMatchObject({
+    exitCode: 124, observation: { pendingDeliveryCount: 1, deliveries: [progress] },
+    diagnostic: { wakeReasonCode: "provider_wake_signed_out", message: expect.stringContaining("signed out") },
+  });
+  delivery.state = "observed";
+  progress.observedAtMs = 3;
+  expect(await wait("acknowledged")).not.toHaveProperty("diagnostic");
+});
+
 test("a message wait names a draft-deferred wake when it times out", async () => {
   const options = parseWaitArguments(["--message", "/private/receipt.json", "--timeout", "1"]);
   let time = 0;

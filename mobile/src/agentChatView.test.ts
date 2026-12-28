@@ -2060,6 +2060,15 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
   it("knows the sentence the computer writes", () => {
     const source = readFileSync(join(import.meta.dirname, "../../crates/dure-app/src/agent_timeline.rs"), "utf8");
     expect(/AGENT_INPUT_UNCONFIRMED_WORDS: &str =\s*"([^"]+)"/.exec(source)?.[1]).toBe(WRITTEN);
+    const alerts = readFileSync(join(import.meta.dirname, "../src-tauri/src/alert_content.rs"), "utf8");
+    expect(/DELIVERY_UNCONFIRMED_CODE: &str =\s*"([^"]+)"/.exec(alerts)?.[1]).toBe(CODE);
+    expect(/DELIVERY_UNCONFIRMED_WORDS: &str =\s*"([^"]+)"/.exec(alerts)?.[1]).toBe(WRITTEN);
+    const reasonsSource = readFileSync(join(import.meta.dirname, "../../src/lib/agents/chat/turnFailureReason.ts"), "utf8");
+    const reasons = [...(/const REASONS:[^[]+\[([^\]]+)\]/.exec(reasonsSource)?.[1] ?? "").matchAll(/"([^"]+)"/gu)].map((m) => m[1]);
+    expect(reasons.length).toBeGreaterThan(0);
+    for (const code of [...reasons, "provider_assistant_error", "codex_app_server_error"]) {
+      expect(alerts).toContain(`"${code}"`);
+    }
   });
 
   it("keeps a cloud's own words, which send the person to that cloud", async () => {

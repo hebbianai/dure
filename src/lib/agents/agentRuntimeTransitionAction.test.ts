@@ -783,7 +783,8 @@ describe("Resume of a runtime change parked for repair", () => {
 			expectedSourceRevision: intent.sourceSelectionRevision,
 			expectedOperationId: parked.operationId,
 			targetExecutionProfile: intent.sourceExecutionProfile,
-			targetLaunchSelection: intent.sourceLaunchSelection,
+			// Not named: the backend starts it on the model it last ran on.
+			targetLaunchSelection: undefined,
 			routeAuthority,
 		});
 	});

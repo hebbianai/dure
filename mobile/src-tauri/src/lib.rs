@@ -3755,6 +3755,7 @@ pub fn run() {
             push::sync_push_notifications,
             push::push_activations,
             push::push_alert_actions,
+            push::prepare_chat_alert,
             ssh_file_diff,
             hub_scm_write,
             hub_commit_detail,

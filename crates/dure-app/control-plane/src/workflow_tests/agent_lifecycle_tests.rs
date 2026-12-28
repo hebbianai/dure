@@ -791,3 +791,90 @@ async fn pull_request_attach_distinguishes_unknown_merged_expired_and_told() {
         }
     }
 }
+
+#[tokio::test]
+async fn pull_request_outside_review_is_for_a_person_and_removal_stops_pending_reviews() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (_root, mut state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let lead = BusyLead::start(&state, &["worker-ephemeral"]).await;
+    let agent = &lead.children[0].binding.agent_id;
+    let store = &state.store;
+    store.follow_checks(agent, true).await.unwrap();
+    let events = super::terminal_inbox_tests::failed_checks(&state, agent, "run").await;
+    let mut outsider = review(45, "COMMENTED");
+    outsider["authorCanPushToRepository"] = json!(false);
+    observe_reviews(&state, json!([outsider]), "OPEN").await;
+    let observations = state.pull_requests.observations();
+    assert!(
+        observations
+            .failures
+            .pending(store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let url = &events[0].pull_request.url;
+    let mut runs = [json!({"pullRequests":[{"number":12,"url":url,"state":"opened"}]})];
+    crate::pull_requests::follow::attach(store, observations, &lead.runs[..1], &mut runs).await;
+    assert_eq!(
+        runs[0]["followChecks"]["outsideReviews"],
+        json!([format!("{url}#pullrequestreview-45")])
+    );
+    let mut bot = review(47, "COMMENTED");
+    bot["author"]["__typename"] = json!("Bot");
+    observe_reviews(&state, json!([bot]), "OPEN").await;
+    crate::pull_requests::follow::attach(store, observations, &lead.runs[..1], &mut runs).await;
+    assert!(runs[0]["followChecks"].get("outsideReviews").is_none());
+    assert_eq!(
+        runs[0]["followChecks"]["botReviews"],
+        json!([format!("{url}#pullrequestreview-47")])
+    );
+    assert!(
+        observations
+            .failures
+            .pending(store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    observe_reviews(&state, json!([review(46, "COMMENTED")]), "OPEN").await;
+    crate::pull_requests::follow::attach(store, observations, &lead.runs[..1], &mut runs).await;
+    assert!(runs[0]["followChecks"].get("botReviews").is_none());
+    let due = observations.failures.pending(store).await.unwrap();
+    assert_eq!(due.len(), 1);
+    stop_and_keep_agent(&state, agent).await;
+    let intent = store
+        .effective_agent_runtime_close(agent)
+        .await
+        .unwrap()
+        .unwrap()
+        .intent;
+    store
+        .admit_agent_runtime_removal(
+            &intent,
+            &dure_app::AgentRuntimeRemovalPlanV1 {
+                checkout: None,
+                managed_roots: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .finish_agent_runtime_removal(&intent.operation_id, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        due[0].typing(&state, true).await.unwrap_err().code,
+        "agent_inbox_busy"
+    );
+    assert!(
+        observations
+            .failures
+            .pending(store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

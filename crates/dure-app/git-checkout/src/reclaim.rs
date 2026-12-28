@@ -357,12 +357,15 @@ impl GitCheckoutReclaimCandidate {
 }
 
 /// Completes a removable (or ignored-files-held) candidate from the walk of
-/// the whole checkout: its size, or the hold that keeps it after all when
-/// another repository or worktree lies below it. Git status cannot show one
-/// that is ignored, as `.worktrees/` is.
+/// the whole checkout. Git status can miss an ignored nested repository,
+/// so only a complete walk can rule one out.
 pub(super) fn settle_removable(candidate: &mut GitCheckoutReclaimCandidate, usage: &Usage) {
-    if usage.holds_repository {
-        candidate.hold = Some(GitCheckoutReclaimHold::ContainsCheckout);
+    if usage.holds_repository || usage.incomplete {
+        candidate.hold = Some(if usage.holds_repository {
+            GitCheckoutReclaimHold::ContainsCheckout
+        } else {
+            GitCheckoutReclaimHold::Unavailable
+        });
         candidate.ignored_files = None;
         candidate.size_bytes = None;
     } else {
@@ -527,7 +530,7 @@ fn git_hold(
 }
 
 /// Whether a branch, tag or remote ref keeps `head` after its checkout goes.
-fn head_is_reachable(
+pub(super) fn head_is_reachable(
     repository: &Path,
     head: Option<&str>,
 ) -> Result<bool, GitCheckoutInstanceError> {

@@ -136,8 +136,7 @@ pub fn git_checkout_is_disposable(
 ) -> Result<bool, GitCheckoutInstanceError> {
     // Another branch or a detached HEAD means someone moved this checkout on.
     let expected = format!("refs/heads/{branch}");
-    if query(checkout, &["symbolic-ref", "--quiet", "HEAD"])?.as_deref() != Some(expected.as_str())
-    {
+    if head_branch(checkout)?.as_deref() != Some(expected.as_str()) {
         return Ok(false);
     }
     for tip in default_branch_tips(checkout)? {
@@ -147,6 +146,10 @@ pub fn git_checkout_is_disposable(
         }
     }
     Ok(false)
+}
+
+pub(super) fn head_branch(checkout: &Path) -> Result<Option<String>, GitCheckoutInstanceError> {
+    query(checkout, &["symbolic-ref", "--quiet", "HEAD"])
 }
 
 /// True when everything HEAD changed is already on the repository's default
