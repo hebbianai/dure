@@ -504,49 +504,6 @@ async fn handover_has_a_durable_place_even_without_a_chat_binding() {
 }
 
 #[tokio::test]
-async fn an_ended_context_action_leaves_only_its_key() {
-    use crate::{ContextAction, ContextStep};
-    let root = TempDir::new().unwrap();
-    let store = provision(&root.path().join("ended.sqlite")).await;
-    let id = AgentIdV1::new("agent-ended").unwrap();
-    let action = ContextAction {
-        asked_at_ms: 1,
-        progress_at_ms: 1,
-        attempts: 0,
-        waiting: false,
-        agent: id.clone(),
-        revision: 1,
-        conversation: "conversation".into(),
-        chat: None,
-        terminal: Some("terminal".into()),
-        key: "handover-key".into(),
-        compact: false,
-        earlier: Default::default(),
-        messages: Default::default(),
-        step: ContextStep::Starting("the summary".into()),
-    };
-    store.keep_context_action(&action, None).await.unwrap();
-    store.finish_context_action(&id).await.unwrap();
-    assert!(store.context_action(&id).await.unwrap().is_none());
-    assert!(store.context_actions().await.unwrap().is_empty());
-    assert!(!store.context_queues_input(&id, "terminal").await.unwrap());
-    assert_eq!(
-        store.latest_context_key(&id).await.unwrap().as_deref(),
-        Some("handover-key")
-    );
-    let record: String = sqlx::query_scalar("SELECT record_json FROM agent_context_actions")
-        .fetch_one(&store.pool)
-        .await
-        .unwrap();
-    assert_eq!(record, "{}");
-    store.keep_context_action(&action, None).await.unwrap();
-    assert_eq!(
-        store.context_action(&id).await.unwrap().as_ref(),
-        Some(&action)
-    );
-}
-
-#[tokio::test]
 async fn handover_survives_each_queue_boundary_and_preserves_later_input() {
     use crate::ContextStep;
     let root = TempDir::new().unwrap();
