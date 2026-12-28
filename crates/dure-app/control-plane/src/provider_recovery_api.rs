@@ -489,7 +489,7 @@ pub(crate) async fn invoke(
                 "schemaVersion": 1,
                 "faults": faults,
                 "faultsOver": faults_over,
-                "faultProviders": dure_provider_profile::transcript::API_ERROR_WRITERS,
+                "faultProviders": dure_app::PASSING_FAULT_PROVIDERS,
                 "waits": waits,
                 "limitNotices": state.phone_hub.notices.subscribers() > 0,
                 "signedOutSwitches": signed_out_switches,
