@@ -167,7 +167,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     ageTree(recentCache);
     const claim = (request) => {
       const claimed = directoryGenerationAuthority.claim(request);
-      if (request.path === recentCache) fs.writeFileSync(join(claimed.quarantine, "late"), "x");
+      if (request.path === recentCache) fs.writeFileSync(join(claimed.quarantine, "blob"), "updated");
       return claimed;
     };
     const report = cleanupStores({ library, registry }, {
@@ -437,7 +437,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     const liveMarker = join(registry, identifier + ".store");
     // Make the live runner's marker the oldest entry in the registry.
     fs.utimesSync(liveMarker, 1, 1);
-    const data = origin(join(stores, uuid), "http://localhost");
+    const data = ageTree(origin(join(stores, uuid), "http://localhost"));
     // Seed 1,024 exited-runner markers so the next registration triggers pruning past the 1,024 cap.
     const exited = other.replaceAll("-", "");
     const seed = spawnSync("sh", ["-c", 'node "$1" record "$2" && :', "runner", runner, exited], {
