@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::login_shell::resolve_login_shell;
-use dure_provider_adapter::program_files::programs_in;
+use dure_provider_adapter::program_files::{folders_in, programs_in};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const ENVIRONMENT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -912,7 +912,7 @@ enum PathResolution {
 fn resolve_from_path(command_name: &str, path: &str, cwd: &Path) -> PathResolution {
     let mut broken = None;
     let mut not_executable = None;
-    let candidates = std::env::split_paths(path).flat_map(|directory| {
+    let candidates = folders_in(path.as_ref()).flat_map(|directory| {
         let directory = if directory.as_os_str().is_empty() {
             cwd.to_path_buf()
         } else if directory.is_relative() {
@@ -1540,6 +1540,40 @@ mod tests {
 
         let resolution = resolve_from_path("codex", "tools", directory.path());
 
+        assert!(matches!(
+            resolution,
+            PathResolution::Ready { command_path, .. } if command_path == command
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_in_the_project_is_not_taken_for_one_on_the_path() {
+        let project = tempfile::tempdir().unwrap();
+        let installed = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("tools")).unwrap();
+        for program in ["claude.exe", "tools/claude.exe"] {
+            fs::write(project.path().join(program), "not started").unwrap();
+        }
+        let folder = installed.path().to_str().unwrap();
+        let paths = [
+            ";;",
+            "tools",
+            ".",
+            &format!("{folder};"),
+            &format!(";{folder}"),
+        ];
+        for path in paths {
+            let resolution = resolve_from_path("claude", path, project.path());
+            assert!(
+                matches!(resolution, PathResolution::NotFound),
+                "{path}: {resolution:?}"
+            );
+        }
+
+        let command = installed.path().join("claude.exe");
+        fs::write(&command, "not started").unwrap();
+        let resolution = resolve_from_path("claude", &format!(";tools;{folder};"), project.path());
         assert!(matches!(
             resolution,
             PathResolution::Ready { command_path, .. } if command_path == command

@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dure_provider_adapter::program_files::programs_in;
+use dure_provider_adapter::program_files::{folders_in, programs_in};
 use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run_async_detailed};
 use serde_json::json;
 
@@ -128,7 +128,7 @@ pub(crate) fn resolve_on_path(
     }
     let path = path.ok_or_else(|| Unavailable::PathMissing.error())?;
     let mut reason = Unavailable::NotFound;
-    for directory in std::env::split_paths(path) {
+    for directory in folders_in(path) {
         for program in programs_in(&directory, executable) {
             match inspect(&program) {
                 Ok(canonical) => return Ok(canonical),
