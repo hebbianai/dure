@@ -35,6 +35,47 @@ pub fn windows_executable_name(program: &str) -> &str {
     }
 }
 
+/// The npm packages that install a provider's program, by its name. Another
+/// package's command by the same name isn't the provider's.
+const NPM_PACKAGES: [(&str, &str); 9] = [
+    ("amp", "@ampcode/cli"),
+    ("amp", "@sourcegraph/amp"),
+    ("claude", "@anthropic-ai/claude-code"),
+    ("gemini", "@google/gemini-cli"),
+    ("kimi", "@moonshot-ai/kimi-code"),
+    ("opencode", "opencode-ai"),
+    ("pi", "@earendil-works/pi-coding-agent"),
+    ("pi", "@mariozechner/pi-coding-agent"),
+    ("qwen", "@qwen-code/qwen-code"),
+];
+
+/// Each npm package that installs `command`, beside the command's own name.
+pub fn npm_packages(command: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    NPM_PACKAGES
+        .into_iter()
+        .filter(move |(name, _)| name.eq_ignore_ascii_case(command))
+}
+
+/// Whether `file` belongs to a package that installs `command`. A file of a
+/// package inside that one doesn't, and neither does a path that leaves it.
+#[must_use]
+pub fn is_of_npm_package(command: &str, file: &str) -> bool {
+    let parts: Vec<_> = file.split(['/', '\\']).collect();
+    let Some(folder) = parts.iter().rposition(|part| *part == "node_modules") else {
+        return false;
+    };
+    let within = &parts[folder + 1..];
+    within.iter().all(|part| !matches!(*part, "" | "." | ".."))
+        && npm_packages(command).any(|(_, package)| {
+            let package = package.split('/').collect::<Vec<_>>();
+            within.len() > package.len()
+                && within
+                    .iter()
+                    .zip(package)
+                    .all(|(part, name)| part.eq_ignore_ascii_case(name))
+        })
+}
+
 /// What [`windows_managed_launch_prefix`] asks its launcher to start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowsLaunch<'a> {

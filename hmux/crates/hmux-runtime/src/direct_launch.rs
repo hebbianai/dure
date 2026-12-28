@@ -117,7 +117,9 @@ impl WindowsProgram<'_> {
 /// program to check for, never that an arbitrary program or script is it.
 #[cfg(any(windows, test))]
 fn launches_agent(agent: AgentProvider, program: &str, arguments: &[String]) -> bool {
-    let name = hmux_runtime_contract::windows_launch::windows_executable_name(program);
+    use hmux_runtime_contract::windows_launch;
+
+    let name = windows_launch::windows_executable_name(program);
     let executable = match agent {
         AgentProvider::QwenCode => "qwen",
         _ => agent.as_str(),
@@ -126,7 +128,7 @@ fn launches_agent(agent: AgentProvider, program: &str, arguments: &[String]) -> 
         return agent.opens_conversation(arguments);
     }
 
-    // The launcher can receive the package entry itself and select Node,
+    // The launcher can receive the package's script itself and select Node,
     // or receive Node with the entry as its first argument. Never search
     // further into argv: Node options and shell commands can contain paths.
     let (script, arguments) = if name.eq_ignore_ascii_case("node") {
@@ -140,33 +142,7 @@ fn launches_agent(agent: AgentProvider, program: &str, arguments: &[String]) -> 
     if script.starts_with('-') {
         return false;
     }
-    let path = script.replace('\\', "/").to_ascii_lowercase();
-    let Some((_, entry)) = path.rsplit_once("/node_modules/") else {
-        return false;
-    };
-    matches!(
-        (agent, entry),
-        (AgentProvider::Claude, "@anthropic-ai/claude-code/cli.js")
-            | (AgentProvider::Codex, "@openai/codex/bin/codex.js")
-            | (
-                AgentProvider::Gemini,
-                "@google/gemini-cli/bundle/gemini.js" | "@google/gemini-cli/dist/index.js"
-            )
-            | (
-                AgentProvider::QwenCode,
-                "@qwen-code/qwen-code/cli-entry.js" | "@qwen-code/qwen-code/cli.js"
-            )
-            | (
-                AgentProvider::Pi,
-                "@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-                    | "@earendil-works/pi-coding-agent/dist/cli.js"
-                    | "@mariozechner/pi-coding-agent/dist/cli.js"
-            )
-            | (
-                AgentProvider::Opencode,
-                "opencode-ai/bin/opencode" | "opencode-ai/bin/opencode.js"
-            )
-    ) && agent.opens_conversation(arguments)
+    windows_launch::is_of_npm_package(executable, script) && agent.opens_conversation(arguments)
 }
 
 #[cfg(test)]
@@ -204,7 +180,9 @@ mod tests {
                         argv.extend(["--".into(), "a & b".into()]);
                         let launch =
                             windows_program(agent.as_str(), Path::new(launcher), &argv[1..]);
-                        assert_eq!(launch.agent, Some(agent), "{argv:?}");
+                        // Dure starts no script of Codex's npm package.
+                        let recognized = agent != Codex || command[0] == exe;
+                        assert_eq!(launch.agent, recognized.then_some(agent), "{argv:?}");
                         assert_eq!(
                             launch.cursor_environment(),
                             (agent == Pi).then_some(("PI_HARDWARE_CURSOR", "1"))
@@ -234,7 +212,7 @@ mod tests {
             &["node.exe", "-e", "pi()"],
             &[
                 "node.exe",
-                "C:/npm/node_modules/@earendil-works/pi-coding-agent/test.js",
+                "C:/npm/node_modules/@earendil-works/pi-coding-agent/node_modules/other/cli.js",
             ],
             &[
                 "node.exe",
