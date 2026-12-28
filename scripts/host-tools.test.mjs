@@ -5,8 +5,8 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { packHostTools } from "./host-tools.mjs";
 import { debWithHostTools, writeHostToolLists } from "./fixtures/host-tools-deb.mjs";
+import { appImageFileSystemOffset } from "./lib/linux-package-files.mjs";
 import {
-  appImageFileSystemOffset,
   checkAppImageHostTools,
   checkHostToolArchives,
   HOST_TOOLS,

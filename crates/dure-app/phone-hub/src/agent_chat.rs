@@ -270,8 +270,32 @@ pub fn answer_request(
     shows_chat_diffs: bool,
     shows_cloud_changes: bool,
 ) -> Option<Result<Vec<u8>, FrameError>> {
+    let shows = ShownRows {
+        chat_diffs: shows_chat_diffs,
+        cloud_changes: shows_cloud_changes,
+    };
+    answer_request_for_device(sink, route, request, permission, shows, "", None)
+}
+
+/// What of an agent's chat the phone said it draws.
+#[derive(Clone, Copy)]
+pub(crate) struct ShownRows {
+    pub(crate) chat_diffs: bool,
+    pub(crate) cloud_changes: bool,
+}
+
+pub(crate) fn answer_request_for_device(
+    sink: Option<&dyn AgentChatSink>,
+    route: impl Fn(&str) -> BoxRoute,
+    request: &HubRequest,
+    permission: &PhonePermission,
+    shows: ShownRows,
+    device_id: &str,
+    notices: Option<&crate::notice::NoticeStore>,
+) -> Option<Result<Vec<u8>, FrameError>> {
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
+        let is_send = matches!(action, ChatAction::Send { .. });
         let result = match admit(box_id) {
             Ok(_) if !valid_action_id(action_id) => HubAgentChatActionResult::refused(
                 AgentChatRefusal::InvalidRequest,
@@ -280,6 +304,16 @@ pub fn answer_request(
             Ok(sink) => sink.act(agent_id, action_id, action, permission),
             Err((code, detail)) => HubAgentChatActionResult::refused(code, detail),
         };
+        if is_send
+            && matches!(
+                result.state,
+                dure_hub_protocol::agent_chat::AgentChatActionState::Done
+                    | dure_hub_protocol::agent_chat::AgentChatActionState::Unknown
+            )
+            && let Some(notices) = notices
+        {
+            notices.activity().record_prompt(agent_id);
+        }
         encode_action(&result)
     };
     Some(match request {
@@ -290,13 +324,22 @@ pub fn answer_request(
             limit,
         } => {
             let mut result = match admit(box_id) {
-                Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
+                Ok(sink) => sink.timeline(agent_id, *before, *limit, shows.chat_diffs),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
-            if !shows_cloud_changes && let Some(timeline) = &mut result.timeline {
+            if !shows.cloud_changes
+                && let Some(timeline) = &mut result.timeline
+            {
                 timeline
                     .items
                     .retain(|item| !matches!(item, AgentChatItem::CloudChanges { .. }));
+            }
+            if before.is_none()
+                && result.outcome
+                    == dure_hub_protocol::agent_chat::AgentChatTimelineOutcome::Timeline
+                && let Some(notices) = notices
+            {
+                notices.activity().record_read(device_id, agent_id);
             }
             encode_timeline(&result)
         }
@@ -343,7 +386,7 @@ pub fn answer_request(
             ChatAction::Answer {
                 request_id,
                 answer,
-                shows_chat_diffs,
+                shows_chat_diffs: shows.chat_diffs,
             },
         ),
         _ => return None,
