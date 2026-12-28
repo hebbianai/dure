@@ -180,6 +180,9 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 			};
 		};
 		const offered = read({ ...waits, goOnWithModel });
+		// Quiet: it doesn't stand still for the person.
+		expect(offered.node?.classList).toContain("talk-ask--goes-on");
+		expect(offered.node?.classList).not.toContain("talk-ask--limit");
 		expect(offered.says).toEqual([
 			t("agents.chat.turnFailure.groupLimit", { model: goOnWithModel.group }),
 			t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(waits.continuesAtMs, "en", now) }),

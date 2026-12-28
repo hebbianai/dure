@@ -194,6 +194,7 @@
   color: var(--status-blocked);
 }
 
+.talk-ask--goes-on .talk-ask__why > .needs-you__ask,
 .talk-ask--unconfirmed .talk-ask__why > .needs-you__ask {
   color: var(--foreground);
 }

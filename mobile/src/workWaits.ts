@@ -277,7 +277,7 @@ function failureSentences(
  * The failed turn of an agent, above the box of its conversation: why, and
  * the way on. Its message is sent again where its chat offers that, and one a
  * limit stopped goes on with another account (#4493), in the colour of what
- * waits for the person; anything else is done where the agent opens. Where its
+ * waits for the person unless it goes on by itself; anything else is done where the agent opens. Where its
  * computer offers a model that has room, that comes first and the account
  * second (#4621).
  */
@@ -294,7 +294,9 @@ export function renderFailureRow(
 	const offered = press && card.view.goOnWithModel;
 	const waits = offered ? undefined : card.view.modelChangeWaits;
 	const atLimit = offered !== undefined || waits !== undefined || stoppedAtLimit(card);
-	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : card.failure?.unconfirmed ? "unconfirmed" : "failed"}`);
+	// One that goes on by itself only gets an offer: it doesn't stand still for the person.
+	const look = card.view.continuesAtMs !== undefined ? "goes-on" : atLimit ? "limit" : card.failure?.unconfirmed ? "unconfirmed" : "failed";
+	const item = element("li", `needs-you__card talk-ask talk-ask--${look}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
 	wireCardOpen(item, openCard);
