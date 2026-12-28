@@ -4,6 +4,8 @@
 // out of it: `startStepDetails` has them, for a report. The desktop and the
 // phone share this table; each passes the `t` of its own catalogs.
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
+import { isWindowsFilePath } from "@/lib/files/externalFileDrop";
+import { asRecord } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
 import {
 	AGENT_LOGIN_FAILURES,
@@ -16,6 +18,9 @@ type Translate = (key: string, vars?: Record<string, string>) => string;
 export interface StartStepFailure {
 	stage: string;
 	errorCode: string;
+	/** A provider can refuse the start before it records a step. */
+	reasonCode?: string;
+	integrationMissing?: boolean;
 	/** One line of evidence, in the failing layer's own words. */
 	detail?: string;
 	providerId?: string;
@@ -54,9 +59,80 @@ const MAX_GIT_REASON = 200;
 const shortGitReason = (detail: string | undefined): detail is string =>
 	detail !== undefined && detail.length <= MAX_GIT_REASON && !detail.includes("cleanup incomplete: ");
 
-/** The sentences for a backend's codes whose detail is one English line,
- *  written by claude-runtime-provision.mjs, and the facts to take from it. */
-const RUNTIME_SENTENCES: ReadonlyMap<string, { facts: RegExp; here: string; there: string }> = new Map([
+const PREFLIGHT = "agent_spawn_provider_preflight_failed";
+const UNAVAILABLE = "agent_spawn_provider_unavailable";
+const isProviderRefusal = (code: unknown): code is typeof PREFLIGHT | typeof UNAVAILABLE =>
+	code === PREFLIGHT || code === UNAVAILABLE;
+
+/** The backend's folder can be on a different OS from the client. */
+export const isStartFolder = (path: string): boolean =>
+	(path.startsWith("/") && path.length > 1) || isWindowsFilePath(path);
+
+/** A preview or apply refusal has no stage. Only these two errors name a
+ * provider check; other operations use reasonCode for unrelated things. */
+export function providerRefusal(cause: unknown): StartStepFailure | undefined {
+	const error = asRecord(cause);
+	const code = error?.code;
+	if (!isProviderRefusal(code)) return undefined;
+	const details = asRecord(error?.details);
+	const reasonCode = details?.reasonCode;
+	return {
+		stage: "",
+		errorCode: code,
+		reasonCode: typeof reasonCode === "string" && reasonCode ? reasonCode : undefined,
+		// The app publishes the document on startup. It can't fix a bad
+		// configuration or a file the backend couldn't write.
+		integrationMissing:
+			(details?.requirement === "integration_document_missing" || details?.requirement === "integration_provider_unpublished") &&
+			!details.integrationFault,
+	};
+}
+
+type PlaceWords = { here: string; there?: string };
+type ProviderWords = PlaceWords & { refusal: string; ipc?: string };
+const missing = {
+	here: "agents.startFailure.programMissingHere",
+	there: "agents.startFailure.programMissingThere",
+	ipc: "ipc.dureRun.providerNotFound",
+};
+const terminal = {
+	refusal: PREFLIGHT,
+	here: "agents.startFailure.terminalUnavailableHere",
+	there: "agents.startFailure.terminalUnavailableThere",
+};
+const resume = { refusal: PREFLIGHT, here: "agents.startFailure.resumeUnsupported" };
+
+/** Provider checks are typed. Only Claude's two runtime errors need facts
+ * from the line written by claude-runtime-provision.mjs. */
+const RUNTIME_SENTENCES = new Map<string, ProviderWords | (PlaceWords & { facts: RegExp })>([
+	["provider_executable_unavailable", { refusal: PREFLIGHT, ...missing }],
+	["provider_executable_not_found", { refusal: UNAVAILABLE, ...missing }],
+	["provider_executable_not_executable", {
+		refusal: UNAVAILABLE, ipc: "ipc.dureRun.providerNotExecutable",
+		here: "agents.startFailure.programBlockedHere", there: "agents.startFailure.programBlockedThere",
+	}],
+	["provider_executable_lookup_failed", {
+		refusal: UNAVAILABLE, ipc: "ipc.dureRun.providerLookupFailed",
+		here: "agents.startFailure.programUnreadableHere", there: "agents.startFailure.programUnreadableThere",
+	}],
+	["provider_executable_path_missing", {
+		refusal: UNAVAILABLE, ipc: "ipc.dureRun.providerPathMissing",
+		here: "agents.startFailure.pathMissingHere", there: "agents.startFailure.pathMissingThere",
+	}],
+	["permission_mode_unsupported", { refusal: PREFLIGHT, here: "agents.startFailure.permissionUnsupported" }],
+	["model_selection_unsupported", { refusal: PREFLIGHT, here: "agents.startFailure.modelUnsupported" }],
+	["effort_selection_unsupported", { refusal: PREFLIGHT, here: "agents.startFailure.effortUnsupported" }],
+	["conversation_resume_unsupported", resume],
+	["conversation_resume_identity_invalid", resume],
+	["launch_plan_missing", terminal],
+	["provider_runtime_integration_unavailable", terminal],
+	["provider_runtime_integration_invalid", terminal],
+	["provider_runtime_integration_unsupported", terminal],
+	["provider_launch_settings_unsupported", terminal],
+	["provider_launch_settings_unavailable", {
+		refusal: PREFLIGHT,
+		here: "agents.startFailure.settingsUnavailableHere", there: "agents.startFailure.settingsUnavailableThere",
+	}],
 	[
 		RUNTIME_NO_ROOM,
 		{
@@ -68,8 +144,7 @@ const RUNTIME_SENTENCES: ReadonlyMap<string, { facts: RegExp; here: string; ther
 	[
 		"claude_conversation_runtime_changed",
 		{
-			// Always a path with slashes: a backend runs only on Unix.
-			facts: /Delete the folder (?<folder>\/.+) on this host and start the chat again/,
+			facts: /Delete the folder (?<folder>.+) on this host and start the chat again/,
 			here: "agents.quickDispatch.claudeChangedHere",
 			there: "agents.quickDispatch.claudeChanged",
 		},
@@ -87,16 +162,34 @@ export const startAgainCanHelp = (code: string): boolean =>
 		START_LOGIN_CODES.has(code)
 	);
 
+/** The transport has no computer name. Its existing setup message is also
+ * used by callers that don't present the start themselves. */
+export function providerSetupWords(code: string, reason: unknown): ProviderWords | undefined {
+	const words = typeof reason === "string" && RUNTIME_SENTENCES.get(reason);
+	return words && "refusal" in words && words.refusal === code ? words : undefined;
+}
+
 function runtimeSentence(
-	{ errorCode, detail }: StartStepFailure,
+	{ errorCode, reasonCode, integrationMissing, detail }: StartStepFailure,
 	hostName: string | null,
 	t: Translate,
 ): string | undefined {
+	if (isProviderRefusal(errorCode)) {
+		const words = providerSetupWords(errorCode, reasonCode);
+		if (!words) return t("agents.startFailure.general");
+		if (reasonCode === "provider_runtime_integration_unavailable" && integrationMissing) {
+			return hostName === null
+				? t("agents.startFailure.terminalSetupHere")
+				: t("agents.startFailure.terminalSetupThere", { host: hostName });
+		}
+		return hostName === null || !words.there ? t(words.here) : t(words.there, { host: hostName });
+	}
 	const sentence = RUNTIME_SENTENCES.get(errorCode);
-	if (!sentence || !detail) return undefined;
+	if (!sentence || !("facts" in sentence) || !detail) return undefined;
 	const facts = sentence.facts.exec(detail)?.groups;
 	if (!facts) return detail;
-	return hostName === null ? t(sentence.here, facts) : t(sentence.there, { ...facts, host: hostName });
+	if (facts.folder && !isStartFolder(facts.folder)) return detail;
+	return hostName === null || !sentence.there ? t(sentence.here, facts) : t(sentence.there, { ...facts, host: hostName });
 }
 
 function worktreeSentence({ errorCode, detail, branch }: StartStepFailure, t: Translate): string {
@@ -139,5 +232,5 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 }
 
 /** The step, the code and the evidence, for a report. */
-export const startStepDetails = ({ stage, errorCode, detail }: StartStepFailure): string =>
-	[stage, errorCode, detail].filter(Boolean).join("\n");
+export const startStepDetails = ({ stage, errorCode, reasonCode, detail }: StartStepFailure): string =>
+	[stage, errorCode, reasonCode, detail].filter(Boolean).join("\n");

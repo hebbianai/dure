@@ -7,7 +7,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
 import { START_STEP_FAILED } from "@/lib/agents/startStepFailure";
-import type { StartStepFailure } from "@/lib/agents/startStepWords";
+import { providerSetupWords, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
 import {
@@ -126,13 +126,6 @@ export interface DureAgentRunTransport {
 	): Promise<DureAgentRunResultV1>;
 }
 
-const PROVIDER_SETUP_MESSAGES = new Map([
-	["provider_executable_not_found", "ipc.dureRun.providerNotFound"],
-	["provider_executable_not_executable", "ipc.dureRun.providerNotExecutable"],
-	["provider_executable_lookup_failed", "ipc.dureRun.providerLookupFailed"],
-	["provider_executable_path_missing", "ipc.dureRun.providerPathMissing"],
-]);
-
 export class DureAgentRunError extends Error {
 	constructor(
 		readonly code: string,
@@ -140,13 +133,7 @@ export class DureAgentRunError extends Error {
 		readonly details?: Record<string, unknown>,
 		readonly launchedRun?: DureAgentRunResultV1,
 	) {
-		const reason = details?.reasonCode;
-		const key =
-			code === "agent_spawn_provider_preflight_failed" && reason === "provider_executable_unavailable"
-				? "ipc.dureRun.providerNotFound"
-				: code === "agent_spawn_provider_unavailable" && typeof reason === "string"
-					? PROVIDER_SETUP_MESSAGES.get(reason)
-					: undefined;
+		const key = providerSetupWords(code, details?.reasonCode)?.ipc;
 		super(key ? t(key) : (projectRootRefusalMessage(code) ?? message));
 		this.name = "DureAgentRunError";
 	}

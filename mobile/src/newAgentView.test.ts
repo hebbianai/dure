@@ -201,6 +201,29 @@ describe("phone New", () => {
 			expect.objectContaining({ name: "sign-in-review" }),
 		);
 	});
+	it.each([
+		["agent_spawn_provider_preflight_failed", "provider_executable_unavailable", "programMissingThere"],
+		["agent_spawn_provider_unavailable", "provider_executable_not_executable", "programBlockedThere"],
+		["agent_spawn_provider_preflight_failed", "future_check", "general"],
+		["agent_spawn_provider_preflight_failed", null, "general"],
+	])("keeps %s / %s in the details of a refused start", async (code, reasonCode, key) => {
+		const { root, write, send } = setup({
+			start: vi.fn(async () => ({
+				hub_agent_spawn_version: 1 as const,
+				error: { code, message: `refused: ${reasonCode}`, details: { reasonCode }, disposition: "retry_same" as const },
+			})),
+		});
+		await settle();
+		write("Review this");
+		send().click();
+		await settle();
+		const message = t(`agents.startFailure.${key}`, { host: "Laptop" });
+		expect(root.textContent).toContain(message);
+		expect(root.querySelector("details pre")?.textContent).toBe(reasonCode ? `${code}\n${reasonCode}` : code);
+		expect(root.querySelector("details")?.open).toBe(false);
+		expect(root.textContent).not.toContain("refused:");
+	});
+
 	it("requires an explicit edit and a missing status receipt before allowing changed settings", async () => {
 		const refused = {
 			hub_agent_spawn_version: 1 as const,

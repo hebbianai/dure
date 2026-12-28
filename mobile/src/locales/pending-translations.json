@@ -1,1 +1,13 @@
-[]
+[
+  "agents.startFailure.effortUnsupported",
+  "agents.startFailure.modelUnsupported",
+  "agents.startFailure.pathMissingThere",
+  "agents.startFailure.permissionUnsupported",
+  "agents.startFailure.programBlockedThere",
+  "agents.startFailure.programMissingThere",
+  "agents.startFailure.programUnreadableThere",
+  "agents.startFailure.resumeUnsupported",
+  "agents.startFailure.settingsUnavailableThere",
+  "agents.startFailure.terminalSetupThere",
+  "agents.startFailure.terminalUnavailableThere"
+]
