@@ -1639,6 +1639,16 @@ where
             "error": error,
         })
     };
+    let ok = |result: Value| {
+        json!({
+            "schemaVersion": 1,
+            "apiVersion": BACKEND_PROTOCOL_API,
+            "kind": BACKEND_RESPONSE_KIND,
+            "requestId": request_id,
+            "backend": backend_observation(&state.descriptor),
+            "result": result,
+        })
+    };
     let response = match validate_request(&request, &state) {
         Ok(_) if !requests_persistent_connection(&request) => {
             error(backend_error_body(BackendDispatchError::terminal(
@@ -1666,14 +1676,7 @@ where
                         }))
                     }
                     Ok(Err(failure)) => error(backend_error_body(failure)),
-                    Ok(Ok((result, None))) => json!({
-                        "schemaVersion": 1,
-                        "apiVersion": BACKEND_PROTOCOL_API,
-                        "kind": BACKEND_RESPONSE_KIND,
-                        "requestId": request_id,
-                        "backend": backend_observation(&state.descriptor),
-                        "result": result,
-                    }),
+                    Ok(Ok((result, None))) => ok(result),
                     Ok(Ok((result, Some(opened)))) => match slots.try_acquire_owned() {
                         Err(_) => error(json!({
                             "code": "backend_subscription_capacity",
@@ -1681,14 +1684,7 @@ where
                             "details": { "disposition": "retry_same" }
                         })),
                         Ok(subscription_permit) => {
-                            let response = json!({
-                                "schemaVersion": 1,
-                                "apiVersion": BACKEND_PROTOCOL_API,
-                                "kind": BACKEND_RESPONSE_KIND,
-                                "requestId": request_id,
-                                "backend": backend_observation(&state.descriptor),
-                                "result": result,
-                            });
+                            let response = ok(result);
                             write_persistent_frame(reader.get_mut(), &response).await?;
                             if !reader.buffer().is_empty() {
                                 return Ok(());

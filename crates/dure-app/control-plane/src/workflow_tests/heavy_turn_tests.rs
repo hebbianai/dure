@@ -417,3 +417,146 @@ async fn inherited_turns_bypass_turn_slots_and_staged_backend_reloads_policy_on_
     assert_eq!(after["result"]["configuredLimit"], 5);
     assert_eq!(after["result"]["limit"], 5);
 }
+
+#[test]
+fn critical_host_load_caps_auto_limit_to_one_until_load_eases() {
+    use crate::heavy_turn::{HardwareProfile, HeavyTurns, TurnInfo, TurnSession, load_level_for};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let hardware = HardwareProfile {
+        logical_cores: Some(12),
+        physical_memory_bytes: Some(24 * GIB),
+    };
+    assert_eq!(load_level_for(hardware, Some(12.0)), "normal");
+    assert_eq!(load_level_for(hardware, Some(24.0)), "elevated");
+    assert_eq!(load_level_for(hardware, Some(24.1)), "critical");
+    assert_eq!(load_level_for(hardware, None), "unknown");
+
+    let busy = Arc::new(AtomicBool::new(true));
+    let reader_flag = Arc::clone(&busy);
+    let turns = Arc::new(HeavyTurns::with_hardware_and_load_for_test(
+        hardware,
+        None,
+        Arc::new(move || {
+            Some(if reader_flag.load(Ordering::Relaxed) {
+                30.0
+            } else {
+                6.0
+            })
+        }),
+    ));
+    let info = |cmd: &str, now: i64| TurnInfo {
+        turn_id: String::new(),
+        agent_id: None,
+        holder: None,
+        command: cmd.into(),
+        cwd: None,
+        enqueued_at_ms: now,
+        started_at_ms: None,
+        position: None,
+    };
+    let (first, _first_session) = turns.enter(info("cargo test", 100), None);
+    assert_eq!(first["state"], "granted");
+    assert_eq!(first["limit"], 1);
+
+    let (second, second_session) = turns.enter(info("pnpm test", 101), None);
+    assert_eq!(second["state"], "waiting");
+    assert_eq!(second["hostBusy"], true);
+    assert_eq!(second["loadLevel"], "critical");
+    let Some(TurnSession::Waiting { mut grant_rx, .. }) = second_session else {
+        panic!("second turn must wait under critical load");
+    };
+    assert!(grant_rx.try_recv().is_err());
+
+    busy.store(false, Ordering::Relaxed);
+    turns.poll_busy_promotion();
+    assert!(grant_rx.try_recv().is_ok());
+}
+
+#[test]
+fn entering_turn_promotes_waiters_immediately_once_critical_load_clears() {
+    use crate::heavy_turn::{HardwareProfile, HeavyTurns, TurnInfo, TurnSession};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let hardware = HardwareProfile {
+        logical_cores: Some(18),
+        physical_memory_bytes: Some(36 * GIB),
+    };
+    assert_eq!(dure_app::default_heavy_turn_limit(hardware), 3);
+    let busy = Arc::new(AtomicBool::new(true));
+    let reader_flag = Arc::clone(&busy);
+    let turns = Arc::new(HeavyTurns::with_hardware_and_load_for_test(
+        hardware,
+        None,
+        Arc::new(move || {
+            Some(if reader_flag.load(Ordering::Relaxed) {
+                45.0
+            } else {
+                6.0
+            })
+        }),
+    ));
+    let info = |cmd: &str, now: i64| TurnInfo {
+        turn_id: String::new(),
+        agent_id: None,
+        holder: None,
+        command: cmd.into(),
+        cwd: None,
+        enqueued_at_ms: now,
+        started_at_ms: None,
+        position: None,
+    };
+    let (first, _first_session) = turns.enter(info("build-1", 100), None);
+    assert_eq!(first["state"], "granted");
+    let (second, second_session) = turns.enter(info("build-2", 101), None);
+    assert_eq!(second["state"], "waiting");
+    let Some(TurnSession::Waiting { mut grant_rx, .. }) = second_session else {
+        panic!("second turn must wait under critical load");
+    };
+
+    busy.store(false, Ordering::Relaxed);
+    let (third, _third_session) = turns.enter(info("build-3", 102), None);
+    assert!(grant_rx.try_recv().is_ok());
+    assert_eq!(third["state"], "granted");
+    assert_eq!(third["limit"], 3);
+}
+
+#[test]
+fn nested_turn_inherits_active_turn_and_stale_parent_does_not() {
+    use crate::heavy_turn::{HardwareProfile, HeavyTurns, TurnInfo};
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let turns = Arc::new(HeavyTurns::with_hardware(
+        HardwareProfile {
+            logical_cores: Some(4),
+            physical_memory_bytes: Some(8 * GIB),
+        },
+        Some(1),
+    ));
+    let info = |command: &str, now: i64| TurnInfo {
+        turn_id: String::new(),
+        agent_id: None,
+        holder: None,
+        command: command.into(),
+        cwd: None,
+        enqueued_at_ms: now,
+        started_at_ms: None,
+        position: None,
+    };
+    let (reply, outer_session) = turns.enter(info("cargo test", 100), None);
+    let outer_id = reply["turnId"].as_str().unwrap().to_owned();
+    assert_eq!(reply["state"], "granted");
+
+    let (nested, nested_session) = turns.enter(info("inner", 101), Some(&outer_id));
+    assert_eq!(nested["state"], "inherited");
+    assert_eq!(nested["turnId"], outer_id);
+    assert!(nested_session.is_none());
+
+    let (stale, stale_session) = turns.enter(info("other", 102), Some("turn-stale"));
+    assert_eq!(stale["state"], "waiting");
+    drop(stale_session);
+    drop(outer_session);
+
+    let (fresh, _) = turns.enter(info("later", 200), Some(&outer_id));
+    assert_eq!(fresh["state"], "granted");
+    assert_ne!(fresh["turnId"], outer_id);
+}
