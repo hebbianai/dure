@@ -555,7 +555,8 @@ export function formatScheduleCommand(report) {
     ].join("\n");
   }
   const schedules = report.kind === "dure.schedules.list" ? report.schedules : [report.schedule];
-  if (schedules.length === 0) return "No Dure schedules.";
+  const partial = report.kind === "dure.schedules.list" && report.complete === false ? ["Not all schedules are shown."] : [];
+  if (schedules.length === 0) return partial[0] ?? "No Dure schedules.";
   // Project IDs as text shows them, told apart from each other (short-id.mjs).
   const project = shortIds(schedules.flatMap((item) => (item.runTemplate ? [item.runTemplate.projectId] : [])));
   return [
@@ -571,6 +572,7 @@ export function formatScheduleCommand(report) {
         item.name,
       ].join("\t") + pauseLine(item, report.source),
     ),
+    ...partial,
   ].join("\n");
 }
 
