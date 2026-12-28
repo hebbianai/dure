@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use dure_provider_profile::usage_check::collector::{
     collect_capability, now_millis, now_secs, validate_accounts, AccountUsageProfileInput,
-    AccountUsageReader, ProviderAccounts, ScheduleSignals, UsageHome, CHECKS_AFTER_ERRORS_APART,
+    AccountUsageReader, ProviderAccounts, ScheduleSignals, UsageHome,
 };
 use dure_provider_profile::usage_check::grok_reader;
 
@@ -376,23 +376,12 @@ pub fn account_usage_check_behind(
     state.behind(provider)
 }
 
-/// Checks Antigravity's accounts for an agent here that stopped on an error
-/// with no reason: the reading may say it was a limit. Returns at once. Where
-/// the backend checks them, it sees that error itself.
+/// Checks Antigravity's accounts soon, for an agent here that stopped on an
+/// error with no reason: the reading may say it was a limit. Where the
+/// backend checks them, it sees that error itself.
 #[tauri::command]
-pub async fn antigravity_usage_check_after_error(
-    state: tauri::State<'_, AccountUsageCollector>,
-) -> Result<(), String> {
-    let shared = Arc::clone(&state.shared);
-    if shared.antigravity.checks_here() {
-        tauri::async_runtime::spawn(async move {
-            shared
-                .antigravity
-                .check_after_error(CHECKS_AFTER_ERRORS_APART)
-                .await;
-        });
-    }
-    Ok(())
+pub fn antigravity_usage_check_after_error(state: tauri::State<'_, AccountUsageCollector>) {
+    state.shared.antigravity.check_after_error();
 }
 
 #[tauri::command(async)]

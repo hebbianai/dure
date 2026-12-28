@@ -360,15 +360,30 @@ fn ended_within(ended: i64, now: i64, within: Duration) -> bool {
         .is_some_and(|age| age < within.as_millis())
 }
 
-/// How far apart the checks are that agents' errors ask for
+/// How the schedule checks after agents' errors
 /// ([`ProviderAccounts::check_after_error`]).
-pub const CHECKS_AFTER_ERRORS_APART: Duration = Duration::from_secs(60);
+#[derive(Clone, Copy)]
+struct ErrorPace {
+    /// Agents that stop within this share one check.
+    together: Duration,
+    /// Such a check starts at least this long after the last one ended.
+    apart: Duration,
+}
+
+const ERROR_PACE: ErrorPace = ErrorPace {
+    together: Duration::from_secs(5),
+    apart: Duration::from_secs(60),
+};
 
 /// One provider's accounts and readings inside the shared owner.
 pub struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
     refresh: AsyncMutex<LastRound>,
     signals: ScheduleSignals,
+    /// An agent stopped on an unexplained error since the last round began.
+    error_unread: AtomicBool,
+    error_noted: tokio::sync::Notify,
+    error_pace: ErrorPace,
     /// The service could not be reached at the latest check that found out:
     /// a reading clears it, a check that could not reach the service sets
     /// it, and other failures leave it as it was.
@@ -396,6 +411,9 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                 ended: None,
             }),
             signals: ScheduleSignals::default(),
+            error_unread: AtomicBool::new(false),
+            error_noted: tokio::sync::Notify::new(),
+            error_pace: ERROR_PACE,
             unreachable: AtomicBool::new(false),
             checks_here: watch::Sender::new(true),
             dure_home,
@@ -663,6 +681,8 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         {
             return Some(last.round);
         }
+        // An error from here on asks for a check of its own.
+        self.error_unread.store(false, Ordering::Relaxed);
         let round = self.collect().await;
         if !self.checks_here() {
             // Not failing here either: the other host checks it.
@@ -679,22 +699,27 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         Some(round)
     }
 
-    /// Checks now for an agent that stopped on an error its provider gave no
-    /// reason for: the reading may say it was a limit. A round that ended
-    /// just before may have read the account before it ran out, so this waits
-    /// until `apart` after it. However many agents stop together, they share
-    /// one round, also one under way.
-    pub async fn check_after_error(&self, apart: Duration) {
-        let ended = match self.refresh.try_lock() {
-            Ok(last) => last.ended,
-            Err(_) => return,
-        };
-        let since = ended.and_then(|ended| u64::try_from(now_millis() - ended).ok());
-        if let Some(rest) = since.and_then(|since| apart.checked_sub(Duration::from_millis(since)))
-        {
-            tokio::time::sleep(rest + Duration::from_millis(1)).await;
+    /// An agent stopped on an error its provider gave no reason for: a check
+    /// that starts from now on may say it was a limit. The schedule runs one
+    /// soon ([`ERROR_PACE`]), or once this host checks here.
+    pub fn check_after_error(&self) {
+        self.error_unread.store(true, Ordering::Relaxed);
+        self.error_noted.notify_one();
+    }
+
+    /// Returns once an agent's error is due a check.
+    async fn error_due(&self) {
+        loop {
+            while !self.error_unread.load(Ordering::Relaxed) {
+                self.error_noted.notified().await;
+            }
+            tokio::time::sleep(self.error_pace.together).await;
+            let ended = self.refresh.lock().await.ended;
+            let apart = self.error_pace.apart;
+            if !ended.is_some_and(|ended| ended_within(ended, now_millis(), apart)) {
+                return;
+            }
         }
-        self.refresh_unless_within(apart).await;
     }
 
     /// Returns once a login renewal under way, if any, has ended. A host that
@@ -739,6 +764,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                     _ = tokio::time::sleep(hold) => {}
                     // A changed catalog checks now.
                     _ = self.signals.wake.notified() => {}
+                    () = self.error_due() => {}
                     _ = checks_here.changed() => {
                         from_file = true;
                         continue;
@@ -760,6 +786,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = self.signals.wake.notified() => {}
+                () = self.error_due() => {}
                 // It stopped checking, or stopped and checks again: it goes
                 // on from the file's readings either way.
                 _ = checks_here.changed() => from_file = true,

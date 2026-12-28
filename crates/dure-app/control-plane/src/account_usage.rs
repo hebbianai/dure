@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use dure_app::ProviderIdV1;
 use dure_provider_profile::usage_check::collector::{
-    AccountUsageReader, CHECKS_AFTER_ERRORS_APART, MAX_PROFILES, ProviderAccounts, Round,
-    ScheduleSignals, UsageAccount, UsageHome, collect_capability, credential_key,
+    AccountUsageReader, MAX_PROFILES, ProviderAccounts, Round, ScheduleSignals, UsageAccount,
+    UsageHome, collect_capability, credential_key,
 };
 use dure_provider_profile::usage_check::grok_reader;
 use serde::Deserialize;
@@ -133,22 +133,15 @@ impl AccountUsage {
         .collect()
     }
 
-    /// Checks `provider`'s accounts for an agent that stopped on an error
-    /// with no reason, in a task of its own
-    /// ([`ProviderAccounts::check_after_error`]). Where the app beside this
-    /// backend checks them, the app sees that error itself.
+    /// Checks `provider`'s accounts soon, for an agent that stopped on an
+    /// error with no reason ([`ProviderAccounts::check_after_error`]). Where
+    /// the app beside this backend checks them, it sees that error itself.
     pub(crate) fn check_after_error(&self, provider: &str) {
-        let Some(accounts) = self
-            .antigravity
-            .as_ref()
-            .filter(|accounts| provider == AntigravityUsage::PROVIDER && accounts.checks_here())
-        else {
-            return;
-        };
-        let accounts = Arc::clone(accounts);
-        tokio::spawn(async move {
-            accounts.check_after_error(CHECKS_AFTER_ERRORS_APART).await;
-        });
+        if provider == AntigravityUsage::PROVIDER
+            && let Some(accounts) = &self.antigravity
+        {
+            accounts.check_after_error();
+        }
     }
 
     /// Runs a round of `provider`'s accounts now ([`refresh_now`]).

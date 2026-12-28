@@ -220,20 +220,66 @@ async fn ten_quick_refreshes_run_one_round() {
     assert_eq!(reads(&directories), [2]);
 }
 
-/// Agents that stop together share one check. One that stops right after a
-/// check waits its time out and is read anew, also with others.
+/// Agents that stop together share one check, a little apart from the last.
+/// One that stops during a check may have run out after its account was read,
+/// so it gets another. An error seen before this host checks is not lost.
 #[tokio::test]
-async fn agents_that_stop_together_share_one_check_and_a_later_one_waits() {
+async fn an_agents_unexplained_error_is_checked_soon_and_agents_share_it() {
     let root = tempfile::tempdir().unwrap();
-    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
-    let apart = Duration::from_millis(400);
-    let stop = || accounts.check_after_error(apart);
-    let started = std::time::Instant::now();
-    tokio::join!(stop(), stop(), stop());
-    assert_eq!(reads(&directories), [1]);
-    tokio::join!(stop(), stop(), stop());
-    assert_eq!(reads(&directories), [2]);
-    assert!(started.elapsed() >= apart);
+    let (mut accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let apart = Duration::from_millis(300);
+    accounts.error_pace = ErrorPace {
+        together: Duration::from_millis(50),
+        apart,
+    };
+    accounts.check_here(false);
+    accounts.check_after_error();
+    let accounts = &accounts;
+    let hold = directories[0].join("hold");
+    let read = |count: u32| {
+        let directories = &directories;
+        async move {
+            while reads(directories) != [count] {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+    let steps = async {
+        tokio::time::sleep(apart).await;
+        assert_eq!(reads(&directories), [0], "the other host checks");
+        accounts.check_here(true);
+        read(1).await;
+        let ended = std::time::Instant::now();
+        // No error, no check.
+        tokio::time::sleep(apart * 2).await;
+        assert_eq!(reads(&directories), [1]);
+
+        for _ in 0..3 {
+            accounts.check_after_error();
+        }
+        read(2).await;
+        assert!(ended.elapsed() >= apart);
+        // Right after a check it waits its time out.
+        let ended = std::time::Instant::now();
+        std::fs::write(&hold, b"").unwrap();
+        accounts.check_after_error();
+        tokio::time::sleep(apart * 2).await;
+        assert!(ended.elapsed() >= apart);
+        // Under way since: this one gets a check of its own.
+        accounts.check_after_error();
+        std::fs::remove_file(&hold).unwrap();
+        read(4).await;
+        tokio::time::sleep(apart * 2).await;
+        assert_eq!(reads(&directories), [4], "nothing is left to check");
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::select! {
+            () = accounts.run(&[accounts.signals()]) => unreachable!("runs on"),
+            () = steps => {}
+        }
+    })
+    .await
+    .expect("the checks took too long");
 }
 
 /// A host that stops checking during a round answers that it does not

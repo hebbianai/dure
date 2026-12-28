@@ -751,8 +751,8 @@ export function installAgentAttentionWatch(): () => void {
         ...(turnsChanged ? { turns: resolution.turns } : {}),
       });
     }
-    const { agents, sessionAgentRuntimeState } = useStore.getState();
-    checkUsageAfterErrors(agents, sessionAgentRuntimeState);
+    const { agents, projects, sessionAgentRuntimeState } = useStore.getState();
+    checkUsageAfterErrors(agents, projects, sessionAgentRuntimeState);
     if (resolution.faultsHeld.length > 0 && nowMs - faultsReadAtMs >= FAULT_READ_MS) {
       faultsReadAtMs = nowMs;
       readAgain(resolution.faultsHeld);
