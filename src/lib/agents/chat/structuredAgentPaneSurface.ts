@@ -163,6 +163,9 @@ export interface StructuredAgentPanePresentationV1 {
 	/** The account a switch that `accountFailure` says failed was moving
 	 * to; null for the provider's own login (#2662). */
 	readonly failedAccountId?: string | null;
+	/** The backend-suggested alternative account carried on an occupied-folder
+	 * refusal (`details.alternative`, #3530). */
+	readonly failedAlternativeAccountId?: string;
 	readonly runtimeSwitchLocked: boolean;
 	/** A View switch the pane runs is in flight. */
 	readonly runtimeSwitchBusy: boolean;
@@ -534,6 +537,8 @@ export function parseStructuredAgentPanePresentation(
 			typeof candidate.waitingKeepsCurrent !== "boolean") ||
 		(candidate.failedAccountId !== undefined &&
 			!nullableText(candidate.failedAccountId)) ||
+		(candidate.failedAlternativeAccountId !== undefined &&
+			!identifier(candidate.failedAlternativeAccountId)) ||
 		!nullableText(candidate.conversationFailure)
 	)
 		return undefined;
@@ -554,6 +559,9 @@ export function parseStructuredAgentPanePresentation(
 		}),
 		...(candidate.failedAccountId !== undefined && {
 			failedAccountId: candidate.failedAccountId as string | null,
+		}),
+		...(typeof candidate.failedAlternativeAccountId === "string" && {
+			failedAlternativeAccountId: candidate.failedAlternativeAccountId,
 		}),
 		runtimeSwitchLocked: candidate.runtimeSwitchLocked as boolean,
 		runtimeSwitchBusy: candidate.runtimeSwitchBusy as boolean,

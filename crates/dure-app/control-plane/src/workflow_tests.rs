@@ -6,6 +6,7 @@ mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -95,6 +96,7 @@ mod graph_runtime_tests;
 pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
+mod mail_tests;
 mod managed_create_reconcile_tests;
 mod managed_rehost_sweep_tests;
 mod message_sender_tests;
@@ -1244,9 +1246,8 @@ fn write_provider_login(
         }
         other => panic!("no login record for provider {other}"),
     };
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, record.to_string()).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    dure_private_files::create_private_folders(path.parent().unwrap()).unwrap();
+    crate::private_record::write_bytes(&path, record.to_string().as_bytes()).unwrap();
 }
 
 fn request() -> DelegateOnceRequestV1 {
@@ -1437,11 +1438,9 @@ async fn fixture_with_source_launch_authority(
     FakePromptDeliverer,
     FakePromptActivityObserver,
 ) {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
-    fs::create_dir(&discovery_root).unwrap();
-    fs::set_permissions(&discovery_root, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&discovery_root).unwrap();
     // The launch broker and control plane may reach the same ledger through
     // different absolute path aliases (for example /var and /private/var on
     // macOS). Ledger location, rather than receipt spelling, is authoritative.
@@ -1449,11 +1448,9 @@ async fn fixture_with_source_launch_authority(
     let provider_state_environment = match &source_authority.launch_profile_directory_name {
         Some(profile_directory_name) => {
             let accounts = root.path().join("accounts");
-            fs::create_dir(&accounts).unwrap();
-            fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+            dure_private_files::create_private_directory(&accounts).unwrap();
             let profile_directory = accounts.join(profile_directory_name);
-            fs::create_dir(&profile_directory).unwrap();
-            fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+            dure_private_files::create_private_directory(&profile_directory).unwrap();
             provider_credential_profile::native_provider_state_environment(
                 &ProviderIdV1::new("codex").unwrap(),
                 Some(
@@ -1732,6 +1729,7 @@ async fn fixture_with_source_launch_authority(
             &descriptor.generation,
             root.path(),
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             root.path(),
             hmux_identity.clone(),
@@ -2054,6 +2052,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             &state.descriptor.generation,
             database_path.parent().unwrap(),
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             database_path.parent().unwrap(),
             state.hmux_identity.clone(),
@@ -2158,11 +2157,9 @@ fn legacy_source_authority_fixture() -> SourceLaunchAuthorityFixture {
 
 async fn register_legacy_test_credential(root: &TempDir, state: &ServiceState) {
     let accounts = root.path().join("accounts");
-    fs::create_dir_all(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&accounts).unwrap();
     let profile_directory = accounts.join("codex-test");
-    fs::create_dir_all(&profile_directory).unwrap();
-    fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&profile_directory).unwrap();
     let _profile = state
         .credential_profiles
         .register(
@@ -3360,6 +3357,7 @@ fn an_oversized_executable_is_refused_for_its_size() {
     let executable = directory.path().join("oversized");
     let file = fs::File::create(&executable).unwrap();
     file.set_len(MAX_LOCAL_EXECUTABLE_BYTES + 1).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
 
     let refused = resolve_executable_identity(&executable).err().unwrap();
@@ -3424,11 +3422,9 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     fs::create_dir_all(&canonical_standalone).unwrap();
     fs::write(canonical_standalone.join("codex"), b"fixture codex").unwrap();
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile_directory = accounts.join("codex-account-b");
-    fs::create_dir(&profile_directory).unwrap();
-    fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile_directory).unwrap();
     let registered = state
         .credential_profiles
         .register(
@@ -3691,8 +3687,8 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     assert_eq!(
         preparation_error.message,
         "credential_overlay_wrong_type: the account folder has its own skills where Dure \
-         links the shared ones from the provider's home; move them out of the folder and \
-         try again"
+         links the shared ones from the provider's home; leave them intact; use another \
+         account or add a new one"
     );
     // Beside the registry's code, the check from the closed list the
     // clients word (#2662).
@@ -3937,7 +3933,7 @@ fn test_request(
 /// What the backend answers `request` with on a connection of its own:
 /// nothing for a line it can't read.
 async fn exchange_over_test_connection(state: Arc<ServiceState>, request: &Value) -> Vec<u8> {
-    let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+    let (mut client, server) = crate::fixture_stream::pair().await;
     let handled = tokio::spawn(handle_connection(state, server.into()));
     let mut source = serde_json::to_vec(request).unwrap();
     source.push(b'\n');
@@ -4155,11 +4151,9 @@ async fn admit_structured_credential_transition(
         .parent()
         .unwrap()
         .join("accounts");
-    fs::create_dir_all(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&accounts).unwrap();
     let profile_directory = accounts.join("codex-runtime-repair");
-    fs::create_dir_all(&profile_directory).unwrap();
-    fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&profile_directory).unwrap();
     let credential = state
         .credential_profiles
         .register(
@@ -5371,11 +5365,9 @@ async fn initial_native_spawn_prepares_the_selected_provider_profile_before_laun
     .unwrap();
 
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile_directory = accounts.join("codex-initial");
-    fs::create_dir(&profile_directory).unwrap();
-    fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile_directory).unwrap();
     let registered = state
         .credential_profiles
         .register(

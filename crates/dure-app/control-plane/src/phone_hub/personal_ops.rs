@@ -214,6 +214,16 @@ pub(super) async fn serve(
                 Command::Post { conversation, .. } => Some(conversation.clone()),
                 _ => None,
             };
+            // Taken down by its author or by a moderator.
+            let deleting = match &command {
+                Command::Delete {
+                    conversation, seq, ..
+                }
+                | Command::Moderate {
+                    conversation, seq, ..
+                } => Some((conversation.clone(), *seq)),
+                _ => None,
+            };
             let mut ran = match opened.run(&home, who, command).await {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
@@ -223,6 +233,9 @@ pub(super) async fn serve(
             {
                 super::personal_delivery::posted(state, &opened, conversation, *seq, not_delivered)
                     .await;
+            }
+            if let (Some((conversation, seq)), Decided::Done(_)) = (deleting, &ran) {
+                super::personal_delivery::deleted(state, &opened, conversation, seq).await;
             }
             if let (Some((conversation, seq)), Decided::Done(_)) = (read_on_desktop, &ran) {
                 state.phone_hub.notices.read_on_desktop(&conversation, seq);

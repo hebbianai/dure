@@ -36,6 +36,7 @@ mod disposable;
 #[path = "../../control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 mod git_process;
+mod ignored_files;
 mod local_exclude;
 mod reclaim;
 mod storage;
@@ -43,10 +44,13 @@ mod worktree_link;
 pub use build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaim_build_output};
 pub use disposable::git_checkout_is_disposable;
 #[cfg(test)]
+use git_process::checkout_is_clean_for_plain_remove;
+#[cfg(test)]
 use git_process::scrub_git_environment;
-use git_process::{checkout_is_clean_for_plain_remove, git_output};
+use git_process::{CheckoutCleanliness, checkout_cleanliness, git_output};
 #[cfg(all(test, unix))]
 use git_process::{checkout_is_clean_with_timeout, git_output_with_timeout};
+pub use ignored_files::GitCheckoutIgnoredFiles;
 pub use local_exclude::exclude_worktree_directory;
 pub use reclaim::{
     GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome,
@@ -839,6 +843,7 @@ fn preflight_plain_removal(
     repository: &Path,
     expected: &ValidatedGitCheckoutInstance,
     policy: GitCheckoutRemovalPolicyV1,
+    expected_ignored_digest: Option<&str>,
 ) -> Result<GitCheckoutRemovalPreflight, GitCheckoutInstanceError> {
     let expected = expected.as_instance();
     let repository = observe_repository(repository).map_err(|cause| {
@@ -903,13 +908,40 @@ fn preflight_plain_removal(
             "captured linked-worktree token changed",
         ));
     }
-    if policy == GitCheckoutRemovalPolicyV1::RequireClean
-        && !checkout_is_clean_for_plain_remove(Path::new(&expected.canonical_path))?
-    {
-        return Err(GitCheckoutInstanceError::new(
-            "worktree_remove_failed",
-            "plain git worktree remove requires a clean captured checkout",
-        ));
+    if policy == GitCheckoutRemovalPolicyV1::RequireClean {
+        match checkout_cleanliness(
+            Path::new(&expected.canonical_path),
+            &expected.instance_token,
+        )? {
+            CheckoutCleanliness::Clean => {}
+            CheckoutCleanliness::IgnoredFiles(ignored)
+                if expected_ignored_digest == Some(ignored.digest.as_str()) => {}
+            CheckoutCleanliness::IgnoredFiles(ignored) => {
+                return Err(GitCheckoutInstanceError::new(
+                    "worktree_remove_failed",
+                    format!(
+                        "plain git worktree remove refused: keeps {}",
+                        ignored.describe()
+                    ),
+                ));
+            }
+            CheckoutCleanliness::Dirty => {
+                return Err(GitCheckoutInstanceError::new(
+                    "worktree_remove_failed",
+                    "plain git worktree remove requires a clean captured checkout",
+                ));
+            }
+        }
+        // A clean detached checkout can hold the last reference to a commit.
+        if disposable::head_branch(&current.canonical_path)?.is_none() {
+            let head = git_line(&current.canonical_path, &["rev-parse", "--verify", "HEAD"])?;
+            if !reclaim::head_is_reachable(&repository.checkout_root, Some(&head))? {
+                return Err(GitCheckoutInstanceError::new(
+                    "worktree_remove_failed",
+                    "save the detached commit on a branch or tag before removing this worktree",
+                ));
+            }
+        }
     }
     Ok(GitCheckoutRemovalPreflight::Ready(repository))
 }
@@ -919,20 +951,30 @@ fn remove_git_checkout_instance_at_classified(
     expected: &ValidatedGitCheckoutInstance,
     policy: GitCheckoutRemovalPolicyV1,
 ) -> Result<GitCheckoutRemovalReceiptV1, GitCheckoutPhysicalRemovalError> {
-    let repository = match preflight_plain_removal(repository, expected, policy) {
-        Ok(GitCheckoutRemovalPreflight::Ready(repository)) => repository,
-        Ok(GitCheckoutRemovalPreflight::AlreadyAbsent) => {
-            return Ok(removal_receipt(
-                expected.as_instance(),
-                GitCheckoutRemovalOutcomeV1::AlreadyAbsent,
-            ));
-        }
-        Err(cause) => {
-            return Err(GitCheckoutPhysicalRemovalError::RefusedBeforeInvocation(
-                cause,
-            ));
-        }
-    };
+    remove_git_checkout_instance_with_ignored_classified(repository, expected, policy, None)
+}
+
+fn remove_git_checkout_instance_with_ignored_classified(
+    repository: &Path,
+    expected: &ValidatedGitCheckoutInstance,
+    policy: GitCheckoutRemovalPolicyV1,
+    expected_ignored_digest: Option<&str>,
+) -> Result<GitCheckoutRemovalReceiptV1, GitCheckoutPhysicalRemovalError> {
+    let repository =
+        match preflight_plain_removal(repository, expected, policy, expected_ignored_digest) {
+            Ok(GitCheckoutRemovalPreflight::Ready(repository)) => repository,
+            Ok(GitCheckoutRemovalPreflight::AlreadyAbsent) => {
+                return Ok(removal_receipt(
+                    expected.as_instance(),
+                    GitCheckoutRemovalOutcomeV1::AlreadyAbsent,
+                ));
+            }
+            Err(cause) => {
+                return Err(GitCheckoutPhysicalRemovalError::RefusedBeforeInvocation(
+                    cause,
+                ));
+            }
+        };
 
     let target = expected.as_instance().canonical_path.as_str();
     let arguments = match policy {

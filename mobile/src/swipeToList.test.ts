@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { HOLD_MS, HOLD_SLOP } from "./holdDrag";
-import { SWIPE_OPEN_PX, swipeIntent, swipeOpens, swipeOpensList } from "./swipeToList";
+import { SWIPE_OPEN_PX, swipeIntent, swipeOpens, swipeOpensList, swipeSettles } from "./swipeToList";
 
 /** A touch event of one finger at (`x`, `y`), `at` ms into the gesture. */
-function touch(target: EventTarget, type: string, x: number, y: number, at: number): void {
-	const event = new Event(type, { bubbles: true });
+function touch(target: EventTarget, type: string, x: number, y: number, at: number): Event {
+	const event = new Event(type, { bubbles: true, cancelable: true });
 	const point = [{ clientX: x, clientY: y }];
 	Object.defineProperties(event, {
 		touches: { value: type === "touchend" ? [] : point },
@@ -12,6 +12,7 @@ function touch(target: EventTarget, type: string, x: number, y: number, at: numb
 		timeStamp: { value: at },
 	});
 	target.dispatchEvent(event);
+	return event;
 }
 
 /** A drag from (`x`, 100) that ends `dx` right and `dy` down after `ms`. */
@@ -102,6 +103,59 @@ describe("swipeOpensList", () => {
 		left = 0;
 		drag(code, 90, 0, 300);
 		expect(open).toHaveBeenCalledOnce();
+	});
+
+	it("decides from distance and the release velocity toward or away from the destination", () => {
+		expect(swipeSettles(40, 0.1)).toBe(false);
+		expect(swipeSettles(40, 0.8)).toBe(true);
+		expect(swipeSettles(105, 0)).toBe(true);
+		expect(swipeSettles(105, -0.8)).toBe(false);
+		expect(swipeSettles(0, 1)).toBe(false);
+	});
+
+	it("locks only after slop, prevents drift on reversal and ignores a flick followed by a pause", () => {
+		const { inner, open } = page();
+		touch(inner, "touchstart", 20, 100, 0);
+		expect(touch(inner, "touchmove", 25, 100, 10).defaultPrevented).toBe(false);
+		expect(touch(inner, "touchmove", 140, 100, 100).defaultPrevented).toBe(true);
+		expect(touch(inner, "touchmove", 50, 150, 140).defaultPrevented).toBe(true);
+		touch(inner, "touchend", 50, 150, 150);
+		touch(inner, "touchstart", 20, 100, 0);
+		touch(inner, "touchmove", 60, 100, 30);
+		touch(inner, "touchend", 60, 100, 250);
+		expect(open).not.toHaveBeenCalled();
+	});
+
+	it("takes a late flick after a slow start, but yields permanently to a vertical or leftward start", () => {
+		const { inner, open } = page();
+		for (const [x, y] of [[24, 130], [0, 100]]) {
+			touch(inner, "touchstart", 20, 100, 0);
+			expect(touch(inner, "touchmove", x, y, 60).defaultPrevented).toBe(false);
+			expect(touch(inner, "touchmove", 150, 100, 150).defaultPrevented).toBe(false);
+			touch(inner, "touchend", 150, 100, 160);
+		}
+		expect(open).not.toHaveBeenCalled();
+		touch(inner, "touchstart", 20, 100, 0);
+		touch(inner, "touchmove", 35, 100, 250);
+		touch(inner, "touchmove", 75, 100, 280);
+		touch(inner, "touchend", 75, 100, 290);
+		expect(open).toHaveBeenCalledOnce();
+	});
+
+	it("leaves text selection, editing, controls and overlays alone", () => {
+		const { surface, inner, open } = page();
+		inner.textContent = "Select me";
+		const selection = document.getSelection()!;
+		selection.selectAllChildren(inner);
+		drag(inner, 100, 0, 300);
+		selection.removeAllRanges();
+		for (const markup of ['<input>', '<b contenteditable></b>', '<div class="tray"></div>',
+			'<div class="dpad"></div>', '<div class="sheet"></div>', '<div class="image-viewer"></div>',
+			'<div role="dialog"></div>', '<div aria-modal="true"></div>']) {
+			surface.innerHTML = markup;
+			drag(surface.firstChild!, 100, 0, 300);
+		}
+		expect(open).not.toHaveBeenCalled();
 	});
 
 	it("adds nothing where the back leads elsewhere", () => {

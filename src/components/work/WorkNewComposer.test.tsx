@@ -214,6 +214,20 @@ describe("New's shared conversation box", () => {
 			`${t("agents.startFailure.chatHere", { provider: "Claude Code" })}|structured_launch\nclaude_conversation_host_attach_failed`,
 		);
 	});
+	it("shows a provider refusal on the chosen server with both codes in details", async () => {
+		fixture.hosts = [{ id: "host-1", name: "Build box" }];
+		useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, hostId: "host-1" } }));
+		const code = "agent_spawn_provider_unavailable";
+		const reasonCode = "provider_executable_not_executable";
+		const failed = new DureAgentRunError(code, "cannot run", { reasonCode });
+		render(<WorkNewComposer launch={vi.fn(async () => Promise.reject(failed))} />);
+		write("Look at the cache");
+		await act(async () => { fireEvent.submit(box().closest("form")!); });
+		expect(screen.getByTestId("failure").textContent).toBe(
+			`${t("agents.startFailure.programBlockedThere", { host: "Build box" })}|${code}\n${reasonCode}`,
+		);
+	});
+
 	it("says what is next once a missing CLI's installer finished, and sends the same words as a new start (#4173)", async () => {
 		const refused = new NewAgentNotStarted(new Error("missing"));
 		const launch = vi.fn<StartNewAgent>().mockRejectedValueOnce(refused).mockReturnValueOnce(new Promise(() => {}));

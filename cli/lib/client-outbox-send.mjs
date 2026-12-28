@@ -18,13 +18,15 @@
  * the receipt of a send says how many wait for that agent (#4288). Both come
  * from this backend's own outbox: the computer says nothing about its agents.
  */
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { ageText } from "./age-text.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { inboxCommandRefusal, providerCommandName } from "./provider-command.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
-import { SendFailure } from "./send-failure.mjs";
+import { NOT_SENT, OUTCOME_UNKNOWN, SendFailure, sendFailureOf } from "./send-failure.mjs";
 import { beginsWith, idBeginning, shortForm, shortId, shortIds } from "./short-id.mjs";
 
 export const CLIENT_OUTBOX_CAPABILITY = "client_outbox.v1";
@@ -50,13 +52,32 @@ const AGENT_ID_BEGINNING = /^(?:agent-)?[0-9a-f]{6,32}$/;
 // An Agent ID that backend finds by its beginning: `agent-` and a random part.
 const GENERATED_AGENT_ID = /^agent-[0-9a-f]{16,}$/;
 export const PARENT_PLACEMENT = "--parent goes right after --to-client, in place of the agent";
+// `--wait-for-room DURATION`: positive whole seconds, minutes or hours, up to 2h.
+const WAIT_UNIT_MS = Object.freeze({ s: 1_000, m: 60_000, h: 3_600_000 });
+const MAX_WAIT_FOR_ROOM_MS = 2 * 60 * 60 * 1_000;
+const WAIT_FOR_ROOM_INTERVAL_MS = 30_000;
+
+/** Parses `--wait-for-room DURATION` (such as `30m` or `2h`, at most `2h`). */
+export function parseWaitForRoom(value) {
+  if (typeof value === "object" && value !== null && Number.isSafeInteger(value.ms) &&
+      value.ms > 0 && value.ms <= MAX_WAIT_FOR_ROOM_MS && typeof value.label === "string") {
+    return value;
+  }
+  const text = typeof value === "string" ? value.trim() : "";
+  const parts = /^([1-9][0-9]*)([smh])$/u.exec(text);
+  const ms = parts ? Number(parts[1]) * WAIT_UNIT_MS[parts[2]] : NaN;
+  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > MAX_WAIT_FOR_ROOM_MS) {
+    throw new Error("--wait-for-room takes a duration such as 30m or 2h, up to 2h.");
+  }
+  return { ms, label: text };
+}
 
 /** A send `--to-client` starts with it: `dure send --to-client AGENT
- * [--client ID] <text...>`, `--to-client --parent` for the agent of a
- * computer that started this one, or `--to-client --via PROFILE AGENT_ID`
- * for an agent on another backend that computer reaches. Any other send is
- * left exactly as it was, so a message's own words may still say `--client`
- * or `--to-client`. `toClient` is `{ agent }`, `{ parent: true }` or
+ * [--client ID] [--wait-for-room DURATION] <text...>`, `--to-client --parent`
+ * for the agent of a computer that started this one, or `--to-client --via
+ * PROFILE AGENT_ID` for an agent on another backend that computer reaches. Any
+ * other send is left exactly as it was, so a message's own words may still say
+ * `--client` or `--to-client`. `toClient` is `{ agent }`, `{ parent: true }` or
  * `{ relay: { profileId, agentId } }`, and undefined for an ordinary send. */
 export function extractToClient(args) {
   if (args[0] !== "--to-client") return { toClient: undefined, clientId: undefined, remaining: args };
@@ -78,6 +99,7 @@ export function extractToClient(args) {
   }
   const remaining = [];
   let clientId;
+  let waitForRoom;
   for (let index = start; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === "--") {
@@ -89,18 +111,27 @@ export function extractToClient(args) {
     if (argument === "--parent") throw new Error(PARENT_PLACEMENT);
     // So does `--via`: elsewhere it would be read as the message's words.
     if (argument === "--via") throw new Error("--via goes right after --to-client, in place of the agent");
-    if (argument !== "--client") {
-      remaining.push(argument);
+    if (argument === "--client") {
+      if (clientId !== undefined) throw new Error("Choose --client once");
+      clientId = args[++index];
+      if (!clientId || clientId.startsWith("-")) throw new Error("--client requires a computer ID");
       continue;
     }
-    if (clientId !== undefined) throw new Error("Choose --client once");
-    clientId = args[++index];
-    if (!clientId || clientId.startsWith("-")) throw new Error("--client requires a computer ID");
+    if (argument === "--wait-for-room") {
+      if (waitForRoom !== undefined) throw new Error("Choose --wait-for-room once");
+      const raw = args[++index];
+      if (!raw || raw.startsWith("-")) {
+        throw new Error("--wait-for-room requires a duration such as 30m or 2h, up to 2h.");
+      }
+      waitForRoom = parseWaitForRoom(raw);
+      continue;
+    }
+    remaining.push(argument);
   }
   if (toClient.parent && clientId !== undefined) {
     throw new Error("--to-client --parent goes to the computer whose agent started this one, so it takes no --client");
   }
-  return { toClient, clientId, remaining };
+  return { toClient, clientId, ...(waitForRoom === undefined ? {} : { waitForRoom }), remaining };
 }
 
 const keepsMessagesForComputers = (backend) =>
@@ -173,6 +204,15 @@ function refusal(message, code) {
   return new SendFailure(code, `${message} Nothing was sent.`);
 }
 
+function interrupted(deliveryState) {
+  const message = deliveryState === NOT_SENT
+    ? "Stopped waiting for room. Nothing was sent."
+    : "Interrupted while sending; check the target or outbox before sending again.";
+  return Object.assign(new SendFailure("dure_send_interrupted", message, { deliveryState }), { exitCode: 130 });
+}
+
+const defaultSleep = (ms, signal) => delay(ms, undefined, signal ? { signal } : undefined);
+
 /** Several computers read this backend, or have IDs that begin with
  * `typed`, so a send must name one: each by its short ID among `all` the
  * computers that read it, and `how` a send names it. */
@@ -188,8 +228,8 @@ function severalComputers(clients, how, { typed, all = clients } = {}) {
 /** The whole ID of the one computer that reads this backend whose ID
  * begins with `typed` (#2924), or the refusal that leaves nothing: for none,
  * as the backend refuses an ID it doesn't know, and for several. */
-async function wholeClientId(typed, { backend, request, naming }) {
-  const clients = await readClients(backend, request);
+async function wholeClientId(typed, { backend, request, naming, transportOptions = backend.transportOptions }) {
+  const clients = await readClients(backend, request, transportOptions);
   const beginning = idBeginning(typed);
   const fits = clients.filter((client) => beginsWith(client.clientId, beginning));
   if (fits.length > 1) throw severalComputers(fits, naming, { typed, all: clients });
@@ -205,25 +245,28 @@ function remoteCode(error) {
 }
 
 /** The computers that read this backend's outbox. */
-async function readClients(backend, request) {
+async function readClients(backend, request, transportOptions = backend.transportOptions) {
   const response = await request(backend.profile, {
     operation: "client_outbox.clients",
     body: { schemaVersion: 1 },
     requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
-  }, backend.transportOptions);
+  }, transportOptions);
   return Array.isArray(response.result?.clients) ? response.result.clients : [];
 }
 
 /** The computers to name in a refusal: none when they can't be read. */
-const linkedClients = (backend, request) => readClients(backend, request).catch(() => []);
+const linkedClients = (backend, request, transportOptions) => readClients(backend, request, transportOptions).catch(() => []);
 
 /** Leaves `text` on a computer for `to`, `{ agent }`, `{ parent: true }` or
  * `{ relay: { profileId, agentId } }`, and returns the backend's receipt:
  * the entry, the computer it is for and `queued`. A refusal that asks for a
- * computer says to name one as `naming` does. */
+ * computer says to name one as `naming` does. With `waitForRoom`, retries on
+ * `client_outbox_full` about every 30s until accepted or the wait expires,
+ * stopping immediately on any other refusal, lost reply or interruption. */
 export async function sendToClient({
-  to, text, clientId, backend, environment = process.env, request = performBackendProfileRequest,
-  naming = "--client ID",
+  to, text, clientId, waitForRoom, backend, environment = process.env, request = performBackendProfileRequest,
+  naming = "--client ID", signal, retryIntervalMs = WAIT_FOR_ROOM_INTERVAL_MS, now = Date.now,
+  sleep = defaultSleep, stderr = (line) => process.stderr.write(line),
 }) {
   const agent = to?.agent;
   const relay = to?.relay;
@@ -240,6 +283,14 @@ export async function sendToClient({
   if (clientId !== undefined && !CLIENT_ID.test(clientId) && !shortForm(clientId)) {
     throw refusal("--client takes a computer's ID as the backend lists it, or 6 or more characters at its start.",
       "dure_send_to_client_invalid");
+  }
+  let wait;
+  if (waitForRoom !== undefined) {
+    try {
+      wait = parseWaitForRoom(waitForRoom);
+    } catch (error) {
+      throw refusal(error.message, "dure_send_to_client_invalid");
+    }
   }
   if (!text.trim() || Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
     throw refusal("A message to a computer holds 1 to 16384 bytes of text.", "dure_send_to_client_invalid");
@@ -260,56 +311,160 @@ export async function sendToClient({
   if (!keepsMessagesForComputers(backend)) {
     throw refusal("This host's backend can't leave messages for a computer. Update Dure on this host.", "dure_send_to_client_unsupported");
   }
-  const leave = async (computer) => (await request(backend.profile, {
-    operation: "client_outbox.send",
-    body: {
-      schemaVersion: 1,
-      ...(computer === undefined ? {} : { clientId: computer }),
-      ...(to.parent ? { parent: true } : { recipient: relay ? { relay } : { name: agent } }),
-      content: { kind: "message", text },
-      sender,
-    },
-    requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
-  }, backend.transportOptions)).result;
-  const scope = { backend, request, naming };
-  try {
-    // An ID too short to be a computer's whole ID is the beginning of one. A
-    // longer one may be too: it is looked up once the backend knows no
-    // computer with that whole ID, which left nothing (#2924).
-    if (clientId !== undefined && !CLIENT_ID.test(clientId)) return await leave(await wholeClientId(clientId, scope));
+  // When waiting for room, reuse one request identity and the resolved
+  // computer ID across retries. Only an explicit `client_outbox_full` refusal
+  // (where the backend stored nothing) triggers a retry; a lost reply ends at
+  // once as outcome_unknown so a repeat can never create a second entry.
+  const requestId = wait ? randomUUID() : undefined;
+  const transportOptions = signal ? { ...backend.transportOptions, signal } : backend.transportOptions;
+  let sendDispatched = false;
+  const leave = async (computer) => {
+    sendDispatched = true;
+    return (await request(backend.profile, {
+      ...(requestId === undefined ? {} : { requestId }),
+      operation: "client_outbox.send",
+      body: {
+        schemaVersion: 1,
+        ...(computer === undefined ? {} : { clientId: computer }),
+        ...(to.parent ? { parent: true } : { recipient: relay ? { relay } : { name: agent } }),
+        content: { kind: "message", text },
+        sender,
+      },
+      requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
+    }, transportOptions)).result;
+  };
+  const scope = { backend, request, naming, transportOptions };
+  let resolvedClientId = clientId;
+  let clientResolved = clientId === undefined;
+  let clientsBefore;
+  // Snapshot linked computers before the first try without substituting one
+  // ahead of it, so the backend's own parent routing runs first. If the first
+  // try returns client_outbox_full, retries only proceed when the same single
+  // linked computer is confirmed before and after that first try.
+  if (wait && !to.parent && resolvedClientId === undefined) {
+    if (signal?.aborted) throw interrupted(NOT_SENT);
     try {
-      return await leave(clientId);
+      clientsBefore = await readClients(backend, request, transportOptions);
     } catch (error) {
-      if (clientId === undefined || !shortForm(clientId) || remoteCode(error) !== "client_outbox_client_unknown") throw error;
-      return await leave(await wholeClientId(clientId, scope));
+      if (signal?.aborted) throw interrupted(NOT_SENT);
+      const failure = sendFailureOf(error);
+      throw new SendFailure(failure.code, `${failure.message} Nothing was sent.`, {
+        deliveryState: NOT_SENT,
+        cause: error,
+      });
     }
-  } catch (error) {
+  }
+  const mapRefusal = async (error) => {
     switch (remoteCode(error)) {
       case "client_outbox_no_linked_client":
-        throw refusal("No computer reads messages from this backend yet.", "client_outbox_no_linked_client");
+        return refusal("No computer reads messages from this backend yet.", "client_outbox_no_linked_client");
       case "client_outbox_client_ambiguous":
-        throw severalComputers(await linkedClients(backend, request), naming);
+        return severalComputers(await linkedClients(backend, request, transportOptions), naming);
       case "client_outbox_client_unknown":
-        throw refusal(clientId !== undefined
+        return refusal(clientId !== undefined
           ? NO_SUCH_COMPUTER
-          : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
-            (to.parent ? "." : `, or ${naming} names another computer.`), "client_outbox_client_unknown");
+          : resolvedClientId !== undefined
+            ? "The computer this message was waiting for no longer takes messages from this backend."
+            : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
+              (to.parent ? "." : `, or ${naming} names another computer.`), "client_outbox_client_unknown");
       // Only a backend from before --parent or --via refuses those as
       // invalid: the CLI sends nothing else it would refuse.
       case "client_outbox_request_invalid":
         if (relay) {
-          throw refusal("This host's backend can't leave a message for a computer to relay yet. Update Dure on this host.", "dure_send_to_client_unsupported");
+          return refusal("This host's backend can't leave a message for a computer to relay yet. Update Dure on this host.", "dure_send_to_client_unsupported");
         }
-        if (!to.parent) throw error;
-        throw refusal("This host's backend can't send to the agent that started this one yet. Update Dure on this host.", "dure_send_to_client_unsupported");
+        if (!to.parent) return error;
+        return refusal("This host's backend can't send to the agent that started this one yet. Update Dure on this host.", "dure_send_to_client_unsupported");
       case "client_outbox_no_parent_client":
-        throw refusal("--parent sends to the agent of a computer that started this one, and no computer's agent started it.", "client_outbox_no_parent_client");
+        return refusal("--parent sends to the agent of a computer that started this one, and no computer's agent started it.", "client_outbox_no_parent_client");
       case "client_outbox_full":
-        throw refusal(describeFull(error.details?.outboxFull), "client_outbox_full");
+        return refusal(describeFull(error.details?.outboxFull, now()), "client_outbox_full");
       case "client_outbox_sender_unknown":
-        throw refusal("This backend doesn't know the agent this process runs as, which the message comes from.", "client_outbox_sender_unknown");
+        return refusal("This backend doesn't know the agent this process runs as, which the message comes from.", "client_outbox_sender_unknown");
       default:
+        return error;
+    }
+  };
+  const sendOnce = async () => {
+    // An ID too short to be a computer's whole ID is the beginning of one. A
+    // longer one may be too: it is looked up once the backend knows no
+    // computer with that whole ID, which left nothing (#2924).
+    if (!clientResolved && !CLIENT_ID.test(resolvedClientId)) {
+      resolvedClientId = await wholeClientId(resolvedClientId, scope);
+      clientResolved = true;
+    }
+    try {
+      const receipt = await leave(resolvedClientId);
+      clientResolved = true;
+      return receipt;
+    } catch (error) {
+      if (clientResolved || !shortForm(resolvedClientId) || remoteCode(error) !== "client_outbox_client_unknown") {
         throw error;
+      }
+      sendDispatched = false;
+      resolvedClientId = await wholeClientId(resolvedClientId, scope);
+      clientResolved = true;
+      return await leave(resolvedClientId);
+    }
+  };
+  const startedAt = now();
+  const deadline = wait ? startedAt + wait.ms : undefined;
+  let waiting = false;
+  let lastFullRefusal;
+  for (;;) {
+    if (signal?.aborted) throw interrupted(NOT_SENT);
+    if (lastFullRefusal && now() >= deadline) throw lastFullRefusal;
+    sendDispatched = false;
+    try {
+      const receipt = await sendOnce();
+      if (waiting) stderr(`Room opened after ${ageText(startedAt, now())}; message left.\n`);
+      return receipt;
+    } catch (error) {
+      if (remoteCode(error) === "client_outbox_full") {
+        // The backend accepted the computer ID as a whole ID when checking the
+        // queue, so keep it pinned across retries.
+        clientResolved = true;
+        lastFullRefusal = await mapRefusal(error);
+        if (deadline === undefined) throw lastFullRefusal;
+        if (signal?.aborted) throw interrupted(NOT_SENT);
+        // Without --client (or --parent), confirm a single stable linked
+        // computer before retrying; refuse to retry if none can be established.
+        if (!to.parent && resolvedClientId === undefined) {
+          if (clientsBefore?.length !== 1 || typeof clientsBefore[0]?.clientId !== "string") {
+            throw lastFullRefusal;
+          }
+          sendDispatched = false;
+          let clientsAfter;
+          try {
+            clientsAfter = await readClients(backend, request, transportOptions);
+          } catch {
+            if (signal?.aborted) throw interrupted(NOT_SENT);
+            throw lastFullRefusal;
+          }
+          if (clientsAfter.length !== 1 || clientsAfter[0]?.clientId !== clientsBefore[0].clientId) {
+            throw lastFullRefusal;
+          }
+          resolvedClientId = clientsBefore[0].clientId;
+        }
+        const remaining = deadline - now();
+        if (remaining <= 0) throw lastFullRefusal;
+        if (!waiting) {
+          waiting = true;
+          stderr(`Outbox is full; waiting up to ${wait.label} for room (trying again every 30s).\n`);
+        }
+        try {
+          await sleep(Math.min(retryIntervalMs, remaining), signal);
+        } catch (sleepError) {
+          if (signal?.aborted) throw interrupted(NOT_SENT);
+          throw sleepError;
+        }
+        continue;
+      }
+      const mapped = await mapRefusal(error);
+      if (signal?.aborted) {
+        throw interrupted(sendDispatched && mapped?.deliveryState !== NOT_SENT ? OUTCOME_UNKNOWN : NOT_SENT);
+      }
+      throw mapped;
     }
   }
 }
@@ -317,8 +472,9 @@ export async function sendToClient({
 /** Why no more messages may wait, as `full` (parseOutboxFull) says; an older
  * backend doesn't say which limit it was. */
 function describeFull(full, nowMs = Date.now()) {
+  const retryHint = "Send this one again once some have gone, or wait with --to-client --wait-for-room 30m.";
   if (!full) {
-    return "As many messages as may wait already wait: for that agent, for that computer, or from this agent. They leave the outbox as that computer reads them, or after 7 days.";
+    return `As many messages as may wait already wait: for that agent, for that computer, or from this agent. They leave the outbox as that computer reads them, or after 7 days. ${retryHint}`;
   }
   const wait = {
     recipient: "already wait for that agent", computer: "already wait for that computer",
@@ -327,7 +483,7 @@ function describeFull(full, nowMs = Date.now()) {
   const read = full.computerLastReadAtMs === undefined ? ""
     : ` That computer last read this backend ${ageText(full.computerLastReadAtMs, nowMs)} ago.`;
   return `${full.count} ${full.limit === "computer" ? "messages and results" : "messages"} ${wait}, as many as may. The oldest has waited ` +
-    `${ageText(full.oldestCreatedAtMs, nowMs)}.${read} Send this one again once some have gone.`;
+    `${ageText(full.oldestCreatedAtMs, nowMs)}.${read} ${retryHint}`;
 }
 
 /** The stdout report of a message left for a computer, for `to`. */

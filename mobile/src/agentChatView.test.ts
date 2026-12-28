@@ -11,6 +11,7 @@ import {
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { allowRefusals } from "./allowRefusals";
+import { cloudAnswers } from "./cloudChanges";
 import { t } from "./i18n";
 import { ko } from "./locales/ko";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
@@ -67,6 +68,7 @@ let controller: AgentChatController | undefined;
 function open(overrides: Partial<AgentChatViewOptions> = {}) {
   const options = {
     refusals: allowRefusals({ hubId: "qa-hub", agentId: "chat", terminalEpoch: "epoch-chat" }),
+    cloudAnswers: cloudAnswers(localStorage, { hubId: "qa-hub", agentId: "chat" }),
     fetch: vi.fn(async () => answer(timeline())),
     act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done", delivery: "started" })),
     copyText: vi.fn(async () => true),
@@ -2060,6 +2062,15 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
   it("knows the sentence the computer writes", () => {
     const source = readFileSync(join(import.meta.dirname, "../../crates/dure-app/src/agent_timeline.rs"), "utf8");
     expect(/AGENT_INPUT_UNCONFIRMED_WORDS: &str =\s*"([^"]+)"/.exec(source)?.[1]).toBe(WRITTEN);
+    const alerts = readFileSync(join(import.meta.dirname, "../src-tauri/src/alert_content.rs"), "utf8");
+    expect(/DELIVERY_UNCONFIRMED_CODE: &str =\s*"([^"]+)"/.exec(alerts)?.[1]).toBe(CODE);
+    expect(/DELIVERY_UNCONFIRMED_WORDS: &str =\s*"([^"]+)"/.exec(alerts)?.[1]).toBe(WRITTEN);
+    const reasonsSource = readFileSync(join(import.meta.dirname, "../../src/lib/agents/chat/turnFailureReason.ts"), "utf8");
+    const reasons = [...(/const REASONS:[^[]+\[([^\]]+)\]/.exec(reasonsSource)?.[1] ?? "").matchAll(/"([^"]+)"/gu)].map((m) => m[1]);
+    expect(reasons.length).toBeGreaterThan(0);
+    for (const code of [...reasons, "provider_assistant_error", "codex_app_server_error"]) {
+      expect(alerts).toContain(`"${code}"`);
+    }
   });
 
   it("keeps a cloud's own words, which send the person to that cloud", async () => {

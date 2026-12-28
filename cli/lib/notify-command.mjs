@@ -590,7 +590,7 @@ export async function runNotifyCommand(args, {
     refuse("notify_usage", "Only an agent sends quiet progress: run dure notify --progress in an agent's pane.");
     return 2;
   }
-  if (progress && (ask || paths.length > 0 || values["decisions-read"] !== undefined
+  if (progress && (ask || values.permission || paths.length > 0 || values["decisions-read"] !== undefined
     || values.otherwise !== undefined || values.by !== undefined || values.in !== undefined)) {
     refuse("notify_usage", "--progress cannot be combined with --option, --field, --permission, --file or --otherwise: decisions and blockers surface via plain dure notify.");
     return 2;

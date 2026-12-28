@@ -202,6 +202,18 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         Ok(())
     }
 
+    /// Read-only inspection of own entries in `directory` that block shared
+    /// provider links (`credential_overlay_wrong_type` or
+    /// `credential_overlay_wrong_target`). Returns `None` when none block or
+    /// the folder cannot be inspected (#3530).
+    fn blocked_links(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        None
+    }
+
     /// Where the providers' own folders are.
     fn platform_home(&self) -> Option<&Path> {
         None
@@ -452,6 +464,19 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             .map_err(|error| {
                 ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
             })
+    }
+
+    fn blocked_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        let home = self.platform_home()?;
+        dure_provider_profile::inspect_provider_profile_blocked_links(
+            provider_id.as_str(),
+            home,
+            directory,
+        )
     }
 
     fn prepare(
@@ -941,6 +966,19 @@ pub(crate) fn account_folder_environment(
         .collect();
     ProviderStateEnvironment::from_mutations(values, removals)
         .map_err(|_| ProviderCredentialProfileErrorV1::Unavailable)
+}
+
+/// One registered account whose folder holds conflicting own entries where
+/// Dure links shared provider state, served by `provider_recovery.get` (#3530).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BlockedProfileV1 {
+    #[serde(flatten)]
+    pub(crate) profile: ProviderCredentialProfileV1,
+    pub(crate) check: &'static str,
+    pub(crate) entries: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) more: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1587,6 +1625,42 @@ where
         Ok(())
     }
 
+    /// Registered accounts whose folder already holds conflicting own entries
+    /// where Dure links shared provider state, for `provider_recovery.get` to
+    /// disclose before a client suggests interrupting work (#3530). Unreadable
+    /// or missing folders stay out of the list so unknown status never blocks.
+    pub(crate) async fn blocked_profiles(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+    ) -> Vec<BlockedProfileV1> {
+        let mut blocked = Vec::new();
+        for profile in registered {
+            let execution = AgentExecutionProfileV1::CredentialReference {
+                reference_id: profile.reference_id.clone(),
+                credential_generation: Some(profile.credential_generation.clone()),
+            };
+            let Ok(Some(observed)) = self
+                .inspect_registration(provider_id, &execution, AccountLookup::Registered)
+                .await
+            else {
+                continue;
+            };
+            if let Some(conflict) = self
+                .launch_preparer
+                .blocked_links(provider_id, &observed.directory.canonical_path)
+            {
+                blocked.push(BlockedProfileV1 {
+                    profile: profile.clone(),
+                    check: conflict.check,
+                    entries: conflict.entries,
+                    more: (conflict.more > 0).then_some(conflict.more),
+                });
+            }
+        }
+        blocked
+    }
+
     /// Resolve a public execution profile into a private, generation-fenced
     /// launch handle. Provider-default execution requires no registry entry.
     pub async fn resolve(
@@ -2135,7 +2209,7 @@ where
     /// alone: the login registered for it now may be another one.
     pub(crate) async fn observe_recovery_pool(
         &self,
-        source: &AgentExecutionProfileV1,
+        (source_policy, source): (&ProviderRecoveryPolicyV1, &AgentExecutionProfileV1),
         model: Option<&str>,
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
@@ -2146,6 +2220,18 @@ where
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();
+        // An Agent that goes on with another provider comes from none of the
+        // policy's own logins.
+        let source_provider = &source_policy.provider_id;
+        let same_provider = source_provider == provider_id;
+        let source_registered = if same_provider {
+            Vec::new()
+        } else {
+            self.store
+                .provider_credential_profiles(source_provider)
+                .await
+                .map_err(|_| "agent_recovery_store_failed")?
+        };
         let mut pool = RecoveryPoolObservationV1::default();
         // Without the registered accounts, aliases of grouped logins cannot be
         // recognized; fail the look rather than poisoning the attempt or
@@ -2157,6 +2243,10 @@ where
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
             Some(_) => ProviderLoginObservationV1::default(),
+            None if !same_provider => self
+                .observe_profile_login(source_provider, source, observed_at_ms)
+                .await
+                .unwrap_or_default(),
             None => self
                 .observe_login(provider_id, &registered, source, observed_at_ms)
                 .await
@@ -2213,17 +2303,27 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if !policy.may_move_with(
-                &registered,
-                ProviderRecoveryLoginV1 {
-                    login: source,
-                    organization: source_login.organization.as_ref(),
-                },
-                ProviderRecoveryLoginV1 {
-                    login: &target,
-                    organization: login.as_ref().and_then(|login| login.organization.as_ref()),
-                },
-            ) {
+            let from = ProviderRecoveryLoginV1 {
+                login: source,
+                organization: source_login.organization.as_ref(),
+            };
+            let to = ProviderRecoveryLoginV1 {
+                login: &target,
+                organization: login.as_ref().and_then(|login| login.organization.as_ref()),
+            };
+            let may_move = if same_provider {
+                policy.may_move_with(&registered, from, to)
+            } else {
+                dure_app::cross_provider_move_boundary(
+                    Some(source_policy),
+                    &source_registered,
+                    from,
+                    Some(policy),
+                    &registered,
+                    to,
+                ) == dure_app::RecoveryMoveBoundaryV1::Allowed
+            };
+            if !may_move {
                 pool.set_aside
                     .other_organization
                     .push(account.profile.clone());
@@ -2257,7 +2357,8 @@ where
                     login_expires_at_ms,
                 });
             }
-            let own = login.account.is_some() && login.account == source_login.account;
+            let own =
+                same_provider && login.account.is_some() && login.account == source_login.account;
             if own {
                 pool.own.push(account.profile.clone());
             }
@@ -3671,8 +3772,8 @@ mod tests {
         // what to move, and even the longest list passes the public check.
         fs::remove_file(&credential).unwrap();
         fs::create_dir_all(profile_path.join("projects/own")).unwrap();
-        let move_out = "where Dure links the shared ones from the provider's home; move them out \
-                        of the folder and try again";
+        let move_out = "where Dure links the shared ones from the provider's home; leave them \
+                        intact; use another account or add a new one";
         assert_eq!(
             failure("acc-profile-a", profile.credential_generation.clone()).await,
             format!(

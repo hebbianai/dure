@@ -207,15 +207,12 @@ fn visit_claude_files(
     mut cache: Option<&mut UsageScanCache>,
     mut telemetry: Option<&mut UsageScanTelemetry>,
     mut visit: impl FnMut(u64, &[ClaudeRecord]),
-) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    usage_cache::recent_jsonl(&Path::new(home).join(".claude/projects"), since, &mut files);
-    for f in &files {
-        // 지문을 못 읽으면 캐시를 쓰지 않는다 — 바뀌었는지 확인할 수 없는
-        // 파일을 캐시하면 조용히 낡은 값을 쓴다.
-        let stamp = FileStamp::of(f);
-        match (stamp, cache.as_deref_mut()) {
-            (Some(s), Some(c)) => {
+) {
+    let root = Path::new(home).join(".claude/projects");
+    usage_cache::visit_recent_jsonl(&root, since, |path, s| {
+        let f = path.as_path();
+        match cache.as_deref_mut() {
+            Some(c) => {
                 // 지문을 한 번만 계산해 재사용한다. Reuse 판정이면 앞부분조차
                 // 읽지 않으므로 OnceCell 대신 필요할 때 채우는 방식으로 둔다.
                 let plan = c.claude_plan(f, s, since_iso);
@@ -241,18 +238,13 @@ fn visit_claude_files(
                     }
                 }
             }
-            (Some(s), None) => {
+            None => {
                 observe_scan_plan(&mut telemetry, ResumePlan::Full, s);
                 let parsed = parse_claude_records_from(f, 0).0;
                 visit(s.modified_seconds(), &parsed);
             }
-            (None, _) => {
-                let parsed = parse_claude_records_from(f, 0).0;
-                visit(0, &parsed);
-            }
         }
-    }
-    files
+    });
 }
 
 /// Claude Code: ~/.claude/projects/**/*.jsonl — assistant 메시지의
@@ -504,13 +496,12 @@ fn codex_stats_split(
     since: SystemTime,
     bindings: &HashMap<String, ConversationCredential>,
 ) -> (ProviderStats, Vec<AccountUsage>) {
-    let mut files = Vec::new();
-    usage_cache::recent_jsonl(&Path::new(home).join(".codex/sessions"), since, &mut files);
-
-    let mut total = CodexAccumulator { sessions: files.len() as u64, ..Default::default() };
+    let root = Path::new(home).join(".codex/sessions");
+    let mut total = CodexAccumulator::default();
     let mut per: BTreeMap<CodexScope, CodexAccumulator> = BTreeMap::new();
 
-    for f in files {
+    usage_cache::visit_recent_jsonl(&root, since, |f, _| {
+        total.sessions += 1;
         let attribution = codex_conversation_id_of(&f).and_then(|id| bindings.get(&id));
         let scope = attribution.map_or(CodexScope::Unattributed, |credential| {
             CodexScope::Credential(credential.credential_id.clone())
@@ -536,7 +527,7 @@ fn codex_stats_split(
             total.absorb(&v, ts);
             bucket.absorb(&v, ts);
         });
-    }
+    });
 
     let accounts = per
         .into_iter()
@@ -628,47 +619,37 @@ fn visit_codex_files(
     required_recent_since: Option<&str>,
     mut telemetry: Option<&mut UsageScanTelemetry>,
     mut visit: impl FnMut(u64, &crate::usage_cache::CodexFileTotals),
-) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    usage_cache::recent_jsonl(&Path::new(home).join(".codex/sessions"), since, &mut files);
-    for f in &files {
-        let stamp = FileStamp::of(f);
-        match stamp {
-            Some(s) => {
-                let plan = required_recent_since.map_or_else(
-                    || cache.codex_plan(f, s),
-                    |required| cache.codex_recent_plan(f, s, required),
-                );
-                observe_scan_plan(&mut telemetry, plan, s);
-                match plan {
-                    ResumePlan::Reuse => {
-                        if let Some(totals) = cache.codex_cached(f) {
-                            visit(s.modified_seconds(), totals);
-                        }
-                    }
-                    ResumePlan::Tail(from) => {
-                        let (more, consumed) = parse_codex_file_from(f, from, recent_floor);
-                        cache.merge_codex(f, s, usage_cache::resume_at(f, consumed), more);
-                        if let Some(totals) = cache.codex_cached(f) {
-                            visit(s.modified_seconds(), totals);
-                        }
-                        cache.enforce_capacity();
-                    }
-                    ResumePlan::Full => {
-                        let (parsed, consumed) = parse_codex_file_from(f, 0, recent_floor);
-                        visit(s.modified_seconds(), &parsed);
-                        cache.put_codex(f, s, usage_cache::resume_at(f, consumed), parsed);
-                        cache.enforce_capacity();
-                    }
+) {
+    let root = Path::new(home).join(".codex/sessions");
+    usage_cache::visit_recent_jsonl(&root, since, |path, s| {
+        let f = path.as_path();
+        let plan = required_recent_since.map_or_else(
+            || cache.codex_plan(f, s),
+            |required| cache.codex_recent_plan(f, s, required),
+        );
+        observe_scan_plan(&mut telemetry, plan, s);
+        match plan {
+            ResumePlan::Reuse => {
+                if let Some(totals) = cache.codex_cached(f) {
+                    visit(s.modified_seconds(), totals);
                 }
             }
-            None => {
-                let parsed = parse_codex_file_from(f, 0, recent_floor).0;
-                visit(0, &parsed);
+            ResumePlan::Tail(from) => {
+                let (more, consumed) = parse_codex_file_from(f, from, recent_floor);
+                cache.merge_codex(f, s, usage_cache::resume_at(f, consumed), more);
+                if let Some(totals) = cache.codex_cached(f) {
+                    visit(s.modified_seconds(), totals);
+                }
+                cache.enforce_capacity();
+            }
+            ResumePlan::Full => {
+                let (parsed, consumed) = parse_codex_file_from(f, 0, recent_floor);
+                visit(s.modified_seconds(), &parsed);
+                cache.put_codex(f, s, usage_cache::resume_at(f, consumed), parsed);
+                cache.enforce_capacity();
             }
         }
-    }
-    files
+    });
 }
 
 fn absorb_codex_recent_file(
@@ -743,12 +724,12 @@ fn codex_stats_cached(
     since_date: &str,
     since: SystemTime,
     cache: &mut UsageScanCache,
-) -> (ProviderStats, Vec<std::path::PathBuf>) {
+) -> ProviderStats {
     let mut stats = ProviderStats::default();
     let mut daily: BTreeMap<String, u64> = BTreeMap::new();
     let mut newest: BTreeMap<String, crate::usage_cache::TimedLimit> = BTreeMap::new();
     let (recent_floor, _, _) = recent_window(SystemTime::now(), 48);
-    let files = visit_codex_files(
+    visit_codex_files(
         home,
         since,
         cache,
@@ -786,7 +767,7 @@ fn codex_stats_cached(
     stats.total = stats.input.saturating_sub(stats.cache_read) + stats.output;
     stats.daily = daily_vec(daily);
     apply_codex_newest_limits(&newest, &mut stats);
-    (stats, files)
+    stats
 }
 
 /// limit_id별 최신 한도를 ProviderStats에 얹는다. 일반 Codex(limit_id="codex")는
@@ -1001,16 +982,8 @@ pub fn usage_stats(days: u64) -> UsageStats {
     let since_date = date_of(&since_iso);
     crate::usage_cache_runtime::with_cache(&locations.app_root, |cache| {
         let claude = claude_stats(&locations, &since_iso, since, Some(&mut *cache));
-        let (codex, codex_files) =
-            codex_stats_cached(&locations.home, &since_date, since, &mut *cache);
-
-        let mut claude_files = Vec::new();
-        usage_cache::recent_jsonl(
-            &Path::new(&locations.home).join(".claude/projects"),
-            since,
-            &mut claude_files,
-        );
-        cache.retain_seen(&claude_files, &codex_files);
+        let codex = codex_stats_cached(&locations.home, &since_date, since, &mut *cache);
+        cache.retain_recent(since);
 
         UsageStats { claude, codex }
     })
@@ -1528,7 +1501,7 @@ mod tests {
         let path = rollout(&sessions, conv, std::slice::from_ref(&first_line));
 
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let (first, _) = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
+        let first = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
         assert_eq!(first.turns, 1);
 
         // 같은 파일에 이벤트가 덧붙는다.
@@ -1538,7 +1511,7 @@ mod tests {
         body.push('\n');
         std::fs::write(&path, body).unwrap();
 
-        let (tailed, _) = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
+        let tailed = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
         let full = codex_stats(home_str, WIDE_SINCE, wide_since_time());
 
         assert_eq!(tailed.input, full.input, "input");
@@ -1570,7 +1543,7 @@ mod tests {
         std::fs::write(&path, &body).unwrap();
 
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let (partial, _) = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
+        let partial = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
         assert_eq!(partial.turns, 1, "미완결 줄을 세면 안 된다");
 
         // 기록기가 줄을 마저 쓴다.
@@ -1580,7 +1553,7 @@ mod tests {
         done.push('\n');
         std::fs::write(&path, done).unwrap();
 
-        let (complete, _) = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
+        let complete = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
         assert_eq!(complete.turns, 2, "완성된 줄은 정확히 한 번 세야 한다");
         assert_eq!(complete.input, 170);
     }
@@ -1604,8 +1577,8 @@ mod tests {
 
         let uncached = codex_stats(home_str, WIDE_SINCE, wide_since_time());
         let mut cache = UsageScanCache::load(&locations.app_root);
-        let (cold, _) = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
-        let (warm, _) = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
+        let cold = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
+        let warm = codex_stats_cached(home_str, "2000-01-01", wide_since_time(), &mut cache);
 
         for (label, got) in [("cold", &cold), ("warm", &warm)] {
             assert_eq!(got.input, uncached.input, "{label} input");

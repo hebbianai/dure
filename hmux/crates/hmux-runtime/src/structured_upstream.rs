@@ -1,4 +1,4 @@
-use hmux_host::local_protocol::AgentPromptCapabilitySelection;
+use hmux_host::local_protocol::{AgentPromptCapabilitySelection, InputActor};
 use hmux_runtime_contract::{AttentionResponseInput, DraftGuardedInput};
 use terminal_state_protocol::{
     TerminalStateRecord, decode_record, terminal_state_record, viewport_intent,
@@ -10,6 +10,7 @@ use crate::input_transaction::{FencedInputGrants, InputAdmission};
 pub(crate) struct IngressPermissions<'a> {
     pub(crate) viewport: bool,
     pub(crate) input: bool,
+    pub(crate) input_actor: Option<InputActor>,
     pub(crate) agent_prompt: Option<AgentPromptCapabilitySelection>,
     pub(crate) process_observed_agent_prompt: bool,
     pub(crate) agent_prompt_while_working: bool,
@@ -27,6 +28,7 @@ pub(crate) enum StructuredUpstream {
         record_id: u64,
         record: TerminalStateRecord,
         admission: InputAdmission,
+        input_actor: Option<InputActor>,
     },
     ViewportIntent {
         record: terminal_state_protocol::DecodedRecord,
@@ -127,6 +129,7 @@ pub(crate) fn decode_upstream(
             admission: input_admission
                 .expect("input body must carry parsed admission")
                 .expect("capability refusal returned before minor validation"),
+            input_actor: permissions.input_actor,
         }),
         _ => unreachable!("supported upstream body was checked before minor validation"),
     }

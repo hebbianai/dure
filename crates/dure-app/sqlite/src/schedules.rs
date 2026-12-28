@@ -224,17 +224,21 @@ pub(crate) async fn get(
 
 async fn list(
     pool: &SqlitePool,
-    maximum: usize,
-    ticking: bool,
+    maximum: Option<usize>,
 ) -> Result<(Vec<ScheduleRecordV1>, bool), DomainStoreErrorV1> {
-    if !(1..=MAX_SCHEDULES).contains(&maximum) {
-        return Err(DomainStoreErrorV1::InvalidRecord {
-            field: "maxItems",
-            reason: "schedule query limit is out of bounds".into(),
-        });
-    }
-    let limit = i64::try_from(maximum + 1)
-        .map_err(|error| storage("schedule_limit_invalid", error.to_string()))?;
+    // Clients read a page plus one row to detect truncation. A tick needs
+    // every enabled schedule in ID order for the shared progress review.
+    let ticking = maximum.is_none();
+    let limit = match maximum {
+        None => -1,
+        Some(size @ 1..=MAX_SCHEDULES) => (size + 1) as i64,
+        Some(_) => {
+            return Err(DomainStoreErrorV1::InvalidRecord {
+                field: "maxItems",
+                reason: "schedule query limit is out of bounds".into(),
+            });
+        }
+    };
     let rows = sqlx::query(
         "SELECT * FROM schedules WHERE deleted_at_ms IS NULL AND (NOT ?2 OR enabled) ORDER BY schedule_id LIMIT ?1",
     )
@@ -259,7 +263,7 @@ async fn list(
     if let Some(error) = unreadable.filter(|_| records.is_empty() && !ticking) {
         return Err(error);
     }
-    records.truncate(maximum);
+    records.truncate(maximum.unwrap_or(read));
     let complete = records.len() == read;
     Ok((records, complete))
 }
@@ -545,13 +549,10 @@ impl crate::SqliteDomainStore {
         &self,
         maximum: usize,
     ) -> Result<(Vec<dure_app::ScheduleRecordV1>, bool), DomainStoreErrorV1> {
-        list(&self.pool, maximum, false).await
+        list(&self.pool, Some(maximum)).await
     }
 
-    pub async fn enabled_schedules(
-        &self,
-        maximum: usize,
-    ) -> Result<Vec<ScheduleRecordV1>, DomainStoreErrorV1> {
-        Ok(list(&self.pool, maximum, true).await?.0)
+    pub async fn enabled_schedules(&self) -> Result<Vec<ScheduleRecordV1>, DomainStoreErrorV1> {
+        Ok(list(&self.pool, None).await?.0)
     }
 }

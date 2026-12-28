@@ -327,6 +327,7 @@ pub(crate) fn fold_written_input_prefix(
     scanner: &mut SubmitScanner,
     prefix: WrittenPrefix<'_>,
     admission: &InputAdmission,
+    person_override: Option<bool>,
     read: hmux_host::terminal_replay::ProgramStatusRead,
 ) -> Result<
     Option<hmux_host::local_protocol::AgentRuntimeStateProjection>,
@@ -375,7 +376,12 @@ pub(crate) fn fold_written_input_prefix(
             }
             carries_text = false;
         }
-        host.record_controller_submit(fence, admission.submit_write(carries_text), read)?
+        host.record_controller_submit_with_origin(
+            fence,
+            admission.submit_write(carries_text),
+            read,
+            person_override,
+        )?
     } else {
         if scan.edits.is_empty() {
             host.record_controller_write(fence)?;

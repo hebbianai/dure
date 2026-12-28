@@ -86,10 +86,7 @@ async fn an_unattended_order_hears_that_its_account_has_not_agreed_to_code_mode(
         false,
     ));
     let folder = root.path().join("accounts/claude-test");
-    fs::create_dir_all(&folder).unwrap();
-    for directory in [folder.parent().unwrap(), &folder] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&folder).unwrap();
     let registration = provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
         schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
         provider_id: "claude".into(),

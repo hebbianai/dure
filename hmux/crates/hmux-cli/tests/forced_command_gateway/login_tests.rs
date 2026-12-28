@@ -836,6 +836,7 @@ fn a_phone_the_hub_serves_on_another_host_lists_attaches_and_pastes_but_changes_
         capability_token: "relayed-placeholder".into(),
         authorization_proof_reference: None,
         initial_snapshot_profile: None,
+        input_actor: None,
     }));
     let FrameBody::HelloAck(ack) = attach.next_frame() else {
         panic!("the phone attaches: {}", attach.diagnostics());
