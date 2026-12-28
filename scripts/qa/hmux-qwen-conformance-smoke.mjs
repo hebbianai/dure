@@ -183,9 +183,11 @@ try {
     }));
     const frame = Buffer.alloc(4 + request.length);
     frame.writeUInt32BE(request.length); request.copy(frame, 4);
+    // A Host started from another Qwen's shell must give its own editor a clean launch.
+    const launchEnv = name === "initial" ? { ...environment, QWEN_CODE: "1" } : environment;
     const created = await new Promise((resolve, reject) => {
       const child = execFile(runtime, ["--no-autostart", "internal-hmux-managed-create"],
-        { env: environment, cwd: workspace, encoding: "buffer", timeout: 20_000 },
+        { env: launchEnv, cwd: workspace, encoding: "buffer", timeout: 20_000 },
         (error, stdout) => error ? reject(error) : resolve(JSON.parse(stdout.subarray(4).toString())));
       child.stdin.end(frame);
     });
