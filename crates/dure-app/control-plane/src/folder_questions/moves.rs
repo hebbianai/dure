@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use dure_app::{
-    AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _,
-    DomainStore as _, HeldAgentStartV1, OperationIdV1, ProviderIdV1, ProviderRecoveryAccountV1,
+    AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
+    AgentRuntimeTransitionStore as _, DomainStore as _, HeldAgentStartV1, OperationIdV1,
+    ProviderIdV1, ProviderRecoveryAccountV1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -83,12 +84,14 @@ impl WaitingMove {
             return Ok(false);
         }
         let agent_id = &self.body.agent_id;
-        Ok(match &self.recovery {
-            Some(Recovery { attempt, target }) => {
-                crate::agent_recovery::move_still_wanted(state, agent_id, attempt, target).await?
-            }
-            None => ended(state, agent_id).await? == self.ended,
-        })
+        if ended(state, agent_id).await? != self.ended {
+            return Ok(false);
+        }
+        let Some(Recovery { attempt, target }) = &self.recovery else {
+            return Ok(true);
+        };
+        let wanted = crate::agent_recovery::move_still_wanted(state, agent_id, attempt, target);
+        Ok(Box::pin(wanted).await?)
     }
 }
 
@@ -215,9 +218,14 @@ pub(crate) async fn admit(
         _ => true,
     };
     if asks {
+        let mut body = body.clone();
+        // Leave to stop the work under way was for the work of that moment.
+        if body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard {
+            body.source_stop_policy = AgentRuntimeSourceStopPolicyV1::Preserve;
+        }
         let waiting = WaitingMove {
             operation_id: operation_id.clone(),
-            body: body.clone(),
+            body,
             ended: ended(state, agent_id).await?,
             recovery,
         };
@@ -368,11 +376,13 @@ pub(super) async fn asked(
 pub(super) async fn settle(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-    row: &HeldAgentStartV1,
     outcome: Outcome,
 ) -> Result<Value, BackendDispatchError> {
     let answer = |status: &str| json!({ "schemaVersion": 1, "receipt": { "status": status } });
-    let Some(waiting) = WaitingMove::of(row) else {
+    // From here to its end, so that the Agent isn't ended, nor the question
+    // answered elsewhere, in between.
+    let _agent_guard = state.agent_operations.acquire(agent_id).await;
+    let Some(waiting) = waiting(state, agent_id).await? else {
         return Err("agent_spawn_operation_not_found".into());
     };
     if outcome == Outcome::End {
@@ -398,7 +408,7 @@ pub(super) async fn settle(
     }
     // A key of its own: recovery's names its attempt's own move.
     let key = format!("trusted-{}", waiting.operation_id);
-    let moved = Box::pin(agent_runtime_transition_apply::apply(
+    let moved = Box::pin(agent_runtime_transition_apply::apply_asked_locked(
         state,
         &key,
         waiting.body,

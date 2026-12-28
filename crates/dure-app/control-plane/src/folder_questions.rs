@@ -572,7 +572,7 @@ pub(crate) async fn settle(
             return delegated::settle(state, &delegation, body.outcome).await;
         }
         Waiting::Move(agent) => {
-            return moves::settle(state, &agent, &start, body.outcome).await;
+            return moves::settle(state, &agent, body.outcome).await;
         }
         Waiting::Unknown => return Err("agent_spawn_operation_not_found".into()),
     }

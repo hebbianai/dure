@@ -1554,28 +1554,40 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
     }
 }
 
-/// Trust given after the person ended the agent doesn't start it again.
+/// Trust given after the person ended the agent doesn't start it again, whoever
+/// asked for the move.
 #[tokio::test]
 async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
-    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
-    let state = &fixture.state;
-    fixture.trust.given.store(false, Ordering::SeqCst);
-    let ask = go_on_with_codex(&fixture.codex_login);
-    agent_runtime_transition_apply::apply(state, "move-to-codex", ask)
-        .await
-        .unwrap_err();
-    let asked = folder_questions(state).await;
-    assert_eq!(asked.len(), 1);
-    let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
-        schema_version: 1,
-        agent_id: agent(),
-    };
-    agent_runtime_close_apply::apply(state, "end", stop)
-        .await
-        .unwrap();
-    fixture.trust.given.store(true, Ordering::SeqCst);
-    let late = try_answer(state, &asked[0], "go_on").await;
-    assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
-    assert!(folder_questions(state).await.is_empty());
-    assert!(fixture.codex.opens.lock().unwrap().is_empty());
+    for by_itself in [false, true] {
+        let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        make_fixture_mutation_authority(&mut fixture.state);
+        fixture.trust.given.store(false, Ordering::SeqCst);
+        if by_itself {
+            let reset = now_ms().unwrap() + 3_600_000;
+            stopped_at_a_limit_with_codex_allowed(&fixture, Some(reset), Vec::new()).await;
+        }
+        let state = Arc::new(fixture.state);
+        if by_itself {
+            let _ = crate::agent_recovery::advance(&state, &agent()).await;
+        } else {
+            let ask = go_on_with_codex(&fixture.codex_login);
+            agent_runtime_transition_apply::apply(&state, "move-to-codex", ask)
+                .await
+                .unwrap_err();
+        }
+        let asked = folder_questions(&state).await;
+        assert_eq!(asked.len(), 1, "{by_itself}");
+        let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: agent(),
+        };
+        agent_runtime_close_apply::apply(&state, "end", stop)
+            .await
+            .unwrap();
+        fixture.trust.given.store(true, Ordering::SeqCst);
+        let late = try_answer(&state, &asked[0], "go_on").await;
+        assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
+        assert!(folder_questions(&state).await.is_empty(), "{by_itself}");
+        assert!(fixture.codex.opens.lock().unwrap().is_empty());
+    }
 }

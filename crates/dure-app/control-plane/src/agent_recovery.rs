@@ -929,10 +929,21 @@ pub(crate) async fn move_still_wanted(
             .resume_at_ms()
             .is_some_and(|resume_at_ms| resume_at_ms <= now_ms),
     };
+    if over || record.stopped() == Some(&AgentRecoveryStopV1::Superseded) {
+        return Ok(false);
+    }
+    // An earlier target's failed start leaves its journal and no source.
+    let after_failed_target = matches!(
+        read_locked(state, agent_id).await,
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. })
+            if record.owns_runtime_operation(&transition.intent.operation_id)
+    );
     // The attempt set that account aside: its person's permission and the
-    // failure decide, not whether it waits for a reset instead.
+    // failure decide, not whether it waits for a reset instead. An Agent that
+    // exited by itself isn't moved, as recovery itself wouldn't.
     *record.target_mut() = Some(target.clone());
-    Ok(!over && may_start(state, &record, false).await? != MayStartV1::Superseded)
+    let may_start = may_start(state, &record, after_failed_target).await?;
+    Ok(matches!(may_start, MayStartV1::Yes | MayStartV1::Undecided))
 }
 
 /// Why the attempt's Agent can't go on with the other provider it holds once
