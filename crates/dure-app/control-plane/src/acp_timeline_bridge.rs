@@ -217,7 +217,7 @@ where
         turn_id: turn.turn_id.clone(),
         client_message_id: turn.client_message_id.clone(),
     });
-    let mut receipt = match &active {
+    let receipt = match &active {
         Some(turn) => Some(prompt_status(&client, &turn.client_message_id).await?),
         None => None,
     };
@@ -279,14 +279,7 @@ where
             Some(Receipt::Pending | Receipt::Answered(_)) => {
                 history::newest_turn(&session, replay.iter().copied())
             }
-            Some(Receipt::Missing) => {
-                let goes_on = history::older_turn_goes_on(&session, &replay, &existing);
-                if goes_on.is_some() {
-                    receipt = Some(Receipt::Answered(Ok(json!({"stopReason": "end_turn"}))));
-                }
-                goes_on
-            }
-            None => None,
+            Some(Receipt::Missing) | None => None,
         };
         let newest = newest.map_or(u64::MAX, |newest| places[newest]);
         for event in handed.early {

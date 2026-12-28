@@ -68,51 +68,129 @@ pub(super) fn is_prompt(update: &Value) -> bool {
         && audience.is_none_or(|audience| audience.iter().any(|reader| reader == "user"))
 }
 
-/// Where `timeline` holds OpenCode's messages whose rows Dure 0.3.93 and older
-/// wrote, before OpenCode's Chat ran over ACP. It goes in 0.5.0.
-fn older_opencode_messages(timeline: &HydratedTimeline) -> BTreeMap<String, i64> {
-    let mut places = BTreeMap::new();
-    for row in &timeline.rows {
-        let message = row.item.provider_message_id.as_ref();
-        let message = message.and_then(|id| id.as_str().strip_prefix("opencode-"));
-        // Rows before Dure 0.2.72 name only the prompt, as Dure's own ID.
-        let prompt = row.item.client_message_id.as_ref().map(|id| {
-            let imported = id.as_str().strip_prefix("opencode-user-");
-            imported.map_or_else(
-                || format!("msg_dure_{}", digest(id.as_str())),
-                str::to_owned,
-            )
-        });
-        for id in message.map(str::to_owned).into_iter().chain(prompt) {
-            let place = places.entry(id).or_insert(row.cursor.sequence);
-            *place = row.cursor.sequence.max(*place);
-        }
-    }
-    places
+/// OpenCode's messages that a row of Dure 0.3.93 and older names, from before
+/// OpenCode's Chat ran over ACP. It goes in 0.5.0.
+fn older_opencode_messages(item: &AgentTimelineItemDraftV1) -> impl Iterator<Item = String> {
+    let message = item.provider_message_id.as_ref();
+    let message = message.and_then(|id| id.as_str().strip_prefix("opencode-"));
+    // Rows before Dure 0.2.72 name only the prompt, as Dure's own ID.
+    let prompt = item.client_message_id.as_ref().map(|id| {
+        let imported = id.as_str().strip_prefix("opencode-user-");
+        imported.map_or_else(
+            || format!("msg_dure_{}", digest(id.as_str())),
+            str::to_owned,
+        )
+    });
+    message.map(str::to_owned).into_iter().chain(prompt)
 }
 
-/// Where `replay` goes on after what Dure 0.3.93 or older stored of its
-/// newest turn, if the agent answered it since. No newer Dure can attach to
-/// that turn's OpenCode, so nobody saw its end. It goes in 0.5.0.
-pub(super) fn older_turn_goes_on(
+/// The rest of a turn that Dure 0.3.93 or older left running, where `turn` is
+/// all of it: that OpenCode went on until its replacement closed the turn, and
+/// nobody saw what it did. Its older rows name OpenCode's parts, which ACP
+/// doesn't tell, so they are known by what they say. It goes in 0.5.0.
+fn rest_of_older_turn(
     session: &str,
-    replay: &[&Value],
+    epoch: &AgentTimelineEpochV1,
+    turn: Turn,
     timeline: &HydratedTimeline,
-) -> Option<usize> {
-    let older = older_opencode_messages(timeline);
-    let start = newest_turn(session, replay.iter().copied())?;
-    let is_held = |params: &&Value| {
-        let message = params["update"]["messageId"].as_str();
-        message.is_some_and(|id| older.contains_key(id))
-    };
-    let through = start + replay[start..].iter().rposition(is_held)?;
-    // One that ends with a tool was cut off, not answered.
-    let mut newest = replay[through + 1..].iter().rev();
-    let last = newest.find_map(|params| match params["update"]["sessionUpdate"].as_str() {
-        Some(kind @ ("agent_message_chunk" | "tool_call" | "tool_call_update")) => Some(kind),
-        _ => None,
+    at: i64,
+) -> Result<Vec<AgentTimelineItemDraftV1>, Error> {
+    let replaced = AgentTurnFailureReasonV1::RuntimeReplaced.as_token();
+    let closed = timeline.rows.iter().map(|row| &row.item).find(|item| {
+        matches!(&item.body, AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some(detail),
+        } if detail == replaced)
+            && older_opencode_messages(item).any(|id| turn.messages.contains(&id.as_str()))
     });
-    (last == Some("agent_message_chunk")).then_some(through)
+    let context = closed.and_then(|item| {
+        Some(TurnContext {
+            turn_id: item.turn_id.clone()?,
+            client_message_id: item.client_message_id.clone()?,
+        })
+    });
+    let (Some(context), Some(name)) = (context, turn.id) else {
+        return Ok(Vec::new());
+    };
+    let mut texts = Vec::new();
+    // Each tool the timeline holds, and whether with its end.
+    let mut tools = BTreeMap::new();
+    for row in &timeline.rows {
+        let item = &row.item;
+        if item.client_message_id.as_ref() != Some(&context.client_message_id)
+            || !item.item_id.as_str().starts_with("opencode-")
+        {
+            continue;
+        }
+        if let AgentTimelineItemBodyV1::Tool {
+            tool_call_id,
+            state,
+            ..
+        } = &item.body
+        {
+            *tools.entry(tool_call_id.as_str()).or_insert(false) |=
+                *state != AgentTimelineToolStateV1::Running;
+        } else {
+            texts.push(&item.body);
+        }
+    }
+    let tool = |params: &Value| {
+        let id = params["update"]["toolCallId"].as_str()?;
+        tools.get(id).copied()
+    };
+    let mut through = 0;
+    for (place, params) in turn.updates.iter().enumerate() {
+        let text = text_body(&params["update"]);
+        let text = text.and_then(|body| texts.iter().position(|held| **held == body));
+        if let Some(text) = text {
+            texts.swap_remove(text);
+        }
+        if text.is_some() || tool(params).is_some() {
+            through = place + 1;
+        }
+    }
+    let rest = turn.updates.into_iter().enumerate();
+    let rest =
+        rest.filter(|(place, params)| tool(params).map_or(*place >= through, |ended| !ended));
+    let updates: Vec<_> = rest.map(|(_, params)| params).collect();
+    // One that ends with a tool was cut off, not answered.
+    let newest = updates.last();
+    let answered =
+        newest.is_some_and(|params| params["update"]["sessionUpdate"] == "agent_message_chunk");
+    let mut open = OpenTurn::new(session, epoch, name.to_owned())?;
+    open.context = context;
+    let rest = Turn {
+        id: answered.then_some(name),
+        updates,
+        ..Turn::default()
+    };
+    let mut rows = open.rows(rest, at)?.rows;
+    rows.retain(|row| match &row.body {
+        AgentTimelineItemBodyV1::Lifecycle { state, .. } => {
+            answered && *state == AgentTimelineLifecycleStateV1::TurnCompleted
+        }
+        AgentTimelineItemBodyV1::Tool {
+            tool_call_id,
+            state: AgentTimelineToolStateV1::Running,
+            ..
+        } => !tools.contains_key(tool_call_id.as_str()),
+        _ => true,
+    });
+    Ok(rows)
+}
+
+/// The row an older Dure stored of a finished part that `update` repeats.
+fn text_body(update: &Value) -> Option<AgentTimelineItemBodyV1> {
+    let text = update["content"]["text"].as_str()?.to_owned();
+    let body = match update["sessionUpdate"].as_str()? {
+        "agent_message_chunk" => AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            markdown: text,
+        },
+        "agent_thought_chunk" => AgentTimelineItemBodyV1::Reasoning { text },
+        _ => return None,
+    };
+    Some(body.fitted())
 }
 
 /// The rows of the turns that `replay` has after those `timeline` holds in
@@ -130,12 +208,38 @@ pub(super) fn missing_rows<'a>(
         .iter()
         .map(|row| (&row.item.item_id, row.cursor.sequence))
         .collect();
-    let older = older_opencode_messages(timeline);
+    let mut older = BTreeMap::new();
+    for row in &timeline.rows {
+        for id in older_opencode_messages(&row.item) {
+            let place = older.entry(id).or_insert(row.cursor.sequence);
+            *place = row.cursor.sequence.max(*place);
+        }
+    }
+    let older_place = |turn: &Turn| {
+        let messages = turn.messages.iter();
+        messages.filter_map(|id| older.get(*id).copied()).max()
+    };
+    let mut turns = turns(session, replay);
+    // The newest turn an older Dure stored, and the prompts that repeat it.
+    let mut rest = Vec::new();
+    if let Some(newest) = turns.iter().rposition(|turn| older_place(turn).is_some()) {
+        let mut end = newest + 1;
+        while end < turns.len() && turns[end].repeats(&turns[end - 1]) {
+            end += 1;
+        }
+        let mut whole = Turn::default();
+        let repeats: Vec<_> = turns.drain(newest + 1..end).collect();
+        for turn in std::iter::once(&turns[newest]).chain(&repeats) {
+            whole.id = whole.id.or(turn.id);
+            whole.messages.extend(&turn.messages);
+            whole.updates.extend(&turn.updates);
+        }
+        rest = rest_of_older_turn(session, epoch, whole, timeline, at)?;
+    }
     let mut missing = Vec::new();
     let mut held_through = 0;
-    for (number, turn) in turns(session, replay).into_iter().enumerate().rev() {
-        let messages = turn.messages.iter();
-        let older = messages.filter_map(|id| older.get(*id).copied()).max();
+    for (number, turn) in turns.into_iter().enumerate().rev() {
+        let older = older_place(&turn);
         // Its place says nothing once a terminal has undone turns.
         let name = turn.id.map_or_else(|| number.to_string(), str::to_owned);
         let turn = OpenTurn::new(session, epoch, name)?.rows(turn, at)?;
@@ -148,7 +252,8 @@ pub(super) fn missing_rows<'a>(
     missing.reverse();
     let held = held_by_prompt(&missing, timeline, held_through);
     let missing = missing.into_iter().skip(held);
-    Ok(missing.flat_map(|turn| turn.rows).collect())
+    rest.extend(missing.flat_map(|turn| turn.rows));
+    Ok(rest)
 }
 
 /// A replayed turn as the rows an import adds.

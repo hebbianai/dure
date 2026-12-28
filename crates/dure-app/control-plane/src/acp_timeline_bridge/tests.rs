@@ -11,7 +11,7 @@ use super::*;
 use crate::provider_timeline_journal::HydratedTimeline;
 use crate::timeline_bridge_test_support::{
     ConversationService, conversation_fixture, conversation_with_reference, newest_page,
-    outlive_the_first_receipt, turn_ends,
+    outlive_the_first_receipt, replace_runtime, turn_ends,
 };
 
 const SESSION: &str = "acp-session-1";
@@ -1345,54 +1345,143 @@ async fn a_conversation_a_terminal_left_planning_builds_in_chat() {
     );
 }
 
-/// An OpenCode of Dure 0.3.93 finished a turn that no newer Dure could attach
-/// to. Its answer is on the timeline, and nobody is asked to send it again.
+/// An OpenCode of Dure 0.3.93 went on with a turn after the update that left
+/// it running, so its replacement closed the turn. The rest of the turn is on
+/// the timeline once, after the rows the older Dure stored, and an answered
+/// turn ends as completed, so the agent isn't told that it was cut.
 #[tokio::test]
-async fn a_turn_an_older_dure_left_to_opencode_shows_its_answer() {
-    let (temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
-    let plain = || Agent {
-        without_modes: true,
-        ..Agent::default()
+async fn a_turn_an_older_dure_left_to_opencode_shows_its_rest() {
+    let part = |key: &str, body| AgentTimelineItemDraftV1 {
+        item_id: AgentTimelineItemIdV1::new(format!("opencode-{}", digest(key))).unwrap(),
+        turn_id: Some(AgentTurnIdV1::new("turn-1").unwrap()),
+        client_message_id: Some(AgentClientMessageIdV1::new("client-1").unwrap()),
+        provider_message_id: Some(
+            AgentProviderMessageIdV1::new(format!("opencode-{key}")).unwrap(),
+        ),
+        body,
+        created_at_ms: 1,
     };
-    let mode = || settings(ProviderPermissionModeV1::Default);
-    let (acp, attached) =
-        attach_again(&temporary, &service, &binding, "a.sock", plain(), mode()).await;
-    let attached = attached.unwrap();
-    send(&service, &binding, &attached, 1).await;
-    until_agent(&acp, |agent| agent.prompt.is_some()).await;
-    drop(acp);
-    drop(attached);
-
-    let binding = service
-        .binding(&binding.interaction_session_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let old_tool = |id: &str, state| AgentTimelineItemBodyV1::Tool {
+        tool_call_id: id.into(),
+        name: "bash".into(),
+        state,
+        input: None,
+        output: None,
+    };
     let mut prompt = prompted("Prompt 1");
     prompt["messageId"] = json!(format!("msg_dure_{}", digest("client-1")));
-    let agent = Agent {
-        replay: vec![
-            prompt,
-            tool("t1", "Check", "pending"),
-            reply("msg_2", "Done"),
-        ],
-        ..plain()
-    };
-    let (_acp, attached) =
-        attach_again(&temporary, &service, &binding, "b.sock", agent, mode()).await;
-    let _attached = attached.unwrap();
-    let page = until(&service, &binding, |page| !turn_ends(page).is_empty()).await;
-    assert_eq!(turn_ends(&page), ["TurnCompleted"]);
-    // The tool's end was too long for the driver to carry.
-    assert_eq!(
-        said(&page),
-        [
-            "User: Prompt 1",
-            "Tool Check Running",
-            "Tool Check Completed",
-            "Assistant: Done",
-        ]
-    );
+    let replay = vec![
+        prompt,
+        reply("msg_2", "OK"),
+        tool("t1", "First", "pending"),
+        tool("t1", "First", "completed"),
+        tool("t2", "Second", "pending"),
+        tool("t2", "Second", "completed"),
+        reply("msg_3", "OK"),
+        tool("t3", "Third", "pending"),
+        reply("msg_4", "Done"),
+    ];
+    let held = [
+        "User: Prompt 1",
+        "Assistant: OK",
+        "Tool bash Running",
+        "Tool bash Completed",
+        "Tool bash Running",
+    ];
+    for (through, rest, ends) in [
+        (
+            9,
+            vec![
+                "Tool Second Completed",
+                "Assistant: OK",
+                "Tool Third Running",
+                "Tool Third Completed",
+                "Assistant: Done",
+            ],
+            vec!["TurnFailed runtime_replaced", "TurnCompleted"],
+        ),
+        // One that was cut off inside a tool is still the cut turn it was.
+        (
+            8,
+            vec![
+                "Tool Second Completed",
+                "Assistant: OK",
+                "Tool Third Running",
+            ],
+            vec!["TurnFailed runtime_replaced"],
+        ),
+        // OpenCode did nothing after the rows that are stored.
+        (5, vec![], vec!["TurnFailed runtime_replaced"]),
+    ] {
+        let (temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+        let agent = |replay: &[Value]| Agent {
+            without_modes: true,
+            replay: replay.to_vec(),
+            ..Agent::default()
+        };
+        let mode = || settings(ProviderPermissionModeV1::Default);
+        let (acp, attached) =
+            attach_again(&temporary, &service, &binding, "a.sock", agent(&[]), mode()).await;
+        let attached = attached.unwrap();
+        send(&service, &binding, &attached, 1).await;
+        until_agent(&acp, |agent| agent.prompt.is_some()).await;
+        drop(acp);
+        drop(attached);
+        let current = || async {
+            let id = &binding.interaction_session_id;
+            service.binding(id).await.unwrap().unwrap()
+        };
+        let binding = current().await;
+        let cursor = service
+            .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+            .await
+            .unwrap();
+        let stored = [
+            part(
+                "prt_1",
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown: "OK".into(),
+                },
+            ),
+            part("prt_2", old_tool("t1", AgentTimelineToolStateV1::Running)),
+            part(
+                "prt_2:end",
+                old_tool("t1", AgentTimelineToolStateV1::Completed),
+            ),
+            part("prt_3", old_tool("t2", AgentTimelineToolStateV1::Running)),
+        ];
+        service
+            .commit_provider_event(&AgentProviderEventCommitV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                event: AgentProviderEventIdentityV1 {
+                    runtime: binding.runtime.clone(),
+                    sequence: cursor.committed_through_sequence + 1,
+                },
+                source_fingerprint: "older-rows".into(),
+                mutations: stored
+                    .into_iter()
+                    .map(|item| AgentTimelineMutationV1::Append { item })
+                    .collect(),
+                recorded_at_ms: binding.updated_at_ms,
+            })
+            .await
+            .unwrap();
+        let binding = replace_runtime(&service, &binding, "newer").await;
+
+        // The second attach finds the rest on the timeline.
+        for socket in ["b.sock", "c.sock"] {
+            let agent = agent(&replay[..through]);
+            let (_acp, attached) =
+                attach_again(&temporary, &service, &binding, socket, agent, mode()).await;
+            let _attached = attached.unwrap();
+            let page = newest_page(&service, &binding).await;
+            assert_eq!(said(&page), [&held[..], &rest[..]].concat(), "{through}");
+            assert_eq!(turn_ends(&page), ends, "{through}");
+            assert!(page.active_turn.is_none());
+        }
+    }
 }
 
 /// An approval shows on the permission card, whose answer picks the agent's
