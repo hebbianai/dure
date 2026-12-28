@@ -16,8 +16,8 @@
 //! Text that begins with `/` is left alone: a slow command may open a picker,
 //! which would take that Enter. So is a program that reports no status of its
 //! own, unless only the terminal keeps it from doing so, as a Windows ConPTY
-//! does Claude Code (`ProgramStatusAdapter::silenced`, #4750), and a line whose prompt no rule closes, which the Host cannot tell
-//! from other text.
+//! does Claude Code (`ProgramStatusAdapter::silenced`, #4750), and a line
+//! whose prompt no rule closes, which the Host cannot tell from other text.
 //!
 //! The line is read as the program draws, and only once a frame is complete
 //! (`synchronized_update`): half of one would show neither the message nor an
