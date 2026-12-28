@@ -505,6 +505,24 @@ async function waiting(patch: Partial<NewAgentChoices> = {}) {
 	return intents()[0];
 }
 
+it("offers this computer's accounts, which the server has no backend to list", async () => {
+	const openAccounts = async (provider: "codex" | "kimi") => {
+		useStore.setState({ accounts: [{ ...login, provider }] });
+		await show({ provider });
+		fireEvent.keyDown(button(t("work.new.runSettings")), { key: "Enter" });
+		const accounts = screen.getByRole("menuitem", { name: new RegExp(`^${t("work.new.account")}`) });
+		fireEvent.keyDown(accounts, { key: "ArrowRight" });
+		await screen.findByRole("menuitem", { name: t("agents.account.defaultCli") });
+		return screen.queryByRole("menuitem", { name: /^Work\b/ });
+	};
+	const work = await openAccounts("codex");
+	await act(async () => void fireEvent.click(work!));
+	expect(useWorkNewStore.getState().choices).toMatchObject({ hostId: host.id, accountId: login.id });
+	cleanup();
+	// A start in a terminal can't take this provider's account.
+	expect(await openAccounts("kimi")).toBeNull();
+});
+
 it("keeps the message visible while the server checks the account", async () => {
 	useStore.setState({ accounts: [login] });
 	const checking = deferred<void>();

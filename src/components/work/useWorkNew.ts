@@ -21,7 +21,8 @@ import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
 import { useHostBackend } from "@/components/agents/addAgent/useHostBackend";
 import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
-import { workNewBackendSetup } from "@/lib/work/workNewBackendSetup";
+import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
+import { startsInTerminal, workNewBackendSetup } from "@/lib/work/workNewBackendSetup";
 import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import {
 	appAccountChoices,
@@ -160,11 +161,17 @@ export function useWorkNew(observe = true) {
 		logins,
 		choices.folderPath ?? project?.path,
 	);
-	const accountChoices = choices.hostId
-		? logins.registry
-			? registryLoginChoices(choices.provider, logins.registry).choices
-			: []
-		: appAccountChoices(choices.provider, accounts, logins.registry).choices;
+	// A server without a backend lists no logins. An agent started in its
+	// terminal takes this computer's accounts, as one started from a Space does.
+	const inTerminal = startsInTerminal(backendSetup);
+	const accountChoices =
+		choices.hostId && !inTerminal
+			? logins.registry
+				? registryLoginChoices(choices.provider, logins.registry).choices
+				: []
+			: inTerminal && !supportsDureProviderCredentialSpawn(choices.provider)
+				? []
+				: appAccountChoices(choices.provider, accounts, logins.registry).choices;
 	const account = accounts.find((account) => account.id === choices.accountId);
 	const catalog = useProviderCatalog(
 		!profile

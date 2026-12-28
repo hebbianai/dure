@@ -8,16 +8,14 @@ import { DureLoader } from "@/components/ui/dure-loader";
 import { WholeWords } from "@/components/ui/whole-words";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import type { WorkNewBackendSetup } from "@/lib/work/workNewBackendSetup";
+import { startsInTerminal, type WorkNewBackendSetup } from "@/lib/work/workNewBackendSetup";
 
 export function WorkNewBackendLine({
-	host,
-	message,
-	run,
-	profileId,
 	disabled,
 	onStart,
+	...setup
 }: WorkNewBackendSetup & { disabled: boolean; onStart(): void }) {
+	const { host, message, run, profileId } = setup;
 	const [open, setOpen] = useState(false);
 	const close = () => setOpen(false);
 	const appVersion = useBackendCompatibilityStore(
@@ -42,7 +40,7 @@ export function WorkNewBackendLine({
 						</span>
 					)}
 				</div>
-				{(message === "work.new.backendPassword" || message === "work.new.backendWindows") && (
+				{startsInTerminal(setup) && (
 					<Button type="button" size="xs" variant="outline" disabled={disabled} onClick={onStart}>
 						{t("work.new.startInTerminal")}
 					</Button>
