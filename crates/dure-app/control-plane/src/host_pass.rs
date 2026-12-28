@@ -1016,9 +1016,43 @@ pub(crate) async fn superseded(
         .shared_conversation_agents(provider, conversation)
         .await
         .unwrap_or_default();
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+    if let Some(old) = source {
+        // Ask the inspected Agent's own Host first so a running Agent never
+        // waits on unreachable Hosts from older records of its conversation.
+        let Ok((
+            AgentRuntimeObservedV1::Stable {
+                selection,
+                authority,
+            },
+            false,
+        )) = agent_runtime_projection::read_unwaited(state, &old.binding.agent_id).await
+        else {
+            return HashMap::new();
+        };
+        if &selection.provider_id != provider
+            || !matches!(
+                *authority,
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority } if &authority == old
+            )
+        {
+            return HashMap::new();
+        }
+        let receipts = query_batch(state, selectors(std::iter::once(old)))
+            .await
+            .unwrap_or_default();
+        if !receipts.iter().any(|p| p.gone(old)) {
+            return HashMap::new();
+        }
+    }
     let mut live = HashMap::<String, Vec<ConversationAgent>>::new();
     let mut terminals = Vec::new();
     for (agent_id, name) in candidates {
+        if source.is_some_and(|old| old.binding.agent_id == agent_id) {
+            continue;
+        }
         let Ok((
             AgentRuntimeObservedV1::Stable {
                 selection,
@@ -1039,11 +1073,6 @@ pub(crate) async fn superseded(
         let agent = ConversationAgent { agent_id, name };
         match *authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-                if source
-                    .is_some_and(|old| old.binding.agent_id == agent.agent_id && old != &authority)
-                {
-                    continue;
-                }
                 terminals.push((authority, id, agent));
             }
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
@@ -1056,6 +1085,9 @@ pub(crate) async fn superseded(
         }
     }
     let mut gone = Vec::new();
+    if let (Some(old), Some(id)) = (source, conversation) {
+        gone.push((old.binding.agent_id.as_str(), id.to_owned()));
+    }
     for batch in terminals.chunks(BATCH as usize) {
         let receipts = query_batch(
             state,
@@ -1070,14 +1102,14 @@ pub(crate) async fn superseded(
                 }) {
                     live.entry(id.clone()).or_default().push(agent.clone());
                 }
-            } else if receipts.iter().any(|p| p.gone(authority)) {
-                gone.push((agent.agent_id.as_str(), id));
+            } else if source.is_none() && receipts.iter().any(|p| p.gone(authority)) {
+                gone.push((agent.agent_id.as_str(), id.clone()));
             }
         }
     }
     gone.into_iter()
         .filter_map(|(old, id)| {
-            let [holder] = live.get(id)?.as_slice() else {
+            let [holder] = live.get(&id)?.as_slice() else {
                 return None;
             };
             (holder.agent_id.as_str() != old).then(|| (old.to_owned(), holder.clone()))

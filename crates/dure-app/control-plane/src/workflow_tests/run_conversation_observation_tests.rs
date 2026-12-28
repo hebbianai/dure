@@ -51,7 +51,10 @@ async fn only_a_gone_host_with_a_live_conversation_holder_is_superseded() {
     let holder = json!({"agentId":"current","name":"current"});
     assert_eq!(inspect(&hosts, "old").await, holder);
     for name in ["current", "unreachable", "unread", "replaced"] {
+        let _ = hosts.probes();
         assert_eq!(inspect(&hosts, name).await, Value::Null, "{name}");
+        // Only the inspected agent's own Host is probed when it is not gone.
+        assert_eq!(hosts.probes(), vec![vec![name.to_owned()]], "{name}");
     }
     let listing = crate::provider_recovery_api::invoke(
         &hosts.state,
