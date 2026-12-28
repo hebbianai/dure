@@ -1,4 +1,5 @@
 use super::*;
+use std::pin::Pin;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TargetActivation {
@@ -159,7 +160,30 @@ async fn keep_current_login(
     })
 }
 
-pub(super) async fn load_or_admit_with_activation(
+/// Admission waits on the heap: held in place, it added to the stack of every
+/// caller, and a debug build ran out of its 2 MiB.
+pub(super) fn load_or_admit_with_activation<'a>(
+    state: &'a ServiceState,
+    body: &'a AgentRuntimeTransitionApplyBodyV1,
+    operation: (OperationIdV1, String),
+    fingerprint: &'a str,
+    activation: TargetActivation,
+    ended_conversation: Option<&'a deferred::EndedConversationV1>,
+    at_rest: &'a at_rest::AtRest,
+) -> Pin<Box<dyn Future<Output = Result<AdmissionOutcome, crate::BackendDispatchError>> + Send + 'a>>
+{
+    Box::pin(load_or_admit(
+        state,
+        body,
+        operation,
+        fingerprint,
+        activation,
+        ended_conversation,
+        at_rest,
+    ))
+}
+
+async fn load_or_admit(
     state: &ServiceState,
     body: &AgentRuntimeTransitionApplyBodyV1,
     (operation_id, idempotency_key): (OperationIdV1, String),
@@ -1056,10 +1080,7 @@ pub(super) async fn load_or_admit_with_activation(
     })
     .going_on_with_another_model(at_rest.goes_on());
     // Boxed, as it reads the conversation: every apply holds this frame.
-    let intent = Box::pin(super::session_settings::with_recorded_chat_selection(
-        state, intent,
-    ))
-    .await;
+    let intent = super::session_settings::with_recorded_chat_selection(state, intent).await;
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
