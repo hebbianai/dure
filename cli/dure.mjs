@@ -104,6 +104,7 @@ import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-hel
 import { SCHEDULE_COMMANDS } from "./lib/schedule-commands-help.mjs";
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
 import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
+import { readBundledGuide } from "./lib/skills-get-command.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
 import { WORKFLOW_COMMANDS } from "./lib/workflow-commands-help.mjs";
 import { BACKEND_MODULE_HELP } from "./lib/backend-module-commands.mjs";
@@ -2925,19 +2926,6 @@ function shippedSkillNames(src) {
   return names.sort();
 }
 
-/** The topic pages of a bundled skill: the names `dure skills get NAME TOPIC`
- *  takes, sorted. A skill without a topics folder has none. */
-function skillTopicNames(src, name) {
-  try {
-    return readdirSync(join(src, name, "topics"))
-      .filter((file) => file.endsWith(".md"))
-      .map((file) => file.slice(0, -".md".length))
-      .sort();
-  } catch {
-    return [];
-  }
-}
-
 /**
  * Resolves `--provider` into the providers to touch and whether an absent
  * provider home should be created for a write. `all` (the default) is an
@@ -2982,41 +2970,11 @@ function cmdSkills(opts) {
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
     // flags, which must not turn a requested reference into a different guide.
-    const args = invocationArguments.slice(1).filter((arg) => arg !== "--json");
-    const [, name, topic] = args;
-    const word = /^[a-z][a-z0-9-]*$/;
-    if (args.length < 2 || args.length > 3 || args[0] !== "get" || !word.test(name ?? "") || (topic !== undefined && !word.test(topic))) {
-      skillUsageError(usage);
-      return;
-    }
-    if (!shippedSkillNames(src).includes(name)) {
-      skillUsageError(`Bundled skill '${name}' was not found. List skills with: dure skills list`);
-      return;
-    }
-    // A topic is a page beside the guide, in the same bundle: the guide names
-    // each one, and an unknown name is answered with the ones there are.
-    if (topic !== undefined) {
-      const topics = skillTopicNames(src, name);
-      if (!topics.includes(topic)) {
-        skillUsageError(topics.length
-          ? `The '${name}' guide has no topic '${topic}'. Its topics: ${topics.join(", ")}`
-          : `The '${name}' guide has no topics. Read it with: dure skills get ${name}`);
-        return;
-      }
-    }
-    // These installed skills are discovery stubs. Their full guides must be
-    // present in this same CLI bundle; never fall back to the stub on damage.
-    const file = topic !== undefined ? join("topics", `${topic}.md`)
-      : ["dure", "dure-browser"].includes(name) ? "GUIDE.md" : "SKILL.md";
-    let markdown;
-    try {
-      markdown = readFileSync(join(src, name, file), "utf8");
-    } catch {
-      skillUsageError(`Bundled guide '${name}' is unreadable. Update this Dure CLI installation.`);
-      return;
-    }
-    if (!opts.json) return process.stdout.write(markdown);
+    const guide = readBundledGuide({ src, args: invocationArguments.slice(1).filter((arg) => arg !== "--json"), usage });
+    if (guide.error) return skillUsageError(guide.error);
+    if (!opts.json) return process.stdout.write(guide.markdown);
     const { packageVersion, buildId } = cliScriptIdentity(cliInvocation);
+    const { name, topic, markdown } = guide;
     process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, ...(topic === undefined ? {} : { topic }), cli: { packageVersion, buildId }, markdown })}\n`);
     return;
   }

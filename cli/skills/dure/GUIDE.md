@@ -185,8 +185,9 @@ can't be taken back:
 - **Secrets stay out of text:** out of messages, briefs, questions and command
   lines. `dure secret run` gives one to a single command.
 - **Stop only what is yours:** agents you started, and processes by the ID you
-  recorded when you started them, never by name or pattern. Other agents and
-  the person's programs run as the same user.
+  recorded when you started them (a number above 1), never by name, by pattern
+  or from a list parsed out of output. Other agents and the person's programs
+  run as the same user.
 - **A host key fingerprint** goes into `--fingerprint` only when the person or
   the server's provider gave it to you, never one that Dure printed.
 - **What must not happen twice** (a deploy, a payment, a start with an unclear
