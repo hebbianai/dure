@@ -2,19 +2,28 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use super::*;
-use crate::gateway::{output_peer_closed, relay_gateway, relay_gateway_watching};
+use crate::gateway::relay_gateway;
+#[cfg(unix)]
+use crate::gateway::{output_peer_closed, relay_gateway_watching};
 
 const REQUEST: &[u8] = b"request\n";
 const RESPONSE: &[u8] = b"response\n";
 
 /// A backend that answers only `delay` after the gateway sent its request.
-async fn answer_after(mut backend: tokio::net::UnixStream, delay: Duration) -> Vec<u8> {
+async fn answer_after(
+    mut backend: dure_backend_client::local_stream::LocalStream,
+    delay: Duration,
+) -> Vec<u8> {
+    // A named pipe has no half-close. Read the request before replying so
+    // the gateway can finish its upload without closing the connection.
+    let mut request = vec![0; REQUEST.len()];
+    backend.read_exact(&mut request).await.unwrap();
     tokio::time::sleep(delay).await;
     // A gateway that already gave up has closed its end; the relay result
     // is what the test asserts.
     let _ = backend.write_all(RESPONSE).await;
     let _ = backend.shutdown().await;
-    let mut request = Vec::new();
+    #[cfg(unix)]
     let _ = backend.read_to_end(&mut request).await;
     request
 }
@@ -25,7 +34,7 @@ async fn the_gateway_relays_a_journaled_response_slower_than_the_default_deadlin
     // host's Run keeps starting either way, so the caller must see its answer.
     let slow = REQUEST_DEADLINE + REQUEST_IO_TIMEOUT + Duration::from_secs(10);
     assert!(slow < WORKFLOW_REQUEST_DEADLINE);
-    let (gateway, backend) = tokio::net::UnixStream::pair().unwrap();
+    let (gateway, backend) = crate::fixture_stream::pair().await;
     let mut output = Vec::new();
 
     let (relayed, request) = tokio::join!(
@@ -65,7 +74,7 @@ impl tokio::io::AsyncRead for LateInput {
 
 #[tokio::test]
 async fn an_answer_counts_although_the_rest_of_the_input_finds_nobody() {
-    let (gateway, mut backend) = tokio::net::UnixStream::pair().unwrap();
+    let (gateway, mut backend) = crate::fixture_stream::pair().await;
     let (tell, answered) = tokio::sync::oneshot::channel();
     let input = LateInput {
         request: REQUEST,
@@ -80,6 +89,7 @@ async fn an_answer_counts_although_the_rest_of_the_input_finds_nobody() {
             let mut request = [0; REQUEST.len()];
             backend.read_exact(&mut request).await.unwrap();
             backend.write_all(RESPONSE).await.unwrap();
+            backend.shutdown().await.unwrap();
             drop(backend);
             tell.send(()).unwrap();
         },
@@ -96,10 +106,16 @@ async fn an_answer_counts_although_the_rest_of_the_input_finds_nobody() {
 
 #[tokio::test(start_paused = true)]
 async fn the_gateway_still_gives_up_on_a_backend_that_never_answers() {
-    let (gateway, _backend) = tokio::net::UnixStream::pair().unwrap();
+    let (gateway, mut backend) = crate::fixture_stream::pair().await;
     let started = tokio::time::Instant::now();
 
-    let relayed = relay_gateway(gateway, REQUEST, Vec::new()).await;
+    let mut request = [0; REQUEST.len()];
+    let (relayed, received) = tokio::join!(
+        relay_gateway(gateway, REQUEST, Vec::new()),
+        backend.read_exact(&mut request),
+    );
+    received.unwrap();
+    assert_eq!(request.as_slice(), REQUEST);
 
     assert!(matches!(
         relayed,
@@ -119,7 +135,7 @@ async fn the_gateway_still_gives_up_on_a_backend_that_never_answers() {
 async fn the_gateway_relays_an_outbox_read_that_waits_its_whole_deadline() {
     let read = REQUEST_DEADLINE + crate::client_outbox::READ_WAIT;
     assert_eq!(read, Duration::from_secs(45));
-    let (gateway, backend) = tokio::net::UnixStream::pair().unwrap();
+    let (gateway, backend) = crate::fixture_stream::pair().await;
     let mut output = Vec::new();
 
     let (relayed, request) = tokio::join!(
@@ -132,10 +148,13 @@ async fn the_gateway_relays_an_outbox_read_that_waits_its_whole_deadline() {
     assert_eq!(output, RESPONSE);
 }
 
+#[cfg(unix)]
 fn pipe_pair() -> (std::fs::File, std::fs::File) {
     use std::os::fd::FromRawFd;
     let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: The buffer has space for both descriptors.
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    // SAFETY: A successful pipe call gave us sole ownership of both descriptors.
     unsafe {
         (
             std::fs::File::from_raw_fd(fds[0]),
@@ -147,6 +166,7 @@ fn pipe_pair() -> (std::fs::File, std::fs::File) {
 /// When a remote client disconnects (`sshd` closes the gateway's stdout pipe)
 /// while a slow backend operation like `storage.inspect` is still running,
 /// the gateway exits promptly and closes its backend socket so the scan ends.
+#[cfg(unix)]
 #[tokio::test]
 async fn the_gateway_ends_and_closes_its_backend_socket_when_its_stdout_pipe_reader_leaves() {
     use std::os::fd::AsRawFd;
@@ -199,6 +219,7 @@ async fn the_gateway_ends_and_closes_its_backend_socket_when_its_stdout_pipe_rea
     assert!(peer_closed);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_gateway_ends_when_its_stdout_socket_peer_leaves_and_keeps_serving_open_pipes() {
     use std::os::fd::AsRawFd;
