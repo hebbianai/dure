@@ -271,7 +271,7 @@ export function useRepositoryQuickAdd(
 						cause instanceof DureAgentRunError
 							? quickDispatchFailureMessage(cause, targetHost(target)?.name ?? null)
 							: t("spaces.repository.startFailed", { e }),
-					paneId ? { paneId } : undefined,
+					{ paneId, transient: true },
 				);
 			}
 		},

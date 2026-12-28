@@ -24,6 +24,20 @@ afterEach(() => {
 });
 
 describe("toast channel", () => {
+	it("renews only the same transient error in the same pane", () => {
+		vi.useFakeTimers();
+		const report = (paneId: string) => showErrorToast("Failed", { paneId, transient: true });
+		report("a");
+		const b = report("b");
+		vi.advanceTimersByTime(4_000);
+		const a = report("a");
+		expect(live().map((item) => item.id)).toEqual([b, a]);
+		vi.advanceTimersByTime(4_000);
+		expect(live().map((item) => item.id)).toEqual([a]);
+		vi.advanceTimersByTime(4_000);
+		expect(live()).toEqual([]);
+	});
+
 	it("carries the pane a report belongs to, and the lifetime either way", () => {
 		vi.useFakeTimers();
 		showToast("plain");

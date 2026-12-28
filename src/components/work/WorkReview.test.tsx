@@ -38,7 +38,7 @@ const patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -9 +9 @@\n-o
 const place = (profile: string) => draftPlace(conversationKey(profile, "dm"));
 const draft = (profile: string) => draftAt(useComposerDrafts.getState(), place(profile)).body;
 
-function Fixture({ server = false, write = true }: { server?: boolean; write?: boolean }) {
+function Fixture({ server = false, write = true, silent = false }: { server?: boolean; write?: boolean; silent?: boolean }) {
 	const profile = server ? "server" : "local";
 	const app: Agent = {
 		id: "a", name: "developer", projectId: server ? "r" : "p", provider: "codex",
@@ -64,7 +64,7 @@ function Fixture({ server = false, write = true }: { server?: boolean; write?: b
 		lastReadSeq: 1, unread: 0, mentions: 0, granted: write ? ["message.post"] : [],
 	};
 	const open = useWorkSideStore((state) => state.byRow.get(row.key)?.open === true);
-	const review = useWorkReview(row, listed, open);
+	const review = useWorkReview(silent ? { ...row, direct: undefined } : row, silent ? undefined : listed, open);
 	return <TooltipProvider>{open ? review.panel : review.action}</TooltipProvider>;
 }
 
@@ -80,6 +80,18 @@ describe("reviewing work from a direct conversation", () => {
 		});
 	});
 	afterEach(cleanup);
+
+	it.each([false, true])("reads only the agent's checkout on demand without a conversation (server %s)", async (server) => {
+		render(<Fixture server={server} silent />);
+		expect(mocks.read).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByText(t("work.review.open")));
+		fireEvent.click(await screen.findByLabelText("a.ts", {}, { timeout: 5000 }));
+		expect(mocks.read).toHaveBeenCalledExactlyOnceWith(server ? "build" : null,
+			expect.objectContaining({ path: "/repo", sourceSessionId: "s" }));
+		fireEvent.click(screen.getByText("Choose added line"));
+		expect(screen.queryByText(t("work.review.quote", { n: 9 }))).toBeNull();
+		expect(useComposerDrafts.getState().drafts.size).toBe(0);
+	});
 
 	it("opens once and adds a selected line to the existing draft without posting", async () => {
 		useComposerDrafts.getState().change(place("local"), () => ({ body: "Please review" }));

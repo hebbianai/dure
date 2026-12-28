@@ -301,6 +301,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					onOpenShell={agent ? shell.open : undefined}
 					onShowWork={side?.open ? undefined : showWork}
 				/>
+				{!row.direct && review.action}
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
@@ -376,16 +377,13 @@ const runsInTerminal = (agent: Agent) => agentSessionWindowTarget(agent)?.kind =
  * when asked (About or Team). Its terminal shows in the session's place, not
  * beside it: the column may show it already, and one terminal is never drawn
  * twice here. */
-function AgentWork({
-	row,
-	agent,
-	name,
-}: {
+function AgentWork({ row, agent, name }: {
 	row: WorkRow;
 	agent: Agent;
 	name: string;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const review = useWorkReview(row, undefined, !!side?.open && side.tab === "review");
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const shell = useWorkPersonalShell(row);
@@ -452,6 +450,7 @@ function AgentWork({
 					onShowConversation={showConversation}
 					onOpenShell={shell.open}
 				/>
+				{review.action}
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
@@ -471,6 +470,7 @@ function AgentWork({
 					agent={agent}
 					personalTerminalTarget={shell.target}
 					hasWork={false}
+					review={review.panel}
 					hasFiles={false}
 					onOpenShell={shell.target && shell.open}
 					tab={side.tab}

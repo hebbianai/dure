@@ -22,6 +22,7 @@ import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
+import { managedAgentAwaitsFirstStart } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { newestIsReaders, readerMessageUnanswered, readerMessageUnconfirmed, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
@@ -72,7 +73,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
+): { words?: string; state?: string; resumable?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
 	// A message of which nobody knows whether it arrived waits for nothing:
 	// its row says that instead (`unconfirmed` below), and its agent's state
 	// is then for the row's accessible name alone.
@@ -84,11 +85,11 @@ function useAgentWords(
 	const unreachable = useBackendCompatibilityStore(
 		saidUnreachable(row.agent?.profile),
 	);
+	const current = useAppAgentNow(row.agent?.id, unanswered ? row.direct?.newest.atMs : undefined);
+	// Before the first observation the display fallback is "exited". An
+	// unreachable backend has not confirmed that its agent stopped.
 	const now = rowAgentNow(
-		useAppAgentNow(
-			row.agent?.id,
-			unanswered ? row.direct?.newest.atMs : undefined,
-		),
+		unreachable && row.agent?.session === "unreached" ? { kind: "away", display: "unknown" } : current,
 		{
 			words: row.direct !== undefined,
 			messageWaits,
@@ -106,7 +107,12 @@ function useAgentWords(
 	const resting = useRestingText(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
-	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
+	if (!now) {
+		const app = row.agent?.app;
+		if (app?.started === false && row.agent?.session === "unreached" && managedAgentAwaitsFirstStart(app))
+			return { resumable: true };
+		return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
+	}
 	// The row has one time, its newest message's.
 	if (now.kind === "stopped") {
 		// The turn that ended is the unconfirmed message's own: `unconfirmed` is
@@ -122,7 +128,7 @@ function useAgentWords(
 			words: t("work.conversations.stopped"),
 			stopped: true,
 			...(resting ? { state: resting, mark: "waiting" as const } : {}),
-			...(now.kind === "unreached" ? {} : { ended: true as const }),
+			...(now.kind === "unreached" ? {} : { resumable: true as const }),
 		};
 		const said = now.restsAfterFailure
 			? stopWords({}, undefined, now.restsAfterFailure === "limit").text
@@ -131,10 +137,10 @@ function useAgentWords(
 				: now.messageWaits
 					? t("work.conversations.restingMessageWaits")
 					: resting;
-		const ended = now.kind === "unreached" ? {} : { ended: true as const };
+		const resumable = now.kind === "unreached" ? {} : { resumable: true as const };
 		return {
 			...(now.inPlace && !unconfirmed ? { words: said } : { state: said }),
-			...ended,
+			...resumable,
 			mark: !resting
 				? undefined
 				: now.restsAfterFailure === "limit"
@@ -251,7 +257,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 					: (said.words ?? rowWords(row))));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
-	const app = said.ended ? row.agent?.app : undefined;
+	const app = said.resumable ? row.agent?.app : undefined;
 	const { resume, resuming } = useWorkResume(app);
 	const profile = row.direct?.source.profile;
 	const retry =

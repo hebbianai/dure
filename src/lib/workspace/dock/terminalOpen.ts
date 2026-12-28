@@ -27,6 +27,8 @@ import {
 	hmuxLocalBinding,
 } from "@/lib/terminal/terminalBinding";
 import { showErrorToast } from "@/lib/toast";
+import { installTerminalRecoveryFocusTracking, terminalRecoveryFocusTracker } from "@/lib/terminal/terminalRecoveryFocus";
+import { focusPanelContent } from "@/lib/workspace/dock/panelFocusHandoff";
 import { withDesktopDockview } from "@/lib/workspace/dock";
 import { findTerminalPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import {
@@ -83,7 +85,7 @@ function openLocalTerminal(
 	api: DockviewApi,
 	spec: LocalTerminalSpec,
 	position: PanelPosition | undefined,
-): Promise<void> {
+): Promise<{ panelId: string } | undefined> {
 	const sessionId = spec.sessionId ?? reserveTerminalSessionId();
 	const target = position ?? rightRailPosition(api);
 	return createStandaloneOnce(sessionId, () =>
@@ -95,15 +97,12 @@ function openLocalTerminal(
 		}).catch((error: unknown) => {
 			const detail = errorMessage(error);
 			console.error(`[local terminal] ${detail}`);
-			showErrorToast(t("terminal.failure.create", { detail }));
+			showErrorToast(t("terminal.failure.create", { detail }), { transient: true });
 			// Reject the owned creation so a failure is not cached as a pane;
 			// coalesced requests share this one notice.
 			throw error;
 		}),
-	).then(
-		() => undefined,
-		() => undefined,
-	);
+	).catch(() => undefined);
 }
 
 /** No legacy fallback: a host without Hmux fails visibly (the
@@ -112,13 +111,13 @@ function openSshTerminal(
 	api: DockviewApi,
 	spec: SshTerminalSpec,
 	position: PanelPosition | undefined,
-): Promise<void> {
+): Promise<{ panelId: string } | undefined> {
 	const desktopId = registeredDesktopIdFor(api);
 	if (!desktopId) {
 		console.error(
 			"[ssh terminal] dockview is not registered to a desktop — cannot prove remote pane ownership",
 		);
-		return Promise.resolve();
+		return Promise.resolve(undefined);
 	}
 	return openRemoteHmuxTerminalDetached({
 		api,
@@ -165,11 +164,15 @@ export function openTerminal(
 	api: DockviewApi,
 	request: TerminalRequest,
 	position?: PanelPosition,
+	onOpened?: (panelId: string) => void,
 ): Promise<void> {
 	const spec = resolveTerminalRequest(request);
-	return spec.kind === "local"
+	const opening = spec.kind === "local"
 		? openLocalTerminal(api, spec, position)
 		: openSshTerminal(api, spec, position);
+	return opening.then((created) => {
+		if (created) onOpened?.(created.panelId);
+	});
 }
 
 /** Open on a Space mounted in this window; an unmounted Space is left alone. */
@@ -191,7 +194,14 @@ export function openTerminalOnDesktop(
 	withDesktopDockview(
 		desktopId,
 		(api) => {
-			void openTerminal(api, request);
+			installTerminalRecoveryFocusTracking(document);
+			const intent = terminalRecoveryFocusTracker.snapshot();
+			void openTerminal(api, request, undefined, (panelId) => {
+				// The Host can answer after the person has gone elsewhere.
+				const mounted = getDockview(desktopId);
+				if (mounted && useStore.getState().activeSpaceId === desktopId &&
+					terminalRecoveryFocusTracker.unchanged(intent)) focusPanelContent(mounted, panelId);
+			});
 		},
 		{ kind: "open-terminal", terminal: request },
 	);

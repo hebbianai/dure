@@ -49,11 +49,11 @@ export function useWorkReview(row: WorkRow, listed: TeamListedConversation | und
 		};
 	}, [open, path, onStat, seq]);
 
-	if (!source || !listed) return {};
+	if (!source || (row.direct && !listed)) return {};
 	const totals = last?.key === key ? last.totals : undefined;
 	return {
 		panel: <WorkDiff key={key} source={source} listed={listed} onStat={onStat} />,
-		action: !open && (source.hostId || last?.key === key) && totals?.count !== 0 && (
+		action: !open && (!row.direct || ((source.hostId || last?.key === key) && totals?.count !== 0)) && (
 			<button
 				type="button"
 				className="mx-3 mb-1 flex w-fit max-w-full items-center gap-2 self-start rounded px-2 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
@@ -71,13 +71,12 @@ export function useWorkReview(row: WorkRow, listed: TeamListedConversation | und
 
 function WorkDiff({ source, listed, onStat }: {
 	source: Source;
-	listed: TeamListedConversation;
+	listed: TeamListedConversation | undefined;
 	onStat: (stat?: AgentDiffStat) => void;
 }) {
 	const [id] = useState(newDiffReviewId);
-	const place = draftPlace(listed.key);
-	const sending = useComposerDrafts((s) => draftAt(s, place).sending);
-	const writable = composerControls(listed.granted, false).write;
+	const place = listed && composerControls(listed.granted, false).write ? draftPlace(listed.key) : undefined;
+	const sending = useComposerDrafts((s) => place && draftAt(s, place).sending);
 	return (
 		<Suspense fallback={<LoadingStatus className="flex-1" />}>
 			<Review
@@ -86,8 +85,8 @@ function WorkDiff({ source, listed, onStat }: {
 				paneId={id}
 				onStat={onStat}
 				lineAction={(file, patch, cursor) => {
+					if (!place) return null;
 					const quote = reviewLine(file, patch, cursor);
-					if (!writable) return null;
 					return (
 						<Button
 							className="m-2 self-start"

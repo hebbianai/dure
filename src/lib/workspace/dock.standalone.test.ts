@@ -196,7 +196,7 @@ describe("openTerminal: local shell", () => {
         throw new Error("the original create must own the in-flight request");
       });
       await pending.catch(() => undefined);
-      expect(showError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(detail));
+      expect(showError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(detail), { transient: true });
       await expect(pending).rejects.toThrow(detail);
       const retry = vi.fn().mockResolvedValue(undefined);
       await standaloneRollout.createStandaloneOnce(operationId, retry);

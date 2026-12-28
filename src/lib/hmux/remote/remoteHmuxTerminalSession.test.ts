@@ -509,7 +509,7 @@ describe("openRemoteHmuxTerminal command panes", () => {
 		});
 		expect(mocks.showErrorToast).toHaveBeenCalledWith(
 			t("hmux.remote.openFailed", { host: "remote", detail: "timed out" }),
-			undefined,
+			{ transient: true },
 		);
 	});
 

@@ -304,7 +304,10 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 				<AgentContextMenu
 					agent={agent}
 					dropdown={dropdown}
-					presentFork={(forked) => useWorkConversationStore.getState().select(workRowKeyOf(forked))}
+					presentFork={(forked) => {
+						useWorkNewStore.getState().close();
+						useWorkConversationStore.getState().select(workRowKeyOf(forked));
+					}}
 					renderBody={(slots) => (
 						<WorkRowMenuBody
 							row={row}

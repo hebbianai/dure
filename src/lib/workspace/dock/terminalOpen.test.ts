@@ -20,6 +20,7 @@ vi.mock("@/lib/workspace/dock/standaloneShellTerminal", () => ({
 
 import * as rollout from "@/lib/hmux/standalone/hmuxStandaloneRollout";
 import { t } from "@/lib/i18n";
+import { dismissToast, showErrorToast, subscribeToast, type ToastItem } from "@/lib/toast";
 import {
 	registerDockview,
 	unregisterDockview,
@@ -29,10 +30,12 @@ import {
 	markDesktopStartsEmpty,
 	openDesktopInitialTerminal,
 	openTerminal,
+	openTerminalOnDesktop,
 	openTerminalPanel,
 } from "@/lib/workspace/dock/terminalOpen";
 import type { FocusContext } from "@/lib/workspace/focusContext";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
+import { currentPaneContentFocus } from "@/lib/workspace/pane/paneContentFocusHandoff";
 import { useStore } from "@/store";
 
 const host = {
@@ -102,6 +105,64 @@ afterEach(() => {
 });
 
 describe("openTerminal", () => {
+	it.each(["local", "ssh"] as const)("retains focus for a late %s terminal input opened from Spaces", async (kind) => {
+		const { api, desktopId } = mounted();
+		const { spaces, activeSpaceId } = useStore.getState();
+		useStore.setState({ spaces: [{ id: desktopId, name: "Here" }], activeSpaceId: desktopId });
+		cleanups.push(() => useStore.setState({ spaces, activeSpaceId }));
+		const create = async () => {
+			const pane = api.addPanel({ id: "new", component: "terminal" });
+			return { panelId: pane.id, sessionId: "s", workspaceId: "w" };
+		};
+		mocks.standalone.mockImplementation(create);
+		mocks.remote.mockImplementation(create);
+		openTerminalOnDesktop(desktopId, kind === "ssh" ? { kind, hostId: host.id } : { kind: "inherited" });
+		await vi.waitFor(() => expect(api.getPanel("new")).toBeDefined());
+		expect(currentPaneContentFocus(api.getPanel("new")!.api)).toBeDefined();
+	});
+
+	it("leaves a newer focus choice alone when a host answers late", async () => {
+		const { api, desktopId } = mounted();
+		const { spaces, activeSpaceId } = useStore.getState();
+		useStore.setState({ spaces: [{ id: desktopId, name: "Here" }], activeSpaceId: desktopId });
+		cleanups.push(() => useStore.setState({ spaces, activeSpaceId }));
+		const other = document.createElement("input");
+		document.body.append(other);
+		cleanups.push(() => other.remove());
+		let reply!: (receipt: { panelId: string }) => void;
+		const answer = new Promise<{ panelId: string }>((resolve) => { reply = resolve; });
+		mocks.remote.mockReturnValue(answer);
+		openTerminalOnDesktop(desktopId, { kind: "ssh", hostId: host.id });
+		await vi.waitFor(() => expect(mocks.remote).toHaveBeenCalledOnce());
+		other.focus();
+		const pane = api.addPanel({ id: "late", component: "terminal" });
+		reply({ panelId: pane.id });
+		await answer;
+		expect(currentPaneContentFocus(pane.api)).toBeUndefined();
+		expect(document.activeElement).toBe(other);
+	});
+
+	it("replaces a repeated failed start and lets it fade without dismissing other errors", async () => {
+		const { api } = mounted();
+		vi.useFakeTimers();
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		let items: readonly ToastItem[] = [];
+		const stop = subscribeToast((next) => { items = next; });
+		try {
+			const other = showErrorToast("Keep this");
+			mocks.standalone.mockRejectedValue(new Error("Could not start"));
+			await openTerminal(api, { kind: "local" });
+			await openTerminal(api, { kind: "local" });
+			expect(items.map((item) => item.text)).toEqual(["Keep this", t("terminal.failure.create", { detail: "Could not start" })]);
+			vi.advanceTimersByTime(15_000);
+			expect(items.map((item) => item.id)).toEqual([other]);
+		} finally {
+			stop();
+			for (const item of items) dismissToast(item.id);
+			vi.useRealTimers();
+		}
+	});
+
 	it("opens an SSH spec as that host's remote Hmux shell on the owning Space", async () => {
 		const { api, desktopId } = mounted();
 		let finish!: () => void;

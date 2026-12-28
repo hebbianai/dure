@@ -15,10 +15,14 @@ import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import * as firstStart from "@/lib/sessions/launch/managedAgentFirstStart";
+import * as recovery from "@/lib/sessions/managed/managedConversationRecovery";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { momentLabel } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
@@ -773,8 +777,116 @@ it("moves Open agent pane into the conversation title menu when the app knows th
 });
 
 describe("the Work screen, for an agent that never wrote to the person", () => {
+	afterEach(() => {
+		useWorkConversationStore.setState({ query: null });
+		useWorkListChoices.setState(useWorkListChoices.getInitialState());
+		useBackendCompatibilityStore.setState({ backends: [] });
+	});
+
 	beforeEach(() => {
 		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+	});
+
+	it.each(["branch/topic", "repo/checkout", "CLAUDE", "Claude Code", "builder", "Agent helper"])(
+		"finds and opens a quiet agent by %s", (query) => {
+			const helper = agent("helper", {
+				name: "builder", provider: "claude", branch: "branch/topic", worktreePath: "/repo/checkout",
+			});
+			useStore.setState({ agents: [...useStore.getState().agents, helper] });
+			useAgentAttention.setState({ displayStates: { helper: "waiting" } });
+			useWorkConversationStore.setState({ query });
+			render(<WorkConversationList />);
+			expect(screen.queryByText("Agent d")).toBeNull();
+			fireEvent.click(screen.getByText("Agent helper"));
+			expect(useWorkConversationStore.getState().selected).toBe("local\nhelper");
+		},
+	);
+
+	it("resumes a silent ended agent found by search with its own conversation", async () => {
+		const resume = vi.spyOn(recovery, "recoverManagedConversationPane").mockResolvedValue(undefined);
+		useAgentAttention.setState({ displayStates: { d: "exited" } });
+		useWorkConversationStore.setState({ query: "Agent d" });
+		render(<WorkConversationList />);
+		expect(screen.getByText("Agent d")).toBeTruthy();
+		fireEvent.click(await screen.findByRole("button", { name: t("common.resumeContinue") }));
+		await waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith("d", "agent:d", "conversation-d"));
+	});
+
+	it.each([undefined, "unknown"] as const)("starts a kept registration only on request (observation %s)", async (state) => {
+		const start = vi.spyOn(firstStart, "startAgentFirstSessionInPane").mockResolvedValue(true);
+		if (state) useAgentAttention.setState({ displayStates: { kept: state } });
+		useStore.setState({ agents: [agent("kept", { started: false })] });
+		render(<WorkConversationList />);
+		expect(screen.getByText("Agent kept")).toBeTruthy();
+		expect(start).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("common.resumeContinue") }));
+		await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith("kept", "agent:kept"));
+	});
+
+	it("keeps an unreachable server's quiet agent selectable without claiming it ended", () => {
+		useBackendCompatibilityStore.setState({ backends: [{ profileId: "studio", remote: null, kind: "unreachable" }] });
+		useStore.setState({ agents: [agent("away", {
+			sessionKind: "ssh",
+			runtimeBinding: { ...managedBindingFixture({ sessionId: "s-away" }), source: "ssh", hostId: "host",
+				backendProfileId: "studio", commandBridgeNonce: "nonce", createIdempotencyKey: "create-away" },
+		})] });
+		render(<WorkConversationList />);
+		expect(screen.getByText(t("work.conversations.unreachable"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
+		fireEvent.click(screen.getByText("Agent away"));
+		expect(useWorkConversationStore.getState().selected).toBe("studio\naway");
+		act(() => {
+			useBackendCompatibilityStore.setState({ backends: [] });
+			useAgentAttention.setState({ displayStates: { away: "exited" } });
+		});
+		fireEvent.click(screen.getByText(t("work.list.finished.label")));
+		expect(screen.getByText("Agent away")).toBeTruthy();
+		expect(screen.queryByText(t("work.conversations.unreachable"))).toBeNull();
+		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
+	});
+
+	it("opens a worker under its lead and restores it from Hidden without a pane", () => {
+		useStore.setState({ agents: [agent("child", { runParent: { agentId: "solo" } }), agent("solo")] });
+		render(<WorkConversationList />);
+		const child = () => screen.getByText("Agent child");
+		expect(child().closest("li")?.previousElementSibling?.textContent).toContain("Agent solo");
+		expect(child().closest("button")?.dataset.under).toBe("true");
+		fireEvent.contextMenu(child());
+		fireEvent.click(screen.getByText(t("common.hideFromList")));
+		expect(screen.queryByText("Agent child")).toBeNull();
+		fireEvent.click(screen.getByText(t("work.row.hidden", { count: 1 })));
+		fireEvent.click(child());
+		expect(useWorkConversationStore.getState().selected).toBe("local\nchild");
+		fireEvent.contextMenu(child());
+		fireEvent.click(screen.getByText(t("work.row.restore")));
+		expect(child().closest("button")?.dataset.under).toBe("true");
+	});
+
+	it.each(["closed", "popout"])("opens the quiet agent of a %s Space in Work without switching Spaces", async (kind) => {
+		const { spaces } = useStore.getState();
+		useStore.setState({
+			spaces: kind === "closed" ? spaces : [...spaces, { id: "other", kind: "popout", name: "Window", originSpaceId: "space-a" }],
+			layouts: { other: { panels: { slot: { contentComponent: "agent", params: { agentRef: { agentId: "d" } } } } } },
+		});
+		useWorkConversationStore.setState({ selected: "local\nsolo" });
+		render(<><WorkConversationList /><WorkMain /></>);
+		fireEvent.click(screen.getByText("Agent d"));
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		expect(composerOf(screen.getByRole("region", { name: t("work.conversation.label") }))).toBeTruthy();
+		expect(useStore.getState().activeSpaceId).toBe("space-a");
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ view: "a transcript", app: recordedAgent("codex"), transcript: true },
+		{ view: "the first message box", app: agent("solo", { provider: "gemini" }), transcript: false },
+	])("opens changes from $view before a direct conversation exists", async ({ app, transcript }) => {
+		useStore.setState({ agents: [app] });
+		render(<WorkMain />);
+		if (transcript) expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		fireEvent.click(screen.getByText(t("work.review.open")));
+		expect(screen.getByRole("tabpanel", { name: t("work.review.open") })).toBeTruthy();
+		expect(useWorkSideStore.getState().byRow.get(`local\n${app.id}`)?.tab).toBe("review");
 	});
 
 	it.each(["lead", "person"])("keeps the transcript and sends a first message to a resting terminal started by a %s", async (by) => {
