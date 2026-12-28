@@ -7,7 +7,7 @@ use dure_app::{
     DomainStoreErrorV1, ProviderAccountNameInputV1, ProviderAccountNameV1, ProviderAccountRenameV1,
     ProviderIdV1,
 };
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
 
 use crate::SqliteDomainStore;
 use crate::error::map_sqlx;
@@ -30,6 +30,32 @@ CREATE TABLE IF NOT EXISTS provider_credential_profile_names (
 )
 "#;
 
+pub(crate) async fn read_on(
+    connection: &mut SqliteConnection,
+    provider_id: &ProviderIdV1,
+) -> Result<Vec<ProviderAccountNameV1>, DomainStoreErrorV1> {
+    sqlx::query(
+        "SELECT p.credential_generation, n.name \
+        FROM provider_credential_profile_names n \
+        JOIN provider_credential_profiles p \
+          ON p.provider_id = n.provider_id \
+         AND p.profile_directory_name = n.profile_directory_name \
+        WHERE n.provider_id = ?1 ORDER BY n.name_key",
+    )
+    .bind(provider_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_provider_account_names", error))?
+    .iter()
+    .map(|row| {
+        Ok(ProviderAccountNameV1 {
+            credential_generation: row.get("credential_generation"),
+            name: row.get("name"),
+        })
+    })
+    .collect()
+}
+
 impl SqliteDomainStore {
     /// The provider's named logins, each by its current credential
     /// generation.
@@ -37,26 +63,12 @@ impl SqliteDomainStore {
         &self,
         provider_id: &ProviderIdV1,
     ) -> Result<Vec<ProviderAccountNameV1>, DomainStoreErrorV1> {
-        sqlx::query(
-            "SELECT p.credential_generation, n.name \
-            FROM provider_credential_profile_names n \
-            JOIN provider_credential_profiles p \
-              ON p.provider_id = n.provider_id \
-             AND p.profile_directory_name = n.profile_directory_name \
-            WHERE n.provider_id = ?1 ORDER BY n.name_key",
-        )
-        .bind(provider_id.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("read_provider_account_names", error))?
-        .iter()
-        .map(|row| {
-            Ok(ProviderAccountNameV1 {
-                credential_generation: row.get("credential_generation"),
-                name: row.get("name"),
-            })
-        })
-        .collect()
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_provider_account_names", error))?;
+        read_on(&mut connection, provider_id).await
     }
 
     /// Names the login registered under `reference_id`, any of its IDs. A
