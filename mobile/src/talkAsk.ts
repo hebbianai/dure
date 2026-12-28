@@ -109,6 +109,10 @@ function talkItem(list: WorkList, talkKey: string): WorkItem | undefined {
 	});
 }
 
+/** The agent of the conversation `talkKey` as home lists it. */
+export const talkAgentRow = (listing: WorkListing, talkKey: string): WorkItem["view"] =>
+	talkItem(workNow(listing), talkKey)?.view;
+
 /** What the agent of the conversation `talkKey` asks there, or that its last
  * turn failed, or nothing. */
 export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {

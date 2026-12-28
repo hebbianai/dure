@@ -1,3 +1,4 @@
+import { withoutUnpushed } from "@/lib/agents/chat/cloudResult";
 import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt, visibleReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
@@ -158,6 +159,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	asks.hidden = true;
 	const secrets = options.secrets && createSecretCards(options.secrets, computer, refreshCard, () => frame.followEnd());
 	let offered = secrets?.available();
+	/** Whether the card above the box asks about the last answer's changes. */
+	let changesAsked = false;
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,
@@ -297,6 +300,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		return { lines, waiting };
 	}
 
+	/** The answer whose changes the card above the box asks about. */
+	const askedAbout = () =>
+		changesAsked ? pages?.messages.reduce<number | undefined>(
+			(last, message) => (others.has(message.author) ? message.seq : last), undefined) : undefined;
+
 	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
 		switch (item.kind) {
 			case "day": {
@@ -321,14 +329,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const secret = offered && (asked || sent) ? secrets : undefined;
 				const fold = versions.fold(message, item.versions, pages?.older === true);
 				const { newer } = item;
+				const unpushed = message.seq === askedAbout();
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, unpushed]),
 					draw: () => {
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
 						const body = sent && message.editedAtMs === undefined
 							? (secret ? "" : t("talk.secret.value"))
-							: message.body;
+							: (unpushed && withoutUnpushed(message.body)) || message.body;
 						// Text, files, question, choices.
 						const apart = !gone && role === "agent" && message.ask?.response && message.attachments?.length
 							? questionApart(body)
@@ -781,6 +790,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	 * under the finger, or under a screen reader's focus, stays the one there. */
 	function paintAsks(): void {
 		const card = options.asks?.();
+		const about = options.changesAsked?.() === true;
+		if (about !== changesAsked) {
+			changesAsked = about;
+			paintRows();
+		}
 		if (card?.outerHTML === asks.firstElementChild?.outerHTML) return;
 		keepReadingCards(asks, () => {
 			asks.replaceChildren(...(card ? [card] : []));

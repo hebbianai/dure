@@ -57,6 +57,8 @@
  *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
  *   cause its computer doesn't know. With `&choice` its computer takes the
  *   two choices; `&choice=sending|goes_on|over|unavailable|not_reached`: after a press.
+ * - `cloud-changes`: the changes of its last turn are still in the cloud
+ *   (#4429). `&seen=public|internal|unknown`: who would see the branch;
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -86,7 +88,8 @@ import { createModelOfferPresses } from "../src/modelOfferPresses";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { turnClock } from "../src/computerClock";
 import { createTalkView } from "../src/talkView";
-import { talkAskCard } from "../src/talkAsk";
+import { talkAgentRow, talkAskCard } from "../src/talkAsk";
+import { createTalkCloud } from "../src/talkCloud";
 import type { HubProbeSession } from "../src/ipc";
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
@@ -247,6 +250,10 @@ const versions = async () => {
 	return { folded, answered: [] };
 };
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	"cloud-changes": () => [
+		me(14, "Fix the login test that fails now and then."),
+		agent(2, "The test waited for a fixed time. It now waits for the page.\n\nChanges not pushed."),
+	],
 	working: () => [
 		me(14, "What changed in the sign-in flow?"),
 		agent(12, "A second window can now use the same session."),
@@ -503,6 +510,7 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"goes-on": ["waiting", true],
 	"goes-on-unreached": ["waiting", true],
 	"goes-on-unknown": ["waiting", true],
+	"cloud-changes": ["waiting", true],
 };
 /** The model the computer offers in the `asks-failed-model` scenes. */
 const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") && !scene.startsWith("asks-failed-model-waits") ? {
@@ -536,13 +544,15 @@ const FAILED: Record<string, { readonly reason: string; readonly error?: string;
 	"asks-failed-model-waits-byhand": LIMITED,
 };
 const failedTurn = FAILED[scene];
+/** Its last turn left changes in the cloud. */
+const cloudChanges = scene === "cloud-changes";
 const asking = scene in ASKING ? ASKING[scene] : undefined;
 const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubProbeSession => ({
 	session_id: "session-login",
 	session_name: agentName,
 	workspace_id: "qa",
-	session_class: failedTurn ? "chat_owned" : "standalone",
-	...(failedTurn ? { agent_chat: true } : {}),
+	session_class: failedTurn || cloudChanges ? "chat_owned" : "standalone",
+	...(failedTurn || cloudChanges ? { agent_chat: true } : {}),
 	lifecycle: "ready",
 	provider_id: "claude",
 	runner_principal: "qa",
@@ -562,7 +572,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		activityAt: now - 2 * MINUTE,
 		projectName: "dure",
 		kind: "agent",
-		provider: "claude",
+		provider: cloudChanges ? "codex" : "claude",
 		agentId: "agent-login",
 		...(scene.startsWith("goes-on") ? { recoveryFault: {
 			...(scene === "goes-on-unknown" ? {} : { cause: "connection_lost" }),
@@ -623,6 +633,18 @@ const listing = () => ({
 	said: [{ id: "laptop", label: computer, reachable: true, readAtMs: now, rows: [row] }],
 	chatFailures: chatRequests.failures(),
 });
+const cloud = createTalkCloud({
+	agent: () => talkAgentRow(listing(), recentKey("laptop", row.conversation)),
+	read: async () => ({ outcome: "timeline", timeline: {
+		provider_id: "codex",
+		items: [{ kind: "cloud_changes", sequence: 1, place: "waiting", branch: "codex/fix-login-test-4k2", seen_by: (query.get("seen") ?? "private") as "private" }],
+		history_complete: true, latest: 1, pending: [], queued: [],
+	} }),
+	approvalGate: () => createApprovalGate({ enabled: () => false, confirm: async () => "passed", refused: () => {} }),
+	changed: () => view.asked(),
+	storage: { getItem: () => null, setItem: () => {} },
+	act: async () => ({ state: "refused", code: "unavailable" }),
+});
 const asks =
 	asking &&
 	(() =>
@@ -660,7 +682,8 @@ const view = createTalkView({
 		give: async () => scene === "secret-unknown" ? { result: "unknown" } : { result: "refused", reason: "no_room" },
 		takeBack: async () => ({ result: "taken_back" }),
 	} } : {}),
-	...(asks ? { asks } : {}),
+	...(asks ? { asks: () => asks() ?? cloud.card() } : {}),
+	changesAsked: () => cloud.card() !== undefined,
 	...(scene === "account" ? { launch: { seq: seq - 1, notice: { reason: "first", leftPercent: 43, resetsAtMs: now + 21.5 * 60 * MINUTE,
 		name: query.has("long") ? "client-project-shared-account" : "Home" } } } : {}),
 	computer,
@@ -684,6 +707,7 @@ const view = createTalkView({
 	copyText: async () => true,
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
+if (cloudChanges) cloud.follow(true);
 if (failedTurn) {
 	const cards = () => openRequests(homeRows(listing()).rows, undefined, chatRequests.failures());
 	chatRequests.observe(cards());

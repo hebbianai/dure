@@ -94,6 +94,19 @@ describe("talkView", () => {
 		await settle();
 	};
 
+	it("leaves the agent's line about its changes to the card that asks about them, while it stands (#4429)", async () => {
+		const body = "Fixed.\n\nChanges not pushed.";
+		query.mockResolvedValue(page([message(1, body), message(2, body)]));
+		let asked = true;
+		open({ asks: () => (asked ? document.createElement("li") : undefined), changesAsked: () => asked });
+		await settle();
+		const lines = () => words().map((each) => each?.includes("Changes not pushed."));
+		expect(lines()).toEqual([true, false]);
+		asked = false;
+		view?.asked();
+		expect(lines()).toEqual([true, true]);
+	});
+
 	it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders an old or newer receipt page: %j", async ({ receipts }) => {
 		query.mockResolvedValue({ result: { answer: { answer: "messages", with: {
 			messages: [mine(1, "My question")], more: false, ...(receipts ? { receipts } : {}),

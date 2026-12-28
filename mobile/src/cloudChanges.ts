@@ -151,6 +151,9 @@ const QUESTION = {
 	unknown: "chat.cloudChanges.askUnknown",
 } as const;
 
+/** The question about waiting `changes`, which says who would see the branch. */
+export const questionKey = ({ seen_by }: CloudChanges): string => QUESTION[seen_by ?? "unknown"] ?? QUESTION.unknown;
+
 /** The answers while the question is open. `off`: no message can go now. */
 export interface CloudQuestion {
 	readonly off: boolean;
@@ -189,7 +192,7 @@ export function cloudChangesRow(
 	if (changes.place !== "waiting") {
 		return foldedRow({ icon, parts: [branchSentence(RESULT[changes.place], changes.branch)], body: [] }, new Set(), "");
 	}
-	const copy = question ? (QUESTION[changes.seen_by ?? "unknown"] ?? QUESTION.unknown) : "chat.cloudChanges.stays";
+	const copy = question ? questionKey(changes) : "chat.cloudChanges.stays";
 	const parts = [element("span", "chat__summary-part", t(copy))];
 	if (!question) return foldedRow({ icon, parts, body: [] }, new Set(), "");
 	const key = `cloud:${changes.sequence}`;

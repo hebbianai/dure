@@ -48,6 +48,9 @@ export interface TalkViewOptions {
 	/** What the agent asks the person now, drawn above the box (#3113), or
 	 * nothing. Asked again on `asked`. */
 	readonly asks?: () => HTMLElement | undefined;
+	/** Whether that asks about the changes of the agent's last turn, whose
+	 * answer then leaves out its own line about them (`withoutUnpushed`). */
+	readonly changesAsked?: () => boolean;
 	/** Resolve the agent's terminal from the current listing, including at tap time. */
 	readonly terminal?: () => (() => void) | undefined;
 }

@@ -35,7 +35,8 @@ import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "
 import { isServer, placeOf, writablePlace } from "./personalPlaces";
 import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
-import { type TalkAskApp, talkAskCard } from "./talkAsk";
+import { type TalkAskApp, talkAgentRow, talkAskCard } from "./talkAsk";
+import { createTalkCloud } from "./talkCloud";
 import { seenPictures } from "./talkFiles";
 import type { QuestionDraft } from "./talkQuestion";
 import { secretPort } from "./secretCards";
@@ -84,6 +85,14 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const listed = () => asks?.listing().hubs.find((each) => each.hubId === hubId);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
+  let shown = false;
+  const cloud = asks && createTalkCloud({
+    agent: () => talkAgentRow(asks.listing(), talk.key),
+    read: ipc.hubAgentChatTimeline,
+    approvalGate: deps.approvalGate,
+    changed: () => view.asked(),
+    storage: localStorage,
+  });
   const view = createTalkView({
     row,
     computer: source.label,
@@ -118,10 +127,24 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
-    ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
+    // What the agent waits for comes before what Dure offers.
+    ...(asks ? { asks: () => talkAskCard(asks, talk) ?? cloud?.card() } : {}),
+    ...(cloud ? { changesAsked: () => cloud.card() !== undefined } : {}),
   });
   return {
     ...view,
+    setVisible(visible) {
+      shown = visible;
+      view.setVisible(visible);
+    },
+    asked() {
+      cloud?.follow(shown);
+      view.asked();
+    },
+    dispose() {
+      cloud?.dispose();
+      view.dispose();
+    },
     listed() {
       view.agentWorks(agentId ? deps.agent(agentId, source.id).works ?? false : false);
       view.listed();
