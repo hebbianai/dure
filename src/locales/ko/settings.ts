@@ -827,7 +827,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.wiring.deployed": "배포됨",
 	"settings.notifications.event.terminalBell.desc": "백그라운드 터미널이 벨 문자를 내보냅니다.",
 	"settings.notifications.event.agentMessage.title": "에이전트가 보낸 메시지",
-	"settings.notifications.event.agentMessage.desc": "에이전트가 직접 입력한 프롬프트에 답하거나 dure notify로 메시지를 보냅니다. dure notify 메시지는 해당 에이전트 패널을 보고 있어도 표시되며, 두 알림 모두 휴대폰에 전달됩니다.",
+	"settings.notifications.event.agentMessage.desc": "에이전트가 직접 입력한 내용에 답하거나, 에이전트나 명령이 dure notify로 메시지를 보냅니다. 둘 다 휴대폰에도 전달됩니다. 그 에이전트의 패널을 보고 있을 때는 답변을 알리지 않습니다.",
 	"settings.notifications.event.teamMessages.title": "다이렉트 메시지와 멘션",
 	"settings.notifications.event.teamMessages.desc": "팀원이 다이렉트 메시지를 보내거나 채널에서 나를 멘션합니다.",
 	"notifications.agentMessage.personTitle": "명령에서 보낸 메시지",

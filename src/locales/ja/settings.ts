@@ -824,7 +824,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.wiring.deployed": "配備済み",
 	"settings.notifications.event.terminalBell.desc": "バックグラウンドの terminal がベル文字を送出します。",
 	"settings.notifications.event.agentMessage.title": "エージェントからのメッセージ",
-	"settings.notifications.event.agentMessage.desc": "エージェントが入力したプロンプトに回答するか、dure notify でメッセージを送ります。dure notify のメッセージはそのエージェントのパネルを表示していても通知され、どちらもスマートフォンに届きます。",
+	"settings.notifications.event.agentMessage.desc": "エージェントが入力した内容に回答するか、エージェントまたはコマンドが dure notify でメッセージを送ります。どちらもスマートフォンにも届きます。そのエージェントのパネルを表示している間は、回答は通知されません。",
 	"settings.notifications.event.teamMessages.title": "ダイレクトメッセージとメンション",
 	"settings.notifications.event.teamMessages.desc": "チームメンバーがダイレクトメッセージを送るか、チャンネルであなたをメンションします。",
 	"notifications.agentMessage.personTitle": "コマンドからのメッセージ",
