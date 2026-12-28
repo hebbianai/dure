@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalStore as _, AgentSpawnStageEvidenceV1, AgentTimelineItemBodyV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTurnEffectStateV1,
+    AgentIdV1, AgentSpawnJournalStore as _, AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTurnEffectStateV1,
 };
 use dure_hub_protocol::notice::check_kept_notice_text;
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
@@ -34,6 +34,7 @@ use tokio::sync::watch;
 use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
+use crate::timeline_turns::RowTurns;
 use crate::{BackendDispatchError, ServiceState, now_ms, private_record};
 
 use super::notices::Sender;
@@ -527,15 +528,8 @@ async fn initial_chat_input_id(
     {
         return None;
     }
-    receipt
-        .completed
-        .iter()
-        .find_map(|stage| match &stage.evidence {
-            AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
-                client_message_id, ..
-            } => Some(client_message_id.as_str().to_owned()),
-            _ => None,
-        })
+    let (_, id, status) = crate::agent_start::structured_prompt(state, &receipt).await?;
+    (status == AgentTurnEffectStateV1::Accepted).then(|| id.to_string())
 }
 
 fn extract_active_turn_progress(
@@ -547,10 +541,10 @@ fn extract_active_turn_progress(
     let mut finding: Option<(String, i64)> = None;
     let mut last_activity_at_ms: Option<i64> = None;
 
-    for row in &chat.rows {
+    for (row, turn) in chat.rows.iter().zip(RowTurns::of_page(chat, None)) {
         if row.cursor.epoch.as_str() != anchor_epoch
             || row.cursor.sequence <= anchor_seq
-            || row.item.turn_id.as_ref() != Some(turn_id)
+            || turn.as_ref() != Some(turn_id)
         {
             continue;
         }

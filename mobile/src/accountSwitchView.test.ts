@@ -125,7 +125,7 @@ describe("renderAccountSheet", () => {
   });
 
   /** An account with no limit over every model, such as an Antigravity one,
-   * reads by its tightest quota alone, under the phone's own words for it. */
+   * reads by the quotas its computer sends, under the phone's own words for it. */
   it("describes an account without a general limit by its separate limit alone", () => {
     const quota: SessionAccountChoice = {
       account_id: "acct-agy",
@@ -143,6 +143,83 @@ describe("renderAccountSheet", () => {
     expect(
       [...host.querySelectorAll('[data-account="acct-agy"] .account-sheet__detail')].map((line) => line.textContent),
     ).toEqual(["41% of the Gemini Models weekly limit used · resets in 3\u00a0days\u00a01\u00a0hr"]);
+  });
+
+  it("shows blocked colour on a signed-out current account, disables signed-out switch targets, and keeps waiting switches visible", () => {
+    const now = new Date();
+    const at = (h: number, m: number) =>
+      new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0).getTime();
+    const currentOut: SessionAccountChoice = {
+      account_id: "acct-work",
+      label: "Work",
+      current: true,
+      pending: false,
+      signed_out: { since_ms: at(22, 41), last_seen: "login_refused" },
+    };
+    const spareOut: SessionAccountChoice = {
+      account_id: "acct-spare",
+      label: "Spare",
+      current: false,
+      pending: false,
+      usage: { used_percent: 12, window: "five_hour", resets_in: "2h" },
+      signed_out: { since_ms: at(9, 15), last_seen: "login_expired" },
+    };
+    const waitingOut: SessionAccountChoice = {
+      account_id: "acct-waiting",
+      label: "Waiting",
+      current: false,
+      pending: true,
+      signed_out: { since_ms: at(10, 5), last_seen: "no_stored_login" },
+    };
+    const choose = vi.fn();
+    const cancelSwitch = vi.fn();
+    const host = renderAccountSheet(
+      {
+        session: "claude-2",
+        computer: "Laptop",
+        provider: "claude",
+        stage: { kind: "ready", accounts: [currentOut, spareOut, waitingOut] },
+      },
+      actions({ choose, cancelSwitch }),
+    );
+    document.body.append(host);
+
+    // Current signed-out account uses the blocked tone (not red).
+    const workLines = [...host.querySelectorAll('[data-account="acct-work"] .account-sheet__detail')];
+    expect(workLines.map((line) => line.textContent)).toEqual([
+      "Signed out since 10:41 PM. Claude Code refused the sign-in.",
+    ]);
+    expect(workLines[0]?.classList.contains("account-sheet__detail--blocked")).toBe(true);
+    expect(workLines[0]?.classList.contains("account-sheet__detail--limited")).toBe(false);
+
+    // Spare signed-out account under Switch to is a dimmed non-button with quiet text + computer sign-in hint.
+    const spareRow = host.querySelector<HTMLElement>('[data-account="acct-spare"]');
+    expect(spareRow?.tagName).toBe("DIV");
+    expect(spareRow?.classList.contains("account-sheet__row--disabled")).toBe(true);
+    const spareLines = [...(spareRow?.querySelectorAll(".account-sheet__detail") ?? [])];
+    expect(spareLines.map((line) => line.textContent)).toEqual([
+      "Signed out since 9:15 AM. The sign-in expired. Sign in on the computer.",
+    ]);
+    expect(spareLines[0]?.classList.contains("account-sheet__detail--limited")).toBe(false);
+    expect(spareLines[0]?.classList.contains("account-sheet__detail--blocked")).toBe(false);
+    spareRow?.click();
+    expect(choose).not.toHaveBeenCalled();
+
+    // Waiting switch on a signed-out account keeps its waiting line, signed-out line, and Cancel switch button.
+    const waitingRow = host.querySelector<HTMLButtonElement>('[data-account="acct-waiting"]');
+    expect(waitingRow?.tagName).toBe("BUTTON");
+    expect(waitingRow?.classList.contains("account-sheet__row--disabled")).toBe(false);
+    const waitingLines = [...(waitingRow?.querySelectorAll(".account-sheet__detail") ?? [])];
+    expect(waitingLines.map((line) => line.textContent)).toEqual([
+      t("account.pendingWhenIdle"),
+      "Signed out since 10:05 AM. No sign-in is stored for it. Sign in on the computer.",
+    ]);
+    expect(waitingRow?.querySelector(".account-sheet__cancel")?.textContent).toBe(
+      t("account.cancelSwitch"),
+    );
+    waitingRow?.click();
+    expect(cancelSwitch).toHaveBeenCalledOnce();
+    expect(cancelSwitch).toHaveBeenCalledWith(waitingOut);
   });
 
   /** A new session on an account no agent has run on may open on the

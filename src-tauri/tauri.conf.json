@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Dure",
-  "version": "0.3.84",
+  "version": "0.3.90",
   "identifier": "io.hebbian.ade",
   "build": {
     "beforeDevCommand": "node scripts/guard-dev-channel.mjs && pnpm dev",
@@ -63,8 +63,7 @@
       "resources/mobile-simulator/": "resources/mobile-simulator/",
       "resources/hmux-remote/": "resources/hmux-remote/",
       "resources/remote-git-checkout-helper/": "resources/remote-git-checkout-helper/",
-      "../scripts/install-hmux.sh": "resources/install-hmux.sh",
-      "../plugins/beads/": "plugins/beads/"
+      "../scripts/install-hmux.sh": "resources/install-hmux.sh"
     },
     "macOS": {
       "frameworks": ["resources/mobile-runtime/serve-sim-native.dylib"]

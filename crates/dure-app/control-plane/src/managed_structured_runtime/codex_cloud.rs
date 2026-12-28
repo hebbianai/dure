@@ -120,6 +120,9 @@ struct Clients {
     running: Option<Running>,
     probe: Option<Running>,
     checked: Option<(std::time::SystemTime, u64)>,
+    /// Every message so far, while Codex surely has none of them: the next one
+    /// may begin the thread. Not known after a restart.
+    unsent: Option<Vec<String>>,
 }
 
 impl Clients {
@@ -174,7 +177,7 @@ impl CodexCloud {
     async fn command(
         &self,
         binding: &AgentInteractionBindingV1,
-        intent: &AgentStartTurnIntentV1,
+        begins: bool,
         clients: &mut Clients,
     ) -> Result<Command, CommandError> {
         // Recheck the exact generation at every exec, without running local
@@ -203,7 +206,7 @@ impl CodexCloud {
             Some(id) if dure_provider_adapter::exact_uuid_identity(id) => {
                 command.args(["resume", id]);
             }
-            None if self.first_message == intent.client_message_id => {
+            None if begins => {
                 if let Some(id) = &self.environment_id {
                     command.args(["--env", id]);
                 }
@@ -256,7 +259,17 @@ impl CodexCloud {
             turn_id: intent.turn_id.clone(),
             client_message_id: intent.client_message_id.clone(),
         };
-        let mut command = match self.command(binding, intent, &mut slot).await {
+        let begins = binding.provider_conversation_ref.is_none()
+            && (slot.unsent.is_some() || self.first_message == intent.client_message_id);
+        // The task is in what Codex never got, not always in what follows it.
+        let mut inputs = slot.unsent.take().unwrap_or_default();
+        inputs.retain(|input| *input != intent.input);
+        inputs.push(intent.input.clone());
+        let command = self.command(binding, begins, &mut slot).await;
+        if begins && command.is_err() {
+            slot.unsent = Some(inputs.clone());
+        }
+        let mut command = match command {
             Err(error) if committed.is_none() && error.code.starts_with("cloud_") => {
                 // No exec stream will report a missing thread or unusable CLI.
                 let failure = Failure {
@@ -265,7 +278,10 @@ impl CodexCloud {
                 };
                 // Preserve the refusal even if recording it fails, as finish does.
                 let _ = failure.record(&journal, &turn).await;
-                return Err(failure.error);
+                return Err(match begins {
+                    true => failure.error.never_sent(),
+                    false => failure.error,
+                });
             }
             command => command?,
         };
@@ -280,13 +296,22 @@ impl CodexCloud {
             });
             let asked = cloud::push_request::push_request(&branch, &repository, allowed);
             let request = result::request(&branch, &asked);
-            (format!("{}\n\n{request}", intent.input), Some(asked.added))
+            (
+                format!("{}\n\n{request}", inputs.join("\n\n")),
+                Some(asked.added),
+            )
         } else {
             (intent.input.clone(), None)
         };
-        let mut child = command
-            .spawn()
-            .map_err(|_| protocol_error("Could not launch Codex CLI."))?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(_) => {
+                if begins {
+                    slot.unsent = Some(inputs);
+                }
+                return Err(protocol_error("Could not launch Codex CLI."));
+            }
+        };
         let mut stdin = child
             .stdin
             .take()
@@ -326,6 +351,8 @@ impl CodexCloud {
             active: active.clone(),
             admission: self.admission.clone(),
             committed,
+            begins,
+            never_sent: false,
             cwd: self.cwd.clone(),
             branch,
             added,
@@ -360,7 +387,17 @@ impl CodexCloud {
             if matches!(&result, Err(e) if e.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE) {
                 let _ = running.child.start_kill();
             }
+            // Codex says the thread before it submits the message. A client that
+            // ended by itself without a word of one never submitted it.
+            let silent = matches!(result, Ok(End::Disconnected(None)))
+                && stream.thread.is_none()
+                && !running.interrupted;
             let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
+                Ok(Ok(status)) if silent && status.code().is_some_and(|code| code != 0) => {
+                    clients.unsent = Some(inputs);
+                    stream.never_sent = begins;
+                    format!("Codex CLI ended with {status}.")
+                }
                 Ok(Ok(status)) => format!("Codex CLI ended with {status}."),
                 Ok(Err(_)) => "The exit status of Codex CLI is unavailable.".into(),
                 Err(_) => {
@@ -430,7 +467,15 @@ impl CodexCloud {
                 .ok_or_else(|| protocol_error("Codex CLI has exited."))?;
             // SAFETY: the slot owns this unreaped child and excludes wait until
             // the signal is sent. Never signal a process discovered by name.
-            if unsafe { libc::kill(pid, libc::SIGINT) } != 0 {
+            #[cfg(unix)]
+            let interrupted = unsafe { libc::kill(pid, libc::SIGINT) } == 0;
+            // Windows can only end it, which would lose the turn's answer.
+            #[cfg(windows)]
+            let interrupted = {
+                let _ = pid;
+                false
+            };
+            if !interrupted {
                 return Err(protocol_error("Codex CLI did not receive the interrupt."));
             }
             running.interrupted = true;
@@ -454,11 +499,17 @@ enum End {
     Unrecorded,
 }
 
+type Output = tokio::io::Lines<BufReader<tokio::process::ChildStdout>>;
+
 struct Turn {
     journal: Arc<Journal>,
     active: Arc<Mutex<Clients>>,
     admission: Arc<Admission>,
     committed: Option<oneshot::Receiver<()>>,
+    /// This message begins the thread.
+    begins: bool,
+    /// Codex surely has nothing of the message that would begin the thread.
+    never_sent: bool,
     turn: AgentTimelineActiveTurnV1,
     thread: Option<String>,
     ack: Option<Acknowledgment>,
@@ -597,10 +648,7 @@ impl Failure {
 
     fn rows(&self) -> Vec<AgentTimelineItemBodyV1> {
         let boundary = TurnBoundary::Failed(self.reason).body();
-        let code = match self.error.code.as_str() {
-            // Local providers use the bare limit codes for their own words.
-            "usage_limit" => "cloud_usage_limit",
-            "rate_limit" => "cloud_rate_limit",
+        let code = match cloud::named(&self.error.code) {
             code if code.starts_with("cloud_") => code,
             // Internal errors before acknowledgment can carry private paths.
             _ => return vec![boundary],
@@ -689,8 +737,8 @@ impl Turn {
             _ if interrupted => return self.append([TurnBoundary::Canceled.body()]).await,
             End::Failed(failure) => failure,
             End::Unrecorded => {
-                let reason = "Dure could not record the output of Codex CLI.";
-                return self.lost_client(client, reason).await;
+                let cause = CodexCloudContactLostV1::UNRECORDED;
+                return self.lost_client(client, cause).await;
             }
             End::Disconnected(error) if self.ack.is_some() => {
                 self.or_wait(error.unwrap_or_else(diagnostic))
@@ -709,7 +757,10 @@ impl Turn {
             failure.record(&self.journal, &self.turn).await
         };
         if let Some(ack) = self.ack.take() {
-            let _ = ack.send(Err(failure.error));
+            let _ = ack.send(Err(match self.never_sent {
+                true => failure.error.never_sent(),
+                false => failure.error,
+            }));
         }
         result
     }
@@ -817,6 +868,31 @@ impl Turn {
         client.awaiting_start = false;
         clients.running = Some(client);
         Ok(())
+    }
+
+    /// Whether a failure that Codex reported before the turn began is its last
+    /// word, about a message it never took. It says the thread before it
+    /// submits the message, and only a limit is an answer to the submission.
+    async fn turned_away(&self, failure: &Failure, lines: &mut Output) -> bool {
+        let refused = match failure.error.code.as_str() {
+            "cloud_turn_failed" => false,
+            "usage_limit" => true,
+            _ => self.thread.is_none(),
+        };
+        if !refused || !self.begins || self.committed.is_some() || self.ack.is_none() {
+            return false;
+        }
+        let ends = async {
+            while let Ok(line) = lines.next_line().await {
+                let Some(line) = line else { return true };
+                let value: Value = serde_json::from_str(&line).unwrap_or_default();
+                if !matches!(value["type"].as_str(), Some("error" | "turn.failed")) {
+                    return false;
+                }
+            }
+            false
+        };
+        timeout(Duration::from_secs(3), ends).await.unwrap_or(false)
     }
 
     async fn read(
@@ -937,6 +1013,7 @@ impl Turn {
                         // for a start, even across reconnects.
                         reconnecting = true;
                     } else {
+                        self.never_sent = self.turned_away(&failure, &mut lines).await;
                         return Ok(End::Failed(self.or_wait(failure)));
                     }
                 }
@@ -944,6 +1021,7 @@ impl Turn {
                     if reconnecting && self.ack.is_some() {
                         return Err(unconfirmed());
                     }
+                    self.never_sent = self.turned_away(&failure, &mut lines).await;
                     return Ok(End::Failed(if failure.error.code == "cloud_turn_failed" {
                         reported.unwrap_or(failure)
                     } else {

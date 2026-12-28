@@ -115,7 +115,7 @@ async fn hand(
         // schedule can't be turned off now. Its later time is how a client
         // tells why the schedule is off.
         let request = format!("agent-ended:{}", ids.input_id);
-        if turn_off(state, schedule, &request).await.is_err() {
+        if turn_off(state, schedule, &request, None).await.is_err() {
             return Prompt::Waits;
         }
         return give_up(state, prompt, &ids, why).await;
@@ -188,7 +188,7 @@ async fn give_up(
     why: &'static str,
 ) -> Prompt {
     match agent_inbox::withdraw(state, &prompt.agent_id, ids).await {
-        Ok(None) => Prompt::Failed(why),
+        Ok(None | Some(Handed::Withdrawn)) => Prompt::Failed(why),
         Ok(Some(handed)) => handed.into(),
         // The client needs the reason the schedule turned itself off,
         // even when the withdrawn prompt may have reached the agent.

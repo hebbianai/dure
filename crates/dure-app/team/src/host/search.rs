@@ -264,6 +264,8 @@ mod tests {
             attachments: Vec::new(),
             ask: None,
             answers: None,
+            replaces: None,
+            replaced_by: None,
             device: None,
             sent_at_ms: None,
             signed: None,

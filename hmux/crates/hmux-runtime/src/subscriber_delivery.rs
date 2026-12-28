@@ -303,6 +303,7 @@ pub(crate) struct SubscriberDelivery {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TerminalDelivery {
     None,
+    RuntimeStateOnly,
     Viewport,
 }
 
@@ -430,6 +431,23 @@ impl SubscriberDelivery {
         })
     }
 
+    pub(crate) fn new_runtime_state_only(
+        queue: Arc<FrameQueue>,
+        backpressure: Arc<AtomicBool>,
+        diagnostics: RuntimeDiagnostics,
+        projection: SnapshotProjection,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            queue,
+            backpressure,
+            diagnostics,
+            projection,
+            terminal_delivery: TerminalDelivery::RuntimeStateOnly,
+            terminal_base_protocol_minor: None,
+            viewport_multipart: false,
+        })
+    }
+
     pub(crate) fn new_viewport(
         queue: Arc<FrameQueue>,
         backpressure: Arc<AtomicBool>,
@@ -470,26 +488,29 @@ impl SubscriberDelivery {
         self.queue.close();
     }
 
+    pub(crate) fn runtime_state_only(&self) -> bool {
+        self.terminal_delivery == TerminalDelivery::RuntimeStateOnly
+    }
+
     pub(crate) fn accepts(&self, body: &FrameBody) -> bool {
-        (self.terminal_delivery == TerminalDelivery::None
-            || !matches!(
-                body,
-                FrameBody::OutputDelta(_) | FrameBody::ScreenSnapshot(_)
-            ))
-            && (!matches!(body, FrameBody::AgentRuntimeState(_))
-                || self.projection.agent_runtime_state)
-            && (!matches!(body, FrameBody::AgentIdentity(_)) || self.accepts_agent_identity())
-            && (!matches!(body, FrameBody::WorkingDirectory(_)) || self.accepts_working_directory())
-            && (!matches!(body, FrameBody::ProviderConversationIdentity(_))
-                || self.projection.provider_conversation_identity)
-    }
-
-    fn accepts_agent_identity(&self) -> bool {
-        self.terminal_delivery == TerminalDelivery::Viewport && self.projection.agent_identity
-    }
-
-    fn accepts_working_directory(&self) -> bool {
-        self.terminal_delivery == TerminalDelivery::Viewport && self.projection.working_directory
+        match body {
+            FrameBody::OutputDelta(_) | FrameBody::ScreenSnapshot(_) => {
+                self.terminal_delivery == TerminalDelivery::None
+            }
+            FrameBody::AgentRuntimeState(_) => self.projection.agent_runtime_state,
+            FrameBody::ProviderConversationIdentity(_) => {
+                self.projection.provider_conversation_identity
+            }
+            FrameBody::AgentIdentity(_) => {
+                self.terminal_delivery != TerminalDelivery::None && self.projection.agent_identity
+            }
+            FrameBody::WorkingDirectory(_) => {
+                self.terminal_delivery != TerminalDelivery::None
+                    && self.projection.working_directory
+            }
+            FrameBody::Exit(_) | FrameBody::Error(_) => true,
+            _ => !self.runtime_state_only(),
+        }
     }
 
     pub(crate) fn deliver(&self, frame: &mut PreparedFrame) -> bool {
@@ -498,10 +519,28 @@ impl SubscriberDelivery {
         }
         let variant = frame.for_projection(self.projection);
         let output_sequence = diagnostic_output_sequence(variant.body.as_ref());
-        match self.queue.try_push(
-            OutboundRecord::Json(Arc::clone(&variant.body)),
-            variant.accounted_bytes,
-        ) {
+        let record = OutboundRecord::Json(Arc::clone(&variant.body));
+        let pushed = if self.runtime_state_only()
+            && matches!(variant.body.as_ref(), FrameBody::AgentRuntimeState(_))
+        {
+            // A revision carries the cumulative completed-turn count. Replace
+            // only the waiting state, preserving identity records and exit.
+            self.queue.try_replace_matching_or_push(
+                record,
+                variant.accounted_bytes,
+                |candidate| {
+                    matches!(candidate, OutboundRecord::Json(body)
+                        if matches!(body.as_ref(), FrameBody::AgentRuntimeState(_)))
+                },
+                |candidate| {
+                    matches!(candidate, OutboundRecord::Json(body)
+                        if matches!(body.as_ref(), FrameBody::Exit(_)))
+                },
+            )
+        } else {
+            self.queue.try_push(record, variant.accounted_bytes)
+        };
+        match pushed {
             Ok(()) => return true,
             Err(PushError::Closed) => return false,
             Err(PushError::Full) => {}
@@ -515,7 +554,7 @@ impl SubscriberDelivery {
     }
 
     pub(crate) fn deliver_structured(&self, batch: &StructuredStateBatch) -> bool {
-        if self.terminal_delivery == TerminalDelivery::None {
+        if self.terminal_delivery != TerminalDelivery::Viewport {
             return true;
         }
         match self.queue.try_push_batch(batch.queue_entries()) {
@@ -654,6 +693,7 @@ mod tests {
                 activity: AgentRuntimeActivity::Working,
                 attention: AgentRuntimeAttention::None,
                 attention_since_unix_ms: None,
+                compacting_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 0,
@@ -902,6 +942,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -918,6 +959,14 @@ mod tests {
         let ordinary = FrameBody::Detach(Detach { reason: None });
         let observer = delivery(SnapshotProjection::new(false, false));
 
+        let semantic = state_delivery(SnapshotProjection::new(true, true));
+        assert!(semantic.accepts(&state));
+        assert!(!semantic.accepts(&ordinary));
+        assert!(!semantic.accepts(&identity));
+        assert!(
+            state_delivery(SnapshotProjection::new(true, false).with_agent_identity(true))
+                .accepts(&identity)
+        );
         assert!(!observer.accepts(&identity));
         assert!(!observer.accepts(&state));
         assert!(observer.accepts(&ordinary));
@@ -943,7 +992,7 @@ mod tests {
     }
 
     #[test]
-    fn working_directory_frames_require_the_frame_capability_and_viewport_delivery() {
+    fn working_directory_frames_require_the_frame_capability_and_discrete_delivery() {
         use hmux_host::local_protocol::{WorkingDirectoryProjection, WorkingDirectorySource};
 
         let working_directory = FrameBody::WorkingDirectory(WorkingDirectoryProjection {
@@ -973,6 +1022,11 @@ mod tests {
                 true,
             )
         };
+        assert!(!state_delivery(SnapshotProjection::new(true, false)).accepts(&working_directory));
+        assert!(
+            state_delivery(SnapshotProjection::new(true, false).with_working_directory(true))
+                .accepts(&working_directory)
+        );
         assert!(!viewport(SnapshotProjection::new(false, false)).accepts(&working_directory));
         assert!(
             viewport(SnapshotProjection::new(false, false).with_working_directory(true))
@@ -998,6 +1052,149 @@ mod tests {
             &registry.delivery(7).unwrap().unwrap(),
             &replacement
         ));
+    }
+
+    fn state_delivery(projection: SnapshotProjection) -> Arc<SubscriberDelivery> {
+        SubscriberDelivery::new_runtime_state_only(
+            Arc::new(BoundedQueue::new(3, 64 * 1024, std::time::Duration::MAX)),
+            Arc::new(AtomicBool::new(false)),
+            RuntimeDiagnostics::disabled(),
+            projection,
+        )
+    }
+
+    #[test]
+    fn runtime_state_only_skips_ten_mb_beside_a_draining_viewport() {
+        use hmux_host::local_protocol::OutputDelta;
+        use terminal_state_protocol::{TerminalStateRecord, encode_record, terminal_state_record};
+
+        let observer = state_delivery(SnapshotProjection::new(true, true));
+        let viewport = ordered_viewport_delivery();
+        let mut wire_bytes = 0;
+        for seq in 1..=1_000 {
+            // One full 100 by 100 repaint per 10,000 printable PTY bytes.
+            let mut frame = viewport_frame(seq, "");
+            frame.viewport_rows = 100;
+            frame.canonical_columns = 100;
+            let mut row = frame.rows.remove(0);
+            row.cells.resize(100, row.cells[0]);
+            row.logical_cell_span = 100;
+            for id in 1..=100 {
+                row.row_id = id;
+                row.logical_line_id = id;
+                frame.rows.push(row.clone());
+            }
+            let encoded = encode_record(
+                seq,
+                &TerminalStateRecord {
+                    schema_minor: u32::from(terminal_state_protocol::PROTOCOL_MINOR),
+                    terminal_epoch: "terminal-1".into(),
+                    through_output_seq: seq,
+                    state_revision: seq,
+                    body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame))),
+                },
+            )
+            .unwrap();
+            let batch =
+                StructuredStateBatch::new_viewport(vec![encoded], "terminal-1".into()).unwrap();
+            let mut delta = PreparedFrame::new(FrameBody::OutputDelta(OutputDelta {
+                terminal_epoch: "terminal-1".into(),
+                output_seq: seq,
+                bytes: vec![b'x'; 10_000],
+                rows: None,
+                columns: None,
+                working_directory: None,
+                execution_location: None,
+                agent_identity: None,
+            }));
+            for reader in [&observer, &viewport] {
+                assert!(reader.deliver(&mut delta));
+                assert!(reader.deliver_viewport(&batch));
+            }
+            let Some(OutboundRecord::TerminalViewportBatch(records)) = viewport.queue().pop()
+            else {
+                panic!("viewport missed repaint {seq}");
+            };
+            assert_eq!(records[0], batch.records[0]);
+            wire_bytes += 4 + records[0].len();
+        }
+        assert_eq!(observer.queue().queued_accounted_bytes(), 0);
+        assert!(wire_bytes > 0);
+        assert!(observer.deliver(&mut PreparedFrame::new(snapshot())));
+        assert!(observer.deliver_structured(&terminal_barrier_batch(true)));
+        observer.close();
+        assert!(observer.queue().pop().is_none());
+    }
+
+    #[test]
+    fn a_replacement_state_follows_the_intervening_conversation_identity() {
+        use hmux_host::local_protocol::{
+            ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+        };
+        let observer = state_delivery(SnapshotProjection::new(true, true));
+        let FrameBody::ScreenSnapshot(snapshot) = snapshot() else {
+            unreachable!()
+        };
+        let mut state = snapshot.agent_runtime_state.unwrap();
+        let identity =
+            FrameBody::ProviderConversationIdentity(ProviderConversationIdentityProjection {
+                fence: snapshot.fence,
+                revision: 2,
+                observed_through_output_seq: state.observed_through_output_seq,
+                provider_id: "codex".into(),
+                conversation_id: "second".into(),
+                source: ProviderConversationIdentitySource::ProviderEvent,
+            });
+        assert!(observer.deliver(&mut PreparedFrame::new(FrameBody::AgentRuntimeState(
+            state.clone()
+        ))));
+        assert!(observer.deliver(&mut PreparedFrame::new(identity.clone())));
+        state.revision += 1;
+        let latest = FrameBody::AgentRuntimeState(state);
+        assert!(observer.deliver(&mut PreparedFrame::new(latest.clone())));
+        observer.close();
+        for expected in [identity, latest] {
+            let Some(OutboundRecord::Json(actual)) = observer.queue().pop() else {
+                panic!("missing identity or state");
+            };
+            assert_eq!(*actual, expected);
+        }
+        assert!(observer.queue().pop().is_none());
+    }
+
+    #[test]
+    fn unread_runtime_state_is_replaced_without_losing_turns_or_exit() {
+        use hmux_host::local_protocol::Exit;
+        let observer = state_delivery(SnapshotProjection::new(true, true));
+        let FrameBody::ScreenSnapshot(snapshot) = snapshot() else {
+            unreachable!()
+        };
+        let mut state = snapshot.agent_runtime_state.unwrap();
+        for revision in 1..=10_000 {
+            state.revision = revision;
+            state.turn_completed_count = revision;
+            assert!(
+                observer.deliver(&mut PreparedFrame::new(FrameBody::AgentRuntimeState(
+                    state.clone()
+                )))
+            );
+        }
+        let exit = FrameBody::Exit(Exit {
+            final_output_seq: 3,
+            exit_code: Some(0),
+            platform_status: None,
+            reason: "done".into(),
+        });
+        assert!(observer.deliver(&mut PreparedFrame::new(exit.clone())));
+        assert!(!observer.backpressure().load(Ordering::Acquire));
+        observer.close();
+        for expected in [FrameBody::AgentRuntimeState(state), exit] {
+            let Some(OutboundRecord::Json(actual)) = observer.queue().pop() else {
+                panic!("missing state or exit")
+            };
+            assert_eq!(*actual, expected);
+        }
+        assert!(observer.queue().pop().is_none());
     }
 
     #[test]

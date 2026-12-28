@@ -6,6 +6,7 @@ import {
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import {
 	applyStructuredAgentRuntimeUpdate,
+	createChatCompactionTimes,
 	type StructuredAgentRuntimeTiers,
 	structuredAgentBackendProfiles,
 	structuredAgentHmuxState,
@@ -70,10 +71,53 @@ describe("structuredAgentHmuxState", () => {
 		expect(resolve({ attention: "approval_required" })).toBe("blocked");
 		expect(resolve({ attention: "input_required" })).toBe("input");
 		expect(resolve({ attention: "error" })).toBe("error");
+		expect(
+			resolve({
+				attention: "error",
+				turnFailure: { reason: "provider_error" },
+			}),
+		).toBe("error");
+		expect(
+			resolve({
+				attention: "error",
+				turnFailure: { reason: "usage_limit" },
+			}),
+		).toBe("limit");
+		expect(
+			resolve({
+				attention: "error",
+				turnFailure: { reason: "rate_limit" },
+			}),
+		).toBe("limit");
 		expect(resolve({ activity: "working" })).toBe("working");
 		expect(resolve({})).toBe("waiting");
 		expect(resolve({ lifecycle: "starting" })).toBe("connecting");
 		expect(resolve({ lifecycle: "exited" })).toBe("exited");
+	});
+});
+
+describe("createChatCompactionTimes", () => {
+	it("keeps the same map until a current conversation's compaction starts, changes or ends", () => {
+		const select = createChatCompactionTimes();
+		const agents = [chatAgent];
+		const local = (reading: DureAgentActivityV1) =>
+			select(agents, { local: { "agent-1": reading } });
+		const reading = activity({
+			activity: "working",
+			compactingSinceUnixMs: 100,
+		});
+		const empty = select(agents, {});
+		expect(empty.size).toBe(0);
+		expect(select(agents, { server: { "agent-1": reading } })).toBe(empty);
+		expect(local({ ...reading, interactionSessionId: "previous" })).toBe(empty);
+
+		const started = local(reading);
+		expect(started.get("agent-1")).toBe(100);
+		expect(local({ ...reading, turnCompletedSequence: "1" })).toBe(started);
+		const restarted = local({ ...reading, compactingSinceUnixMs: 200 });
+		expect(restarted).not.toBe(started);
+		expect(restarted.get("agent-1")).toBe(200);
+		expect(local(activity()).size).toBe(0);
 	});
 });
 

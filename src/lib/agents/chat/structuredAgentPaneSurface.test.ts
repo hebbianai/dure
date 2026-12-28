@@ -23,7 +23,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		signIn: "Sign in to Personal on build-box again…",
 		signInDirectory: "claude-personal",
 		answered: true,
-		limitedModel: "Opus",
+		limit: { model: "Opus", resetsAtMs: 1_800_000_000_000 },
 		continuesAtMs: 1_800_000_000_000,
 		held: { reason: "other_organization", account: "Personal" },
 		moves: [
@@ -35,6 +35,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 			},
 		],
 		goOnWith: { provider: "codex", moving: true },
+		goOnWithModel: { name: "Gemini 4 Neon", moving: false, failed: "The model didn't change." },
 		moveFailure: {
 			provider: "codex",
 			reason: "Work moves to another provider only between personal logins.",
@@ -145,7 +146,7 @@ describe("structured Agent pane presentation", () => {
 			},
 			{
 				...presentation,
-				recovery: { ...presentation.recovery, limitedModel: "" },
+				recovery: { ...presentation.recovery, limit: { model: "" } },
 			},
 			{
 				...presentation,
@@ -168,6 +169,10 @@ describe("structured Agent pane presentation", () => {
 			{
 				...presentation,
 				recovery: { ...presentation.recovery, goOnWith: "codex" },
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, goOnWithModel: { name: "Gemini 4 Neon" } },
 			},
 			{
 				...presentation,
@@ -333,6 +338,7 @@ describe("structured Agent pane commands", () => {
 			{ kind: "dismiss_conversation_failure" },
 			{ kind: "recovery_switch_account" },
 			{ kind: "recovery_move_provider" },
+			{ kind: "recovery_go_on_with_model" },
 			{ kind: "sign_in" },
 			{ kind: "signed_in" },
 			{ kind: "resume_runtime_repair" },

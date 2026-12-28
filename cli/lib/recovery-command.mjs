@@ -106,9 +106,11 @@ uses the reset its login's usage meter last recorded and gets one prompt to
 continue in the same terminal. If the limit still applies, recovery stops.
 status then shows wait {agentId, attemptId, resumeAtMs} for a Chat or terminal
 agent while it waits, and a Chat agent's recovery.resumeAtMs. waits lists every
-agent on the backend that waits for a reset this way, with the same fields;
-the app shows "Continues at ..." on these agents' rows and leaves them out of
-Needs you, and dure ls shows it in CONTINUES. A person's input before then
+agent on the backend that waits for a reset this way, with the same fields, and
+every Claude terminal agent whose answer a lost connection or a provider error
+cut off, which goes on by itself whatever --continue-after-reset says. The app
+shows "Continues at ..." on these agents' rows and leaves them out of Needs
+you, and dure ls shows it in CONTINUES. A person's input before then
 takes over and ends the wait.
 Joining a workspace does not register or offer personal accounts. Unknown usage
 is eligible; optional observations contain {profile, usedPercent, observedAtMs}.
@@ -117,10 +119,12 @@ account the same way, with no reset to wait for: with no account to move to,
 recovery stops and the agent waits for someone to sign it in.
 A terminal agent moved to another account gets one prompt to continue, which
 names the account and organization it left and the ones it runs on now. It
-also says that the move ended what its previous session still ran in the
-background (background commands, subagents, workflows), a wakeup it had set
-and the settings switched on for that session alone, that prompts it had
-scheduled may have come back, and that its transcripts stay at the same paths.
+also says that what its previous session still ran in the background
+(background commands, subagents, workflows), a wakeup it had set and the
+settings switched on for that session alone did not carry over, that prompts it
+had scheduled may have come back, and that its transcripts stay at the same
+paths. A script among that work may run on by itself: the move stops none, and
+the prompt names each process that still runs, or says that Dure could not check.
 Before switching, the backend also reads the usage the app last observed on
 its host. An attempt skips a login the app or the provider reports signed out
 (or past its time limit), a login an agent found signed out since its last

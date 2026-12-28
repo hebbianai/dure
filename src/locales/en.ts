@@ -16,7 +16,6 @@ import { ipcEnglishTranslations } from "./en/ipc";
 import { hmuxEnglishTranslations } from "./en/hmux";
 import { themeEnglishTranslations } from "./en/theme";
 import { filesEnglishTranslations } from "./en/files";
-import { githubEnglishTranslations } from "./en/github";
 import { platformEnglishTranslations } from "./en/platform";
 import { updatesEnglishTranslations } from "./en/updates";
 import { persistenceEnglishTranslations } from "./en/persistence";
@@ -59,7 +58,6 @@ export const en = composeEnglishTranslations([
 	{ name: "hmux", translations: hmuxEnglishTranslations },
 	{ name: "theme", translations: themeEnglishTranslations },
 	{ name: "files", translations: filesEnglishTranslations },
-	{ name: "github", translations: githubEnglishTranslations },
 	{ name: "platform", translations: platformEnglishTranslations },
 	{ name: "updates", translations: updatesEnglishTranslations },
 	{ name: "persistence", translations: persistenceEnglishTranslations },

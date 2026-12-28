@@ -83,6 +83,15 @@ export async function nativeTargetExited({ receipt, command, run = runBoundedCom
     session.terminal_epoch === target.terminalEpoch;
 }
 
+/** The conversation a running terminal session on this computer names. */
+export async function runningConversation({ source, backend, native }) {
+  const terminal = source?.authority?.interactionProfile === "native_cli" ? source.authority.authority : undefined;
+  if (!terminal || !native.command || backend.profile.transport?.kind !== "local") return undefined;
+  const session = await readSourceSession({ ...native, sessionId: terminal.binding.sessionId, workspaceId: terminal.runtimeWorkspaceId });
+  return session?.health === "healthy" && session.host_instance_id === terminal.hostInstanceId &&
+    session.terminal_epoch === terminal.terminalEpoch ? session.providerConversationIdentity?.conversation_id : undefined;
+}
+
 /** One operation per gone source generation, so every restore of it continues the same one. */
 export function hostAbsentOperationId({ source, workspaceId, sessionId }) {
   const digest = createHash("sha256")

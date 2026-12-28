@@ -1,16 +1,19 @@
 //! One completed turn's response and the inputs it actually received.
 //! Both personal replies and answer alerts use this backend reading.
+use std::ops::Range;
+
 use dure_app::{
     AgentIdV1, AgentInteractionBindingV1, AgentTimelineCursorV1, AgentTimelineItemBodyV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnIdV1,
-    MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+    AgentTimelineItemDraftV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineStore, AgentTurnIdV1, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
 };
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 
 use crate::agent_conversation_outcome::latest_turn_completed;
 use crate::agent_runtime_native_io::native_final_turns;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::timeline_turns::{RowTurns, ends};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) struct Input {
@@ -24,6 +27,15 @@ pub(crate) struct Input {
     pub(crate) by_person: bool,
 }
 
+/// What Claude answered to messages of a turn that then went on, because
+/// another message waited in it for its own answer.
+pub(crate) struct EarlierAnswer {
+    /// The client message IDs of the messages it answers.
+    pub(crate) to: Vec<String>,
+    /// Empty if Claude failed at them.
+    pub(crate) text: String,
+}
+
 pub(crate) struct Completed {
     /// Scoped to the agent's actual conversation, stable across reads.
     pub(crate) key: String,
@@ -33,6 +45,7 @@ pub(crate) struct Completed {
     /// A bounded read that did not reach the turn's start never proves all
     /// of its inputs came from one source.
     pub(crate) inputs_complete: bool,
+    pub(crate) earlier: Vec<EarlierAnswer>,
     pub(crate) response: Option<String>,
     pub(crate) chat_turn_id: Option<AgentTurnIdV1>,
     pub(crate) initial_prompt_digest: Option<dure_app::AgentSpawnPromptDigestV1>,
@@ -174,6 +187,7 @@ impl Source {
                                     taken: true,
                                 })
                                 .collect(),
+                            earlier: Vec::new(),
                             response: turn.response,
                             chat_turn_id: None,
                         })
@@ -203,9 +217,12 @@ async fn chat(
         return Ok(History::default());
     };
     let mut before = sequence + 1;
-    let mut current: Option<Completed> = None;
-    let mut turns = Vec::new();
-    for _ in 0..32 {
+    // Newest first, until the conversation is read as far as it is needed.
+    let mut rows: Vec<AgentTimelineItemDraftV1> = Vec::new();
+    // Where the oldest completion read so far stands in `rows`.
+    let mut oldest_end: Option<usize> = None;
+    let mut limited = true;
+    'pages: for _ in 0..32 {
         let read = state
             .store
             .read_agent_timeline(&AgentTimelineReadRequestV1 {
@@ -228,137 +245,204 @@ async fn chat(
         {
             return Err(unavailable());
         }
-        for row in page.rows.iter().rev() {
-            let item = &row.item;
+        let first = page.rows.first().map(|row| row.cursor.sequence);
+        for row in page.rows.into_iter().rev() {
             // A late item from a different turn may interleave the
             // current turn. Only another completion separates turns.
-            if matches!(
-                item.body,
-                AgentTimelineItemBodyV1::Lifecycle {
-                    state: AgentTimelineLifecycleStateV1::TurnCompleted,
-                    ..
-                }
-            ) {
-                if current
-                    .as_ref()
-                    .is_some_and(|turn| item.turn_id == turn.chat_turn_id)
-                {
-                    continue;
-                }
-                complete_chat(&mut turns, current.take());
+            if completes(&row.item)
+                && !oldest_end.is_some_and(|end| same_turn(&rows[end], &row.item))
+            {
                 // A steer can arrive after the turn starts. Only its
                 // completion can put it before the oldest waiting input.
-                if item.created_at_ms < since && !turns.is_empty() {
-                    turns.reverse();
-                    return Ok(History {
-                        turns,
-                        ..History::default()
-                    });
+                if oldest_end.is_some() && row.item.created_at_ms < since {
+                    limited = false;
+                    break 'pages;
                 }
-                let id = item.turn_id.as_ref().ok_or_else(unavailable)?;
-                current = Some(Completed {
-                    key: format!(
-                        "chat:{}:{}",
-                        binding.interaction_session_id.as_str(),
-                        id.as_str()
-                    ),
-                    started_at_ms: None,
-                    finished_at_ms: Some(item.created_at_ms),
-                    inputs: Vec::new(),
-                    inputs_complete: false,
-                    response: None,
-                    chat_turn_id: Some(id.clone()),
-                    initial_prompt_digest: None,
-                });
-                continue;
+                oldest_end = Some(rows.len());
             }
-            let Some(turn) = current.as_mut() else {
-                continue;
-            };
-            if item.turn_id != turn.chat_turn_id {
-                continue;
-            }
-            match &item.body {
-                AgentTimelineItemBodyV1::Lifecycle {
-                    state: AgentTimelineLifecycleStateV1::TurnStarted,
-                    ..
-                } => {
-                    // The runtime can repeat TurnStarted after the kept
-                    // user input. Read the whole stable turn ID, not just
-                    // the rows after its latest start notification.
-                    turn.started_at_ms = Some(item.created_at_ms);
-                }
-                AgentTimelineItemBodyV1::Message {
-                    role: AgentTimelineMessageRoleV1::Assistant,
-                    markdown,
-                } => {
-                    if turn.response.is_none() {
-                        turn.response = Some(markdown.clone());
-                    }
-                }
-                AgentTimelineItemBodyV1::Message {
-                    role: AgentTimelineMessageRoleV1::User,
-                    markdown,
-                } => {
-                    let taken = taken(state, binding, item).await?;
-                    let by_person = by_person(state, binding, item).await?;
-                    turn.inputs.push(Input {
-                        client_message_id: item
-                            .client_message_id
-                            .as_ref()
-                            .map(|id| id.as_str().to_owned()),
-                        origin: dure_provider_profile::transcript::final_turn::input_origin(
-                            markdown,
-                        ),
-                        taken,
-                        by_person,
-                    });
-                }
-                AgentTimelineItemBodyV1::Notice { .. }
-                | AgentTimelineItemBodyV1::GoalContinuation { .. } => {
-                    turn.inputs.push(Input {
-                        client_message_id: item
-                            .client_message_id
-                            .as_ref()
-                            .map(|id| id.as_str().to_owned()),
-                        origin: InputOrigin::AgentMessage,
-                        taken: taken(state, binding, item).await?,
-                        by_person: false,
-                    });
-                }
-                _ => {}
-            }
+            rows.push(row.item);
         }
         if !page.has_more {
-            complete_chat(&mut turns, current);
-            turns.reverse();
-            return Ok(History {
-                turns,
-                ..History::default()
-            });
+            limited = false;
+            break;
         }
-        let first = page.rows.first().ok_or_else(unavailable)?;
-        if first.cursor.sequence >= before {
+        let first = first.ok_or_else(unavailable)?;
+        if first >= before {
             return Err(unavailable());
         }
-        before = first.cursor.sequence;
+        before = first;
     }
-    // The oldest turn may still have inputs on an unread page.
-    // Only the turns bracketed by two completions are safe.
-    turns.reverse();
+    if limited {
+        // The oldest turn may still have inputs on an unread page.
+        // Only the turns bracketed by two completions are safe.
+        rows.truncate(oldest_end.unwrap_or(0));
+    }
+    rows.reverse();
     Ok(History {
-        turns,
-        limited: true,
+        turns: completed_turns(state, binding, &rows).await?,
+        limited,
         preceding_ms: None,
     })
 }
 
-fn complete_chat(turns: &mut Vec<Completed>, current: Option<Completed>) {
-    if let Some(mut turn) = current {
+fn completes(item: &AgentTimelineItemDraftV1) -> bool {
+    matches!(
+        item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnCompleted,
+            ..
+        }
+    )
+}
+
+/// The messages answered by a result of Claude that didn't end the turn it
+/// came in: its driver goes on waiting for the turn's answer
+/// (`awaitLaterAnswer` in `agent-sdk-query.mjs`), and whether it failed. A
+/// result names none if it ended work of Claude's own, or if an earlier driver
+/// wrote it. `None` for any other row.
+fn result_answers(item: &AgentTimelineItemDraftV1) -> Option<(Vec<String>, bool)> {
+    match &item.body {
+        AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace,
+            kind,
+            value,
+        } if namespace == "provider.claude"
+            && kind == "provider_event"
+            && value["type"] == "result" =>
+        {
+            let answered = value["answered"].as_array().into_iter().flatten();
+            let answered = answered.filter_map(|id| Some(id.as_str()?.to_owned()));
+            Some((answered.collect(), value["failed"] == true))
+        }
+        _ => None,
+    }
+}
+
+/// Whether two completions end the same turn: by its ID, or by the message
+/// that began it where neither names the turn.
+fn same_turn(left: &AgentTimelineItemDraftV1, right: &AgentTimelineItemDraftV1) -> bool {
+    left.turn_id == right.turn_id
+        && (left.turn_id.is_some() || left.client_message_id == right.client_message_id)
+}
+
+/// The completed turns in `rows`, which stand oldest first.
+async fn completed_turns(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    rows: &[AgentTimelineItemDraftV1],
+) -> Result<Vec<Completed>, BackendDispatchError> {
+    let mut row_turns = RowTurns::default();
+    let row_turns: Vec<_> = rows.iter().map(|item| row_turns.next(item)).collect();
+    // Each turn with its rows, from the completion before it to its own.
+    let mut spans: Vec<(&AgentTurnIdV1, Range<usize>)> = Vec::new();
+    let mut from = 0;
+    for (index, turn) in row_turns.iter().enumerate() {
+        if !completes(&rows[index]) {
+            continue;
+        }
+        // An end that no start explains says nothing about whose it is.
+        let Some(turn) = turn else { continue };
+        match spans.last_mut() {
+            Some((last, span)) if *last == turn => span.end = index + 1,
+            _ => spans.push((turn, from..index + 1)),
+        }
+        from = index + 1;
+    }
+    let mut turns = Vec::with_capacity(spans.len());
+    for (id, span) in spans {
+        let mut turn = Completed {
+            key: format!(
+                "chat:{}:{}",
+                binding.interaction_session_id.as_str(),
+                id.as_str()
+            ),
+            started_at_ms: None,
+            finished_at_ms: Some(rows[span.end - 1].created_at_ms),
+            inputs: Vec::new(),
+            inputs_complete: false,
+            earlier: Vec::new(),
+            response: None,
+            chat_turn_id: Some(id.clone()),
+            initial_prompt_digest: None,
+        };
+        for index in span {
+            let unexplained_end = row_turns[index].is_none() && ends(&rows[index]);
+            let result = result_answers(&rows[index]);
+            if unexplained_end || result.is_some() {
+                // Something else ended here: the words so far are its own,
+                // unless the result names the messages it answers.
+                let said = turn.response.take();
+                if let Some((to, failed)) = result
+                    && !to.is_empty()
+                {
+                    let text = said.filter(|_| !failed).unwrap_or_default();
+                    turn.earlier.push(EarlierAnswer { to, text });
+                }
+            } else if row_turns[index].as_ref() == Some(id) {
+                read_row(state, binding, &rows[index], &mut turn).await?;
+            }
+        }
         turn.inputs_complete = turn.started_at_ms.is_some();
-        turn.inputs.reverse();
         turns.push(turn);
     }
+    Ok(turns)
+}
+
+async fn read_row(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &AgentTimelineItemDraftV1,
+    turn: &mut Completed,
+) -> Result<(), BackendDispatchError> {
+    let origin = match &item.body {
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnStarted,
+            ..
+        } => {
+            // The runtime can repeat TurnStarted after the kept user input.
+            // The first one is where the turn began.
+            turn.started_at_ms.get_or_insert(item.created_at_ms);
+            return Ok(());
+        }
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            markdown,
+        } => {
+            turn.response = Some(markdown.clone());
+            return Ok(());
+        }
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown,
+        } => {
+            let taken = taken(state, binding, item).await?;
+            let by_person = by_person(state, binding, item).await?;
+            turn.inputs.push(Input {
+                client_message_id: item
+                    .client_message_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned()),
+                origin: dure_provider_profile::transcript::final_turn::input_origin(markdown),
+                taken,
+                by_person,
+            });
+            return Ok(());
+        }
+        AgentTimelineItemBodyV1::Notice { .. }
+        | AgentTimelineItemBodyV1::GoalContinuation { .. } => {
+            turn.inputs.push(Input {
+                client_message_id: item
+                    .client_message_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned()),
+                origin: InputOrigin::AgentMessage,
+                taken: taken(state, binding, item).await?,
+                by_person: false,
+            });
+            return Ok(());
+        }
+        _ => return Ok(()),
+    };
 }
 
 async fn by_person(
@@ -379,7 +463,7 @@ async fn by_person(
 async fn taken(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
-    item: &dure_app::AgentTimelineItemDraftV1,
+    item: &AgentTimelineItemDraftV1,
 ) -> Result<bool, BackendDispatchError> {
     let Some(id) = &item.client_message_id else {
         return Ok(false);

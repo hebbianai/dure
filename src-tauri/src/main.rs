@@ -16,6 +16,8 @@ mod test_environment;
 #[cfg(windows)]
 mod codex_trust;
 #[cfg(windows)]
+mod desktop_notification;
+#[cfg(windows)]
 mod dictation;
 #[cfg(windows)]
 mod dropped_files;
@@ -28,10 +30,6 @@ mod file_drafts;
 #[cfg(windows)]
 mod files;
 #[cfg(windows)]
-#[allow(
-    dead_code,
-    reason = "the Windows shell records main for the quick message commands; it gates no other command by window yet (#1470)"
-)]
 mod full_window;
 #[cfg(windows)]
 mod ghx;
@@ -67,6 +65,8 @@ mod managed_provider_launch;
 mod menu_bar;
 #[cfg(windows)]
 mod native_title_bar;
+#[cfg(windows)]
+mod notification_withdrawal;
 #[cfg(windows)]
 #[path = "provider_preflight_windows.rs"]
 mod provider_preflight;
@@ -120,10 +120,6 @@ mod traffic_lights;
 #[cfg(windows)]
 mod webview_recovery;
 #[cfg(windows)]
-#[allow(
-    dead_code,
-    reason = "the quick message box keeps the main window's storage; the Windows shell sets no development storage"
-)]
 mod webview_storage;
 #[cfg(windows)]
 mod windows;
@@ -131,6 +127,8 @@ mod windows;
 mod windows_hmux;
 #[cfg(windows)]
 mod windows_managed_provider_launch;
+#[cfg(windows)]
+mod windows_notifications;
 #[cfg(windows)]
 mod working_directory;
 

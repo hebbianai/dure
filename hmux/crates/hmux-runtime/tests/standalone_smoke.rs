@@ -6267,6 +6267,28 @@ fn reattach_during_grace_cancels_armed_idle_retirement() {
 }
 
 #[test]
+fn state_observers_neither_prevent_nor_cancel_idle_retirement() {
+    let state = tempfile::tempdir().unwrap();
+    let mut fixture = IdleRetirementFixture::create_idle_shell(&state, "idle-retirement-state");
+    let mut departing = fixture.connect_for_retirement();
+    let observer = fixture
+        .session
+        .connect_with_options(ConnectionOptions::runtime_state_only())
+        .unwrap();
+    assert_eq!(
+        departing.depart_gracefully().unwrap().state,
+        SessionRetirementReceiptState::RetirementArmed
+    );
+    drop(departing);
+    let during_grace = fixture
+        .session
+        .connect_with_options(ConnectionOptions::runtime_state_only())
+        .unwrap();
+    fixture.wait_for_retirement();
+    drop((observer, during_grace));
+}
+
+#[test]
 fn dry_run_during_grace_does_not_cancel_armed_idle_retirement() {
     let state = tempfile::tempdir().unwrap();
     let mut fixture = IdleRetirementFixture::create_idle_shell(&state, "idle-retirement-dry-run");
@@ -8464,12 +8486,56 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
+                compaction: None,
             },
             None,
         )
         .unwrap();
     assert_eq!(blocked, AgentStateReportOutcome::Applied);
     let projected = wait_for_provider_event_state(&mut observer);
+    assert!(
+        session
+            .descriptor()
+            .lists_capability("agent_runtime_state_only_v1")
+    );
+    let mut state_only = session
+        .connect_with_options(ConnectionOptions::runtime_state_only())
+        .unwrap();
+    state_only.set_read_timeout(Some(STATE_WAIT)).unwrap();
+    assert!(state_only.initial_snapshot().is_none());
+    assert!(state_only.initial_terminal_state().is_none());
+    let next_state = |connection: &mut LocalConnection| {
+        let FrameBody::AgentRuntimeState(state) = connection.read_body().unwrap() else {
+            panic!("expected runtime state without intervening terminal records");
+        };
+        state
+    };
+    let initial = next_state(&mut state_only);
+    assert_eq!(initial.revision.to_string(), projected.revision);
+    assert_eq!(initial.attention, projected.attention);
+    assert_eq!(initial.activity, projected.activity);
+    for request in [
+        FrameBody::Input(hmux_host::local_protocol::Input {
+            request_id: "type".into(),
+            controller_generation: 1,
+            bytes: b"x".to_vec(),
+        }),
+        FrameBody::Resize(hmux_host::local_protocol::Resize {
+            request_id: "resize".into(),
+            controller_generation: 1,
+            rows: 12,
+            columns: 40,
+        }),
+    ] {
+        state_only.writer().send(request).unwrap();
+        assert!(matches!(
+            state_only.read_body(),
+            Err(ClientError::HostRefused {
+                code: HostErrorCode::AuthorizationDenied,
+                ..
+            })
+        ));
+    }
     assert_eq!(
         projected.attention,
         hmux_client::AgentRuntimeAttention::ApprovalRequired
@@ -8501,6 +8567,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     };
     let completed = session
         .report_agent_state(completion.clone(), None)
@@ -8513,6 +8580,9 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
     let counted = wait_for_provider_event_state(&mut observer);
     assert_eq!(counted.turn_completed_count, "1");
     assert_eq!(counted.attention_id, projected.attention_id);
+    let incremented = next_state(&mut state_only);
+    assert_eq!(incremented.revision.to_string(), counted.revision);
+    assert_eq!(incremented.turn_completed_count, 1);
 
     let duplicate_completion = session.report_agent_state(completion, None).unwrap();
     assert_eq!(duplicate_completion, AgentStateReportOutcome::NoOp);
@@ -8538,6 +8608,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
+                compaction: None,
             },
             None,
         )
@@ -8583,6 +8654,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
                 None,
             )
@@ -8590,6 +8662,10 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         AgentStateReportOutcome::Applied
     );
     let recovered = wait_for_provider_event_state(&mut observer);
+    let working = next_state(&mut state_only);
+    assert_eq!(working.revision.to_string(), recovered.revision);
+    assert_eq!(working.activity, hmux_client::AgentRuntimeActivity::Working);
+    assert_eq!(working.attention, hmux_client::AgentRuntimeAttention::None);
     assert_eq!(
         session
             .report_agent_state(
@@ -8611,6 +8687,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
                 None,
             )
@@ -8662,6 +8739,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
                 None,
             )
@@ -8669,12 +8747,23 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         AgentStateReportOutcome::Applied
     );
     let actual_error = wait_for_provider_event_state(&mut observer);
+    let error = next_state(&mut state_only);
+    assert_eq!(error.revision.to_string(), actual_error.revision);
+    assert_eq!(error.attention, actual_error.attention);
     assert_eq!(
         actual_error.attention,
         hmux_client::AgentRuntimeAttention::Error
     );
 
     session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
+    assert_eq!(
+        next_state(&mut state_only).lifecycle,
+        hmux_client::AgentRuntimeLifecycle::Exited
+    );
+    assert!(matches!(
+        state_only.read_body().unwrap(),
+        FrameBody::Exit(_)
+    ));
 }
 
 #[test]
@@ -8728,6 +8817,7 @@ fn bounded_working_report_retains_work_until_a_typed_provider_report() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
                 None,
             )
@@ -8783,6 +8873,7 @@ fn bounded_working_report_retains_work_until_a_typed_provider_report() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
                 None,
             )
@@ -8846,6 +8937,7 @@ fn structured_surface_carries_initial_and_live_agent_runtime_state() {
                     scheduled_only: false,
                     startup_gate: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                     turn_failure: None,
                 },
                 None,
@@ -8890,6 +8982,7 @@ fn structured_surface_carries_initial_and_live_agent_runtime_state() {
                     scheduled_only: false,
                     startup_gate: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                     turn_failure: None,
                 },
                 None,
@@ -8979,6 +9072,7 @@ fn a_turn_end_after_a_submit_that_started_no_turn_publishes_waiting() {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     };
 
     assert_eq!(
@@ -10552,6 +10646,7 @@ fn agent_progress_native_deadline_survives_observer_reconnect() {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     };
     assert_eq!(
         session.report_agent_state(report.clone(), None).unwrap(),

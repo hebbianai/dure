@@ -5,6 +5,7 @@ import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { recentText, readThread, threadJson, threadText } from "./channel-read.mjs";
 import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
+import { listedNow, listedWord, readAgentNames, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { messagesWithReceipts, unansweredByAgent, unansweredText } from "./personal-receipts.mjs";
@@ -238,7 +239,7 @@ export async function runChannelCommand(
         const result = await asked({ read: "messages", conversation: found.conversation.id, range: "latest", limit: command.last });
         if (result.refused) return refused(result.refused, command, { output, errorOutput });
         const page = { ...result.done, messages: messagesWithReceipts(result.done) };
-        const names = await authorNames(page.messages, { agentsIn, loadRegistry, speaker });
+        const names = await authorNames(page.messages, { agentsIn, loadRegistry, speaker, backend, requestBackend });
         if (command.json) output(JSON.stringify({ channel: channelJson({ conversation: found.conversation }), ...page }));
         else output(recentText(found.conversation, page, names.nameOf));
         const last = page.messages.at(-1)?.seq;
@@ -258,7 +259,7 @@ export async function runChannelCommand(
           { output, errorOutput },
         );
       }
-      const names = await authorNames(thread.messages, { agentsIn, loadRegistry, speaker });
+      const names = await authorNames(thread.messages, { agentsIn, loadRegistry, speaker, backend, requestBackend });
       if (command.json) {
         output(JSON.stringify({
           channel: channelJson({ conversation: found.conversation }),
@@ -273,7 +274,7 @@ export async function runChannelCommand(
       if (marked.refused) return refused(marked.refused, command, { output, errorOutput });
       return 0;
     }
-    const named = await mentioned(command.mentions ?? [], { agentsIn, loadRegistry });
+    const named = await mentioned(command.mentions ?? [], { agentsIn, loadRegistry, backend, requestBackend });
     if (named.refused) return refused(named.refused, command, { output, errorOutput });
     sent = true;
     const posted = await run({
@@ -315,9 +316,9 @@ export async function runChannelCommand(
 
 /** The principals of the agents `names` name, found as every dure command
  * finds an agent, or why not. Nothing is posted when one isn't found. */
-async function mentioned(names, { agentsIn, loadRegistry }) {
+async function mentioned(names, { agentsIn, loadRegistry, backend, requestBackend }) {
   if (names.length === 0) return { principals: [] };
-  const registry = loadRegistry();
+  const registry = await listedNow({ registry: loadRegistry(), backend, requestBackend });
   const chosen = [];
   for (const name of names) {
     const matches = matchingAgents(registry, name);
@@ -329,6 +330,14 @@ async function mentioned(names, { agentsIn, loadRegistry }) {
         refused: {
           code: "agent_ambiguous",
           message: `${name} names ${matches.length} agents. Name one as project/name, or by its ID.`,
+        },
+      };
+    }
+    if (listedWord(matches[0], name) && unconfirmedNameBackend(registry, { agent: matches[0], backend })) {
+      return {
+        refused: {
+          code: "agent_list_incomplete",
+          message: `Couldn't confirm which agent is named "${name}". Use its ID (${matches[0].id}).`,
         },
       };
     }
@@ -348,16 +357,20 @@ async function mentioned(names, { agentsIn, loadRegistry }) {
   return { principals: [...new Set(chosen.map(({ agentId }) => found.get(agentId)))] };
 }
 
-/** Who wrote each message, by name: an agent as the app's list names it, and
- * the person as "you", or "the user" to an agent. */
-async function authorNames(messages, { agentsIn, loadRegistry, speaker }) {
+/** Who wrote each message, by name: the backend's kept name, else the app's
+ * list, and the person as "you", or "the user" to an agent. */
+async function authorNames(messages, { agentsIn, loadRegistry, speaker, backend, requestBackend }) {
   const principals = [...new Set(messages.map((message) => message.author))];
   const agents = new Map((await agentsIn({ principals })).map((agent) => [agent.principal, agent.agentId]));
-  const listed = agents.size > 0 ? loadRegistry().agents ?? [] : [];
+  const agentIds = [...new Set(agents.values())];
+  const [listed, kept] = agentIds.length > 0
+    ? [loadRegistry().agents ?? [], (await readAgentNames(backend, agentIds, { requestBackend }))?.names ?? null]
+    : [[], null];
   const agentOf = (principal) => agents.get(principal);
   const nameOf = (principal) => {
     const agentId = agents.get(principal);
     if (agentId === undefined) return speaker ? "the user" : "you";
+    if (kept?.has(agentId)) return kept.get(agentId);
     const agent = listed.find((it) => it.id === agentId);
     return agent ? agentDisplayName(agent) : agentId;
   };

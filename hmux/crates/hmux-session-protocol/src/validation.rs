@@ -643,6 +643,11 @@ fn validate_agent_runtime_state_projection(
             false,
         )?,
     }
+    if projection.compacting_since_unix_ms.is_some()
+        && projection.lifecycle != AgentRuntimeLifecycle::Running
+    {
+        return Err(inconsistent("agent_runtime_state.compacting_since_unix_ms"));
+    }
     if projection.attention_since_unix_ms.is_some() && projection.attention_id.is_none() {
         return Err(inconsistent("agent_runtime_state.attention_since_unix_ms"));
     }
@@ -739,6 +744,17 @@ fn validate_agent_state_report(
         AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentRuntimeActivity, AgentRuntimeAttention,
     };
 
+    if frame.compaction.is_some()
+        && (frame.compaction == Some(super::AgentCompaction::Pending)
+            && frame.activity != AgentRuntimeActivity::Waiting
+            || frame.turn_completed
+            || frame.identity_only
+            || frame.background_work
+            || frame.attention != AgentRuntimeAttention::None
+            || frame.resolved_startup_gate.is_some())
+    {
+        return Err(inconsistent("agent_state_report.compaction"));
+    }
     if frame.progress.as_ref().is_some_and(|p| !p.is_valid())
         || (frame.identity_only && frame.progress.is_some())
     {
@@ -1449,7 +1465,23 @@ mod tests {
             let encoded = serde_json::to_string(&hello).unwrap();
             let decoded: Hello = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded.input_actor, Some(actor));
+            assert!(
+                frame(FrameBody::Hello(decoded))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
+            );
         }
+
+        // A future client sending a new InputActor word must still attach cleanly.
+        let mut future_json: serde_json::Value = serde_json::to_value(&legacy).unwrap();
+        future_json["input_actor"] = serde_json::json!("scheduled_agent");
+        let decoded_future: Hello = serde_json::from_value(future_json).unwrap();
+        assert_eq!(decoded_future.input_actor, Some(crate::InputActor::Other));
+        assert!(
+            frame(FrameBody::Hello(decoded_future))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
     }
 
     #[test]
@@ -2060,6 +2092,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2165,6 +2198,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2261,6 +2295,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::ApprovalRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2276,6 +2311,25 @@ mod tests {
         };
         let state = frame(FrameBody::AgentRuntimeState(valid.clone()));
         assert!(state.validate(&FrameLimits::default()).is_ok());
+        // A later Host may keep the display clock beside attention or background work.
+        let codec = FrameCodec::new(FrameLimits::default());
+        let compacting = AgentRuntimeStateProjection {
+            compacting_since_unix_ms: Some(42),
+            ..valid.clone()
+        };
+        for projection in [
+            compacting.clone(),
+            AgentRuntimeStateProjection {
+                activity: AgentRuntimeActivity::Working,
+                attention: AgentRuntimeAttention::None,
+                attention_id: None,
+                background_work: true,
+                ..compacting.clone()
+            },
+        ] {
+            let wire = frame(FrameBody::AgentRuntimeState(projection));
+            assert_eq!(codec.decode(&codec.encode(&wire).unwrap()).unwrap(), wire);
+        }
         let held = AgentRuntimeStateProjection {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 3,
@@ -2314,6 +2368,15 @@ mod tests {
         );
 
         for (projection, field) in [
+            (
+                AgentRuntimeStateProjection {
+                    lifecycle: AgentRuntimeLifecycle::Exited,
+                    attention: AgentRuntimeAttention::None,
+                    attention_id: None,
+                    ..compacting
+                },
+                "agent_runtime_state.compacting_since_unix_ms",
+            ),
             (
                 AgentRuntimeStateProjection {
                     attention: AgentRuntimeAttention::InputRequired,
@@ -2445,6 +2508,7 @@ mod tests {
                 activity: AgentRuntimeActivity::Waiting,
                 attention: AgentRuntimeAttention::None,
                 attention_since_unix_ms: None,
+                compacting_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 1,
@@ -2538,6 +2602,7 @@ mod tests {
             }),
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2597,6 +2662,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2657,6 +2723,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2772,6 +2839,7 @@ mod tests {
             startup_gate: Some(AgentStartupGate::Login),
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2851,6 +2919,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2897,6 +2966,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2970,6 +3040,7 @@ mod tests {
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
+            compaction: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -3046,6 +3117,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::Error,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -3148,6 +3220,7 @@ mod tests {
             question_request: None,
             turn_failure: None,
             resolved_startup_gate: Some(AgentStartupGate::Login),
+            compaction: None,
         };
         assert!(
             frame(FrameBody::AgentStateReport(resolved.clone()))
@@ -3191,6 +3264,7 @@ mod tests {
         );
         let plain = AgentStateReport {
             resolved_startup_gate: None,
+            compaction: None,
             ..resolved
         };
         assert!(
@@ -3216,6 +3290,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-3".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 4,
@@ -3336,6 +3411,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3548,6 +3624,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3743,6 +3820,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -3863,6 +3941,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         for report in [
             valid.clone(),

@@ -5,6 +5,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { listedNow } from "./listed-agent-names.mjs";
 import { PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
 import { checkedChoice } from "./run-agent-selection.mjs";
 import { withAgentId } from "./run-reference.mjs";
@@ -201,7 +202,12 @@ export async function collectManagedRehostPreview({
     return failure({ code: "rehost_name_projection_unavailable",
       message: "The complete client name projection is unavailable. Inspect an exact Agent with dure runtime get <agent-id>." });
   }
-  const matches = durableAgentId === undefined ? matchingAgents(registry, name) : [{ id: durableAgentId }];
+  let resolvedBackend;
+  const getBackend = () => (resolvedBackend ??= Promise.resolve().then(() => resolveBackend()));
+  const now = durableAgentId === undefined
+    ? await listedNow({ registry, selector: name, backendOf: getBackend, requestBackend })
+    : registry;
+  const matches = durableAgentId === undefined ? matchingAgents(now, name) : [{ id: durableAgentId }];
   if (matches.length === 0) {
     return failure({ code: "rehost_name_not_found",
       message: `No Agent named ${name} is in the app's name projection. A closed or dispatched Agent can leave it; ` +
@@ -211,12 +217,12 @@ export async function collectManagedRehostPreview({
     return failure({ code: "rehost_name_not_unique", candidates: nameCandidates(matches, name),
       message: `${matches.length} Agents match ${name}. Retry with one exact selector:` });
   }
-  const backend = await resolveBackend();
+  const backend = await getBackend();
   if (!backend?.profile || backend.error) {
     return failure(backendRequestFailure(backend?.error, backend?.profile), { agentId: matches[0].id });
   }
   const choice = durableAgentId !== undefined ? { agent: matches[0] } : await checkedChoice({ selector: name, agent: matches[0],
-    resolveBackend: async () => backend, requestBackend,
+    registry: now, backend, resolveBackend: async () => backend, requestBackend,
     retry: (id) => ["hmux", "rehost", id, "--backend", backend.profile.id] });
   if (choice.error) return failure(choice.error);
   const agentId = choice.agent?.id ?? name;
@@ -438,8 +444,8 @@ export const BACKEND_RECOVERY = {
     retain: "Retain this exact revision and request key." },
   runtime_permission: { subject: "launch settings", label: "Restart", transition: true,
     guidance: "The backend restarts this Agent with the permission mode you chose and keeps its conversation, account, " +
-      "model and effort. While it works the backend refuses and stops nothing. Background work it started ends with " +
-      "its old process." },
+      "model and effort. While it works the backend refuses and stops nothing. The new process does not take over " +
+      "background work it started, and a script among it may run on by itself." },
   runtime_repair: { subject: "unfinished runtime change", label: "Restart", transition: true,
     guidance: "A change to this Agent's runtime, such as an account switch, did not start its provider, so nothing is running and its queued input waits. The backend restarts it as it was before that change, with the same account, mode, folder and conversation, through the app's repair.",
     retain: "Retain this exact operation, revision and request key." },

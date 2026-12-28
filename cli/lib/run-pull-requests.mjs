@@ -1,6 +1,9 @@
 // The pull requests the backend observed for each Run, as `dure runs` prints
-// them. Older backends report only the original opening and merge times.
+// them. Older backends omit checks and may report only opening and merge times.
 
+import { randomUUID } from "node:crypto";
+import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
 /** Why a repository's pull requests are not observed now. */
@@ -19,15 +22,27 @@ function pullRequestsOf(run) {
     : [];
 }
 
+function stateOf(entry) {
+  return ["opened", "closed", "reopened", "merged"].includes(entry.state)
+    ? entry.state : Number.isSafeInteger(entry.mergedAtMs) ? "merged" : "opened";
+}
+
+function checksOf(entry) {
+  if (!["opened", "reopened"].includes(stateOf(entry))) return undefined;
+  const { checks } = entry;
+  return ["failed", "passed", "running"].includes(checks?.state) &&
+    typeof checks.headCommit === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(checks.headCommit) &&
+    Number.isSafeInteger(checks.atMs) ? checks : undefined;
+}
+
 /** The Run's newest pull request as one listing cell, such as "#12 merged". */
 export function pullRequestCell(run) {
   const pullRequests = pullRequestsOf(run);
   const newest = pullRequests.at(-1);
   if (!newest) return "-";
   const more = pullRequests.length > 1 ? ` +${pullRequests.length - 1}` : "";
-  const state = ["opened", "closed", "reopened", "merged"].includes(newest.state)
-    ? newest.state : Number.isSafeInteger(newest.mergedAtMs) ? "merged" : "opened";
-  return `#${newest.number} ${state}${more}`;
+  const checks = checksOf(newest);
+  return `#${newest.number} ${stateOf(newest)}${checks ? `, checks ${checks.state}` : ""}${more}`;
 }
 
 /** One line per pull request of the Run, for `dure runs show`. */
@@ -41,7 +56,11 @@ export function pullRequestLines(run, nowMs) {
     ].filter(([, at]) => Number.isSafeInteger(at))
       .sort(([, left], [, right]) => right - left)
       .map(([fact, at]) => `${fact} ${ageAgo(nowMs - at)}`);
-    return `Pull request #${entry.number}: ${facts.join(", ") || "observed"} (${entry.url})`;
+    const line = `Pull request #${entry.number}: ${facts.join(", ") || "observed"} (${entry.url})`;
+    const checks = checksOf(entry);
+    if (!checks) return line;
+    const link = checks.state === "failed" ? ` (${entry.url}/checks)` : "";
+    return `${line}, checks ${checks.state} on ${checks.headCommit.slice(0, 7)} ${ageAgo(nowMs - checks.atMs)}${link}`;
   });
 }
 
@@ -55,4 +74,57 @@ export function pullRequestObservationLines(notices, nowMs) {
     const since = Number.isSafeInteger(notice.sinceMs) ? ` (since ${ageAgo(nowMs - notice.sinceMs)})` : "";
     return [`Pull requests in ${repository} are not observed: ${why}${since}.`];
   });
+}
+
+export const FOLLOW_CHECKS = "agent_runtime.follow_checks.v1";
+const NO_BRANCH = "agent_follow_checks_no_branch";
+
+export async function requestFollowChecks({ backend, requestBackend, agentId, choice }) {
+  const error = backendCapabilityUnsupported(backend, FOLLOW_CHECKS, "tell an agent about failed checks");
+  if (error) return { error };
+  let result;
+  try {
+    ({ result } = await requestBackend(backend.profile, {
+      requestId: randomUUID(), requiredCapabilities: [FOLLOW_CHECKS],
+      operation: `agent_runtime.follow_checks.${choice ? "set" : "get"}`,
+      body: { schemaVersion: 1, agentId, ...(choice ? { followChecks: choice === "on" } : {}) },
+    }, backend.transportOptions));
+  } catch (refusal) {
+    if (backendRefusalCode(refusal) !== NO_BRANCH) throw refusal;
+    return { error: { code: NO_BRANCH, message: "This agent has no branch of its own to follow. " +
+      "It works on the default branch or in the project folder." } };
+  }
+  if (result?.schemaVersion !== 1 || result.agentId !== agentId || typeof result.followChecks !== "boolean" ||
+      (choice && result.followChecks !== (choice === "on"))) {
+    return { error: { code: "runs_response_invalid", message: "The backend did not confirm the follow-checks setting." } };
+  }
+  return { followChecks: result.followChecks };
+}
+
+export function formatFollowChecks({ run, followChecks }, name) {
+  const open = pullRequestsOf(run).filter((pr) => ["opened", "reopened"].includes(stateOf(pr)));
+  const links = open.map((pr) => `#${pr.number} (${pr.url})`).join(", ");
+  const branch = run?.followChecks?.branch;
+  const where = branch && branch !== "(detached)" ? `branch ${branch}` : "no branch of its own";
+  return `${name}: follow checks ${followChecks ? "on" : "off"}, ${where}, ${links || "no open pull request"}`;
+}
+
+const DELIVERY = Object.freeze({
+  told: "agent told",
+  waiting: "will tell the agent at its next turn",
+  queued: "waiting for the agent",
+  waiting_agent: "waiting for the agent",
+  unknown: "waiting for GitHub's answer",
+  retry: "will try again after a delivery failure",
+  unavailable: "agent unavailable, a person is needed",
+  uncertain: "delivery uncertain, a person is needed",
+  withdrawn: "not sent, the commit or its checks changed",
+  cancelled: "cancelled by a person",
+});
+
+export function followChecksLine({ followChecks }) {
+  if (followChecks?.enabled !== true) return [];
+  const last = followChecks.lastFailure;
+  const known = Number.isSafeInteger(last?.number) && typeof last.headCommit === "string" && Object.hasOwn(DELIVERY, last.state);
+  return [known ? `Follow checks on, #${last.number} on ${last.headCommit.slice(0, 7)}, ${DELIVERY[last.state]}` : "Follow checks on"];
 }

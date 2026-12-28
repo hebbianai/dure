@@ -70,7 +70,7 @@ pub use attach::{
     AttachError, OutputBudget, OutputStop, RelayReceipt, RemoteAttach,
     attach_agent_prompt_over_ssh, attach_automated_terminal_surface_over_ssh,
     attach_controller_over_ssh, attach_observer_over_ssh, attach_over_ssh,
-    attach_person_agent_prompt_over_ssh, attach_terminal_surface_over_ssh,
+    attach_person_agent_prompt_over_ssh, attach_terminal_surface_over_ssh, connect_over_ssh,
     connect_resizer_over_ssh, depart_gracefully_over_ssh, describe_attestation, relay_output,
 };
 pub use catalog::{

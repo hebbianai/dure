@@ -358,10 +358,12 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::dispatch_deadlines::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_runtime_at_rest::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::agent_compaction::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::first_prompt::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::pull_requests::follow::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
@@ -536,6 +538,7 @@ async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
         let _ = crate::backend_log::install(&backend_root);
     }
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
+    tokio::spawn(crate::refusal_record::expire_daily(backend_root.clone()));
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()
         .name("ssh-folders".into())
@@ -887,6 +890,8 @@ async fn prepare_control_plane(
         Arc::clone(&structured_runtimes) as Arc<dyn provider_extension::StructuredSessionSource>,
     ));
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
+    // Before any answer can come in.
+    crate::phone_hub::answer_files::started_at_ms();
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
         // Whose own Claude login the usage check reads, and the `HOME` it
@@ -958,6 +963,8 @@ async fn prepare_control_plane(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        provider_suggestions: Default::default(),
+        schedule_review: Default::default(),
         agent_directory_root: std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
@@ -978,7 +985,9 @@ async fn prepare_control_plane(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        left_work: Default::default(),
         turn_models: Default::default(),
+        compactions: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         rehost_watches: Default::default(),

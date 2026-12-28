@@ -38,8 +38,7 @@
 //! rest after. So a program that reports no status keeps a sender behind
 //! its brief until its provider reports the turn, 10 s at most, as the Host
 //! cannot tell whether it took keys. A program slower than that to come to
-//! its prompt, or a Host with no Enter of its own to write (Windows), lets
-//! the sender's write go as before.
+//! its prompt lets the sender's write go as before.
 //!
 //! A sender's own message meets the same start when its agent was started
 //! for it, such as one that rested in its conversation (#3928): the provider
@@ -71,8 +70,7 @@ pub(super) const BRIEF_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 /// or from the program's last change of status, for one not at rest to come
 /// to its prompt, and from its rest, for the Host's own Enter after
 /// `BRIEF_SUBMIT_SETTLE`. A program that never comes to rest or reports
-/// work, or a Host that writes no Enter of its own, keeps a sender out no
-/// longer.
+/// work keeps a sender out no longer.
 pub(super) const BRIEF_ENTER_HOLD: Duration = Duration::from_secs(10);
 
 /// What the Host follows of a fresh brief's Enter that reached the program

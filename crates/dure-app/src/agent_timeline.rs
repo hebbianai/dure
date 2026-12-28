@@ -434,8 +434,8 @@ pub use skipped_hooks::{
 
 mod turn_failure_cause;
 pub use turn_failure_cause::{
-    AGENT_PROVIDER_ERROR_CODE_V1, AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1,
-    AgentTurnFailureCauseV1,
+    AGENT_MODEL_QUOTA_CAUSE_V1, AGENT_PROVIDER_ERROR_CODE_V1,
+    AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1, AgentPassingFaultCauseV1, AgentTurnFailureCauseV1,
 };
 
 mod turn_stop_asked;
@@ -914,6 +914,10 @@ pub struct CodexCloudContactLostV1 {
     kind: String,
     pub reason: String,
     pub cause: String,
+    /// Which cause of Dure's own it is, for a reader to say in the person's
+    /// language. What Codex reported has none, nor has an older record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause_code: Option<String>,
     /// Whether the cloud thread's ID is known, so that a message continues it.
     pub resumable: bool,
     /// Whether Dure asks the thread for the missed answer by itself, once the
@@ -928,6 +932,10 @@ pub struct CodexCloudContactLostV1 {
 pub const CODEX_CLOUD_ANSWER_INPUT_PREFIX: &str = "cloud-answer-";
 
 impl CodexCloudContactLostV1 {
+    pub const RESTARTED: &str = "Dure restarted while the turn was running.";
+    pub const UNRECORDED: &str = "Dure could not record the output of Codex CLI.";
+    pub const UNCONFIRMED: &str = "Codex Cloud did not confirm the turn.";
+
     #[must_use]
     pub fn new(cause: &str, resumable: bool) -> Self {
         let next = if resumable {
@@ -939,6 +947,12 @@ impl CodexCloudContactLostV1 {
             kind: CODEX_CLOUD_CONTACT_LOST_KIND.into(),
             reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause} {next}"),
             cause: cause.into(),
+            cause_code: match cause {
+                Self::RESTARTED => Some("restarted".into()),
+                Self::UNRECORDED => Some("unrecorded".into()),
+                Self::UNCONFIRMED => Some("unconfirmed".into()),
+                _ => None,
+            },
             resumable,
             followed: false,
         }
@@ -1149,6 +1163,15 @@ pub enum AgentTimelineMutationV1 {
     SettleHistory {
         settled_at_ms: i64,
     },
+    /// The provider's own event stream recorded that it accepted
+    /// `client_message_id` on this runtime (such as local Claude's
+    /// `user_message_accepted`, #4301). Settles a matching non-accepted turn
+    /// effect on this runtime as accepted and takes back any still-waiting
+    /// fallback copy (`<id>-queued`).
+    AcceptInput {
+        client_message_id: AgentClientMessageIdV1,
+        accepted_at_ms: i64,
+    },
 }
 
 impl AgentTimelineMutationV1 {
@@ -1214,6 +1237,7 @@ impl AgentTimelineMutationV1 {
                 timestamp("canceledAtMs", *canceled_at_ms)
             }
             Self::SettleHistory { settled_at_ms } => timestamp("settledAtMs", *settled_at_ms),
+            Self::AcceptInput { accepted_at_ms, .. } => timestamp("acceptedAtMs", *accepted_at_ms),
         }
     }
 }
@@ -1945,12 +1969,27 @@ pub trait AgentTimelineStore: Send + Sync {
         notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
+    /// Resolve commands a previous backend left open before admitting new input.
+    fn recover_agent_turn_effects<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        at_ms: i64,
+        queues_steers: bool,
+    ) -> DomainStoreFuture<'a, ()>;
+
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
         self.complete_agent_turn_effect_with_admission(completion, None)
     }
+
+    /// A background steer can outlive its sender. The store owns its
+    /// fallback on refusal, even if the input never waited in the queue.
+    fn complete_agent_background_steer<'a>(
+        &'a self,
+        completion: &'a AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
@@ -2087,6 +2126,21 @@ fn invalid<T>(field: &'static str, reason: &'static str) -> Result<T, DomainStor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_cloud_turn_names_a_cause_of_dures_own_by_code() {
+        let restarted = CodexCloudContactLostV1::followed(CodexCloudContactLostV1::RESTARTED);
+        assert_eq!(restarted.cause_code.as_deref(), Some("restarted"));
+        let mut stored = serde_json::to_value(&restarted).unwrap();
+        assert_eq!(stored["cause"], CodexCloudContactLostV1::RESTARTED);
+        // What Codex reported stays in its own words, as in an older record.
+        let reported = CodexCloudContactLostV1::new("Codex CLI ended with exit status: 1.", true);
+        assert_eq!(reported.cause_code, None);
+        stored.as_object_mut().unwrap().remove("cause_code");
+        let older: CodexCloudContactLostV1 = serde_json::from_value(stored).unwrap();
+        assert_eq!(older.cause_code, None);
+        assert_eq!(older.reason, restarted.reason);
+    }
 
     #[test]
     fn lost_acknowledgements_are_classified_by_error_code_only() {

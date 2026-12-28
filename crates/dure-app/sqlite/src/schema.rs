@@ -2220,6 +2220,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_SCHEDULE_MUTATION_RECEIPTS,
     CREATE_SCHEDULE_OCCURRENCES_V39,
     CREATE_SCHEDULE_OCCURRENCES_PENDING_INDEX_V39,
+    ADD_SCHEDULE_PROGRESS,
+    ADD_SCHEDULE_AUTO_PAUSE,
+    ADD_SCHEDULE_PROGRESS_START,
     crate::workflow_graph::schema::DEFINITIONS,
     crate::workflow_graph::schema::VERSIONS,
     crate::workflow_graph::schema::RECEIPTS,
@@ -2235,6 +2238,13 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+    crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_URL_KIND_INDEX,
+    crate::pull_request_events::CREATE_FOLLOWERS,
+    crate::pull_request_events::CREATE_DELIVERIES,
+    crate::pull_request_events::CREATE_DELIVERY_INDEX,
+    crate::pull_request_events::CREATE_QUEUED_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4139,6 +4149,70 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
                     ],
                     "migrate_v104_to_v105",
+                )
+                .await?;
+            }
+            105 => {
+                let mut statements = Vec::new();
+                for (table, column, statement) in [
+                    (
+                        "schedule_occurrences",
+                        "progress_json",
+                        ADD_SCHEDULE_PROGRESS,
+                    ),
+                    ("schedules", "auto_pause_json", ADD_SCHEDULE_AUTO_PAUSE),
+                    (
+                        "schedules",
+                        "progress_since_revision",
+                        ADD_SCHEDULE_PROGRESS_START,
+                    ),
+                ] {
+                    if !table_column_exists(pool, table, column).await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    105,
+                    106,
+                    &statements,
+                    "migrate_v105_to_v106",
+                )
+                .await?;
+            }
+            106 => {
+                // Readers before this step reject pr.checks and its payload.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    106,
+                    107,
+                    &[
+                        crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_URL_KIND_INDEX,
+                    ],
+                    "migrate_v106_to_v107",
+                )
+                .await?;
+            }
+            107 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    107,
+                    108,
+                    &[
+                        crate::pull_request_events::CREATE_FOLLOWERS,
+                        crate::pull_request_events::CREATE_DELIVERIES,
+                        crate::pull_request_events::CREATE_DELIVERY_INDEX,
+                        crate::pull_request_events::CREATE_QUEUED_INDEX,
+                    ],
+                    "migrate_v107_to_v108",
                 )
                 .await?;
             }

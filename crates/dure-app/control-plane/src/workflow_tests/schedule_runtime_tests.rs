@@ -2,7 +2,9 @@ use super::*;
 use dure_app::AgentSpawnJournalStore;
 mod claude;
 pub(super) mod conversation;
+pub(super) mod late_prompt;
 mod lifecycle;
+mod progress;
 mod target;
 
 #[tokio::test]
@@ -379,6 +381,7 @@ async fn due_schedule_reuses_the_spawn_saga_once_per_minute() {
     );
     assert!(occurrences[0].operation_id.is_some());
     assert_eq!(launcher.requests().len(), 1);
+    assert!(launcher.requests()[0].unattended, "nobody attends it");
     assert_ne!(
         Path::new(&launcher.requests()[0].working_directory),
         project_root
@@ -801,4 +804,33 @@ async fn project_resolve_uses_the_run_catalog_without_registering_an_app_identit
     .await
     .unwrap();
     assert!(absent["project"].is_null());
+}
+
+#[tokio::test]
+async fn first_setup_records_why_a_terminal_schedule_did_not_start() {
+    let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    prepare_project(&root, &state).await;
+    state.agent_providers = Arc::new(provider_extension::test_launcher_provider_registry(
+        "antigravity",
+        "/bin/sh",
+    ));
+    let request: SchedulePutRequestV1 = serde_json::from_value(json!({
+        "schemaVersion": 1, "scheduleId": "setup", "expectedRevision": 0,
+        "idempotencyKey": "schedule-create", "name": "Setup", "enabled": true,
+        "expression": "* * * * *", "timezone": "UTC",
+        "runTemplate": {"projectId": "project-1", "providerId": "antigravity", "prompt": "Run the scheduled task"},
+    })).unwrap();
+    state.store.put_schedule(&request, 60_000).await.unwrap();
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    let occurrences = state.store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(occurrences.len(), 1);
+    assert_eq!(
+        occurrences[0].launch_state,
+        dure_app::ScheduleLaunchStateV1::Failed
+    );
+    assert_eq!(
+        occurrences[0].error_code.as_deref(),
+        Some("antigravity_first_setup_open")
+    );
+    assert!(launcher.requests().is_empty());
 }

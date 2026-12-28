@@ -58,6 +58,8 @@ pub(crate) use configuration::ManagedStructuredRuntimeConfiguration;
 pub(crate) use provider::{ManagedProviderExecutable, ManagedProviderKind};
 
 mod binding;
+#[cfg(any(windows, test))]
+mod launch_name;
 mod managed_connection_driver;
 #[cfg(test)]
 mod managed_connection_driver_tests;
@@ -724,7 +726,7 @@ where
         let mut started = true;
         let create = async || {
             let prepared = self.launch_credential(&binding, credential).await?;
-            ensure_runtime_directory(&files.directory)?;
+            make_launch_folder(&files)?;
             let created = create_managed_connection_driver(
                 &self.configuration,
                 &binding,
@@ -816,13 +818,22 @@ where
                 )
                 .await?;
             attach_progress::reached(AttachStep::Register);
-            if self
+            if let Err(error) = self
                 .runtime_registry
-                .register(attached.binding.clone(), Arc::clone(&attached.commands))
-                .is_err()
+                .register_attached(
+                    &self.conversation_service,
+                    &attached.binding,
+                    Arc::clone(&attached.commands),
+                )
+                .await
             {
                 attached.handler.abort();
-                return Err(conflict());
+                return Err(match error {
+                    crate::agent_conversation_api::AgentConversationApiErrorV1::Conflict => {
+                        conflict()
+                    }
+                    _ => unavailable(),
+                });
             }
             Ok::<_, Error>(attached)
         })
@@ -1143,7 +1154,7 @@ where
         let mut target_binding = binding.clone();
         target_binding.runtime = transition_runtime(transition);
         let target_files = runtime_files(&self.configuration, &target_binding)?;
-        ensure_runtime_directory(&target_files.directory)?;
+        make_launch_folder(&target_files)?;
         let stopped = self
             .stop_binding_preserving_files(
                 binding,

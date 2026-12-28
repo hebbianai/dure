@@ -136,6 +136,43 @@ impl SqliteDomainStore {
         .map_err(|error| map_sqlx("read_agent_input_withdrawal", error))
     }
 
+    /// Whether a provider of the agent took the input, under its own ID, a
+    /// second one or an edit's. None when no conversation of the agent ever
+    /// had it. A lost acknowledgment is no proof. What its provider took and
+    /// ended without reading waits in the queue again, and that wins.
+    pub async fn agent_input_taken(
+        &self,
+        agent: &AgentIdV1,
+        original: &AgentClientMessageIdV1,
+    ) -> Result<Option<bool>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            r#"
+            SELECT MAX(taken) AND NOT MAX(waits) FROM (
+                SELECT effect.state = 'accepted'
+                       AND json_extract(effect.provider_receipt_json, '$.errorCode') IS NOT ?5 AS taken,
+                       0 AS waits
+                FROM agent_interaction_sessions AS session
+                JOIN agent_turn_effects AS effect USING (interaction_session_id)
+                WHERE session.agent_id = ?1
+                  AND (effect.client_message_id IN (?2, ?3) OR effect.client_message_id GLOB ?4)
+                UNION ALL
+                SELECT 0, queued.state = 'queued' FROM agent_interaction_sessions AS session
+                JOIN agent_queued_turns AS queued USING (interaction_session_id)
+                WHERE session.agent_id = ?1
+                  AND (queued.client_message_id IN (?2, ?3) OR queued.client_message_id GLOB ?4)
+            )
+            "#,
+        )
+        .bind(agent.as_str())
+        .bind(original.as_str())
+        .bind(dure_app::refused_steer_queue_id(original.as_str()))
+        .bind(format!("{}*", dure_app::edited_input_prefix(original.as_str())))
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_input_taken", error))
+    }
+
     /// The same snapshot as a tail read when reattaching a per-turn client.
     /// A crash can leave just a prepared effect, with no confirmed start to
     /// find in the timeline. Report its words with the loss of contact once.
@@ -354,6 +391,16 @@ pub(crate) async fn cancel_pending_on(
         let intent =
             crate::child_result_notices::as_it_reads_on(connection, decode(&source)?.intent)
                 .await?;
+        let id = intent.client_message_id.as_str();
+        sqlx::query(
+            "UPDATE pull_request_deliveries SET state='withdrawing'
+            WHERE agent_id=?1 AND state='queued' AND input_id=?2",
+        )
+        .bind(binding.agent_id.as_str())
+        .bind(dure_app::refused_steer_original_id(id).unwrap_or(id))
+        .execute(&mut *connection)
+        .await
+        .map_err(|e| map_sqlx("cancel_queued_turns", e))?;
         record_state_on(
             connection,
             binding,
@@ -538,7 +585,8 @@ async fn record_on(
             // cloud handoff. Keep the unknown outcome, but never rediscover
             // this reservation as a live start after reattachment.
             sqlx::query(
-                "UPDATE agent_turn_effects SET state = 'uncertain', updated_at_ms = MAX(updated_at_ms, ?3) \
+                "UPDATE agent_turn_effects SET state = 'uncertain', provider_receipt_json = NULL, \
+                 updated_at_ms = MAX(updated_at_ms, ?3) \
                  WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'prepared'",
             )
             .bind(intent.interaction_session_id.as_str())
@@ -554,15 +602,34 @@ async fn record_on(
         "{}:{}",
         intent.interaction_session_id, intent.client_message_id
     );
+    let base_item_id = format!("input-{token}-{:x}", Sha256::digest(&identity));
+    // A fallback copy taken back after host confirmation (`take_back_fallback_on`)
+    // leaves its historical timeline row behind. If a later cut turn requeues the
+    // same `<id>-queued` ID at a newer timestamp, mint a revision-scoped item ID
+    // so `append_item_on` does not collide with the superseded row (#4301).
+    let item_id = if dure_app::refused_steer_original_id(intent.client_message_id.as_str())
+        .is_some()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+             WHERE interaction_session_id = ?1 AND item_id = ?2 AND created_at_ms != ?3)",
+        )
+        .bind(intent.interaction_session_id.as_str())
+        .bind(&base_item_id)
+        .bind(at_ms)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_queued_input_item", error))?
+    {
+        format!("{base_item_id}-r{}", binding.binding_revision)
+    } else {
+        base_item_id
+    };
     append_item_on(
         connection,
         binding,
         &AgentTimelineItemDraftV1 {
-            item_id: AgentTimelineItemIdV1::new(format!(
-                "input-{token}-{:x}",
-                Sha256::digest(identity)
-            ))
-            .map_err(|error| corrupt_identifier("queued input identity", error))?,
+            item_id: AgentTimelineItemIdV1::new(item_id)
+                .map_err(|error| corrupt_identifier("queued input identity", error))?,
             turn_id: Some(intent.turn_id.clone()),
             client_message_id: Some(intent.client_message_id.clone()),
             provider_message_id: None,

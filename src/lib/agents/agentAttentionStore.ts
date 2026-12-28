@@ -2,7 +2,10 @@ import type { LimitMove } from "@/lib/ipc/dureAccountRecovery";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import type {
+  RecoveryFault,
+  RecoveryFaultOver,
   RecoveryHold,
+  RecoveryLimitReached,
   SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
 import {
@@ -14,7 +17,12 @@ import {
   withReadMarks,
   withReadThrough,
 } from "@/lib/agents/agentReadMarks";
-import { type AgentDisplayState, restingMarkState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+  type AgentDisplayState,
+  type RestingAfterFailure,
+  restingMarkState,
+  shownAgentState,
+} from "@/lib/agents/agentStateModel";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
  *  입력 요청(input_required)을 구분할 수 없어 watcher가 전이 시점에 확정한다.
@@ -53,14 +61,23 @@ export interface AgentRecoveryFacts {
    *  limit (a person's pin, or an account not on the recovery list), for
    *  each Agent whose backend lists it. Absent for the rest: not known. */
   readonly kept?: Record<string, boolean>;
-  /** agentId → when the quota group whose limit stopped the terminal Agent
-   *  runs again (Unix ms), while nothing continues it by itself. */
-  readonly limitsReached?: Record<string, number>;
+  /** agentId → the terminal limit episode that stopped the Agent while
+   *  nothing continues it by itself (agy's quota group or Claude's limit
+   *  dialog, #4592), with when the limit resets (Unix ms). */
+  readonly limitsReached?: Record<string, RecoveryLimitReached>;
+  /** agentId → the usage limit that stopped the Chat Agent's last turn: the
+   *  failed item (`attentionId`) and when the limit resets (Unix ms). */
+  readonly chatLimits?: Record<string, RecoveryLimitReached>;
+  /** agentId → the passing fault it waits after (#4529), beside its wait. */
+  readonly faults?: Record<string, RecoveryFault>;
+  /** agentId → the error its backend goes on after no more, null while it
+   *  named none. Only the Agents whose passing faults it repairs. */
+  readonly faultsOver?: Record<string, RecoveryFaultOver | null>;
   /** agentId → since when it rests (Unix ms): Dure stopped it while it was
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
   /** Those of them whose last turn failed. */
-  readonly restingAfterFailure?: Record<string, true>;
+  readonly restingAfterFailure?: Record<string, RestingAfterFailure>;
 }
 
 /** What says whether an Agent has a result nobody has read (#2056): its
@@ -110,6 +127,9 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → when the backend continues it on its own after its usage
    *  limit resets (Unix ms), as its backend's recovery last reported. */
   recoveryWaits: AgentRecoveryFacts["waits"];
+  /** agentId → the passing fault that wait follows, when one does. */
+  recoveryFaults: Readonly<Record<string, RecoveryFault>>;
+  recoveryFaultsOver: Readonly<Record<string, RecoveryFaultOver | null>>;
   /** agentId → the terminal in which its backend's recovery moves its
    *  expired sign-in; the state model reads it. */
   signedOutSwitches: AgentRecoveryFacts["signedOutSwitches"];
@@ -122,15 +142,18 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → whether recovery keeps the Agent on its account, as its
    *  backend last listed; absent while that is not known. */
   recoveryKept: Record<string, boolean>;
-  /** agentId → when the quota group whose limit stopped the Agent runs
-   *  again, as its backend last listed, while nothing continues it. */
+  /** agentId → the terminal limit episode that stopped the Agent, as its
+   *  backend last listed, while nothing continues it. */
   limitMoves: readonly LimitMove[];
-  recoveryLimits: Record<string, number>;
+  recoveryLimits: Record<string, RecoveryLimitReached>;
+  /** agentId → the limit that stopped a Chat Agent, for the phone's rows and
+   *  for this app's card of that failure. */
+  chatLimits: Record<string, RecoveryLimitReached>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
   /** The resting Agents whose last turn failed; the attention watcher reads
    *  it, so they keep the state of that failure. */
-  restingAfterFailure: Record<string, true>;
+  restingAfterFailure: Record<string, RestingAfterFailure>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -168,6 +191,11 @@ function sameRecord<T>(
   );
 }
 
+/** Each parsed entry as one value to compare: every read parses them anew. */
+function contentKeys(entries: Readonly<Record<string, unknown>>): Record<string, string> {
+  return Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, JSON.stringify(entry)]));
+}
+
 function sameSignedOutSwitches(
   left: AgentRecoveryFacts["signedOutSwitches"],
   right: AgentRecoveryFacts["signedOutSwitches"],
@@ -182,6 +210,42 @@ function sameSignedOutSwitches(
         left[key].stoppedAttentionId === right[key]?.stoppedAttentionId,
     )
   );
+}
+
+function sameLimitReached(
+  left: RecoveryLimitReached | undefined,
+  right: RecoveryLimitReached | undefined,
+): boolean {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    left.agentId === right.agentId &&
+    left.terminalEpoch === right.terminalEpoch &&
+    left.attentionId === right.attentionId &&
+    left.resetsAtMs === right.resetsAtMs
+  );
+}
+
+/** Preserves object references for unchanged `recoveryLimits` and
+ * `chatLimits` entries so per-agent selectors and `shallow` projections do not
+ * invalidate unrelated agents when another agent enters or leaves the list. */
+function stabilizeLimitsReached(
+  previous: Readonly<Record<string, RecoveryLimitReached>>,
+  next: Readonly<Record<string, RecoveryLimitReached>>,
+): Record<string, RecoveryLimitReached> | undefined {
+  const keys = Object.keys(next);
+  let changed = keys.length !== Object.keys(previous).length;
+  const merged: Record<string, RecoveryLimitReached> = {};
+  for (const key of keys) {
+    const prev = previous[key];
+    if (sameLimitReached(prev, next[key])) {
+      merged[key] = prev;
+    } else {
+      changed = true;
+      merged[key] = next[key];
+    }
+  }
+  return changed ? merged : undefined;
 }
 
 function filterKeys<T>(record: Record<string, T>, alive: ReadonlySet<string>) {
@@ -207,12 +271,15 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   switchingAccount: {},
   armedCompletions: {},
   recoveryWaits: {},
+  recoveryFaults: {},
+  recoveryFaultsOver: {},
   signedOutSwitches: {},
   recoveryUnknown: {},
   recoveryHeld: {},
   recoveryKept: {},
   limitMoves: [],
   recoveryLimits: {},
+  chatLimits: {},
   restingSince: {},
   restingAfterFailure: {},
   setRecoveryFacts: ({
@@ -222,6 +289,9 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     held = {},
     kept = {},
     limitsReached = {},
+    chatLimits = {},
+    faults = {},
+    faultsOver = {},
     limitMoves = [],
     restingSince = {},
     restingAfterFailure = {},
@@ -231,15 +301,21 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (s.limitMoves.length !== limitMoves.length ||
           limitMoves.some((offer, i) => offer !== s.limitMoves[i])) next.limitMoves = limitMoves;
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
+      if (!sameRecord(contentKeys(s.recoveryFaults), contentKeys(faults))) next.recoveryFaults = faults;
+      if (!sameRecord(contentKeys(s.recoveryFaultsOver), contentKeys(faultsOver)))
+        next.recoveryFaultsOver = faultsOver;
       if (!sameSignedOutSwitches(s.signedOutSwitches, signedOutSwitches)) {
         next.signedOutSwitches = signedOutSwitches;
       }
       if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
       if (!sameRecord(s.recoveryHeld, held)) next.recoveryHeld = held;
       if (!sameRecord(s.recoveryKept, kept)) next.recoveryKept = kept;
-      if (!sameRecord(s.recoveryLimits, limitsReached)) {
-        next.recoveryLimits = limitsReached;
+      const nextLimits = stabilizeLimitsReached(s.recoveryLimits, limitsReached);
+      if (nextLimits) {
+        next.recoveryLimits = nextLimits;
       }
+      const nextChatLimits = stabilizeLimitsReached(s.chatLimits, chatLimits);
+      if (nextChatLimits) next.chatLimits = nextChatLimits;
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
       if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;
       return Object.keys(next).length === 0 ? s : next;
@@ -382,11 +458,14 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
         switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
+        recoveryFaults: filterKeys(s.recoveryFaults, aliveAgentIds),
+        recoveryFaultsOver: filterKeys(s.recoveryFaultsOver, aliveAgentIds),
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
         recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
         recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
+        chatLimits: filterKeys(s.chatLimits, aliveAgentIds),
         restingSince: filterKeys(s.restingSince, aliveAgentIds),
         restingAfterFailure: filterKeys(s.restingAfterFailure, aliveAgentIds),
       };

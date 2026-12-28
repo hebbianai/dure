@@ -11,6 +11,9 @@ pub(crate) struct RemoteHmuxManagedCreateReceipt {
     // prompt; newer clients already interpret an omitted acceptance as false.
     #[serde(skip_serializing_if = "is_false")]
     pub(super) initial_prompt_accepted: bool,
+    /// The server's Hmux was too old to say what the conversation ran on.
+    #[serde(skip_serializing_if = "is_false")]
+    pub(super) settings_not_kept: bool,
     pub(super) session: RemoteHmuxCatalogSession,
 }
 
@@ -40,6 +43,7 @@ mod tests {
             bridge_nonce: "bridge-1".into(),
             outcome,
             initial_prompt_accepted: accepted,
+            settings_not_kept: false,
             session: serde_json::from_value(serde_json::json!({
                 "sessionId": "session-1",
                 "workspaceId": "workspace-1",

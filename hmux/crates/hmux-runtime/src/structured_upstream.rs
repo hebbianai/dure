@@ -28,6 +28,7 @@ pub(crate) enum StructuredUpstream {
         record_id: u64,
         record: TerminalStateRecord,
         admission: InputAdmission,
+        input_actor: Option<InputActor>,
     },
     ViewportIntent {
         record: terminal_state_protocol::DecodedRecord,
@@ -51,8 +52,8 @@ pub(crate) fn decode_upstream(
             if matches!(intent.intent, Some(viewport_intent::Intent::FindInHistory(_)))
     );
     let input_admission = match decoded.record.body.as_ref() {
-        Some(terminal_state_record::Body::InputIntent(intent)) => Some(
-            InputAdmission::from_validated_structured(
+        Some(terminal_state_record::Body::InputIntent(intent)) => {
+            Some(InputAdmission::from_validated_structured(
                 intent
                     .intent
                     .as_ref()
@@ -74,9 +75,8 @@ pub(crate) fn decode_upstream(
                     },
                     draft_resolution: permissions.input && permissions.draft_resolution_input,
                 },
-            )
-            .map(|admission| admission.with_input_actor(permissions.input_actor)),
-        ),
+            ))
+        }
         _ => None,
     };
     let unauthorized = match decoded.record.body.as_ref() {
@@ -93,9 +93,7 @@ pub(crate) fn decode_upstream(
         }
         Some(terminal_state_record::Body::InputIntent(_)) => match input_admission.as_ref() {
             Some(Err(required_capability)) => Some(*required_capability),
-            Some(Ok(InputAdmission::Ordinary | InputAdmission::Automated))
-                if !permissions.input =>
-            {
+            Some(Ok(InputAdmission::Ordinary)) if !permissions.input => {
                 Some(hmux_runtime_contract::TERMINAL_INPUT_INTENT_CAPABILITY)
             }
             Some(Ok(_)) => None,
@@ -131,6 +129,7 @@ pub(crate) fn decode_upstream(
             admission: input_admission
                 .expect("input body must carry parsed admission")
                 .expect("capability refusal returned before minor validation"),
+            input_actor: permissions.input_actor,
         }),
         _ => unreachable!("supported upstream body was checked before minor validation"),
     }

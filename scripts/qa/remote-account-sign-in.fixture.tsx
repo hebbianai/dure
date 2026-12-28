@@ -10,7 +10,7 @@ import { createRoot } from "react-dom/client";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { BackendSignInDialog } from "@/components/agents/BackendSignInDialog";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
-import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySettings";
+import { AccountsPage } from "@/components/settings/AccountsPage";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import {
@@ -25,13 +25,25 @@ const lang = asked.endsWith("-ko") ? "ko" : "en";
 const scene = asked.replace(/-ko$/, "");
 const SERVER = "build-box";
 const NAMES = ["work", "personal", "research", "design", "nightly", "backup", "team", "spare"];
-const signedOut = { signedIn: false, usage: null };
+const now = new Date();
+const todayAt = (hour: number, minute: number) =>
+	new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0).getTime();
+const signedOutDetails = [
+	{ sinceMs: todayAt(22, 41), lastSeen: "login_refused" as const },
+	{ sinceMs: todayAt(19, 15), lastSeen: "login_expired" as const },
+	{ sinceMs: todayAt(8, 5), lastSeen: "no_stored_login" as const },
+];
+const signedOut = (slot: number) => ({
+	signedIn: false,
+	signedOut: signedOutDetails[slot % signedOutDetails.length],
+	usage: null,
+});
 const signedIn = { signedIn: true, usage: null };
 const accounts = (count: number): AccountChoice[] =>
 	NAMES.slice(0, count).map((name, index) => ({
 		id: `codex-${name}`,
 		name,
-		reading: index % 3 === 1 ? signedOut : signedIn,
+		reading: index % 3 === 1 ? signedOut(Math.floor(index / 3)) : signedIn,
 	}));
 
 const authority = testDureBackendRouteAuthority(SERVER, "g1", SERVER);
@@ -175,7 +187,7 @@ async function render() {
 			<Menu choices={accounts(counts[scene])} />
 		) : scene === "settings" ? (
 			<main className="text-foreground" style={{ width: 680, margin: "24px auto" }}>
-				<AccountRecoverySettings initialBackendId={SERVER} />
+				<AccountsPage embedded target={{ route: "accounts", server: SERVER, provider: "codex" }} />
 			</main>
 		) : (
 			// The dialog draws outside the root, where the capture waits for a child.

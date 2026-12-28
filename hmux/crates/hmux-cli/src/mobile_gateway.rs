@@ -99,6 +99,7 @@ use crate::CliError;
 use clap::Args;
 mod caller;
 mod conversation;
+pub(crate) use conversation::this_users_transcript;
 mod downstream;
 mod fenced;
 mod session_paste;
@@ -2719,7 +2720,7 @@ where
         FirstDocument::Frame => {}
     }
 
-    let hello = match codec
+    let mut hello = match codec
         .decode_payload_for_dispatch(&opening)
         .and_then(DecodedFrame::into_valid)
     {
@@ -2835,14 +2836,9 @@ where
     // controller — observed as 11 -> 13 on a request the gateway went on to
     // refuse. Anything added to this function must be classified as
     // Hello-decidable and placed above the attach, or explained below it.
-    let attach_role = match admit_relayed_hello(&hello, role, &local_fence) {
-        Ok(attach_role) => attach_role,
-        Err(refusal) => return Err(refuse(&sink, refusal)),
-    };
-    let terminal_selection = match admit_relayed_terminal_capabilities(&hello, role) {
-        Ok(selection) => selection,
-        Err(refusal) => return Err(refuse(&sink, refusal)),
-    };
+    let (attach_role, terminal_selection) =
+        admit_relayed_attach(&mut hello, role, &local_fence, &descriptor)
+            .map_err(|refusal| refuse(&sink, refusal))?;
     let host_agent_prompt_posture = select_managed_agent_prompt_capability(
         AttachMode::Observer,
         descriptor.session_class == hmux_client::SessionClass::Managed,
@@ -2885,23 +2881,35 @@ where
     let relay_retirement = should_relay_retirement(role, attach_role, &hello);
     let connection = session
         .connect_with_options({
-            let optional_capabilities = gateway_local_optional_capabilities(
+            let mut optional_capabilities = gateway_local_optional_capabilities(
                 request_managed_authorization_grant,
                 relay_retirement,
                 terminal_selection.agent_identity,
                 terminal_selection.identity,
                 terminal_selection.agent_prompt,
             );
-            let options = ConnectionOptions::new(attach_role, authorization_proof)
-                // A Host that advertises scoped grants distinguishes them from
-                // its legacy launch proof through this negotiated capability.
-                // Older Hosts omit it and authenticate the fallback manifest
-                // token through their existing path.
-                .with_optional_capabilities(&optional_capabilities)
-                .with_input_actor(hello.input_actor)
-                // The peer's cursor, verbatim. See `relayed_reconnect_cursor`
-                // for why it is neither clamped nor repaired on the way past.
-                .with_reconnect_cursor(relayed_cursor.clone());
+            let options = if terminal_selection.runtime_state_only {
+                for capability in [
+                    hmux_host::local_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
+                    hmux_host::local_protocol::WORKING_DIRECTORY_FRAME_CAPABILITY,
+                ] {
+                    if hello.requested_capabilities.iter().any(|c| c == capability) {
+                        optional_capabilities.push(capability);
+                    }
+                }
+                ConnectionOptions::runtime_state_only()
+            } else {
+                ConnectionOptions::new(attach_role, authorization_proof)
+            }
+            // A Host that advertises scoped grants distinguishes them from
+            // its legacy launch proof through this negotiated capability.
+            // Older Hosts omit it and authenticate the fallback manifest
+            // token through their existing path.
+            .with_optional_capabilities(&optional_capabilities)
+            .with_input_actor(hello.input_actor)
+            // The peer's cursor, verbatim. See `relayed_reconnect_cursor`
+            // for why it is neither clamped nor repaired on the way past.
+            .with_reconnect_cursor(relayed_cursor.clone());
             with_relayed_terminal_selection(
                 options,
                 terminal_selection,
@@ -3067,7 +3075,7 @@ fn relayed_attach_seed(
         // synthesizing an empty one would paint the phone a cleared terminal.
         // The deltas the Host replayed are queued inside the connection and
         // reach the peer through the downstream pump, ahead of anything live.
-        AttachReplay::Resumed { .. } => Ok(Vec::new()),
+        AttachReplay::RuntimeStateOnly | AttachReplay::Resumed { .. } => Ok(Vec::new()),
         AttachReplay::Snapshot => Ok(vec![ConnectionRecord::Control(Box::new(
             FrameBody::ScreenSnapshot(seed_snapshot(connection)?),
         ))]),
@@ -3327,8 +3335,31 @@ impl RelayedAgentPromptOffer {
     }
 }
 
+fn admit_relayed_attach(
+    hello: &mut Hello,
+    role: GatewayRole,
+    local_fence: &SessionFence,
+    descriptor: &SessionDescriptor,
+) -> Result<(LocalAttachRole, RelayedTerminalSelection), GatewayRefusal> {
+    use hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY;
+    hello.restrict_runtime_state_capabilities();
+    let attach_role = admit_relayed_hello(hello, role, local_fence)?;
+    let selection = admit_relayed_terminal_capabilities(hello, role)?;
+    if selection.runtime_state_only
+        && !descriptor.lists_capability(AGENT_RUNTIME_STATE_ONLY_CAPABILITY)
+    {
+        return Err(GatewayRefusal::new(
+            ErrorCode::UnsupportedCapability,
+            "the Host does not offer runtime state delivery",
+        )
+        .with_required_capability(AGENT_RUNTIME_STATE_ONLY_CAPABILITY));
+    }
+    Ok((attach_role, selection))
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct RelayedTerminalSelection {
+    runtime_state_only: bool,
     viewport: bool,
     wheel: bool,
     multipart: bool,
@@ -3354,6 +3385,12 @@ fn admit_relayed_terminal_capabilities(
     hello: &Hello,
     ceiling: GatewayRole,
 ) -> Result<RelayedTerminalSelection, GatewayRefusal> {
+    if !hello.valid_runtime_state_request() {
+        return Err(GatewayRefusal::new(
+            ErrorCode::AuthorizationDenied,
+            "runtime state delivery needs observer mode and agent_runtime_state_v1, without a reconnect cursor or snapshot profile",
+        ));
+    }
     let requested = |capability: &str| {
         hello
             .requested_capabilities
@@ -3432,6 +3469,7 @@ fn admit_relayed_terminal_capabilities(
         .with_required_capability(TERMINAL_INPUT_INTENT_CAPABILITY));
     }
     Ok(RelayedTerminalSelection {
+        runtime_state_only: hello.requests_runtime_state_only(),
         viewport,
         wheel,
         multipart,
@@ -5251,6 +5289,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 2,
@@ -5442,6 +5481,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -6986,6 +7026,7 @@ mod tests {
         assert_eq!(
             selection,
             RelayedTerminalSelection {
+                runtime_state_only: false,
                 viewport: true,
                 wheel: false,
                 multipart: false,
@@ -6997,6 +7038,73 @@ mod tests {
                 runtime_state: false,
                 identity: true,
             }
+        );
+    }
+
+    #[test]
+    fn state_relay_requires_host_support_and_ignores_unserved_requests() {
+        use hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY;
+        let mut descriptor = catalog_descriptor(None);
+        descriptor.capabilities = vec![AGENT_RUNTIME_STATE_CAPABILITY.into()];
+        let request = hello(
+            AttachMode::Observer,
+            &[
+                AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+                AGENT_RUNTIME_STATE_CAPABILITY,
+                "future_agent_fact_v1",
+                "shared_terminal_input",
+                "terminal_input_intent_v1",
+                "terminal_viewport_projection_v1",
+                "agent_prompt_v1",
+            ],
+        );
+        let admit = |descriptor: &SessionDescriptor| {
+            admit_relayed_attach(
+                &mut request.clone(),
+                GatewayRole::Controller,
+                &fence(),
+                descriptor,
+            )
+        };
+        let refusal = admit(&descriptor).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::UnsupportedCapability);
+        assert_eq!(
+            refusal.required_capability.as_deref(),
+            Some(AGENT_RUNTIME_STATE_ONLY_CAPABILITY)
+        );
+        descriptor
+            .capabilities
+            .push(AGENT_RUNTIME_STATE_ONLY_CAPABILITY.into());
+        let (role, selection) = admit(&descriptor).unwrap();
+        assert_eq!(role, LocalAttachRole::Observer);
+        assert_eq!(
+            selection,
+            RelayedTerminalSelection {
+                runtime_state: true,
+                runtime_state_only: true,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn runtime_state_only_relay_keeps_identity_and_refuses_control() {
+        let capabilities = [
+            "agent_runtime_state_only_v1",
+            AGENT_RUNTIME_STATE_CAPABILITY,
+            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+        ];
+        let request = hello(AttachMode::Observer, &capabilities);
+        let selection =
+            admit_relayed_terminal_capabilities(&request, GatewayRole::Observer).unwrap();
+        assert!(selection.runtime_state_only && selection.runtime_state && selection.identity);
+        assert!(!selection.viewport && !selection.input);
+        assert!(
+            admit_relayed_terminal_capabilities(
+                &hello(AttachMode::Controller, &capabilities),
+                GatewayRole::Controller,
+            )
+            .is_err()
         );
     }
 
@@ -8235,6 +8343,7 @@ mod tests {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 }),
                 false
             ),

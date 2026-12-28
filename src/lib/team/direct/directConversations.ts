@@ -217,11 +217,11 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		secrets,
 		search,
 	}: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
-		const { organization, person } = facts;
+		const { organization, person, reads } = facts;
 		const calls = options.calls(profile, person);
 		const filesNow = files ? createWorkspaceFiles(calls) : undefined;
 		const decided = (held?: ProjectDecisions) => (decisions ? (held ?? createProjectDecisions(calls)) : undefined);
-		if (workspace?.organization === organization && workspace.person === person && workspace.directWith === directWith) {
+		if (workspace?.organization === organization && workspace.person === person && workspace.directWith === directWith && String(workspace.reads) === String(reads)) {
 			// One that was updated may keep files since, answers and decisions.
 			workspace.files = filesNow;
 			workspace.answers = answers;
@@ -230,11 +230,11 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			workspace.search = search;
 			return workspace;
 		}
-		// A change of identity or lookup support starts a fresh list.
+		// A change of identity, lookup support or message features starts a fresh list.
 		rows = [];
 		next = undefined;
 		heard.clear();
-		const personal = createPersonalTeamClient({ organization, person }, calls, {
+		const personal = createPersonalTeamClient(facts, calls, {
 			known: agents,
 			personName: options.personName,
 			kept: options.kept(profile),
@@ -255,7 +255,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			files: () => workspace?.files !== undefined,
 		});
 		asks = { client: personal, relist: shown.relist };
-		workspace = { organization, person, client: shown.client, directWith, files: filesNow, answers, decisions: decided(), secrets, search };
+		workspace = { ...facts, client: shown.client, directWith, files: filesNow, answers, decisions: decided(), secrets, search };
 		return workspace;
 	};
 	function open(reason?: "afterMiss" | "afterOpen"): Promise<void> {

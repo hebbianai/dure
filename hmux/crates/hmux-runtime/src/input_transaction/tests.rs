@@ -1,7 +1,6 @@
 mod attention_response;
 mod controller_input;
 mod draft_resolution;
-#[cfg(unix)]
 mod resubmit;
 
 use super::*;
@@ -1374,6 +1373,7 @@ fn waiting_report(
         scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
+        compaction: None,
         approval_request: None,
         question_request: None,
         turn_failure: None,

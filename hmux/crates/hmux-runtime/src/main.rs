@@ -11,10 +11,13 @@ mod input_receipt;
 mod input_transaction;
 #[cfg(any(unix, windows))]
 mod managed_question_wait;
+#[cfg(any(windows, test))]
+mod pending_runtime_state;
 mod provider_exit;
 mod provider_start;
 #[cfg(any(unix, windows))]
 mod question_wait;
+mod resubmit;
 mod structured_upstream;
 mod terminal_geometry;
 

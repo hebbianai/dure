@@ -57,6 +57,47 @@ describe("deriveAttentionResolution", () => {
     expect(r.bumps).toEqual([{ agentId: "a", kind: "approval" }]);
   });
 
+  it("resolves a usage-limit stop to limit with failure episode kind and does not re-bump when limitReached arrives (#4724)", () => {
+    const error = {
+      terminalEpoch: "epoch-1",
+      lifecycle: "running",
+      activity: "waiting",
+      attention: "error",
+      attentionId: "err-1",
+    } as const;
+    const direct = deriveAttentionResolution(
+      prev({ a: "working" }),
+      [src("a", { hmux: { ...error, turnFailure: "usage_limit" } })],
+      {},
+    );
+    expect(direct.displayStates.a).toBe("limit");
+    expect(direct.bumps).toEqual([
+      { agentId: "a", kind: "failure", eventId: "hmux:sess-a:epoch-1:attention:err-1" },
+    ]);
+    // An unnamed error followed by a matching backend limitReached upgrades
+    // the display state to limit without raising a second episode.
+    const first = deriveAttentionResolution(
+      prev({ b: "working" }),
+      [src("b", { hmux: error })],
+      {},
+    );
+    expect(first.displayStates.b).toBe("error");
+    expect(first.bumps).toHaveLength(1);
+    const upgraded = deriveAttentionResolution(
+      prev({ b: first.displayStates.b }),
+      [
+        src("b", {
+          hmux: error,
+          limitReached: { terminalEpoch: "epoch-1", attentionId: "err-1" },
+        }),
+      ],
+      {},
+      { approvalSignatures: first.approvalSignatures },
+    );
+    expect(upgraded.displayStates.b).toBe("limit");
+    expect(upgraded.bumps).toEqual([]);
+  });
+
   /** #3928: the lists show the failure again once the backend says that the
    * agent rests; the session itself ended. */
   it("tells of nothing when a failed agent's session ends, and keeps since when it waits", () => {
@@ -297,7 +338,7 @@ describe("deriveAttentionResolution", () => {
       new Map(Object.entries(first.displayStates)),
       [signedOut("sign-in-1")],
       {},
-      { nowMs: 20_000, signOutsSeen: first.signOutsSeen },
+      { nowMs: 20_000, episodesSeen: first.episodesSeen },
     );
     expect(during.displayStates.a).toBe("connecting");
     expect(during.recheckAtMs).toBe(1_000 + SIGN_OUT_RECOVERY_GRACE_MS);
@@ -305,7 +346,7 @@ describe("deriveAttentionResolution", () => {
       new Map(Object.entries(during.displayStates)),
       [signedOut("sign-in-1")],
       {},
-      { nowMs: 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, signOutsSeen: during.signOutsSeen },
+      { nowMs: 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, episodesSeen: during.episodesSeen },
     );
     expect(ended.displayStates.a).toBe("signedOut");
     expect(ended.switchingAccount).toEqual({});
@@ -318,10 +359,117 @@ describe("deriveAttentionResolution", () => {
       new Map(Object.entries(ended.displayStates)),
       [signedOut("sign-in-2")],
       {},
-      { nowMs: 100_000, signOutsSeen: ended.signOutsSeen },
+      { nowMs: 100_000, episodesSeen: ended.episodesSeen },
     );
     expect(later.displayStates.a).toBe("connecting");
     expect(later.recheckAtMs).toBe(100_000 + SIGN_OUT_RECOVERY_GRACE_MS);
+  });
+
+  /** #4529: only its backend tells a fault that passes from one that lasts. */
+  describe("a failed turn its backend may go on after", () => {
+    const failed = (tiers: Partial<AgentAttentionSource["tiers"]> = {}, turnFailure = "provider_error") =>
+      src("a", {
+        hmux: {
+          terminalEpoch: "epoch-1",
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+          attentionId: "cut-1",
+          turnFailure: turnFailure as "provider_error",
+        },
+        faultOver: null,
+        ...tiers,
+      });
+    const over = { terminalEpoch: "epoch-1", attentionId: "cut-1", outcome: "lasts" as const };
+    const look = (
+      source: AgentAttentionSource,
+      nowMs = 1_000,
+      before?: ReturnType<typeof deriveAttentionResolution>,
+    ) =>
+      deriveAttentionResolution(
+        before ? new Map(Object.entries(before.displayStates)) : prev({ a: "working" }),
+        [source],
+        {},
+        { nowMs, episodesSeen: before?.episodesSeen },
+      );
+
+    it("calls nobody while it is not said, nor while the backend goes on", () => {
+      const first = look(failed());
+      expect(first).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: ["a"] });
+      expect(first.recheckAtMs).toBe(6_000);
+      const waits = look(failed({ continuesAtMs: 60_000 }), 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, first);
+      expect(waits).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: [] });
+      const gaveUp = look(failed(), 300_000, waits);
+      expect(gaveUp.displayStates.a).toBe("error");
+      expect(gaveUp.bumps).toEqual([expect.objectContaining({ agentId: "a", kind: "failure" })]);
+    });
+
+    it("calls the person once the backend says it lasts, or said nothing in its time", () => {
+      const first = look(failed());
+      for (const after of [
+        look(failed({ faultOver: over }), 2_000, first),
+        look(failed(), 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, first),
+        // An earlier error's end says nothing of this one.
+        look(failed({ faultOver: { ...over, attentionId: "cut-0" } }), 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, first),
+      ]) {
+        expect(after).toMatchObject({ displayStates: { a: "error" }, faultsHeld: [] });
+        expect(after.bumps).toHaveLength(1);
+      }
+      expect(look(failed({ faultOver: { ...over, attentionId: "cut-0" } })).displayStates.a).toBe("waiting");
+    });
+
+    it("shows the error the person left it stopped at, and calls nobody", () => {
+      const left = look(failed({ faultOver: { ...over, outcome: "left" } }), 2_000, look(failed()));
+      expect(left).toMatchObject({ displayStates: { a: "error" }, bumps: [] });
+    });
+
+    it("calls nobody again for an error that was there as the window opened", () => {
+      const opened = deriveAttentionResolution(
+        prev({}),
+        [{ ...failed({ faultOver: undefined }), recoveryUnknown: true }],
+        {},
+        { baseline: true, nowMs: 1_000 },
+      );
+      expect(opened.displayStates.a).toBe("error");
+      // Its backend answers before it looked at that error, then says it lasts.
+      const answered = look(failed(), 2_000, opened);
+      expect(answered).toMatchObject({ displayStates: { a: "error" }, bumps: [], faultsHeld: [] });
+      expect(look(failed({ faultOver: over }), 3_000, answered).bumps).toEqual([]);
+      // One it still goes on after reads as waiting, and calls once it gave up.
+      const waits = look(failed({ continuesAtMs: 60_000 }), 3_000, answered);
+      expect(waits.displayStates.a).toBe("waiting");
+      expect(look(failed({ faultOver: over }), 90_000, waits).bumps).toHaveLength(1);
+    });
+
+    it("calls nobody from when the agent was told to go on until its turn starts", () => {
+      const waits = look(failed({ continuesAtMs: 60_000 }), 60_000, look(failed()));
+      const told = look(failed({ faultOver: { ...over, outcome: "went_on" } }), 61_000, waits);
+      expect(told).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: ["a"] });
+      expect(told.recheckAtMs).toBe(66_000);
+      // Its backend went away meanwhile: the window ends the hold by itself.
+      const silent = look(failed({ faultOver: { ...over, outcome: "went_on" } }), 136_000, told);
+      expect(silent).toMatchObject({ displayStates: { a: "error" }, faultsHeld: [] });
+      expect(silent.bumps).toHaveLength(1);
+      expect(look(failed({ faultOver: { ...over, outcome: "went_on" } }), 137_000, silent).bumps).toEqual([]);
+      // Another error of that turn is its own.
+      const other = failed({ faultOver: { ...over, attentionId: "cut-0", outcome: "went_on" } }, "usage_limit");
+      expect(look(other, 62_000, told).displayStates.a).toBe("limit");
+    });
+
+    it("holds an error whose backend has not answered for the agent yet", () => {
+      const unknown = look({ ...failed({ faultOver: undefined }), recoveryUnknown: true });
+      expect(unknown).toMatchObject({ bumps: [], heldEpisodes: ["a"] });
+      const known = deriveAttentionResolution(prev({ a: "working" }), [failed()], {}, {
+        nowMs: 2_000,
+        episodesSeen: unknown.episodesSeen,
+      });
+      expect(known).toMatchObject({ displayStates: { a: "waiting" }, bumps: [] });
+    });
+
+    it("holds back no other error, nor one of a backend that repairs none", () => {
+      expect(look(failed({}, "usage_limit")).displayStates.a).toBe("limit");
+      expect(look(failed({ faultOver: undefined })).bumps).toHaveLength(1);
+    });
   });
 
   /** #976 review: not known is not "no move". */
@@ -342,7 +490,7 @@ describe("deriveAttentionResolution", () => {
     );
     expect(held.displayStates.a).toBe("signedOut");
     expect(held.bumps).toEqual([]);
-    expect(held.heldSignOuts).toEqual(["a"]);
+    expect(held.heldEpisodes).toEqual(["a"]);
     // A first round sets baselines and holds nothing.
     const baseline = deriveAttentionResolution(
       prev({}),
@@ -350,7 +498,7 @@ describe("deriveAttentionResolution", () => {
       {},
       { baseline: true },
     );
-    expect(baseline.heldSignOuts).toEqual([]);
+    expect(baseline.heldEpisodes).toEqual([]);
   });
 
   it("says nothing about a move for an agent that is only starting or has exited", () => {
@@ -1115,5 +1263,59 @@ describe("a request of an agent that another agent started goes to its lead firs
     expect(held({ runParent: { agentId: "gone" }, ...under })).toEqual({});
     // From the person's own shell.
     expect(held({ runParent: { sessionId: "s", workspaceId: "w" } })).toEqual({});
+  });
+
+  it("shows a Chat agent's provider_error at once without holding it for terminal recovery (#4724)", () => {
+    const chatAgent = agentFixture({
+      id: "chat-a",
+      sessionId: "session-chat-a",
+      provider: "claude",
+      interactionProfile: {
+        schemaVersion: 1,
+        kind: "structured_protocol",
+        backendProfileId: "local",
+        interactionSessionId: "interaction-chat-a",
+      },
+    });
+    const baseActivity = {
+      agentId: "chat-a",
+      interactionSessionId: "interaction-chat-a",
+      lifecycle: "running" as const,
+      timelineEpoch: "timeline-1",
+      turnCompletedSequence: "0",
+    };
+    useAgentAttention.setState({ recoveryUnknown: { "chat-a": true } });
+    useStore.setState({
+      agents: [chatAgent],
+      agentActivity: { "chat-a": "working" },
+      sessionAgentRuntimeState: {},
+      structuredAgentRuntimeTiers: {
+        local: {
+          "chat-a": { ...baseActivity, activity: "working", attention: "none" },
+        },
+      },
+    });
+    const stop = installAgentAttentionWatch();
+    try {
+      useStore.setState({
+        structuredAgentRuntimeTiers: {
+          local: {
+            "chat-a": {
+              ...baseActivity,
+              activity: "waiting",
+              attention: "error",
+              attentionId: "failed-1",
+              turnFailure: { reason: "provider_error" },
+            },
+          },
+        },
+      });
+      const attention = useAgentAttention.getState();
+      expect(attention.displayStates["chat-a"]).toBe("error");
+      expect(attention.episodeKinds["chat-a"]).toBe("failure");
+    } finally {
+      stop();
+      useAgentAttention.setState({ recoveryUnknown: {} });
+    }
   });
 });

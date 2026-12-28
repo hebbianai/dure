@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
+use dure_backend_client::local_stream::{
+    LocalReadHalf, LocalStream, LocalWriteHalf, connect_to_own,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{Mutex, broadcast, oneshot, watch};
 
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostLease;
@@ -242,7 +243,11 @@ pub struct ClaudeDch1Client {
     inner: Arc<ClientInner>,
 }
 
+pub(crate) type LiveCompactions = BTreeMap<ClaudeDch1QueryIdentity, u64>;
+
 struct ClientInner {
+    // Updated in socket order. Unlike a replay cursor this dies with the connection.
+    compactions: watch::Sender<LiveCompactions>,
     events: broadcast::Sender<ClaudeDch1EventFrame>,
     host_generation: String,
     pending: Mutex<PendingRequests>,
@@ -254,7 +259,7 @@ type PendingRequests = BTreeMap<u64, oneshot::Sender<Result<Value, ClaudeDch1Err
 
 struct WriterState {
     request_sequence: u64,
-    writer: OwnedWriteHalf,
+    writer: LocalWriteHalf,
 }
 
 impl ClaudeDch1Client {
@@ -272,7 +277,7 @@ impl ClaudeDch1Client {
         {
             return Err(ClaudeDch1Error::new("attach_configuration_invalid"));
         }
-        let stream = UnixStream::connect(lease.endpoint())
+        let stream = connect_to_own(lease.endpoint())
             .await
             .map_err(|_| ClaudeDch1Error::new("connect_failed"))?;
         let (client, event_receiver, terminal_receiver) =
@@ -290,6 +295,7 @@ impl ClaudeDch1Client {
             "cursors".into(),
             serde_json::to_value(cursors).map_err(|_| ClaudeDch1Error::new("cursors_invalid"))?,
         );
+        fields.insert("compactionEvents".into(), Value::Bool(true));
         let snapshot = client.send("attach", fields).await?;
         Ok(AttachedClaudeDch1Client {
             client,
@@ -300,7 +306,7 @@ impl ClaudeDch1Client {
     }
 
     pub(crate) fn from_stream(
-        stream: UnixStream,
+        stream: LocalStream,
         host_generation: &str,
     ) -> (
         Self,
@@ -311,6 +317,7 @@ impl ClaudeDch1Client {
         let (events, event_receiver) = broadcast::channel(EVENT_CAPACITY);
         let (terminal, terminal_receiver) = watch::channel(None);
         let inner = Arc::new(ClientInner {
+            compactions: watch::Sender::new(BTreeMap::new()),
             events,
             host_generation: host_generation.into(),
             pending: Mutex::new(BTreeMap::new()),
@@ -323,6 +330,14 @@ impl ClaudeDch1Client {
         tokio::spawn(read_loop(reader, Arc::downgrade(&inner)));
         let client = Self { inner };
         (client, event_receiver, terminal_receiver)
+    }
+
+    pub(crate) fn compactions(&self) -> watch::Receiver<LiveCompactions> {
+        self.inner.compactions.subscribe()
+    }
+
+    pub(crate) fn compacting_since(&self, identity: &ClaudeDch1QueryIdentity) -> Option<u64> {
+        self.inner.compactions.borrow().get(identity).copied()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ClaudeDch1EventFrame> {
@@ -385,7 +400,7 @@ impl ClaudeDch1Client {
     }
 }
 
-async fn read_loop(mut reader: OwnedReadHalf, inner: Weak<ClientInner>) {
+async fn read_loop(mut reader: LocalReadHalf, inner: Weak<ClientInner>) {
     let result = read_frames(&mut reader, &inner).await;
     let Some(inner) = inner.upgrade() else {
         return;
@@ -393,6 +408,7 @@ async fn read_loop(mut reader: OwnedReadHalf, inner: Weak<ClientInner>) {
     let error = result
         .err()
         .unwrap_or_else(|| ClaudeDch1Error::new("transport_closed"));
+    inner.compactions.send_replace(BTreeMap::new());
     inner.terminal.send_replace(Some(error.clone()));
     let pending = std::mem::take(&mut *inner.pending.lock().await);
     for sender in pending.into_values() {
@@ -401,7 +417,7 @@ async fn read_loop(mut reader: OwnedReadHalf, inner: Weak<ClientInner>) {
 }
 
 async fn read_frames(
-    reader: &mut OwnedReadHalf,
+    reader: &mut LocalReadHalf,
     inner: &Weak<ClientInner>,
 ) -> Result<(), ClaudeDch1Error> {
     let mut expected_server_sequence = 0_u64;
@@ -429,6 +445,23 @@ async fn read_frames(
             return Err(ClaudeDch1Error::new("server_sequence_unordered"));
         }
         match object.get("kind").and_then(Value::as_str) {
+            Some("compaction") => {
+                // Optional presentation data must never cost the controller
+                // its connection or the other Queries their replay.
+                let Some(identity) = object
+                    .get("identity")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<ClaudeDch1QueryIdentity>(v).ok())
+                    .filter(|id| id.validate().is_ok())
+                else {
+                    continue;
+                };
+                let since = object.get("compactingSinceMs").and_then(Value::as_u64);
+                inner.compactions.send_if_modified(|live| match since {
+                    Some(ms) => live.insert(identity, ms) != Some(ms),
+                    None => live.remove(&identity).is_some(),
+                });
+            }
             Some("event") => {
                 let identity: ClaudeDch1QueryIdentity = serde_json::from_value(
                     object
@@ -446,6 +479,11 @@ async fn read_frames(
                 )
                 .map_err(|_| ClaudeDch1Error::new("provider_event_invalid"))?;
                 event.validate()?;
+                if event.kind == "query_exited" {
+                    inner
+                        .compactions
+                        .send_if_modified(|live| live.remove(&identity).is_some());
+                }
                 let _ = inner.events.send(ClaudeDch1EventFrame { identity, event });
             }
             Some("response") => {
@@ -470,6 +508,23 @@ async fn read_frames(
                     }
                     None => return Err(ClaudeDch1Error::new("response_invalid")),
                 };
+                // Attach is request one. Seed here so an immediate push after
+                // the response cannot be overwritten by the attaching task.
+                if request_sequence == 1
+                    && let Ok(snapshot) = &response
+                    && let Some(queries) = snapshot["queries"].as_array()
+                {
+                    let live = queries
+                        .iter()
+                        .filter_map(|query| {
+                            let since = query["compactingSinceMs"].as_u64()?;
+                            let identity =
+                                serde_json::from_value(query["identity"].clone()).ok()?;
+                            Some((identity, since))
+                        })
+                        .collect();
+                    inner.compactions.send_replace(live);
+                }
                 let _ = sender.send(response);
             }
             _ => return Err(ClaudeDch1Error::new("server_frame_kind_invalid")),
@@ -477,7 +532,7 @@ async fn read_frames(
     }
 }
 
-async fn read_frame(reader: &mut OwnedReadHalf) -> Result<Value, ClaudeDch1Error> {
+async fn read_frame(reader: &mut LocalReadHalf) -> Result<Value, ClaudeDch1Error> {
     let mut header = [0_u8; FRAME_HEADER_BYTES];
     reader
         .read_exact(&mut header)
@@ -547,8 +602,46 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn live_compaction_frames_neither_use_nor_advance_replay() {
+        let (client_stream, mut server) = LocalStream::pair().unwrap();
+        let (client, mut events, _) = ClaudeDch1Client::from_stream(client_stream, "host-1");
+        let mut live = client.compactions();
+        let identity = ClaudeDch1QueryIdentity {
+            query_epoch: "query-1".into(),
+            runtime_generation: "runtime-1".into(),
+            relay_id: "relay-1".into(),
+        };
+        for (sequence, since) in [
+            (1, serde_json::json!(123)),
+            (2, Value::Null),
+            (3, serde_json::json!(456)),
+            (4, serde_json::json!("invalid")),
+        ] {
+            server
+                .write_all(
+                    &encode_frame(serde_json::json!({
+                        "hostGeneration":"host-1","serverSequence":sequence,"kind":"compaction",
+                        "identity":identity,"compactingSinceMs":since
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), live.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(live.borrow().get(&identity).copied(), since.as_u64());
+            assert!(matches!(
+                events.try_recv(),
+                Err(broadcast::error::TryRecvError::Empty)
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn shared_client_demultiplexes_ordered_responses_and_push_events() {
-        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_stream, server_stream) = LocalStream::pair().unwrap();
         let (client, mut events, mut terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let (mut server_reader, mut server_writer) = server_stream.into_split();
@@ -609,7 +702,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_local_frame_does_not_burn_the_wire_request_sequence() {
-        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_stream, server_stream) = LocalStream::pair().unwrap();
         let (client, _events, _terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let oversized = client
@@ -655,7 +748,7 @@ mod tests {
             (serde_json::json!(7), None),
             (Value::Null, None),
         ] {
-            let (client_stream, server_stream) = UnixStream::pair().unwrap();
+            let (client_stream, server_stream) = LocalStream::pair().unwrap();
             let (client, _events, _terminal) =
                 ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
             let server = tokio::spawn(async move {
@@ -683,7 +776,7 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_state_survives_when_the_initial_observer_detaches() {
-        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_stream, server_stream) = LocalStream::pair().unwrap();
         let (client, events, terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         drop(events);
@@ -704,7 +797,7 @@ mod tests {
     /// the host (#4301).
     #[tokio::test]
     async fn a_request_the_host_never_answered_says_so() {
-        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_stream, server_stream) = LocalStream::pair().unwrap();
         let (client, _events, _terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let server = tokio::spawn(async move {

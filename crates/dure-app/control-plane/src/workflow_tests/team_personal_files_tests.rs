@@ -90,16 +90,22 @@ pub(super) async fn upload(
     name: &str,
     bytes: &[u8],
 ) -> AttachmentId {
-    let begun = begin(
-        state,
-        agent,
-        conversation,
-        name,
-        bytes,
-        &format!("u-{name}"),
-    )
-    .await
-    .unwrap();
+    let id = format!("u-{name}");
+    upload_as(state, agent, conversation, name, bytes, &id).await
+}
+
+/// [`upload`], under the client id `id`: a file sent again has another.
+pub(super) async fn upload_as(
+    state: &ServiceState,
+    agent: Option<&str>,
+    conversation: Option<&ResourceId>,
+    name: &str,
+    bytes: &[u8],
+    id: &str,
+) -> AttachmentId {
+    let begun = begin(state, agent, conversation, name, bytes, id)
+        .await
+        .unwrap();
     let id = &begun["upload"];
     let half = bytes.len() / 2;
     let first = part(state, id, 0, &bytes[..half]).await.unwrap();
@@ -152,6 +158,7 @@ fn carrying(conversation: &ResourceId, file: &AttachmentId, id: &str) -> Command
         client_id: client(id),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

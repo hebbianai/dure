@@ -22,6 +22,31 @@ pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause"
 /// its own words.
 pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
 
+/// The cause's `error` when the quota of the model that ran is used up, while
+/// the provider does not say whether its other models have room (#1925).
+pub const AGENT_MODEL_QUOTA_CAUSE_V1: &str = "model_quota_exhausted";
+
+/// Why a turn was cut off by a fault that passes by itself (#4529).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPassingFaultCauseV1 {
+    ConnectionLost,
+    Overloaded,
+    ServerError,
+}
+
+impl AgentPassingFaultCauseV1 {
+    /// The word it is written as.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConnectionLost => "connection_lost",
+            Self::Overloaded => "overloaded",
+            Self::ServerError => "server_error",
+        }
+    }
+}
+
 /// The provider's own class for a failure and the HTTP status of the request
 /// that failed, each `null` when the provider gave none.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -36,6 +61,28 @@ pub struct AgentTurnFailureCauseV1 {
 }
 
 impl AgentTurnFailureCauseV1 {
+    /// Why the turn was cut off, when the fault passes by itself, so that the
+    /// same turn can go on (#4529): the provider answered with a server error or was overloaded,
+    /// or the request got no answer, which Claude also calls a
+    /// `server_error`, with no status. A request that was refused, or a class
+    /// that says nothing, fails the same way again.
+    #[must_use]
+    pub fn passing(&self) -> Option<AgentPassingFaultCauseV1> {
+        if self.required_runtime_version.is_some() {
+            return None;
+        }
+        match (self.status, self.error.as_deref()) {
+            (None, Some("server_error")) | (Some(408), _) => {
+                Some(AgentPassingFaultCauseV1::ConnectionLost)
+            }
+            (None | Some(500..), Some("overloaded")) | (Some(529), _) => {
+                Some(AgentPassingFaultCauseV1::Overloaded)
+            }
+            (Some(500..), _) => Some(AgentPassingFaultCauseV1::ServerError),
+            _ => None,
+        }
+    }
+
     /// The cause `body` holds when it is a failed turn's cause evidence that
     /// reads as one; `None` for any other body.
     #[must_use]
@@ -97,6 +144,35 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn only_a_lost_connection_or_a_server_fault_passes_by_itself() {
+        use AgentPassingFaultCauseV1::{ConnectionLost, Overloaded, ServerError};
+        for (error, status, passing) in [
+            (Some("server_error"), None, Some(ConnectionLost)),
+            (None, Some(408), Some(ConnectionLost)),
+            (Some("overloaded"), None, Some(Overloaded)),
+            (Some("overloaded"), Some(529), Some(Overloaded)),
+            (Some("server_error"), Some(529), Some(Overloaded)),
+            (Some("server_error"), Some(500), Some(ServerError)),
+            (Some("unknown"), Some(502), Some(ServerError)),
+            (Some("server_error"), Some(400), None),
+            (Some("overloaded"), Some(400), None),
+            (Some("invalid_request"), Some(400), None),
+            (Some("model_not_found"), Some(404), None),
+            (None, Some(403), None),
+            (Some("max_output_tokens"), None, None),
+            (Some("unknown"), None, None),
+            (None, None, None),
+        ] {
+            let cause = AgentTurnFailureCauseV1 {
+                error: error.map(str::to_owned),
+                status,
+                required_runtime_version: None,
+            };
+            assert_eq!(cause.passing(), passing, "{cause:?}");
+        }
     }
 
     /// The value keeps the shape released readers take: `error` and `status`

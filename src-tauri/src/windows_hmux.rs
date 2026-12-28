@@ -20,7 +20,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use tauri::ipc::{CommandArg, CommandItem, InvokeBody, InvokeError, Response};
-use tauri::{Manager, Runtime, State, WebviewWindow};
+use tauri::{Manager, Runtime, State, WebviewWindow, Window, WindowEvent};
 
 use crate::hmux::wire::retirement::{
     preserved_receipt, project_receipt, PaneAttachmentStatus, PaneDepartureReceipt,
@@ -44,7 +44,7 @@ use crate::managed_create_resolution::{
     project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
 use crate::structured_terminal_access::{
-    RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
+    AttachedStream, RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
 };
 use crate::windows_managed_provider_launch::{
     apply_terminal_environment, command_processor, prepare_windows_managed_provider_command,
@@ -266,7 +266,7 @@ pub(crate) struct WindowsProviderPreflight {
 
 struct SurfacePullState {
     initial_records: VecDeque<Vec<u8>>,
-    surface: Option<TerminalSurfaceAttachment>,
+    surface: Option<AttachedStream>,
 }
 
 /// The page of a window as it asks for an attachment.
@@ -403,6 +403,24 @@ impl Default for WindowsHmuxState {
             pages_ended: Mutex::new(HashMap::new()),
             pending_standalone: Mutex::new(HashMap::new()),
         }
+    }
+}
+
+/// Keeps the terminals that the app's windows attach, until they detach them
+/// or close.
+pub(crate) fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    builder
+        .manage(Arc::new(WindowsHmuxState::default()))
+        .on_window_event(end_closed_window)
+}
+
+/// A window that closes need not detach its terminals first. One left attached
+/// would hold the terminal at that window's size in every other window.
+fn end_closed_window<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+    if matches!(event, WindowEvent::Destroyed) {
+        window
+            .state::<Arc<WindowsHmuxState>>()
+            .end_page(window.label());
     }
 }
 
@@ -802,15 +820,28 @@ impl WindowsHmuxState {
             }
         };
         let descriptor = session.descriptor().clone();
-        let connection = session
-            .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                access.surface_access(),
-                None,
+        let state_connection = access
+            .connect_runtime_state(
+                &descriptor.capabilities,
+                |options| session.connect_with_options(options),
+                |error| Some(error),
+            )
+            .map_err(StructuredTerminalAttachFailure::from)?;
+        let surface = if let Some(connection) = state_connection {
+            AttachedStream::RuntimeState(Box::new(connection))
+        } else {
+            let connection = session
+                .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                    access.surface_access(),
+                    None,
+                ))
+                .map_err(StructuredTerminalAttachFailure::from)?;
+            AttachedStream::Viewport(Box::new(
+                TerminalSurfaceAttachment::from_connection(connection)
+                    .map_err(StructuredTerminalAttachFailure::from)?,
             ))
-            .map_err(StructuredTerminalAttachFailure::from)?;
-        let surface = TerminalSurfaceAttachment::from_connection(connection)
-            .map_err(StructuredTerminalAttachFailure::from)?;
-        let frame = surface.current_frame().clone();
+        };
+        let (terminal_epoch, through_output_seq, state_revision) = surface.position();
         let selected_capabilities = surface.selected_capabilities().to_vec();
         let delivery = access.delivery(&page.webview_instance_id);
         // Windows binds no provider credentials to a conversation yet, so it
@@ -871,9 +902,9 @@ impl WindowsHmuxState {
             })?
             .remove(&descriptor.session_id);
         Ok(StructuredTerminalAttachReceipt {
-            terminal_epoch: frame.terminal_epoch().to_string(),
-            through_output_seq: frame.through_output_seq().to_string(),
-            state_revision: frame.state_revision().to_string(),
+            terminal_epoch,
+            through_output_seq: through_output_seq.to_string(),
+            state_revision: state_revision.to_string(),
             initial_delivery_record_count,
             selected_capabilities,
             backend_command_us: None,
@@ -1867,6 +1898,21 @@ mod tests {
         assert_eq!(state.pages_ended("main"), asked.pages_ended + 1);
         let next_page = state.asking_page("main", "page-2".to_string());
         assert_eq!(next_page.pages_ended, asked.pages_ended + 1);
+    }
+
+    #[test]
+    fn a_window_that_closes_ends_what_its_page_attached() {
+        use crate::full_window::test_support;
+        let app = test_support::app(configure(tauri::test::mock_builder()));
+        let torn_out = test_support::window(&app, "win-1-0");
+        let torn_out = torn_out.as_ref().window();
+        let state = app.state::<Arc<WindowsHmuxState>>();
+
+        end_closed_window(&torn_out, &WindowEvent::Focused(false));
+        assert_eq!(state.pages_ended("win-1-0"), 0);
+        end_closed_window(&torn_out, &WindowEvent::Destroyed);
+        assert_eq!(state.pages_ended("win-1-0"), 1);
+        assert_eq!(state.pages_ended("main"), 0);
     }
 
     #[test]

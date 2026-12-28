@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
-	conversationPresentationRevision,
+	conversationTitle,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { useStore } from "@/store";
@@ -12,10 +12,8 @@ import type { Agent } from "@/types";
  * Provider conversation titles live outside the store, so a new one
  * re-renders it too. */
 export function useAgentTitle(agent: Agent | undefined): string | undefined {
-	useSyncExternalStore(
-		subscribeConversationPresentation,
-		conversationPresentationRevision,
-		conversationPresentationRevision,
-	);
+	// Activity and titles of other agents must not redraw a transcript.
+	const title = () => conversationTitle(agent?.id);
+	useSyncExternalStore(subscribeConversationPresentation, title, title);
 	return useStore((state) => (agent ? agentTitle(agent, state) : undefined));
 }

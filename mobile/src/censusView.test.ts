@@ -293,12 +293,17 @@ describe("rows", () => {
     vi.useFakeTimers();
     const hold = vi.fn();
     const screen = renderHomeScreen(model(onLaptop([agent("a", "working", 2)])), { ...noActions, hold });
-    const row = opens(screen)[0]!;
-    // jsdom has no pointer to capture.
-    row.setPointerCapture = () => {};
-    row.dispatchEvent(new Event("pointerdown"));
-    vi.advanceTimersByTime(600);
-    expect(hold).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "a" }), expect.anything());
+    document.body.append(screen);
+    try {
+      const row = opens(screen)[0]!;
+      // jsdom has no pointer to capture.
+      row.setPointerCapture = () => {};
+      row.dispatchEvent(new Event("pointerdown"));
+      vi.advanceTimersByTime(600);
+      expect(hold).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "a" }), expect.anything());
+    } finally {
+      screen.remove();
+    }
   });
 
   it("keeps unreachable SSH rows visible but shut", () => {
@@ -792,6 +797,28 @@ describe("the Work list", () => {
     }
   });
 
+  it("gives a manual compaction the working dot and short label", () => {
+    const screen = renderHomeScreen(model({
+      hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: turnClock(NOW), sessions: [
+        agent("manual", "waiting", 30, { presentation: { compactingSinceMs: NOW } }),
+      ] }],
+    }), noActions, NOW);
+    const row = rowOf(screen, "manual");
+    expect(row?.querySelector(".work-row__words")?.textContent).toBe("Compacting");
+    const mark = row?.querySelector(".agent-status-dot");
+    for (const [name, value] of Object.entries(agentStatusMarkData("working"))) expect(mark?.getAttribute(name)).toBe(value);
+  });
+
+  it("shows just this compaction’s time in a working row", () => {
+    const screen = renderHomeScreen(model({
+      hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: turnClock(NOW), sessions: [
+        agent("busy", "working", 30, { presentation: { workingSinceMs: NOW - 10 * MINUTE, compactingSinceMs: NOW - 2 * MINUTE } }),
+      ] }],
+      said: inbox([said("busy", "Done.", 5)]),
+    }), noActions, NOW);
+    expect(rowOf(screen, "busy")?.querySelector(".work-row__words")?.textContent).toBe("Compacting · 2 min");
+  });
+
   it("shares one timer across working rows and resumes only on a fresh answer", () => {
     vi.useFakeTimers({ now: NOW });
     const clock = turnClock(NOW);
@@ -881,6 +908,29 @@ describe("the Work list", () => {
     expect(mark("three")?.classList.contains("work-row__unread--count")).toBe(true);
     expect(mark("three")?.getAttribute("aria-label")).toBe(t("home.talks.unread.other", { n: 3 }));
     expect(mark("asks")?.getAttribute("aria-label")).toBe(t("home.talks.asks"));
+  });
+
+  it("lets a row wait while nobody knows whether its agent has the person's message, and says so (#4301)", () => {
+    const mine = (id: string, patch: Partial<TeamRecentConversation> = {}) =>
+      said(id, "Do it.", 2, { newest: { seq: 4, atMs: NOW - 2 * MINUTE, author: "prn-reader", text: "Do it.", files: 0 }, ...patch });
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("newer", "waiting", 9), agent("lost", "waiting", 9), agent("waits", "waiting", 9)]),
+        said: inbox([said("newer", "Ready.", 1), mine("lost", { messagesUnconfirmed: true }), mine("waits")]),
+      }),
+      noActions,
+    );
+    const mark = (id: string) => rowOf(screen, id)?.querySelector<HTMLElement>(".work-row__unread");
+    const words = (id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
+    expect(mark("lost")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+    expect(words("lost")).toBe(t("work.conversations.deliveryUnconfirmed"));
+    // A computer that doesn't say so leaves the row as it was.
+    expect(mark("waits")).toBeFalsy();
+    expect(words("waits")).toBe("Do it.");
+    // It stands before newer words, as everything that waits for the person does.
+    const order = [...screen.querySelectorAll("[data-session-id]")].map((row) => row.getAttribute("data-session-id"));
+    expect(order.indexOf("lost")).toBeLessThan(order.indexOf("newer"));
+    expect(order.indexOf("newer")).toBeLessThan(order.indexOf("waits"));
   });
 
   it("puts the conversation the person just started with New on top", () => {
@@ -1100,6 +1150,140 @@ describe("an agent that exited unexpectedly", () => {
   });
 });
 
+describe("a row whose agent stopped (#4550)", () => {
+  const words = (screen: HTMLElement, id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
+  const failed = (id: string, more: Partial<HubProbeSession["presentation"]> = {}) => {
+    const row = agent(id, "error", 3);
+    return { ...row, presentation: { ...row.presentation, ...more } as HubProbeSession["presentation"] };
+  };
+  const draw = (sessions: HubProbeSession[], talks: Parameters<typeof inbox>[0], reachable = true) =>
+    renderHomeScreen(model({ ...onLaptop(sessions, reachable), said: inbox(talks) }), noActions);
+
+  it("says why in place of its newest message, also while that is unread", () => {
+    const screen = draw(
+      [failed("failed"), failed("unread"), failed("limited", { limitResetsAtMs: NOW + 60 * MINUTE }), failed("past", { limitResetsAtMs: NOW - MINUTE })],
+      ["failed", "unread", "limited", "past"].map((id) => said(id, "Halfway there.", 4, id === "unread" ? { unread: 2 } : {})),
+    );
+    for (const id of ["failed", "unread", "past"]) expect(words(screen, id)).toBe(t("agents.chat.lifecycle.turn_failed"));
+    expect(words(screen, "limited")).toMatch(/^Limit reached · resets at /);
+    expect(words(screen, "limited")).not.toContain("Halfway");
+    expect(rowOf(screen, "unread")?.querySelector(".work-row__unread")?.textContent).toBe("2");
+    for (const id of ["failed", "unread", "limited"]) expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
+  });
+
+  it("says a dialog in the terminal as an older computer sends it, with no limit (#4708)", () => {
+    const row = agent("dialog", "input", 3);
+    const dialog = { ...row, presentation: { ...row.presentation, terminalDialog: true } as HubProbeSession["presentation"] };
+    const screen = draw([dialog], [said("dialog", "Halfway there.", 4)]);
+    expect(words(screen, "dialog")).toContain("Halfway there.");
+    expect(rowOf(screen, "dialog")?.textContent).not.toContain("Limit reached");
+    expect(rowOf(screen, "dialog")?.classList.contains("work-row--waits")).toBe(true);
+  });
+
+  it("keeps an open question of the agent's, whose answer moves it on", () => {
+    expect(words(draw([failed("asks")], [said("asks", "Which one?", 4, { asking: 1 })]), "asks")).toBe("Which one?");
+  });
+
+  it("says that it goes on by itself, waits on nobody, and gives way to unread words", () => {
+    const screen = draw(
+      [
+        failed("retries", { continuesAtMs: NOW + 60 * MINUTE }),
+        // As a computer's open app sends it.
+        failed("seen", { displayState: "waiting", continuesAtMs: NOW + 60 * MINUTE }),
+        failed("moves", { displayState: "connecting", switchingAccount: true }),
+        failed("due", { displayState: "waiting", continuesAtMs: NOW - MINUTE }),
+        failed("new", { continuesAtMs: NOW + 60 * MINUTE }),
+      ],
+      [...["retries", "seen", "moves", "due"].map((id) => said(id, "Halfway there.", 4)), said("new", "Read this.", 4, { unread: 1 })],
+    );
+    for (const id of ["retries", "seen"]) {
+      expect(words(screen, id)).toMatch(/^Continues at /);
+      expect(words(screen, id)).not.toContain("Halfway");
+    }
+    expect(words(screen, "moves")).toBe(t("home.row.switchingAccount"));
+    expect(words(screen, "due")).toContain("Halfway there.");
+    expect(rowOf(screen, "retries")?.classList.contains("work-row--waits")).toBe(false);
+    expect(words(screen, "new")).toContain("Read this.");
+  });
+
+  it("says that delivery was not confirmed before a failed turn, which a screen reader still hears (#4301)", () => {
+    const lost = (id: string) =>
+      said(id, "Run lint.", 4, {
+        newest: { seq: 4, atMs: NOW - 4 * MINUTE, author: "prn-reader", text: "Run lint.", files: 0 },
+        messagesUnconfirmed: true,
+      });
+    const screen = draw([failed("lost"), failed("limited", { limitResetsAtMs: NOW + 60 * MINUTE })], [lost("lost"), lost("limited")]);
+    const spoken = (id: string) => rowOf(screen, id)?.querySelector(".work-row__spoken")?.textContent;
+    expect(words(screen, "lost")).toBe(t("work.conversations.deliveryUnconfirmed"));
+    expect(spoken("lost")).toBe(`, ${t("agents.chat.lifecycle.turn_failed")}`);
+    // Its limit and when that resets stay before it.
+    expect(words(screen, "limited")).toMatch(/^Limit reached · resets at /);
+    expect(rowOf(screen, "limited")?.querySelector(".work-row__words")?.lastChild?.textContent).toBe(t("work.conversations.deliveryUnconfirmed"));
+    expect(spoken("limited")).toBeUndefined();
+  });
+
+  it("says that an agent cut off by a passing fault goes on, or waits for its provider, and on nobody (#4529)", () => {
+    const cut = (id: string, more: Partial<HubProbeSession["presentation"]>) =>
+      failed(id, { displayState: "waiting", recoveryFault: { cause: "connection_lost" }, ...more });
+    const ids = ["timed", "unreached", "due"];
+    const screen = draw(
+      [cut("timed", { continuesAtMs: NOW + MINUTE }), cut("unreached", {}), cut("due", { continuesAtMs: NOW - MINUTE })],
+      ids.map((id) => said(id, "Halfway there.", 4)),
+    );
+    expect(words(screen, "timed")).toMatch(/^Continues at /);
+    for (const id of ["unreached", "due"]) expect(words(screen, id)).toBe(t("agents.row.waitsForProvider"));
+    for (const id of ids) expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
+  });
+
+  it("keeps an ended agent's last words, and says a failure through a rest and beside an account", () => {
+    const ended = { ready: false, lifecycle: "exited" };
+    const screen = draw(
+      [
+        { ...failed("ended"), ...ended },
+        { ...failed("rests", { restingSinceMs: NOW - 60 * MINUTE }), ...ended },
+        failed("named", { account: { id: "acc-team", label: "Team" } } as never),
+      ],
+      ["ended", "rests", "named"].map((id) => said(id, "The report is ready.", 4)),
+    );
+    // One that ended stands under Finished.
+    screen.querySelector<HTMLButtonElement>('[data-group="finished"]')!.click();
+    expect(words(screen, "ended")).toBe("The report is ready.");
+    expect(words(screen, "rests")).toContain(t("agents.chat.lifecycle.turn_failed"));
+    expect(words(screen, "rests")).not.toContain("The report");
+    expect(words(screen, "named")).toBe(t("agents.chat.lifecycle.turn_failed"));
+  });
+
+  it("says Limit reached for an atLimit stop without a reset time, and keeps one reset time when present (#4724)", () => {
+    const ended = { ready: false, lifecycle: "exited" };
+    const screen = draw(
+      [
+        failed("limit-only", { atLimit: true }),
+        failed("limit-past", { atLimit: true, limitResetsAtMs: NOW - MINUTE }),
+        failed("limit-timed", { atLimit: true, limitResetsAtMs: NOW + 60 * MINUTE }),
+        failed("limit-continues", { atLimit: true, continuesAtMs: NOW + 60 * MINUTE }),
+        { ...failed("limit-rests", { atLimit: true, restingSinceMs: NOW - 60 * MINUTE }), ...ended },
+      ],
+      ["limit-only", "limit-past", "limit-timed", "limit-continues", "limit-rests"].map((id) =>
+        said(id, "Halfway there.", 4),
+      ),
+    );
+    expect(words(screen, "limit-only")).toBe(t("agents.status.limitReached"));
+    expect(words(screen, "limit-past")).toBe(t("agents.status.limitReached"));
+    expect(words(screen, "limit-timed")).toMatch(/^Limit reached · resets at /);
+    expect(words(screen, "limit-timed")).not.toContain("Halfway");
+    expect(words(screen, "limit-continues")).toMatch(/^Continues at /);
+    expect(rowOf(screen, "limit-continues")?.classList.contains("work-row--waits")).toBe(false);
+    expect(words(screen, "limit-rests")).toContain(t("agents.status.limitReached"));
+    expect(words(screen, "limit-rests")).not.toContain(t("agents.chat.lifecycle.turn_failed"));
+  });
+
+  it("clears once the agent works again, and never calls one it can't reach failed", () => {
+    expect(words(draw([agent("back", "working", 1)], [said("back", "Halfway there.", 4)]), "back")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
+    const away = draw([failed("away")], [said("away", "Halfway there.", 4)], false);
+    expect(away.textContent).not.toContain(t("agents.chat.lifecycle.turn_failed"));
+  });
+});
+
 describe("a row whose agent isn't running (#3407)", () => {
   /** The person's own words: the list names everyone in a conversation but
    * its reader, so they are the words none of those it names wrote. */
@@ -1120,27 +1304,47 @@ describe("a row whose agent isn't running (#3407)", () => {
       (row) => row.querySelector(".work-row__name")?.textContent === name && row.querySelector(".work-row__words"),
     );
   const wordsNamed = (screen: HTMLElement, name: string) => named(screen, name)?.querySelector(".work-row__words")?.textContent;
+  /** Opens Finished, where a row whose agent ended stands once nothing waits. */
+  const unfold = (screen: HTMLElement) => {
+    screen.querySelector<HTMLButtonElement>('[data-group="finished"]')!.click();
+    return screen;
+  };
+  afterEach(() => localStorage.clear());
   /** What a screen reader hears beside its name, where its words stay. */
   const spoken = (row: Element | null | undefined) => row?.querySelector(".work-row__spoken")?.textContent;
 
   it("drops the waiting line and the exit mark when the person withdraws the message", () => {
-    const screen = renderHomeScreen(
+    const screen = unfold(renderHomeScreen(
       model({
         ...onLaptop([agent("crashed", "exited", 9, exit("crashed"))]),
         said: inbox([{ ...mine("crashed", "Ship it?", 4), messagesWithdrawn: true }]),
       }),
       noActions,
-    );
+    ));
     expect(words(screen, "crashed")).toBe("Ship it?");
     expect(spoken(rowOf(screen, "crashed"))).toBe(`, ${t("home.needsYou.unexpectedExit")}`);
     expect(rowOf(screen, "crashed")?.classList.contains("work-row--waits")).toBe(false);
+  });
+
+  it("says only that it isn't running once its agent received the message, and an exit still waits (#4436)", () => {
+    const received = (id: string) => ({ ...mine(id, "Ship it?", 4), messagesReceived: true as const });
+    const screen = unfold(renderHomeScreen(
+      model({
+        ...onLaptop([agent("ended", "exited", 9, { ready: false }), agent("crashed", "exited", 9, exit("crashed"))]),
+        said: inbox([received("ended"), received("crashed")]),
+      }),
+      noActions,
+    ));
+    expect(words(screen, "ended")).toBe(t("work.row.notRunning"));
+    expect(words(screen, "crashed")).toBe(t("home.needsYou.unexpectedExit"));
+    expect(rowOf(screen, "crashed")?.classList.contains("work-row--waits")).toBe(true);
   });
 
   it("says so in place of the person's message, and how it ended, as the desktop's row does", () => {
     const asleep = agent("resting", "exited", 9, { ready: false });
     const rests = (row: ReturnType<typeof agent>) => ({ ...row, presentation: { ...row.presentation, restingSinceMs: NOW - MINUTE } });
     const resting = rests(asleep);
-    const screen = renderHomeScreen(
+    const screen = unfold(renderHomeScreen(
       model({
         ...onLaptop([
           agent("stopped", "exited", 9, { ready: false }),
@@ -1164,7 +1368,7 @@ describe("a row whose agent isn't running (#3407)", () => {
         ]),
       }),
       noActions,
-    );
+    ));
     expect(words(screen, "stopped")).toBe(t("work.row.notRunningMessageWaits"));
     // One that rests has yet to wake for it (#3928).
     expect(words(screen, "resting")).toBe(t("work.row.restingMessageWaits"));
@@ -1193,6 +1397,56 @@ describe("a row whose agent isn't running (#3407)", () => {
     for (const [name, value] of Object.entries(agentStatusMarkData("exited"))) expect(mark?.getAttribute(name)).toBe(value);
     for (const id of ["stopped", "done"])
       expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
+  });
+
+  it("says that delivery was not confirmed in place of the person's message and of its wait, running or not (#4301)", () => {
+    const lost = (id: string) => ({ ...mine(id, "Run lint.", 4), messagesUnconfirmed: true as const });
+    const asleep = agent("resting", "exited", 9, { ready: false });
+    const resting = { ...asleep, presentation: { ...asleep.presentation, restingSinceMs: NOW - MINUTE } };
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([
+          agent("stopped", "exited", 9, { ready: false }),
+          resting,
+          agent("crashed", "exited", 9, exit("crashed")),
+          agent("works", "working", 1),
+          agent("waiting", "exited", 9, { ready: false }),
+        ]),
+        said: inbox([lost("stopped"), lost("resting"), lost("crashed"), lost("works"), mine("waiting", "Run lint.", 4)]),
+      }),
+      noActions,
+    );
+    for (const id of ["stopped", "resting", "crashed", "works"]) {
+      // One that rests says so before it, as before its other words (#3928).
+      const line = rowOf(screen, id)?.querySelector(".work-row__words");
+      expect(id === "resting" ? line?.lastChild?.textContent : line?.textContent).toBe(t("work.conversations.deliveryUnconfirmed"));
+      expect(line?.textContent).not.toContain("Run lint.");
+      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
+      expect(rowOf(screen, id)?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+    }
+    // A screen reader still hears that its agent isn't running, beside its name.
+    expect(spoken(rowOf(screen, "stopped"))).toBe(`, ${t("work.row.notRunning")}`);
+    expect(spoken(rowOf(screen, "crashed"))).toBe(`, ${t("home.needsYou.unexpectedExit")}`);
+    expect(spoken(rowOf(screen, "works"))).toBeUndefined();
+    // A message that only waits says so as before.
+    expect(words(screen, "waiting")).toBe(t("work.row.notRunningMessageWaits"));
+  });
+
+  it("says that its agent's last turn was stopped, in place of the newest words (#4436)", () => {
+    const atMs = NOW - 5 * MINUTE;
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([
+          agent("stopped", "waiting", 9, { presentation: { stoppedAtMs: atMs } }),
+          agent("rests", "exited", 9, { presentation: { stoppedAtMs: atMs, restingSinceMs: atMs } }),
+        ]),
+        said: inbox(["stopped", "rests"].map((id) => ({ ...mine(id, "Ship it?", 5), messagesReceived: true }))),
+      }),
+      noActions,
+      NOW,
+    );
+    // Also at rest it says only that, as the desktop's row does.
+    for (const id of ["stopped", "rests"]) expect(words(screen, id)).toBe(t("work.row.stopped"));
   });
 
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {

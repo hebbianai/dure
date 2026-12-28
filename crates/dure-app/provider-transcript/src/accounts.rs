@@ -83,6 +83,9 @@ pub fn read_newest(
     transcript_from_file(&path, provider, conversation_id, parse)
 }
 
+/// Why a conversation without a file has nothing to read.
+pub const CONVERSATION_NOT_FOUND: &str = "provider conversation was not found";
+
 /// The most recently written file of an exact conversation. A directory a
 /// profile link resolves to that was already searched is not searched again.
 /// Pi has no account profiles: its sessions are where it keeps them.
@@ -141,18 +144,17 @@ pub fn newest_conversation_file(
                 .map(|path| (mtime(&path), path)),
             _ => find_codex_conversation(&canonical, conversation_id, 0, &mut 0),
         };
-        if let Some((modified, path)) = found {
-            if newest
+        if let Some((modified, path)) = found
+            && newest
                 .as_ref()
                 .is_none_or(|(current, _)| modified > *current)
-            {
-                newest = Some((modified, path));
-            }
+        {
+            newest = Some((modified, path));
         }
     }
     newest
         .map(|(_, path)| path)
-        .ok_or_else(|| "provider conversation was not found".to_string())
+        .ok_or_else(|| CONVERSATION_NOT_FOUND.to_string())
 }
 
 #[cfg(test)]

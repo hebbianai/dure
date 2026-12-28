@@ -28,14 +28,22 @@ export function useWorkAccountSwitch(agent: Agent, failedAtMs?: number) {
 			: undefined,
 		port: {
 			...moves,
-			switch: (...move: Parameters<typeof moves.switch>) =>
-				usageLimitHandoffState.settleBy(
+			switch: (...move: Parameters<typeof moves.switch>) => {
+				const [credentialId, options] = move;
+				// Where it takes the agent, so that its arrival answers the failure
+				// when its own answer can't; keeping this login takes it nowhere.
+				const target =
+					credentialId !== null && !options?.keepCurrentLogin
+						? { provider: agent.provider, credentialId }
+						: undefined;
+				return usageLimitHandoffState.settleBy(
 					failedAtMs === undefined
-						? usageLimitHandoffState.beginAgain(agent.id)
-						: usageLimitHandoffState.begin(agent.id, failedAtMs),
+						? usageLimitHandoffState.beginAgain(agent.id, target)
+						: usageLimitHandoffState.begin(agent.id, failedAtMs, target),
 					() => moves.switch(...move),
-					move[1]?.stopAtRevision !== undefined,
-				),
+					options?.stopAtRevision !== undefined,
+				);
+			},
 			...(openSignIn && {
 				signIn: (account: AccountProfile) => void openSignIn({
 					action: { kind: "command", command: providerLoginCmd(agent.provider, account) },

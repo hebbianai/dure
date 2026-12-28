@@ -1,6 +1,7 @@
 // The rows of a conversation or a thread, in the order they are drawn:
 // day lines, the line where the reader's unread messages begin, messages
 // grouped by author, and an agent's milestones as compact event rows.
+import { type EarlierVersions, messageVersions } from "@/lib/team/messageVersions";
 import { knownMilestone } from "@/lib/team/milestoneKinds";
 import type {
 	PrincipalId,
@@ -35,6 +36,10 @@ export type TimelineRow =
 			/** It continues the author line of the message above it. */
 			grouped: boolean;
 			thread?: ThreadSummary;
+			/** The versions folded under it. */
+			versions?: EarlierVersions;
+			/** The number of its newest version, where that is another. */
+			newer?: number;
 	  }
 	| { kind: "milestone"; key: string; milestone: TeamMilestone };
 
@@ -96,9 +101,10 @@ export function timelineRows(
 		scope.kind === "conversation"
 			? threadRoot === undefined
 			: threadRoot === scope.root || seq === scope.root;
+	const versions = scope.kind === "conversation" ? messageVersions(messages, scope.viewer) : undefined;
 	const entries: Entry[] = [];
 	for (const [order, message] of messages.entries()) {
-		if (inScope(message.threadRoot, message.seq)) {
+		if (inScope(message.threadRoot, message.seq) && !versions?.folded.has(message.seq)) {
 			entries.push({ at: message.createdAtMs, order, message });
 		}
 	}
@@ -172,12 +178,16 @@ export function timelineRows(
 			message.ask?.response === undefined &&
 			message.createdAtMs - previous.createdAtMs < GROUP_WINDOW_MS;
 		const thread = summaries?.get(message.seq);
+		const earlier = versions?.under.get(message.seq);
+		const newer = versions?.newer.get(message.seq);
 		rows.push({
 			kind: "message",
 			key: `message:${message.seq}`,
 			message,
 			grouped,
 			...(thread ? { thread } : {}),
+			...(earlier ? { versions: earlier } : {}),
+			...(newer === undefined ? {} : { newer }),
 		});
 		previous = message;
 		if (isRoot) {

@@ -13,6 +13,20 @@ struct Fixture {
     linked: PathBuf,
 }
 
+#[cfg(windows)]
+#[test]
+fn a_path_as_git_writes_it_is_the_one_windows_resolved() {
+    let same = |one: &str, other: &str| same_path(Path::new(one), Path::new(other));
+    assert!(same("C:/Users/a/repo", r"\\?\C:\Users\a\repo"));
+    assert!(same("//server/share/repo", r"\\?\UNC\server\share\repo"));
+    assert!(same("//server/share/repo", r"\\server\share\repo"));
+    assert!(same("//?/C:/Users/a/repo", r"\\?\C:\Users\a\repo"));
+    assert!(same("//?/UNC/server/share/repo", r"\\server\share\repo"));
+    assert!(!same("C:/Users/a/repo", r"\\?\D:\Users\a\repo"));
+    assert!(!same("//server/share/repo", r"\\?\UNC\server\other\repo"));
+    assert!(!same("C:/Users/a/repo", r"\\?\C:\Users\a\repo\sub"));
+}
+
 pub(super) fn git(repository: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     command.arg("-C").arg(repository).args(args);
@@ -293,7 +307,10 @@ fn checkout_locations_distinguish_absent_paths_from_unresolved_locations() {
     assert_eq!(observed[1], serde_json::Value::Null);
     assert_eq!(
         observed[2]["canonicalPath"],
-        fixture.linked.canonicalize().unwrap().to_str().unwrap()
+        dunce::canonicalize(&fixture.linked)
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
 }
 
@@ -338,7 +355,10 @@ fn windows_capture_uses_the_ordinary_wire_path_and_removes_exactly() {
     let fixture = fixture();
     let captured = capture_git_checkout_instance_at(&fixture.repository, &fixture.linked).unwrap();
     assert!(!captured.canonical_path.starts_with(r"\\?\"));
-    assert_eq!(captured.canonical_path, fixture.linked.to_str().unwrap());
+    assert_eq!(
+        Path::new(&captured.canonical_path),
+        dunce::canonicalize(&fixture.linked).unwrap()
+    );
 
     assert_eq!(
         remove_git_checkout_instance_at(&fixture.repository, &captured)
@@ -612,8 +632,8 @@ fn same_path_replacement_from_another_repository_is_terminally_classified() {
 fn a_non_linked_exact_target_is_terminally_classified() {
     let fixture = fixture();
     let original = capture(&fixture.repository, &fixture.linked).unwrap();
-    let cause =
-        observe_checkout(Path::new(&original.git_common_dir), &fixture.repository).unwrap_err();
+    let common = canonical(Path::new(&original.git_common_dir), "common directory").unwrap();
+    let cause = observe_checkout(&common, &fixture.repository).unwrap_err();
     assert_eq!(cause.code, "worktree_not_linked");
 
     let error = exact_target_observation_error(cause);

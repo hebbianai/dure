@@ -38,6 +38,16 @@ pub(crate) async fn bring_result(
     }
 }
 
+/// The code a cloud refusal is recorded under. Local providers use the bare
+/// limit codes for their own words.
+pub(crate) fn named(code: &str) -> &str {
+    match code {
+        "usage_limit" => "cloud_usage_limit",
+        "rate_limit" => "cloud_rate_limit",
+        code => code,
+    }
+}
+
 /// Whether `provider` can stop a turn it runs in the cloud.
 pub(crate) fn stops(provider: &ProviderIdV1) -> bool {
     match provider.as_str() {
@@ -385,7 +395,7 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                     &binding,
                     &turn,
                     input,
-                    "Dure restarted while the turn was running.",
+                    dure_app::CodexCloudContactLostV1::RESTARTED,
                     // Without a client that can run nobody can ask.
                     executable(provider).is_ok() && place.as_ref().is_some_and(Result::is_ok),
                 )
@@ -422,7 +432,8 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                 _ => return Err(unsupported()),
             };
         self.runtime_registry
-            .register(binding.clone(), commands)
+            .register_attached(&self.conversation_service, &binding, commands)
+            .await
             .map_err(|_| conflict())?;
         Ok(binding)
     }

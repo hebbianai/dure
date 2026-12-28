@@ -10,9 +10,14 @@ import {
 } from "@/lib/usage/accountUsageSnapshots";
 import type { LoginCredits } from "@/lib/usage/registeredLoginUsage";
 import {
+	type SignedOutDetail,
+	formatSignedOutDetail,
+} from "@/lib/usage/signedOutDetail";
+import {
 	type NamedLimitMeter,
 	separateLimitReading,
 } from "@/lib/usage/usageMeter";
+import type { Provider } from "@/types";
 
 /** The usage resets the account's check last read (`available`). */
 export function codexResetCreditsLabel(
@@ -77,11 +82,11 @@ export function usageResetLabel(value: string | null): string | null {
 	return value ? t("usage.reset.standalone", { reset: value }) : null;
 }
 
-/** `line`, then when the limit resets: `reset` is the raw duration (`1d 2h`),
- * said here in the reader's language. */
-export function withInlineReset(line: string, reset: string | null): string {
-	const said = usageDurationLabel(reset);
-	return said ? `${line} ${t("usage.reset.inlineDotted", { reset: said })}` : line;
+/** When a limit resets, for a glance (`in 23 hr`): only the largest unit of
+ * the raw duration (`23h 27m`), so minutes show only under one hour. */
+export function usageResetsInLabel(value: string | null): string | null {
+	const [largest] = usageDurationParts(value);
+	return largest ? t("usage.reset.in", { reset: largest }) : null;
 }
 
 /** How a list shows a separate limit (a model's own budget): its weekly
@@ -91,6 +96,7 @@ export function withInlineReset(line: string, reset: string | null): string {
 export interface SeparateLimitView {
 	window: NamedLimitMeter["window"];
 	id: string;
+	name: string;
 	label: string;
 	pct: number;
 	resetLabel: string | null;
@@ -116,13 +122,12 @@ export function separateLimitView(
 	fallbackName: string,
 ): SeparateLimitView {
 	const reading = separateLimitReading(meter);
+	const name = reading.limitName ?? fallbackName;
 	return {
 		id: reading.limitId,
 		window: reading.window,
-		label: separateLimitLabel(
-			reading.window,
-			reading.limitName ?? fallbackName,
-		),
+		name,
+		label: separateLimitLabel(reading.window, name),
 		pct: reading.pct,
 		resetLabel: reading.resetLabel,
 	};
@@ -272,33 +277,17 @@ export function uncheckedUsageNote(
 	};
 }
 
-/** Tooltip lines for separate limits: each window the provider reports,
- * with its reset. */
-export function separateLimitTipLines(
-	meters: readonly NamedLimitMeter[],
-	fallbackName: string,
-): string[] {
-	return meters.flatMap((meter) => {
-		const model = meter.limitName ?? fallbackName;
-		const pct = Math.round(meter.pct ?? 0);
-		const primary =
-			meter.window === "weekly"
-				? t("usage.limit.tipModelWeeklyPct", { model, pct })
-				: meter.window === "5h"
-					? t("usage.limit.tipModelFiveHourPct", { model, pct })
-					: t("usage.limit.tipNamedPct", { model, pct });
-		const lines = [withInlineReset(primary, meter.resetLabel)];
-		if (meter.window === "5h" && meter.weeklyPct != null) {
-			lines.push(
-				withInlineReset(
-					t("usage.limit.tipModelWeeklyPct", {
-						model,
-						pct: Math.round(meter.weeklyPct),
-					}),
-					meter.weeklyResetLabel,
-				),
-			);
-		}
-		return lines;
+/** One signed-out account's status line in the current desktop locale, e.g.
+ * "Signed out since 10:41 PM. Claude refused the sign-in." */
+export function accountSignedOutText(
+	detail: SignedOutDetail | null | undefined,
+	provider: Provider,
+	nowMs?: number,
+): string {
+	return formatSignedOutDetail(detail, {
+		provider,
+		locale: currentLang(),
+		nowMs,
+		translate: t,
 	});
 }

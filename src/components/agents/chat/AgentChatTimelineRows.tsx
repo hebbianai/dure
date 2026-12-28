@@ -1,4 +1,4 @@
-import { Copy, Info } from "lucide-react";
+import { Info } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
@@ -6,8 +6,10 @@ import {
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow";
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
+import { ChatDeliveryUnconfirmed } from "@/components/agents/chat/ChatDeliveryUnconfirmed";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
+import { useChatCompaction } from "@/components/team/useAgentNow";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import {
@@ -19,6 +21,7 @@ import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
 import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
 import { viewedPicture } from "@/components/agents/chat/ChatMessageImages";
 import {
+	CompactionCaption,
 	UserBubble,
 	presentBubble,
 	readAgentMessageImage,
@@ -32,19 +35,12 @@ import { CodeBlock } from "@/components/common/CodeBlock";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
-import {
-	ChatTurnFailureActions,
-	recoveryMoveText,
-	useChatRecoveryMove,
-	useLatestTurnFailure,
-} from "@/components/agents/chat/ChatTurnFailureActions";
+import { TurnFooter } from "@/components/agents/chat/ChatTurnFooter";
 import { ErrorText } from "@/components/ui/error-text";
-import { IconButton } from "@/components/ui/icon-button";
 import {
 	type AgentChatActiveTurnV1,
 	type AgentChatProjectedRow,
 	type AgentChatTranscriptTailFacts,
-	type AgentChatTurnBlock,
 	projectAgentChatTranscript,
 	splitWaitingInputs,
 	transcriptTailFacts,
@@ -59,10 +55,7 @@ import type {
 	AgentTimelinePageV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
-import {
-	formatWorkedDuration,
-	opaqueJsonText,
-} from "@/lib/agents/chat/chatFormat";
+import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import {
 	presentLifecycleRow,
 	sessionExitDetail,
@@ -74,6 +67,7 @@ import {
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
+import { joinUnconfirmedDeliveries } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -84,7 +78,6 @@ import {
 	turnErrorDetail,
 } from "@/lib/agents/chat/turnFailureReason";
 import { messageLang, resolveText, t } from "@/lib/i18n";
-import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
@@ -234,11 +227,15 @@ function TimelineRow({
 	projected,
 	dimmed = false,
 	queued = false,
+	unconfirmed = false,
 }: {
 	projected: AgentChatProjectedRow;
 	dimmed?: boolean;
 	/** A person's message its agent has not taken up yet. */
 	queued?: boolean;
+	/** Dure's word that a delivery could not be confirmed stands under this
+	 * row (`joinUnconfirmedDeliveries`). */
+	unconfirmed?: boolean;
 }) {
 	const { body } = projected.timeline.item;
 	switch (body.type) {
@@ -250,13 +247,22 @@ function TimelineRow({
 					</div>
 				);
 			}
-			return (
+			const bubble = (
 				<UserBubble
 					markdown={body.markdown}
 					images={body.images}
 					dimmed={dimmed}
 					queued={queued}
 				/>
+			);
+			if (!unconfirmed) return bubble;
+			return (
+				<div>
+					{bubble}
+					<ChatDeliveryUnconfirmed
+						clientMessageId={projected.timeline.item.clientMessageId}
+					/>
+				</div>
 			);
 		}
 		case "goal_continuation":
@@ -337,6 +343,8 @@ function TimelineRow({
 		case "plan":
 			return <PlanRow body={body} rowKey={projected.key} />;
 		case "error":
+			// No bubble on the page to stand under: it says so alone.
+			if (unconfirmed) return <ChatDeliveryUnconfirmed />;
 			return (
 				<ChatAlert>
 					<span data-selectable>{resolveText(turnErrorDetail(body))}</span>
@@ -389,10 +397,10 @@ function TimelineRow({
 								{t("agents.chat.cloudContactLost.said")}
 								<span
 									data-selectable
-									lang={messageLang(lost.cause)}
+									lang={lost.causeCode ? undefined : messageLang(lost.cause)}
 									className="mt-0.5 block text-[0.92em]"
 								>
-									{lost.cause}
+									{lost.causeCode ? t(`agents.chat.cloudContactLost.cause.${lost.causeCode}`) : lost.cause}
 								</span>
 								<span className="mt-0.5 block">
 									{t(
@@ -418,10 +426,11 @@ function TimelineRow({
 				body.state === "turn_failed"
 					? parseTurnFailureReason(body.detail)
 					: undefined;
+			const failure = reason && presentTurnFailure(reason);
 			return (
 				<CenteredNotice>
-					<span className={lifecycle.failed ? "text-destructive" : undefined}>
-						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
+					<span className={failure?.atLimit ? "text-status-warn" : lifecycle.failed ? "text-destructive" : undefined}>
+						{failure ? t(failure.copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
 						<span
@@ -454,90 +463,6 @@ const TRANSCRIPT_GAP = {
 	turn: "pb-chat-turn",
 } as const;
 
-// A completed turn is the norm and stays quiet: the footer shows a real
-// worked-for duration when the turn ran a minute or longer, and a failed or
-// canceled outcome; success is never announced. A failure leads with Dure's
-// sentence and keeps the provider's own words muted on a line of their own
-// beneath it. The copy action appears on
-// hover or keyboard focus, after any words, so the words stay aligned with
-// the turn's text. With nothing else to show, the footer takes no row: it
-// overlays the turn separation below the turn's last row, so revealing the
-// action never moves the transcript.
-function TurnFooter({
-	turn,
-	actionable,
-}: {
-	turn: AgentChatTurnBlock;
-	/** Whether this turn's failure is the store's latest, which alone offers
-	 * what to do next. */
-	actionable: boolean;
-}) {
-	const failed = turn.state === "failed" ? turn.failure : undefined;
-	const move = useChatRecoveryMove(failed?.itemId);
-	const latest = useLatestTurnFailure(failed);
-	const failure = actionable ? latest : failed;
-	if (turn.state === "active") return null;
-	// The row after a turn Dure lost contact with says all there is to say.
-	const outcome =
-		turn.state === "completed" || turn.state === "contact_lost"
-			? null
-			: turn.state;
-	const worked =
-		turn.workedMs !== null && turn.workedMs >= 60_000
-			? formatWorkedDuration(turn.workedMs)
-			: null;
-	const facts = outcome !== null || worked !== null;
-	if (!facts && !turn.assistantMarkdown) return null;
-	return (
-		<div
-			data-agent-turn-footer
-			className={`flex flex-wrap items-center gap-x-1.5 text-[0.85em] text-muted-foreground ${
-				facts
-					? "not-first:mt-2 @2xl/chat:not-first:mt-2.5"
-					: "absolute bottom-0 left-0 h-chat-turn"
-			}`}
-		>
-			{worked && (
-				<span>{t("agents.chat.workedFor", { duration: worked })}</span>
-			)}
-			{outcome && (
-				<span
-					className={turn.state === "failed" ? "text-destructive" : undefined}
-				>
-					{failure
-						? t(failure.copy, failure.vars)
-						: t(`agents.chat.lifecycle.turn_${outcome}`)}
-				</span>
-			)}
-			{turn.assistantMarkdown && (
-				<IconButton
-					title={t("agents.chat.copyResponse")}
-					className="size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100"
-					onClick={() => void copyTextToClipboard(turn.assistantMarkdown)}
-				>
-					<Copy aria-hidden="true" />
-				</IconButton>
-			)}
-			{failure?.detail && (
-				<span
-					data-selectable
-					className="mt-0.5 basis-full break-words text-muted-foreground/80"
-				>
-					{resolveText(failure.detail)}
-				</span>
-			)}
-			{move && (
-				<span data-recovery-move className="mt-0.5 basis-full">
-					{recoveryMoveText(move)}
-				</span>
-			)}
-			{actionable && failure && (
-				<ChatTurnFailureActions failure={failure} />
-			)}
-		</div>
-	);
-}
-
 function rowAnchors(rows: readonly AgentChatProjectedRow[]): string {
 	return rows.flatMap((row) => row.revision.split("|")).join(" ");
 }
@@ -550,12 +475,14 @@ function isUserMessageRow(row: AgentChatProjectedRow): boolean {
 const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item,
 	lastUserKey,
+	unconfirmed,
 	shimmerTarget,
 	heldPrompts,
 	actionableFailureItemId,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
+	unconfirmed: ReadonlySet<string>;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 	/** The running turn's prompts its agent has not taken up yet
 	 * (`waitingPrompts`). */
@@ -597,6 +524,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 						isUserMessageRow(segment.row) &&
 						heldPrompts.has(segment.row.timeline.item.clientMessageId ?? "")
 					}
+					unconfirmed={unconfirmed.has(segment.row.key)}
 				/>
 			)}
 			{closesTurn && turn && (
@@ -629,6 +557,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 	onLoadOlder: () => Promise<void>;
 	renderPending?: (request: AgentPendingRequestV1) => ReactNode;
 }) {
+	const compaction = useChatCompaction(page.binding);
 	const { rows, waiting } = useMemo(
 		() => splitWaitingInputs(page.rows),
 		[page.rows],
@@ -638,9 +567,13 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => conversationPictures(rows, waiting, filesHost),
 		[rows, waiting, filesHost],
 	);
-	const transcript = useMemo(
-		() => projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
-		[rows, page.queuedInputs?.inputs],
+	const { blocks: transcript, under: unconfirmed } = useMemo(
+		() =>
+			joinUnconfirmedDeliveries(
+				projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
+				page.place,
+			),
+		[rows, page.queuedInputs?.inputs, page.place],
 	);
 	const heldPrompts = useMemo(
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
@@ -673,6 +606,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 					<TimelineHistoryItem
 						item={item}
 						lastUserKey={lastUserKey}
+						unconfirmed={unconfirmed}
 						shimmerTarget={activeTurnRunningTool}
 						heldPrompts={heldPrompts}
 						actionableFailureItemId={actionableFailureItemId}
@@ -682,6 +616,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		[
 			transcript,
 			lastUserKey,
+			unconfirmed,
 			activeTurnRunningTool,
 			heldPrompts,
 			actionableFailureItemId,
@@ -772,7 +707,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 			),
 		});
 	}
-	if (active) {
+	if (active || compaction) {
 		items.push({
 			key: "active",
 			content: (
@@ -784,7 +719,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 						activeTurnRunningTool === null &&
 						!heldPrompts.has(shimmerTurn.clientMessageId)
 					}
-					sinceMs={liveSinceMs}
+					compacting={compaction !== undefined}
+					sinceMs={compaction?.sinceMs ?? liveSinceMs}
 				/>
 			),
 		});
@@ -812,15 +748,17 @@ export const TranscriptContents = memo(function TranscriptContents({
 		content: null,
 	});
 	return (
-		<MessagePictures pictures={pictures}>
-			<AgentChatVirtualTimeline
-				key={JSON.stringify([
-					page.binding.interactionSessionId,
-					page.binding.timelineEpoch,
-				])}
-				header={header}
-				items={items}
-			/>
-		</MessagePictures>
+		<CompactionCaption.Provider value={compaction?.caption}>
+			<MessagePictures pictures={pictures}>
+				<AgentChatVirtualTimeline
+					key={JSON.stringify([
+						page.binding.interactionSessionId,
+						page.binding.timelineEpoch,
+					])}
+					header={header}
+					items={items}
+				/>
+			</MessagePictures>
+		</CompactionCaption.Provider>
 	);
 });

@@ -32,6 +32,17 @@ pub(crate) const CREATE_PULL_REQUEST_EVENTS_URL_INDEX: &str = "CREATE INDEX IF N
 pub(crate) const CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
     pull_request_events_agent_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId'))";
 
+// Keep both halves of a listing (subject to URLs, URLs to history) independent
+// of the number of pushes. The last check is a separate seek per URL.
+pub(crate) const CREATE_RUN_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_events_run_history_idx ON pull_request_events(run_operation_id) \
+    WHERE kind <> 'pr.checks'";
+pub(crate) const CREATE_AGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_events_agent_history_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId')) \
+    WHERE kind <> 'pr.checks'";
+pub(crate) const CREATE_URL_KIND_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_events_url_kind_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'), kind, sequence)";
+
 /// The observer reads only the Runs that changed since it last looked, so it
 /// never scans every Run the store has kept.
 pub(crate) const CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
@@ -42,12 +53,12 @@ pub(crate) const CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX: &str = "CREATE INDEX
 const MAX_RUNS_PER_READ: usize = 2048;
 
 impl SqliteDomainStore {
-    /// Record each event that is not recorded yet, in order, and return how
-    /// many were new. Every event is validated before any is written.
-    pub async fn record_pull_request_events(
+    /// Return the events actually appended so the observer can distinguish
+    /// new check results. Every event is validated before any is written.
+    pub async fn record_pull_request_events<'a>(
         &self,
-        events: &[PullRequestEventV1],
-    ) -> Result<usize, DomainStoreErrorV1> {
+        events: &'a [PullRequestEventV1],
+    ) -> Result<Vec<&'a PullRequestEventV1>, DomainStoreErrorV1> {
         let mut rows = Vec::with_capacity(events.len());
         for event in events {
             event.validate()?;
@@ -56,7 +67,7 @@ impl SqliteDomainStore {
             rows.push((event, source));
         }
         if rows.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let mut connection = self
             .pool
@@ -65,9 +76,34 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("record_pull_request_events", error))?;
         begin_immediate(&mut connection, "record_pull_request_events").await?;
         let result = async {
-            let mut recorded = 0;
-            for (event, source) in &rows {
-                recorded += sqlx::query(
+            let mut recorded = Vec::new();
+            for (event, source) in rows {
+                // Compare inside the write transaction, even if a different
+                // Run recorded the last result or this backend just restarted.
+                if let Some(checks) = &event.checks {
+                    let previous: Option<String> = sqlx::query_scalar(
+                        "SELECT json_extract(event_json, '$.checks') FROM pull_request_events \
+                         INDEXED BY pull_request_events_url_kind_idx WHERE kind = 'pr.checks' \
+                         AND json_extract(event_json, '$.pullRequest.url') = ?1 \
+                         ORDER BY sequence DESC LIMIT 1",
+                    )
+                    .bind(&event.pull_request.url)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|error| map_sqlx("read_pull_request_checks", error))?;
+                    let previous = previous
+                        .as_deref()
+                        .map(serde_json::from_str::<dure_app::PullRequestChecksV1>)
+                        .transpose()
+                        .map_err(|error| serialization("pull request checks", error))?;
+                    if previous.as_ref() == Some(checks)
+                        || (previous.is_none()
+                            && checks.state == dure_app::PullRequestCheckStateV1::Running)
+                    {
+                        continue;
+                    }
+                }
+                let inserted = sqlx::query(
                     "INSERT INTO pull_request_events \
                      (event_id, run_operation_id, kind, occurred_at_ms, event_json) \
                      VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(event_id) DO NOTHING",
@@ -80,7 +116,10 @@ impl SqliteDomainStore {
                 .execute(&mut *connection)
                 .await
                 .map_err(|error| map_sqlx("write_pull_request_event", error))?
-                .rows_affected() as usize;
+                .rows_affected();
+                if inserted != 0 {
+                    recorded.push(event);
+                }
             }
             Ok(recorded)
         }
@@ -88,7 +127,7 @@ impl SqliteDomainStore {
         finish_transaction(&mut connection, "record_pull_request_events", result).await
     }
 
-    /// All events of the URLs observed for these Runs, in append order.
+    /// Lifecycle events and the last checks of each URL, in append order.
     /// Other Runs' events keep their original subjects. At most
     /// [`MAX_RUNS_PER_READ`] Runs are asked about; the rest are ignored.
     pub async fn pull_request_events_of_runs(
@@ -106,18 +145,20 @@ impl SqliteDomainStore {
         let runs = serde_json::to_string(&runs)
             .map_err(|error| serialization("pull request event runs", error))?;
         self.pull_request_history(
+            "pull_request_events_run_history_idx",
             "run_operation_id IN (SELECT value FROM json_each(?1))",
             &runs,
         )
         .await
     }
 
-    /// All events of the URLs observed for this Agent, across Runs.
+    /// Lifecycle events and the last checks of this Agent's URLs, across Runs.
     pub async fn pull_request_events_of_agent(
         &self,
         agent_id: &AgentIdV1,
     ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
         self.pull_request_history(
+            "pull_request_events_agent_history_idx",
             "json_extract(event_json, '$.subject.agentId') = ?1",
             agent_id.as_str(),
         )
@@ -128,18 +169,29 @@ impl SqliteDomainStore {
     /// histories by URL. A page can omit the Run that observed a later event.
     async fn pull_request_history(
         &self,
+        index: &'static str,
         subject: &'static str,
         value: &str,
     ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
-        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT sequence, event_json FROM pull_request_events \
-             WHERE json_extract(event_json, '$.pullRequest.url') IN (\
-                 SELECT json_extract(event_json, '$.pullRequest.url') FROM pull_request_events \
-                 WHERE ",
+        let query = format!(
+            "WITH urls(url) AS (
+                 SELECT DISTINCT json_extract(event_json, '$.pullRequest.url')
+                 FROM pull_request_events INDEXED BY {index}
+                 WHERE kind <> 'pr.checks' AND {subject}
+             )
+             SELECT sequence, event_json FROM pull_request_events INDEXED BY pull_request_events_url_kind_idx
+             WHERE kind IN ('pr.opened', 'pr.closed', 'pr.reopened', 'pr.merged')
+               AND json_extract(event_json, '$.pullRequest.url') IN (SELECT url FROM urls)
+             UNION ALL
+             SELECT sequence, event_json FROM pull_request_events WHERE sequence IN (
+                 SELECT (SELECT sequence FROM pull_request_events INDEXED BY pull_request_events_url_kind_idx
+                         WHERE kind = 'pr.checks' AND json_extract(event_json, '$.pullRequest.url') = urls.url
+                         ORDER BY sequence DESC LIMIT 1)
+                 FROM urls
+             )
+             ORDER BY sequence"
         );
-        query.push(subject).push(") ORDER BY sequence");
-        let rows = query
-            .build()
+        let rows = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(value)
             .fetch_all(&self.pool)
             .await
@@ -232,6 +284,198 @@ impl SqliteDomainStore {
     }
 }
 
+pub(crate) const CREATE_FOLLOWERS: &str = "CREATE TABLE IF NOT EXISTS agents_following_checks (
+    agent_id TEXT PRIMARY KEY NOT NULL
+)";
+pub(crate) const CREATE_DELIVERIES: &str = "CREATE TABLE IF NOT EXISTS pull_request_deliveries (
+    url TEXT NOT NULL,
+    head_commit TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    input_id TEXT,
+    PRIMARY KEY (url, head_commit)
+)";
+pub(crate) const CREATE_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_deliveries_agent_idx ON pull_request_deliveries(agent_id)";
+
+pub(crate) const CREATE_QUEUED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state IN ('queued','withdrawing')";
+
+impl SqliteDomainStore {
+    pub async fn check_branch(
+        &self,
+        agent: &AgentIdV1,
+    ) -> Result<Option<(String, String)>, DomainStoreErrorV1> {
+        sqlx::query_as(
+            "SELECT coalesce(json_extract(receipt_json,'$.checkoutRegistration.instance.gitCommonDir'),''),
+                    json_extract(receipt_json, '$.plan.request.worktree.branch') AS branch
+             FROM agent_spawn_receipts WHERE planned_agent_id=?1
+             AND json_extract(receipt_json, '$.plan.request.worktree.kind') IN ('dedicated','existing_checkout')
+             AND branch NOT IN ('','(detached)')",
+        ).bind(agent.as_str()).fetch_optional(&self.pool).await.map_err(delivery_error)
+    }
+
+    pub async fn follow_checks(
+        &self,
+        agent: &AgentIdV1,
+        on: bool,
+    ) -> Result<(), DomainStoreErrorV1> {
+        self.set_agent_switch(
+            agent,
+            if on {
+                "INSERT OR IGNORE INTO agents_following_checks VALUES (?1)"
+            } else {
+                "DELETE FROM agents_following_checks WHERE agent_id = ?1"
+            },
+            "follow_checks",
+        )
+        .await
+    }
+
+    pub async fn follows_checks(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM agents_following_checks WHERE agent_id = ?1)",
+        )
+        .bind(agent.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(delivery_error)
+    }
+
+    /// Only the opening assigns an open PR to a Run. A check or reopening may
+    /// have a different subject on the same branch.
+    pub async fn check_recipient(
+        &self,
+        url: &str,
+        head: &str,
+    ) -> Result<Option<(AgentIdV1, i64)>, DomainStoreErrorV1> {
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT f.agent_id, coalesce(d.attempt,0) FROM agents_following_checks f
+             LEFT JOIN pull_request_deliveries d ON d.url=?1 AND d.head_commit=?2
+             WHERE f.agent_id = (
+               SELECT json_extract(event_json, '$.subject.agentId') FROM pull_request_events
+               WHERE event_id = 'pr.opened:' || ?1)
+             AND coalesce(d.state,'') NOT IN ('told','uncertain','cancelled','withdrawing')",
+        )
+        .bind(url)
+        .bind(head)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(delivery_error)?
+        .map(|(id, attempt)| {
+            AgentIdV1::new(id)
+                .map(|agent| (agent, attempt))
+                .map_err(|e| corrupt_identifier("agent_id", e))
+        })
+        .transpose()
+    }
+
+    pub async fn check_delivery(
+        &self,
+        url: &str,
+        head: &str,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT state FROM pull_request_deliveries WHERE url=?1 AND head_commit=?2",
+        )
+        .bind(url)
+        .bind(head)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(delivery_error)
+    }
+
+    pub async fn record_check_delivery(
+        &self,
+        agent: &AgentIdV1,
+        url: &str,
+        head: &str,
+        state: &str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query(
+            "INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(url, head_commit) DO UPDATE SET state = excluded.state,
+               attempt = attempt + (excluded.state = 'withdrawn')
+             WHERE state <> excluded.state AND state NOT IN ('told','cancelled')
+             AND NOT (state='queued' AND excluded.state IN ('retry','unavailable','waiting_agent'))
+             AND (state<>'withdrawing' OR excluded.state IN ('told','uncertain','withdrawn'))",
+        )
+        .bind(url)
+        .bind(head)
+        .bind(agent.as_str())
+        .bind(state)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(delivery_error)
+    }
+
+    /// Remember the input before handing it to Chat. A runtime move can
+    /// then identify exactly which deliveries it cancels in the queue.
+    pub async fn queue_check_delivery(
+        &self,
+        url: &str,
+        head: &str,
+        input: &str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("UPDATE pull_request_deliveries SET state='queued', input_id=?3
+            WHERE url=?1 AND head_commit=?2 AND state IN ('waiting','waiting_agent','retry','unavailable')")
+            .bind(url).bind(head).bind(input).execute(&self.pool).await.map(|_|()).map_err(delivery_error)
+    }
+
+    pub async fn queued_check_deliveries(
+        &self,
+    ) -> Result<Vec<(AgentIdV1, String, String, i64, bool, Option<i64>)>, DomainStoreErrorV1> {
+        let rows = sqlx::query_as::<_, (String, String, String, i64, bool, Option<i64>)>(
+            "SELECT d.agent_id, url, head_commit, attempt, d.state='withdrawing', r.created_at_ms
+             FROM pull_request_deliveries d LEFT JOIN agent_spawn_receipts r ON r.planned_agent_id=d.agent_id
+             WHERE d.state IN ('queued','withdrawing')",
+        ).fetch_all(&self.pool).await.map_err(delivery_error)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, url, head, attempt, cancel, start)| {
+                Some((AgentIdV1::new(id).ok()?, url, head, attempt, cancel, start))
+            })
+            .collect())
+    }
+
+    /// One lookup for the page. Append order survives a clock change.
+    pub async fn check_followers(
+        &self,
+        agents: &[&str],
+    ) -> Result<
+        std::collections::BTreeMap<String, Option<(String, String, String)>>,
+        DomainStoreErrorV1,
+    > {
+        let ids = serde_json::to_string(agents).map_err(|e| serialization("check followers", e))?;
+        let rows = sqlx::query(
+            "SELECT f.agent_id, d.url, d.head_commit, d.state FROM agents_following_checks f
+             LEFT JOIN pull_request_deliveries d ON d.rowid = (
+                 SELECT max(rowid) FROM pull_request_deliveries WHERE agent_id = f.agent_id)
+             WHERE f.agent_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(delivery_error)?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get("agent_id"),
+                    row.get::<Option<String>, _>("url")
+                        .map(|url| (url, row.get("head_commit"), row.get("state"))),
+                )
+            })
+            .collect())
+    }
+}
+
+fn delivery_error(error: sqlx::Error) -> DomainStoreErrorV1 {
+    map_sqlx("pull_request_deliveries", error)
+}
+
 #[cfg(test)]
 mod tests {
     use dure_app::{
@@ -275,7 +519,8 @@ mod tests {
             store
                 .record_pull_request_events(&[opened.clone(), opened.clone()])
                 .await
-                .unwrap(),
+                .unwrap()
+                .len(),
             1
         );
         store.close().await;
@@ -286,7 +531,8 @@ mod tests {
             reopened
                 .record_pull_request_events(&[opened.clone(), merged.clone()])
                 .await
-                .unwrap(),
+                .unwrap()
+                .len(),
             1
         );
         reopened
@@ -541,6 +787,206 @@ mod tests {
             ["spawn-b"]
         );
         assert_eq!(changed.through_ms, Some(1250));
+    }
+
+    #[tokio::test]
+    async fn a_v106_store_gains_check_lookups_without_rewriting_events() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let opened = event(PullRequestEventKindV1::Opened, 12, "spawn-1");
+        store
+            .record_pull_request_events(std::slice::from_ref(&opened))
+            .await
+            .unwrap();
+        for statement in [
+            "DROP INDEX IF EXISTS pull_request_events_run_history_idx",
+            "DROP INDEX IF EXISTS pull_request_events_agent_history_idx",
+            "DROP INDEX IF EXISTS pull_request_events_url_kind_idx",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        sqlx::query("UPDATE store_metadata SET schema_version = 106")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        store.close().await;
+
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert!(migrated.schema_info().schema_version > 106);
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'pull_request_events' \
+             AND sql IS NOT NULL ORDER BY name"
+        ).fetch_all(&migrated.pool).await.unwrap();
+        assert_eq!(
+            indexes,
+            [
+                "pull_request_events_agent_history_idx",
+                "pull_request_events_agent_idx",
+                "pull_request_events_run_history_idx",
+                "pull_request_events_run_idx",
+                "pull_request_events_url_idx",
+                "pull_request_events_url_kind_idx",
+            ]
+        );
+        let events = migrated
+            .pull_request_events_of_runs(&[run("spawn-1")])
+            .await
+            .unwrap();
+        assert_eq!(events[0].event, opened);
+        assert_eq!(events[0].sequence, 1);
+        // The agent listing uses the remaining subject index.
+        assert_eq!(
+            migrated
+                .pull_request_events_of_agent(&opened.subject.agent_id)
+                .await
+                .unwrap(),
+            events
+        );
+    }
+
+    #[tokio::test]
+    async fn checks_are_compared_to_the_last_row_even_within_a_batch() {
+        use dure_app::{PullRequestCheckStateV1::*, PullRequestChecksV1};
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let opened = event(PullRequestEventKindV1::Opened, 12, "spawn-1");
+        let check = |at, state| {
+            PullRequestEventV1::observed_checks(
+                opened.pull_request.clone(),
+                opened.subject.clone(),
+                PullRequestChecksV1 {
+                    state,
+                    head_commit: "a".repeat(40),
+                },
+                at,
+            )
+        };
+        let batch = [
+            check(1, Running),
+            check(2, Failed),
+            check(3, Failed),
+            check(4, Running),
+            check(5, Failed),
+            check(6, Failed),
+        ];
+        store.record_pull_request_events(&batch).await.unwrap();
+        let times: Vec<i64> =
+            sqlx::query_scalar("SELECT occurred_at_ms FROM pull_request_events ORDER BY sequence")
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        assert_eq!(times, [2, 4, 5]);
+    }
+
+    #[tokio::test]
+    async fn two_observations_in_one_millisecond_list_the_last_by_sequence() {
+        use dure_app::{PullRequestCheckStateV1::*, PullRequestChecksV1};
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let opened = event(PullRequestEventKindV1::Opened, 12, "spawn-1");
+        let check = |state| {
+            PullRequestEventV1::observed_checks(
+                opened.pull_request.clone(),
+                opened.subject.clone(),
+                PullRequestChecksV1 {
+                    state,
+                    head_commit: "a".repeat(40),
+                },
+                30,
+            )
+        };
+        let batch = [opened.clone(), check(Failed), check(Passed)];
+        assert_eq!(
+            store
+                .record_pull_request_events(&batch)
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        let rows = store
+            .pull_request_events_of_runs(&[run("spawn-1")])
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].event, batch[2]);
+        let facts = dure_app::listed_pull_request_facts(&rows, |_| true);
+        assert_eq!(facts[0].checks.as_ref().unwrap().state, Passed);
+    }
+
+    #[tokio::test]
+    async fn listing_reads_one_check_per_url_after_two_hundred_pushes() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        // Both listing paths must run on the connection with the progress handler.
+        let store = store.contending_writer(&[]).await;
+        let opened = event(PullRequestEventKindV1::Opened, 12, "spawn-1");
+        let mut events = vec![opened.clone()];
+        for at in 100..300 {
+            events.push(PullRequestEventV1::observed_checks(
+                opened.pull_request.clone(),
+                opened.subject.clone(),
+                dure_app::PullRequestChecksV1 {
+                    state: dure_app::PullRequestCheckStateV1::Failed,
+                    head_commit: format!("{at:040x}"),
+                },
+                at,
+            ));
+        }
+        assert_eq!(
+            store
+                .record_pull_request_events(&events)
+                .await
+                .unwrap()
+                .len(),
+            201
+        );
+        let steps = Arc::new(AtomicUsize::new(0));
+        let counter = steps.clone();
+        store
+            .pool
+            .acquire()
+            .await
+            .unwrap()
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1, move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        for rows in [
+            store
+                .pull_request_events_of_runs(&[run("spawn-1")])
+                .await
+                .unwrap(),
+            store
+                .pull_request_events_of_agent(&opened.subject.agent_id)
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].event, opened);
+            assert_eq!(rows[1].event, events[200]);
+        }
+        // A full walk of the 200 rows in either query costs more than this
+        // even if only a single check survives the filter.
+        let steps = steps.load(Ordering::Relaxed);
+        assert!(
+            (1..500).contains(&steps),
+            "both listings took {steps} SQLite VM steps"
+        );
     }
 
     #[tokio::test]

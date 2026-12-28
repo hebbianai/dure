@@ -45,6 +45,10 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.takeDownPerson": "Take down this message by “{person}” (@{handle}) in “{channel}” of “{workspace}”?",
 	"team.message.takeDownAgent": "Take down this message by an agent in “{channel}” of “{workspace}”?",
 	"team.message.takeDownConfirm": "Take down",
+	"team.versions": "{count} earlier versions",
+	"team.versions.one": "1 earlier version",
+	"team.versions.some": "Earlier versions",
+	"team.versions.newer": "Go to the newer version",
 	"team.thread.title": "Thread",
 	"team.thread.replies": "{count} replies",
 	"team.thread.replies.one": "1 reply",
@@ -489,5 +493,6 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.receipt.answered": "Answered",
 	"team.message.receipt.waits": "Your message waits",
 	"team.notDelivered.unconfirmed": "{agent} may not have received this. You can send it again.",
+	"team.notDelivered.compacting": "{agent} reads it once it has compacted.",
 	"team.notDelivered.waiting": "{agent} hasn't taken this yet.",
 };

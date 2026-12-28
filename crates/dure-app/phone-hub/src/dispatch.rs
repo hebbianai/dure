@@ -21,8 +21,8 @@ use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
 use super::{
     agent_chat, agent_mute, agent_read, agent_remove, agent_setting, attach, catalog, conversation,
-    conversation_watch, file_diff, folder_browser, git_status, personal, prompt_images, push,
-    session_account, session_file, start_agent,
+    conversation_watch, fault_choice, file_diff, folder_browser, git_status, personal,
+    prompt_images, push, session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
@@ -117,6 +117,9 @@ pub(super) fn serve(
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
+            fault_choice::present(&mut catalog, hub.fault_choices, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             // The control plane always installs the screen link alongside the
             // personal backend, even with no linked servers. Only the backend
             // is needed to offer personal messages.
@@ -171,7 +174,14 @@ pub(super) fn serve(
             writable,
             box_id,
             attach_outcome,
-        } => attach::serve(tls, hub, writable, &box_id, attach_outcome),
+        } => attach::serve(
+            tls,
+            hub,
+            &device.device_id,
+            writable,
+            &box_id,
+            attach_outcome,
+        ),
 
         // Push
         HubRequest::UpdatePushSubscriptionV1 { subscription } => write_frame(
@@ -399,6 +409,16 @@ pub(super) fn serve(
             )),
             "setting_answer",
         ),
+        HubRequest::SettleFaultV1 { attempt_id, go_on } => write_frame(
+            &mut tls,
+            dure_hub_protocol::fault_choice::encode(&fault_choice::answer(
+                hub.fault_choices,
+                &attempt_id,
+                go_on,
+                &hub.permission,
+            )),
+            "fault_choice_answer",
+        ),
         HubRequest::RemoveAgentV1 {
             agent_id,
             action_id,
@@ -429,20 +449,38 @@ pub(super) fn serve(
             session_id,
             limit,
             after,
-        } => write_frame(
-            &mut tls,
-            dure_hub_protocol::conversation::encode_transcript(&conversation::answer_transcript(
+        } => {
+            let route = hub.box_route(&box_id);
+            let is_local = route == conversation::BoxRoute::Local;
+            let result = conversation::answer_transcript(
                 hub.conversations,
-                hub.box_route(&box_id),
+                route,
                 conversation::TranscriptRequest {
                     workspace_id,
-                    session_id,
+                    session_id: session_id.clone(),
                     limit,
                     after,
                 },
-            )),
-            "conversation",
-        ),
+            );
+            if is_local
+                && matches!(
+                    result.outcome,
+                    dure_hub_protocol::conversation::TranscriptOutcome::Transcript
+                        | dure_hub_protocol::conversation::TranscriptOutcome::Appended
+                        | dure_hub_protocol::conversation::TranscriptOutcome::Unchanged
+                )
+                && let Some(notices) = hub.notices
+            {
+                notices
+                    .activity()
+                    .record_read(&device.device_id, &session_id);
+            }
+            write_frame(
+                &mut tls,
+                dure_hub_protocol::conversation::encode_transcript(&result),
+                "conversation",
+            );
+        }
         HubRequest::ConversationImageV1 {
             box_id,
             workspace_id,
@@ -512,23 +550,38 @@ pub(super) fn serve(
             text,
             expected_terminal_epoch,
             expected_conversation_id,
-        } => write_frame(
-            &mut tls,
-            dure_hub_protocol::conversation::encode_prompt(&conversation::answer_prompt(
+        } => {
+            let route = hub.box_route(&box_id);
+            let is_local = route == conversation::BoxRoute::Local;
+            let result = conversation::answer_prompt(
                 hub.conversations,
-                hub.box_route(&box_id),
+                route,
                 conversation::PromptRequest {
                     workspace_id,
-                    session_id,
+                    session_id: session_id.clone(),
                     text,
                     expected_terminal_epoch,
                     expected_conversation_id,
                     attachments: Vec::new(),
                 },
                 &hub.permission,
-            )),
-            "prompt_result",
-        ),
+            );
+            if is_local
+                && matches!(
+                    result.state,
+                    dure_hub_protocol::conversation::AgentPromptState::WrittenToPty
+                        | dure_hub_protocol::conversation::AgentPromptState::Unknown
+                )
+                && let Some(notices) = hub.notices
+            {
+                notices.activity().record_prompt(&session_id);
+            }
+            write_frame(
+                &mut tls,
+                dure_hub_protocol::conversation::encode_prompt(&result),
+                "prompt_result",
+            );
+        }
         // The pictures follow the greeting: read before the answer.
         HubRequest::AgentPromptV2 {
             box_id,
@@ -539,15 +592,17 @@ pub(super) fn serve(
             expected_conversation_id,
             images,
         } => {
+            let route = hub.box_route(&box_id);
+            let is_local = route == conversation::BoxRoute::Local;
             let result = prompt_images::answer(
                 hub.conversations,
-                hub.box_route(&box_id),
+                route,
                 hub.attachments,
                 hub.prompt_image_budget,
                 &device.device_id,
                 conversation::PromptRequest {
                     workspace_id,
-                    session_id,
+                    session_id: session_id.clone(),
                     text,
                     expected_terminal_epoch,
                     expected_conversation_id,
@@ -557,6 +612,16 @@ pub(super) fn serve(
                 &mut tls,
                 &hub.permission,
             );
+            if is_local
+                && matches!(
+                    result.state,
+                    dure_hub_protocol::conversation::AgentPromptState::WrittenToPty
+                        | dure_hub_protocol::conversation::AgentPromptState::Unknown
+                )
+                && let Some(notices) = hub.notices
+            {
+                notices.activity().record_prompt(&session_id);
+            }
             write_frame(
                 &mut tls,
                 dure_hub_protocol::conversation::encode_prompt(&result),
@@ -652,12 +717,14 @@ pub(super) fn serve(
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }) => {
             let route = |box_id: &str| hub.box_route(box_id);
-            if let Some(framed) = agent_chat::answer_request(
+            if let Some(framed) = agent_chat::answer_request_for_device(
                 hub.agent_chats,
                 route,
                 &request,
                 &hub.permission,
                 shows_chat_diffs,
+                &device.device_id,
+                hub.notices.map(|notices| notices.as_ref()),
             ) {
                 write_frame(&mut tls, framed, "chat_answer");
             }

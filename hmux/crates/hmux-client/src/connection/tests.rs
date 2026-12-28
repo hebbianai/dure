@@ -198,6 +198,38 @@ fn attach_handshake_deadline_bounds_a_peer_that_sends_no_first_byte() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
+/// The Host reads the Hello, closes, and says nothing.
+#[cfg(all(unix, feature = "local-runtime"))]
+#[test]
+fn a_host_that_closes_before_it_answers_is_worth_another_attach() {
+    use hmux_local_platform::transport::fd::{FdFrameReader, UnixSocketFrameWriter};
+    use std::os::unix::net::UnixStream;
+
+    #[derive(Debug)]
+    struct NoopInterrupt;
+    impl TransportInterrupt for NoopInterrupt {
+        fn interrupt(&self) {}
+    }
+
+    let (client, mut host) = UnixStream::pair().unwrap();
+    let reader = FdFrameReader::new(client.try_clone().unwrap());
+    let writer = UnixSocketFrameWriter::new(client);
+    let host_thread = std::thread::spawn(move || codec().read_for_dispatch(&mut host).is_ok());
+
+    let error = LocalConnection::attach_over_transport(
+        AttachedTransport::relayed(Box::new(reader), Box::new(writer), Arc::new(NoopInterrupt)),
+        fence(),
+        "attach-secret".to_string(),
+        ConnectionOptions::new(LocalAttachRole::Observer, None),
+    )
+    .map(drop)
+    .expect_err("a Host that says nothing attaches nothing");
+
+    assert!(host_thread.join().unwrap(), "the Host read the Hello");
+    assert_eq!(error.code(), "hmux_unexpected_frame");
+    assert_eq!(error.retry_directive(), crate::RetryDirective::Reconnect);
+}
+
 /// The HelloAck and the snapshot after it share one absolute handshake
 /// deadline.
 ///
@@ -1556,6 +1588,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
         },
         attention: AgentRuntimeAttention::None,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: revision - 7,
@@ -1669,6 +1702,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         activity: AgentRuntimeActivity::Working,
         attention: AgentRuntimeAttention::None,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: 0,
@@ -1804,6 +1838,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -1910,6 +1945,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
         },
         attention: AgentRuntimeAttention::None,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: revision - 7,
@@ -2035,6 +2071,90 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
     };
     assert_eq!(runtime.revision, 9);
     assert_eq!(runtime.observed_through_output_seq, 2);
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn runtime_state_only_requires_a_confirming_read_only_ack() {
+    let mut ack = hello_ack(&["agent_runtime_state_v1"]);
+    let attach = |ack| {
+        let (transport, _host) = relayed_transport(&[frame(1, FrameBody::HelloAck(ack))]);
+        LocalConnection::attach_over_transport(
+            transport,
+            fence(),
+            "secret".into(),
+            ConnectionOptions::runtime_state_only(),
+        )
+    };
+    assert!(matches!(
+        attach(ack.clone()),
+        Err(ClientError::MissingCapability {
+            capability: "agent_runtime_state_only_v1"
+        })
+    ));
+    ack.selected_capabilities
+        .push("agent_runtime_state_only_v1".into());
+    ack.lifecycle = LifecycleState::Controlling;
+    assert!(matches!(
+        attach(ack),
+        Err(ClientError::InconsistentStream { .. })
+    ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn runtime_state_only_commits_at_ack_and_advances_without_a_viewport() {
+    use hmux_session_protocol::{
+        ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+    };
+    let ack = hello_ack(&[
+        "agent_runtime_state_only_v1",
+        "agent_runtime_state_v1",
+        "provider_conversation_identity_v1",
+    ]);
+    let (transport, mut host) = relayed_transport(&[frame(1, FrameBody::HelloAck(ack))]);
+    let mut connection = LocalConnection::attach_over_transport(
+        transport,
+        fence(),
+        "secret".into(),
+        ConnectionOptions::runtime_state_only()
+            .with_optional_capabilities(&["provider_conversation_identity_v1"]),
+    )
+    .unwrap();
+    assert_eq!(connection.attach_replay(), &AttachReplay::RuntimeStateOnly);
+    assert!(connection.initial_snapshot().is_none());
+    assert!(matches!(
+        connection.require_initial_snapshot(),
+        Err(ClientError::InconsistentStream {
+            reason: "This attach has no seeding snapshot"
+        })
+    ));
+    assert!(connection.initial_terminal_state().is_none());
+    assert!(connection.terminal_projection_handle().is_err());
+    assert!(connection.terminal_input_writer_capability().is_none());
+    let request = host.read_frame(&codec()).unwrap().unwrap();
+    let FrameBody::Hello(hello) = &request.frame().body else {
+        panic!("missing hello")
+    };
+    assert!(hello.requests_runtime_state_only() && hello.valid_runtime_state_request());
+    let identity =
+        FrameBody::ProviderConversationIdentity(ProviderConversationIdentityProjection {
+            fence: fence(),
+            revision: 1,
+            observed_through_output_seq: 500,
+            provider_id: "codex".into(),
+            conversation_id: "conversation".into(),
+            source: ProviderConversationIdentitySource::ProviderEvent,
+        });
+    host.write_frame(&codec().encode(&frame(2, identity.clone())).unwrap())
+        .unwrap();
+    assert_eq!(connection.read_body().unwrap(), identity);
+    host.write_frame(&codec().encode(&frame(3, identity)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        connection.read_body(),
+        Err(ClientError::InconsistentStream { .. })
+    ));
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -3385,6 +3505,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         activity: AgentRuntimeActivity::Working,
                         attention: AgentRuntimeAttention::None,
                         attention_since_unix_ms: None,
+                        compacting_since_unix_ms: None,
                         attention_id: None,
                         source: AgentRuntimeStateSource::ProviderEvent,
                         turn_completed_count: 0,
@@ -6468,6 +6589,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -6587,6 +6709,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,

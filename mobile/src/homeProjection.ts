@@ -3,6 +3,7 @@ import { compareWaitStart } from "@/lib/agents/agentResult";
 import { type AgentRowModel, agentRowModel, agentRowStatus } from "@/lib/agents/agentRowModel";
 import {
 	type AgentDisplayState,
+	isFailedDisplayState,
 	recoveryAdjustedDisplayState,
 	restingMarkState,
 	shownAgentState,
@@ -59,15 +60,26 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** The person muted this agent's notifications, as its computer says. */
 	readonly notificationsMuted?: boolean;
 	/** When the computer's backend continues the agent by itself after its
-	 * usage limit resets, while it waits for that. */
+	 * usage limit resets or a passing fault, while it waits for that. */
 	readonly continuesAtMs?: number;
-	/** When the agent's model group's usage limit resets while recovery is off
-	 * and nothing continues it by itself (#2170). */
+	/** That it goes on by itself after a fault that passes (#4529), as its
+	 * computer says, and why it was cut off (`goesOnAfterFault`). */
+	readonly recoveryFault?: SessionPresentation["recoveryFault"];
+	/** When the usage limit that stopped the agent resets: a terminal agent's
+	 * that nothing continues by itself (#2170), also at Claude's own limit
+	 * dialog (#4708), or a Chat agent's (#4588). */
 	readonly limitResetsAtMs?: number;
+	/** The model the agent can go on with while it stands on its model group's
+	 * limit (#4621), as its computer chose it. */
+	readonly goOnWithModel?: SessionPresentation["goOnWithModel"];
 	/** Since when the agent rests (#3928), as its computer says: a message
 	 * wakes it. */
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: SessionPresentation["settledAtMs"];
+	readonly stoppedAtMs?: SessionPresentation["stoppedAtMs"];
+	/** Nobody knows yet how the agent's last turn in a cloud ended, as its
+	 * computer says: one that ended keeps its place (#4607). */
+	readonly cloudTurnUnconfirmed?: true;
 	/** Why the computer's recovery keeps that waiting agent on its own
 	 * account, and the account it waits for. A reason this phone does not
 	 * know reads as a plain wait. */
@@ -320,7 +332,7 @@ function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined 
 /** The agent rests, and its last turn had failed (#3928): it needs its person
  * as it did before the rest, and writing to it wakes it. */
 export function restsAfterFailure(view: Pick<HomeRow, "displayState" | "restingSinceMs">): boolean {
-	return view.restingSinceMs !== undefined && view.displayState === "error";
+	return view.restingSinceMs !== undefined && isFailedDisplayState(view.displayState);
 }
 
 /**
@@ -337,7 +349,14 @@ function reportedDisplayState(
 	const source = view.row.source;
 	if (!source.reachable) return undefined;
 	if (lifecycleDisplayState(source.session.lifecycle) === "exited")
-		return shownAgentState("exited", restsAfterFailure(view) || undefined);
+		return shownAgentState(
+			"exited",
+			restsAfterFailure(view)
+				? view.displayState === "limit"
+					? "limit"
+					: true
+				: undefined,
+		);
 	return view.displayState
 		? recoveryAdjustedDisplayState(view.displayState, view.continuesAtMs)
 		: undefined;
@@ -380,6 +399,18 @@ export function homeRowDisplayState(
 		reportedDisplayState(view) ??
 		(lifecycle !== "exited" && unreported(view) ? "unknown" : lifecycle);
 	return restingMarkState(state, view.row.source.reachable ? view.restingSinceMs : undefined);
+}
+
+/** That the row's agent goes on by itself after a fault that passes (#4529),
+ * with why it was cut off, and when. Without a time it goes on once its
+ * provider answers: a time that has passed says no more. */
+export function goesOnAfterFault(
+	view: HomeRow,
+	nowMs: number,
+): (NonNullable<HomeRow["recoveryFault"]> & { readonly atMs?: number }) | undefined {
+	const { recoveryFault, continuesAtMs } = view;
+	if (!recoveryFault || !view.row.source.reachable || homeRowDisplayState(view) !== "waiting") return undefined;
+	return { ...recoveryFault, ...(continuesAtMs !== undefined && continuesAtMs > nowMs ? { atMs: continuesAtMs } : {}) };
 }
 
 /**
@@ -529,10 +560,11 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 			// A hub route must vouch for its own conversation, even if the
 			// first computer to describe this session used a different route.
 			...(source.kind === "hub" && last !== shown && {
-				settledAtMs: last && last.agentId === shown?.agentId && last.displayState === shown?.displayState
-					? last.settledAtMs : undefined,
+				...(last && last.agentId === shown?.agentId && last.displayState === shown?.displayState
+					? { settledAtMs: last.settledAtMs, stoppedAtMs: last.stoppedAtMs }
+					: { settledAtMs: undefined, stoppedAtMs: undefined }),
 			}),
-			...(presentation && restsAfterFailure(presentation) && { settledAtMs: undefined }),
+			...(presentation && restsAfterFailure(presentation) && { settledAtMs: undefined, stoppedAtMs: undefined }),
 			...(asksLead ? { asksLead, displayState: "waiting" as const } : {}),
 			...lentTo(row, arranged),
 			desktopId: row.hostGroup ? hostGroupId(row.hostGroup) : seat?.desktop,
@@ -594,7 +626,11 @@ export function sessionLimitResetMs(
 	for (const hub of Object.values(hubs)) {
 		if (!hub.reachable) continue;
 		const presentation = hub.sessions.find((session) => session.session_id === sessionId)?.presentation;
-		if (presentation?.displayState === "error" && presentation.limitResetsAtMs !== undefined) {
+		if (
+			presentation &&
+			isFailedDisplayState(presentedDisplayState(presentation)) &&
+			presentation.limitResetsAtMs !== undefined
+		) {
 			return presentation.limitResetsAtMs;
 		}
 	}

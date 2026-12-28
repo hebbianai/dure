@@ -189,6 +189,7 @@ fn startup_gate_report() -> hmux_client::AgentStateReport {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     }
 }
 
@@ -721,6 +722,7 @@ mod launch_prompt_tests {
             activity,
             attention,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: (attention != Attention::None).then(|| "attention-1".into()),
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: turns.into(),
@@ -1047,6 +1049,7 @@ mod permission_tests {
             prelaunch_command: prelaunch_command
                 .map(|command| dure_app::WorkflowSessionPrelaunchCommandV1::new(command).unwrap()),
             first_run_prompts: Vec::new(),
+            unattended: false,
         }
     }
 

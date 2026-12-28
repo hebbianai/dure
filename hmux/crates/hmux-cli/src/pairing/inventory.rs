@@ -78,9 +78,8 @@ pub(crate) struct InventoryHost {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ExportedRegistry {
-    #[serde(default)]
-    ssh_hosts: Option<Vec<ExportedHost>>,
+struct ExportedRegistry<T> {
+    ssh_hosts: Option<Vec<T>>,
 }
 
 #[derive(Deserialize)]
@@ -178,8 +177,50 @@ fn resolve_app_channel(
     Ok(value.into())
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct PairingInventory {
+    /// The desktop app's exported host inventory.
+    #[arg(long, value_name = "PATH")]
+    inventory: Option<PathBuf>,
+
+    /// Pair only these SSH host IDs. Omit for all configured servers, or pass
+    /// --host-ids without values for none. Does not select this computer.
+    #[arg(long, value_name = "ID", num_args = 0..)]
+    pub(super) host_ids: Option<Vec<String>>,
+}
+
+impl PairingInventory {
+    /// Resolve the choice once, before opening a listener or recording a key.
+    pub(crate) fn load(self) -> Result<(PathBuf, Vec<InventoryHost>), CliError> {
+        let path = match self.inventory {
+            Some(path) => path,
+            None => default_inventory_path()?,
+        };
+        let hosts = read_hosts(&path, self.host_ids.as_deref())?;
+        Ok((path, hosts))
+    }
+}
+
 /// Reads every SSH host the desktop app has configured.
 pub(crate) fn load_configured_hosts(path: &Path) -> Result<Vec<InventoryHost>, CliError> {
+    read_hosts(path, None)
+}
+
+pub(super) fn selected_host<'a>(
+    hosts: &'a [InventoryHost],
+    id: &str,
+) -> Result<&'a InventoryHost, CliError> {
+    let mut matches = hosts.iter().filter(|host| host.id == id);
+    let host = matches
+        .next()
+        .ok_or_else(|| CliError(format!("unknown SSH host ID '{id}'")))?;
+    if matches.next().is_some() {
+        return Err(CliError(format!("ambiguous SSH host ID '{id}'")));
+    }
+    Ok(host)
+}
+
+fn read_hosts(path: &Path, ids: Option<&[String]>) -> Result<Vec<InventoryHost>, CliError> {
     let raw = std::fs::read(path).map_err(|error| {
         CliError(format!(
             "pairing could not read the desktop app's host inventory at {}: {error}\n\
@@ -188,12 +229,43 @@ pub(crate) fn load_configured_hosts(path: &Path) -> Result<Vec<InventoryHost>, C
             path.display()
         ))
     })?;
-    let registry: ExportedRegistry = serde_json::from_slice(&raw).map_err(|error| {
+    let parse_error = |error: serde_json::Error| {
         CliError(format!(
             "pairing could not parse the desktop app's host inventory at {}: {error}",
             path.display()
         ))
-    })?;
+    };
+    // Only selected rows need valid SSH settings. With no selection, keep
+    // the original typed deserialization, including its error locations.
+    let registry: ExportedRegistry<ExportedHost> = if let Some(ids) = ids {
+        let mut registry: ExportedRegistry<serde_json::Value> =
+            serde_json::from_slice(&raw).map_err(parse_error)?;
+        if let Some(rows) = &mut registry.ssh_hosts {
+            for id in ids {
+                let mut matches = rows.iter().filter(|row| row["id"] == *id);
+                if matches.next().is_none() {
+                    return Err(CliError(format!("unknown SSH host ID '{id}'")));
+                }
+                if matches.next().is_some() {
+                    return Err(CliError(format!("ambiguous SSH host ID '{id}'")));
+                }
+            }
+            rows.retain(|row| ids.iter().any(|id| row["id"] == *id));
+        }
+        ExportedRegistry {
+            ssh_hosts: registry
+                .ssh_hosts
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(serde_json::from_value)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()
+                .map_err(parse_error)?,
+        }
+    } else {
+        serde_json::from_slice(&raw).map_err(parse_error)?
+    };
     // `None` and `Some(vec![])` are different facts: the first is an app build
     // that predates this export and whose real host list is unknown; the second
     // is an owner with no servers configured. Only the second may proceed.
@@ -206,39 +278,38 @@ pub(crate) fn load_configured_hosts(path: &Path) -> Result<Vec<InventoryHost>, C
             path.display()
         ))
     })?;
-    hosts
-        .into_iter()
-        .map(|host| {
-            if host.host.trim().is_empty() || host.user.trim().is_empty() {
-                return Err(CliError(format!(
-                    "the desktop app's inventory lists host '{}' with no address or user",
-                    host.id
-                )));
-            }
-            let invocation = host
-                .ssh_config_alias
-                .and_then(|alias| {
-                    let alias = alias.trim();
-                    (!alias.is_empty()).then(|| alias.to_owned())
-                })
-                .map_or(SshInvocation::Explicit, SshInvocation::ConfigAlias);
-            Ok(InventoryHost {
-                name: if host.name.trim().is_empty() {
-                    host.host.clone()
-                } else {
-                    host.name
-                },
-                id: host.id,
-                host: host.host,
-                port: host.port,
-                user: host.user,
-                auth: host.auth.unwrap_or_else(|| "auto".into()),
-                key_path: host.key_path.filter(|path| !path.trim().is_empty()),
-                known_hosts_name: host.known_hosts_name.filter(|name| !name.trim().is_empty()),
-                target: HostTarget::Remote(invocation),
-            })
+    hosts.into_iter().map(inventory_host).collect()
+}
+
+fn inventory_host(host: ExportedHost) -> Result<InventoryHost, CliError> {
+    if host.host.trim().is_empty() || host.user.trim().is_empty() {
+        return Err(CliError(format!(
+            "the desktop app's inventory lists host '{}' with no address or user",
+            host.id
+        )));
+    }
+    let invocation = host
+        .ssh_config_alias
+        .and_then(|alias| {
+            let alias = alias.trim();
+            (!alias.is_empty()).then(|| alias.to_owned())
         })
-        .collect()
+        .map_or(SshInvocation::Explicit, SshInvocation::ConfigAlias);
+    Ok(InventoryHost {
+        name: if host.name.trim().is_empty() {
+            host.host.clone()
+        } else {
+            host.name
+        },
+        id: host.id,
+        host: host.host,
+        port: host.port,
+        user: host.user,
+        auth: host.auth.unwrap_or_else(|| "auto".into()),
+        key_path: host.key_path.filter(|path| !path.trim().is_empty()),
+        known_hosts_name: host.known_hosts_name.filter(|name| !name.trim().is_empty()),
+        target: HostTarget::Remote(invocation),
+    })
 }
 
 /// The laptop's own row. Present in every inventory: the owner's own machine is

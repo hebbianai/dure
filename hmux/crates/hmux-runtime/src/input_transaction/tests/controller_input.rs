@@ -974,16 +974,21 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
         InputAdmission::Ordinary.submit_write(true),
         SubmitWrite::OrdinaryText
     );
-    for (admitted, write) in [
-        (InputAdmission::Automated, SubmitWrite::Automated),
+    for (admitted, write, enter_alone) in [
         (
             admission(&existing_prompt(b"inbox message", "conversation-1")),
             SubmitWrite::Admitted,
+            SubmitWrite::Admitted,
         ),
-        (admission(&fresh_prompt(b"brief")), SubmitWrite::Brief),
+        (
+            admission(&fresh_prompt(b"brief")),
+            SubmitWrite::Brief,
+            SubmitWrite::Brief,
+        ),
         (
             guarded_admission(&draft_guarded(b"lane report", true)),
             SubmitWrite::Admitted,
+            SubmitWrite::AdmittedEnter,
         ),
         (
             InputAdmission::AttentionResponse(hmux_host::terminal_replay::AttentionResponse {
@@ -992,17 +997,16 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
                 arrived_at: std::time::Instant::now(),
             }),
             SubmitWrite::Admitted,
+            SubmitWrite::AdmittedEnter,
         ),
-        #[cfg(unix)]
-        (InputAdmission::Resubmit, SubmitWrite::Resubmit),
+        (
+            InputAdmission::Resubmit,
+            SubmitWrite::Resubmit,
+            SubmitWrite::Resubmit,
+        ),
     ] {
-        for text_before_submit in [false, true] {
-            assert_eq!(
-                admitted.submit_write(text_before_submit),
-                write,
-                "{admitted:?}"
-            );
-        }
+        assert_eq!(admitted.submit_write(true), write, "{admitted:?}");
+        assert_eq!(admitted.submit_write(false), enter_alone, "{admitted:?}");
     }
 }
 
@@ -1113,4 +1117,90 @@ fn an_option_chosen_with_an_arrow_answers_only_the_first_enter() {
             .controller_input_pending;
         assert_eq!(pending, Some(!settles), "{keys:?}");
     }
+}
+
+#[test]
+fn automated_down_and_enter_answers_startup_question_and_brief_still_arrives() {
+    use hmux_host::local_protocol::InputActor;
+
+    for keys in [
+        &[b"\x1b[B\r".as_slice()][..],
+        &[b"\x1b[B".as_slice(), b"\r"][..],
+    ] {
+        let mut host = host(false);
+        let mut scanner = SubmitScanner::default();
+        for chunk in keys {
+            let answer = apply_input_transaction_with_actor(
+                &mut host,
+                &fence(),
+                &mut scanner,
+                PtyInput::Bytes(chunk),
+                ControllerInputEffect::DraftCapable,
+                InputAdmission::Ordinary,
+                Some(InputActor::Automated),
+                |bytes| PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(())),
+            )
+            .unwrap();
+            assert_eq!(answer.outcome, InputTransactionOutcome::Written, "{keys:?}");
+        }
+        // Once the provider finishes starting and reports Waiting, the fresh
+        // brief must still be admitted and written.
+        host.observe_agent_runtime_state(
+            &fence(),
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+        )
+        .unwrap();
+        let brief = fresh_prompt(b"Check the build.");
+        let sent = apply_input_transaction(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            PtyInput::Structured(&brief),
+            ControllerInputEffect::DraftCapable,
+            admission(&brief),
+            |bytes| PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(())),
+        )
+        .unwrap();
+        assert_eq!(
+            sent.outcome,
+            InputTransactionOutcome::Written,
+            "automated startup answer must not spend the fresh brief: {keys:?}"
+        );
+    }
+}
+
+#[test]
+fn input_actor_override_treats_automated_and_unknown_as_non_person() {
+    use hmux_host::local_protocol::InputActor;
+
+    assert_eq!(InputAdmission::Ordinary.submit_person_override(None), None);
+    assert_eq!(
+        InputAdmission::Ordinary.submit_person_override(Some(InputActor::Person)),
+        None
+    );
+    assert_eq!(
+        InputAdmission::Ordinary.submit_person_override(Some(InputActor::Automated)),
+        Some(false)
+    );
+    assert_eq!(
+        InputAdmission::Ordinary.submit_person_override(Some(InputActor::Other)),
+        Some(false)
+    );
+
+    let existing = admission(&existing_prompt(b"hello", "conversation-1"));
+    assert_eq!(
+        existing.submit_person_override(Some(InputActor::Person)),
+        Some(true)
+    );
+    assert_eq!(
+        existing.submit_person_override(Some(InputActor::Automated)),
+        None
+    );
+    assert_eq!(
+        existing.submit_person_override(Some(InputActor::Other)),
+        None
+    );
+
+    let fresh = admission(&fresh_prompt(b"brief"));
+    assert_eq!(fresh.submit_person_override(Some(InputActor::Person)), None);
 }

@@ -414,6 +414,7 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
@@ -503,6 +504,7 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -742,6 +744,35 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     assert!(!store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
 }
 
+#[tokio::test]
+async fn claude_cloud_replacement_never_repeats_an_abandoned_background_steer() {
+    use crate::timeline_bridge_test_support::{
+        abandon_inputs, assert_cloud_steer_unconfirmed, replace_runtime,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteDomainStore::open(root.path().join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let mut intent = request();
+    intent.provider_id = ProviderIdV1::new("claude").unwrap();
+    intent.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: None,
+    };
+    let run = apply_chat(&store, intent, 1).await;
+    let service = Arc::new(crate::agent_conversation::AgentConversationService::new(
+        store.clone(),
+    ));
+    let binding = service
+        .create(structured_binding(&run).unwrap())
+        .await
+        .unwrap();
+    abandon_inputs(store.database_path(), &binding).await;
+    let next = replace_runtime(&service, &binding, "replacement").await;
+    assert_cloud_steer_unconfirmed(&service, &next).await;
+}
+
 /// While no runtime is registered (the backend just started, or attaching
 /// fails), where the conversation runs says whether its turn can be stopped.
 /// A Stop that can't happen is not kept: it would hold every later message
@@ -873,7 +904,8 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
     );
 }
 
-async fn apply_chat(
+/// A succeeded chat Run of `intent`, started at `at`.
+pub(crate) async fn apply_chat(
     store: &SqliteDomainStore,
     intent: AgentSpawnPreviewIntentV1,
     at: i64,
@@ -900,6 +932,7 @@ async fn apply_chat(
     let launcher = FixtureStructuredLauncher::for_provider(provider.as_str());
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -934,6 +967,8 @@ struct FixtureLauncher {
     calls: Arc<AtomicUsize>,
 }
 
+type GateReport = (String, AgentSpawnStartupGateKindV1);
+
 #[derive(Clone, Default)]
 struct RecordingLauncher {
     calls: Arc<AtomicUsize>,
@@ -943,7 +978,7 @@ struct RecordingLauncher {
     setup_commands: Arc<Mutex<Vec<Option<String>>>>,
     provider_state_environments: Arc<Mutex<Vec<ProviderStateEnvironment>>>,
     provider_conversations: Arc<Mutex<Vec<Option<String>>>>,
-    startup_gates: Arc<Mutex<Vec<(String, AgentSpawnStartupGateKindV1)>>>,
+    startup_gates: Arc<Mutex<Vec<GateReport>>>,
     first_run_prompts: Arc<Mutex<Vec<Vec<ProviderLaunchFeatureIdV1>>>>,
     /// What the Host shows about the launch prompt; `None` is a Host that
     /// showed nothing in time.
@@ -1488,6 +1523,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
     };
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
@@ -1687,6 +1723,7 @@ fn execution_with_prompt_target<'a>(
 ) -> AgentSpawnExecution<'a> {
     AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -4072,4 +4109,100 @@ fn a_refused_account_login_names_its_check() {
         super::spawn_preparation_error(&other),
         "provider_credential_profile_unavailable"
     );
+}
+
+#[tokio::test]
+async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
+    launch_at_first_setup(true).await;
+}
+
+#[tokio::test]
+async fn first_setup_without_a_task_leaves_the_question_to_antigravity() {
+    launch_at_first_setup(false).await;
+}
+
+async fn launch_at_first_setup(task: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap(),
+    );
+    let profiles = ProviderCredentialProfileRegistry::with_platform_home(
+        root.path().join("dure"),
+        Some(root.path().into()),
+        store.clone(),
+    );
+    let cache = root.path().join(".gemini/antigravity-cli/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let file = cache.join("onboarding.json");
+    std::fs::write(&file, "{").unwrap();
+    register_project(&store).await;
+    let providers =
+        crate::provider_extension::test_launcher_provider_registry("antigravity", "/bin/sh");
+    let mut request = request();
+    request.provider_id = ProviderIdV1::new("antigravity").unwrap();
+    request.interaction_preference = Some(AgentSpawnInteractionPreferenceV1::NativeCli);
+    if !task {
+        request.prompt_digest = None;
+    }
+    let planned = agent_spawn_api::preview(
+        &store,
+        &providers,
+        "dure-local",
+        "generation-1",
+        project(),
+        request,
+        1,
+    )
+    .await
+    .unwrap();
+    let mut body = apply_body(&planned, "private prompt");
+    if !task {
+        body.prompt = None;
+    }
+    let launcher = RecordingLauncher::default();
+    let deliverer = FixturePromptDeliverer {
+        calls: Arc::new(AtomicUsize::new(0)),
+        uncertain: false,
+    };
+    std::fs::write(&file, r#"{"onboardingComplete":false}"#).unwrap();
+    let applied = apply(
+        &store,
+        planned,
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &deliverer,
+            &profiles,
+            &FixturePromptActivityObserver::observed(),
+            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+        )),
+    )
+    .await
+    .unwrap();
+    if task {
+        assert!(
+            matches!(
+                &applied.recovery,
+                AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+                    error_code: Some(code), ..
+                } if code == "antigravity_first_setup_open"
+            ),
+            "{:?}",
+            applied.recovery
+        );
+    } else {
+        assert_eq!(applied.state, AgentSpawnJournalStateV1::Succeeded);
+    }
+    assert!(applied.completed.iter().any(|stage| matches!(
+        &stage.evidence,
+        AgentSpawnStageEvidenceV1::RuntimeLaunch {
+            initial_prompt_accepted: false,
+            startup_gate: None,
+            ..
+        }
+    )));
+    assert!(launcher.startup_gates.lock().unwrap().is_empty());
+    assert_eq!(deliverer.calls.load(Ordering::SeqCst), 0);
 }

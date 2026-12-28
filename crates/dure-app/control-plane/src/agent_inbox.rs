@@ -34,6 +34,7 @@ use dure_app::{
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
+use crate::agent_conversation::SteerPolicy;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::agent_runtime_transition_apply::deferred;
 use crate::backend_log::{
@@ -43,7 +44,8 @@ use crate::backend_log::{
 use crate::child_result_delivery::ChildParent;
 use crate::first_prompt::{FirstPrompt, HeldFor};
 use crate::hmux_session_inspection::HmuxSessionInspection;
-use crate::phone_hub::personal_route::{Typing, TypingAttempt};
+use crate::phone_hub::personal_route::{Typing as WorkTyping, TypingAttempt};
+use crate::pull_requests::follow::Failure;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
@@ -187,11 +189,27 @@ async fn kept_input(
     session: &dure_app::AgentInteractionSessionIdV1,
     input: &AgentClientMessageIdV1,
 ) -> Result<Option<AgentInputReceiptV1>, BackendDispatchError> {
-    state
+    let failed = |error: crate::agent_conversation_api::AgentConversationApiErrorV1| {
+        BackendDispatchError::from(error.code())
+    };
+    let kept = state
         .agent_conversations
         .kept(session, input)
         .await
-        .map_err(|error| BackendDispatchError::from(error.code()))
+        .map_err(failed)?;
+    if matches!(&kept, Some(AgentInputReceiptV1::Turn {receipt})
+        if receipt.state == dure_app::AgentTurnEffectStateV1::Failed
+            && !dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref()))
+        && let Ok(id) = crate::agent_conversation_api::refused_steer_requeue_id(input)
+        && let Some(copy) = state
+            .agent_conversations
+            .kept(session, &id)
+            .await
+            .map_err(failed)?
+    {
+        return Ok(Some(copy));
+    }
+    Ok(kept)
 }
 
 /// The IDs one Message takes in each kind of inbox.
@@ -309,7 +327,65 @@ impl AgentInbox {
         self.deliver_with(state, message, false, None).await
     }
 
-    /// A Work delivery carries its receipt through a possible wake. Only
+    /// An advisory notice is never a reason to start a turn. Use the
+    /// NextStep steer alone: when no turn can take it the sender keeps it
+    /// for the next turn, rather than putting work in the dispatch queue.
+    pub(crate) async fn advise(
+        self,
+        state: &ServiceState,
+        message: InboxMessage,
+        refused: Option<&AgentTurnIdV1>,
+    ) -> Advice {
+        match &self {
+            Self::Conversation(binding) => {
+                let Ok(intent) = input_intent(binding, message.ids.input_id, message.markdown)
+                else {
+                    return Advice::Wait;
+                };
+                let api = &state.agent_conversations;
+                if refused.is_some()
+                    && !matches!(api.running_turn(&intent).await,Ok(Some(turn)) if refused!=Some(&turn))
+                {
+                    return Advice::Wait;
+                }
+                let _ = api.steer_background_input(&intent).await;
+                match api
+                    .kept(&intent.interaction_session_id, &intent.client_message_id)
+                    .await
+                {
+                    Ok(Some(AgentInputReceiptV1::Turn { receipt })) => {
+                        Advice::from_receipt(&receipt)
+                    }
+                    Ok(None) => Advice::Wait,
+                    _ => Advice::Unknown,
+                }
+            }
+            Self::Terminal(session) | Self::Session(session) => {
+                let target = AgentSpawnParentV1 {
+                    workspace_id: session.workspace_id.clone(),
+                    session_id: session.session_id.clone(),
+                };
+                if !inspect(state, &target)
+                    .await
+                    .is_ok_and(|now| now.agent_runtime_state.as_ref().is_some_and(accepts_advice))
+                {
+                    return Advice::WaitForChange;
+                }
+                let typed = matches!(self, Self::Terminal(_)).then(|| message.ids.input_id.clone());
+                if self.deliver(state, message).await.is_err() {
+                    return Advice::RetryTerminal;
+                }
+                if typed.is_some_and(|key| state.typed_messages.attempt(&key) != Attempt::Accepted)
+                {
+                    return Advice::Unknown;
+                }
+                Advice::Accepted
+            }
+            Self::Resting(_) => Advice::Wait,
+        }
+    }
+
+    /// A delivery carries its receipt through a possible wake. Only
     /// the terminal fallback needs it: the other inboxes persist the IDs.
     pub(crate) async fn deliver_with(
         self,
@@ -428,13 +504,23 @@ fn wake_and_deliver<'a>(
 
 /// Takes back a Message its sender has given up, where it still waits in the
 /// queue of the agent's conversation, so that no later turn starts with it.
-/// Answers `None` once nothing of it is left to start, or how it stands
-/// where a turn took it meanwhile. A Message a Session's inbox holds, or
-/// that was typed, is past taking back.
+/// Answers `None` if we withdrew it or nothing was queued. An input
+/// already cancelled or taken returns that outcome instead. A Message
+/// already typed or in a Session's inbox is past taking back.
 pub(crate) async fn withdraw(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
     ids: &InboxMessageIds,
+) -> Result<Option<Handed>, BackendDispatchError> {
+    queued_input(state, agent_id, ids, true).await
+}
+
+/// Inspect a queued input even if its sender is still waiting for fresh evidence.
+pub(crate) async fn queued_input(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    ids: &InboxMessageIds,
+    cancel: bool,
 ) -> Result<Option<Handed>, BackendDispatchError> {
     let conversations = &state.agent_conversations;
     let binding = conversations.service().binding_for_agent(agent_id).await;
@@ -448,10 +534,9 @@ pub(crate) async fn withdraw(
     let Some(kept) = kept_input(state, &session, &input).await? else {
         return Ok(None);
     };
-    match Handed::kept(state, agent_id, &kept).await? {
-        Handed::Withdrawn => return Ok(None),
-        Handed::Taken => return Ok(Some(Handed::Taken)),
-        Handed::Waits => {}
+    let handed = Handed::kept(state, agent_id, &kept).await?;
+    if handed != Handed::Waits || !cancel {
+        return Ok(Some(handed));
     }
     let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
         schema_version: 1,
@@ -612,6 +697,25 @@ async fn open_message(
     }
 }
 
+/// A sender that must remember the final Host call across restarts.
+pub(crate) enum Typing<'a> {
+    Work(WorkTyping<'a>),
+    Checks(&'a Failure),
+}
+
+impl Typing<'_> {
+    async fn record(
+        &self,
+        state: &ServiceState,
+        sending: bool,
+    ) -> Result<(), BackendDispatchError> {
+        match self {
+            Self::Work(work) => work.record(sending).await,
+            Self::Checks(f) => f.typing(state, sending).await,
+        }
+    }
+}
+
 /// Types one Message into a terminal that has no inbox: its title, then its
 /// body, which says how to answer. It goes as an inbox wake does
 /// ([`interaction_wake::prepare_wake_request`]): the Host types it at the
@@ -653,7 +757,7 @@ async fn type_message(
             .map_err(BackendDispatchError::from)?
     };
     if let Some(typing) = &typing {
-        typing.record(true).await?;
+        typing.record(state, true).await?;
     }
     let outcome = match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(_) => TypingOutcome::Accepted,
@@ -670,7 +774,10 @@ async fn type_message(
                     let sender = match typing {
                         Some(typing) => HeldFor::Note(HeldNote {
                             key,
-                            attempt: typing.attempt(),
+                            attempt: match typing {
+                                Typing::Work(work) => HeldAttempt::Work(work.attempt()),
+                                Typing::Checks(f) => HeldAttempt::Checks(f.clone()),
+                            },
                         }),
                         None => HeldFor::Message(Box::new(HeldMessage(message))),
                     };
@@ -681,7 +788,7 @@ async fn type_message(
         }
         Err(failure) if !failure.may_have_written => {
             if let Some(typing) = typing {
-                typing.record(false).await?;
+                typing.record(state, false).await?;
             }
             return Err(failure.code.into());
         }
@@ -689,7 +796,7 @@ async fn type_message(
         Err(_) => TypingOutcome::Uncertain,
     };
     if matches!(outcome, TypingOutcome::Accepted)
-        && let Some(typing) = typing
+        && let Some(Typing::Work(typing)) = typing
     {
         typing.confirmed();
     }
@@ -710,11 +817,16 @@ async fn held_prompt(state: &ServiceState, session: &WorkflowSessionGenerationV1
     }
 }
 
-/// A Work message its agent's Host holds as the agent's first prompt.
+enum HeldAttempt {
+    Work(TypingAttempt),
+    Checks(Failure),
+}
+
+/// A tracked message the Host holds as the agent's first prompt.
 pub(crate) struct HeldNote {
     /// Its key in [`TypedMessages`], which its line in Work reads.
     key: String,
-    attempt: TypingAttempt,
+    attempt: HeldAttempt,
 }
 
 impl HeldNote {
@@ -738,7 +850,12 @@ impl HeldNote {
         let arrived = outcome == TypingOutcome::Accepted;
         state.typed_messages.settle(&self.key, outcome);
         if arrived {
-            self.attempt.arrived(state).await;
+            match self.attempt {
+                HeldAttempt::Work(work) => work.arrived(state).await,
+                HeldAttempt::Checks(f) => {
+                    let _ = f.record(state, "told").await;
+                }
+            }
         }
     }
 }
@@ -956,13 +1073,23 @@ async fn give_input(
     let intent = input_intent(binding, id, input)?;
     let conversations = &state.agent_conversations;
     let given = match hearing {
-        Hearing::NextStep | Hearing::OwnTurn => conversations.deliver_input(&intent, notice).await,
+        Hearing::NextStep | Hearing::OwnTurn => {
+            match conversations.deliver_input(&intent, notice).await {
+                Ok(held) if held.state == crate::agent_conversation_api::InputState::Awaiting => {
+                    return Err(RECIPIENT_SILENT.into());
+                }
+                result => result.map(|_| ()),
+            }
+        }
         Hearing::NextTurn => return own_turn::start(state, binding, &intent, notice).await,
         // The person's words reach the running turn as their typing does;
         // only what no turn takes waits for one of its own (#3132).
         Hearing::PersonsTurn => {
             let person = Some(dure_app::AgentInputOriginV1::Person);
-            match conversations.steer_input(&intent, person).await {
+            match conversations
+                .steer_input_from(&intent, person, SteerPolicy::Work)
+                .await
+            {
                 Ok(steered) => conversations
                     .queue_unsteered(
                         &intent,
@@ -1028,6 +1155,46 @@ fn already_opened(error: &BackendDispatchError) -> bool {
                 .as_ref()
                 .and_then(|details| details.get("reasonCode"))
                 .is_some_and(|code| code == "interaction_id_exists"))
+}
+
+pub(super) fn accepts_advice(runtime: &crate::hmux_session_inspection::AgentRuntimeState) -> bool {
+    use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeLifecycle};
+    runtime.lifecycle == AgentRuntimeLifecycle::Running
+        && runtime.is_turn_running()
+        && runtime.attention == AgentRuntimeAttention::None
+}
+
+/// Only a confirmed refusal allows a new ID. A lost acknowledgement
+/// must not cause a duplicate or tell the person the agent heard it.
+pub(crate) enum Advice {
+    Accepted,
+    Unknown,
+    Refused(AgentTurnIdV1),
+    /// No delivery was attempted. Wait for a change in the recipient.
+    WaitForChange,
+    /// A running terminal could take advice, but delivery failed.
+    RetryTerminal,
+    Wait,
+}
+
+impl Advice {
+    pub(crate) fn from_receipt(receipt: &dure_app::AgentTurnEffectReceiptV1) -> Self {
+        use dure_app::AgentTurnEffectStateV1 as Effect;
+        match receipt.state {
+            Effect::Accepted => Self::Accepted,
+            Effect::Failed
+                if !dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref())
+                    && receipt
+                        .provider_receipt
+                        .as_ref()
+                        .and_then(|r| r["errorCode"].as_str())
+                        != Some(crate::agent_conversation::STEER_UNANSWERED) =>
+            {
+                Self::Refused(receipt.intent.turn_id.clone())
+            }
+            _ => Self::Unknown,
+        }
+    }
 }
 
 #[cfg(test)]

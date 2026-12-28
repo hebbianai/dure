@@ -101,8 +101,10 @@ mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
 mod native_limit_dialog_tests;
+mod native_passing_fault_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
+mod notice_versions_tests;
 mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
@@ -113,6 +115,7 @@ mod phone_hub_seat_tests;
 mod phone_resume_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
+mod refused_start_tests;
 mod reread_tests;
 mod run_conversation_observation_tests;
 mod runtime_close_recovery_tests;
@@ -157,7 +160,16 @@ async fn apply_agent_spawn(
     body: agent_spawn_apply::AgentSpawnApplyBody,
 ) -> Result<Value, BackendDispatchError> {
     let cause = dure_app::AgentStartCauseV1::Request;
-    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
+    let attendance = start_attendance::Attendance::Recorded;
+    apply_agent_spawn_in(
+        state,
+        authority,
+        body,
+        UntrustedFolder::Launch,
+        cause,
+        attendance,
+    )
+    .await
 }
 
 /// The process's own home, which only a QA runner's own may be written to: a
@@ -1773,6 +1785,8 @@ async fn fixture_with_source_launch_authority(
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        provider_suggestions: Default::default(),
+        schedule_review: Default::default(),
         agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -1786,7 +1800,9 @@ async fn fixture_with_source_launch_authority(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        left_work: Default::default(),
         turn_models: Default::default(),
+        compactions: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         rehost_watches: Default::default(),
@@ -2079,6 +2095,8 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        provider_suggestions: Default::default(),
+        schedule_review: Default::default(),
         agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -2092,7 +2110,9 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        left_work: Default::default(),
         turn_models: Default::default(),
+        compactions: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         rehost_watches: Default::default(),

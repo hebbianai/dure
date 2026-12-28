@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
+import { absoluteProgramPath, isEndpoint, isEnvironmentName } from "./program-launch.mjs";
+
 const DEFAULT_REPLAY_MAX_EVENTS = 512;
 const DEFAULT_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
 const REPLAY_PAGE_MAX_EVENTS = 128;
@@ -315,7 +317,7 @@ function queryBinding(value) {
 	if (value.instructions !== undefined && typeof value.instructions !== "string") {
 		throw hostContractError("instructions_invalid");
 	}
-	if (typeof value.cwd !== "string" || !value.cwd.startsWith("/") || value.cwd.includes("\0")) {
+	if (!absoluteProgramPath(value.cwd) || value.cwd.includes("\0")) {
 		throw hostContractError("cwd_invalid");
 	}
 	if (!value.env || typeof value.env !== "object" || Array.isArray(value.env)) {
@@ -323,16 +325,14 @@ function queryBinding(value) {
 	}
 	if (
 		value.autoMemoryDirectory !== undefined &&
-		(typeof value.autoMemoryDirectory !== "string" ||
-			!value.autoMemoryDirectory.startsWith("/") ||
-			value.autoMemoryDirectory.includes("\0"))
+		(!absoluteProgramPath(value.autoMemoryDirectory) || value.autoMemoryDirectory.includes("\0"))
 	) {
 		throw hostContractError("memory_directory_invalid");
 	}
 	const env = Object.create(null);
 	for (const [key, entry] of Object.entries(value.env)) {
 		if (
-			!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+			!isEnvironmentName(key) ||
 			typeof entry !== "string" ||
 			entry.includes("\0")
 		) {
@@ -390,9 +390,7 @@ function queryBinding(value) {
 		}
 		const { command, args, relayEndpoint, relayCapability } = value.process;
 		if (
-			typeof relayEndpoint !== "string" ||
-			!relayEndpoint.startsWith("/") ||
-			relayEndpoint.includes("\0") ||
+			!isEndpoint(relayEndpoint) ||
 			typeof relayCapability !== "string" ||
 			relayCapability.length < 16 ||
 			relayCapability.length > 256 ||
@@ -403,8 +401,7 @@ function queryBinding(value) {
 		const fixtureLaunchPresent = command !== undefined || args !== undefined;
 		if (
 			fixtureLaunchPresent &&
-			(typeof command !== "string" ||
-				!command.startsWith("/") ||
+			(!absoluteProgramPath(command) ||
 				command.includes("\0") ||
 				!Array.isArray(args) ||
 				args.some((entry) => typeof entry !== "string" || entry.includes("\0")))
@@ -803,7 +800,8 @@ class HostConnection {
 	#eventListeners = new Set();
 	#cursors;
 
-	constructor(host, clientGeneration, cursors) {
+	constructor(host, clientGeneration, cursors, onCompaction) {
+		this.onCompaction = onCompaction;
 		this.#host = host;
 		this.clientGeneration = clientGeneration;
 		this.#cursors = { ...cursors };
@@ -1022,7 +1020,7 @@ class SharedClaudeSdkHost {
 		return count;
 	}
 
-	attach({ hostGeneration, clientGeneration, cursors = {} } = {}) {
+	attach({ hostGeneration, clientGeneration, cursors = {}, onCompaction } = {}) {
 		if (hostGeneration !== this.hostGeneration) throw hostContractError("stale_host_generation");
 		if (this.#state === "failed") throw hostContractError("failed");
 		if (this.#activeConnection) throw hostContractError("client_already_attached");
@@ -1046,6 +1044,7 @@ class SharedClaudeSdkHost {
 			this,
 			clientGeneration,
 			Object.freeze(parsedCursors),
+			onCompaction,
 		);
 		this.#activeConnection = connection;
 		return connection;
@@ -1248,6 +1247,9 @@ class SharedClaudeSdkHost {
 			const controller = await this.#createQuery({
 				binding,
 				emit,
+				onCompaction: (since) => {
+					if (record.active) this.#activeConnection?.onCompaction?.(binding.identity, since);
+				},
 				ownTurn: (turn) => this.#runOwnTurn(record, turn),
 				signal: record.abort.signal,
 				terminal,
@@ -1391,9 +1393,11 @@ class SharedClaudeSdkHost {
 			acceptedEventSequence: acceptedEvent.sequence,
 			clientMessageId,
 		});
+		// A steer has no end of its own, and the backend sends each one
+		// once: its receipt is done with once its acceptance is acknowledged.
 		record.messages.set(clientMessageId, {
 			acceptance,
-			finalEventSequence: null,
+			finalEventSequence: acceptedEvent.sequence,
 			inputDigest: digest,
 			interrupt: undefined,
 		});
@@ -1676,7 +1680,11 @@ class SharedClaudeSdkHost {
 			.map((record) => {
 				const afterSequence = cursors[record.binding.identity.runtimeGeneration] ?? 0;
 				const pendingInteractionCount = controllerPendingInteractionCount(record.controller);
+				const compactingSinceMs = record.state === "running" && !record.interrupting && !pendingInteractionCount
+					? record.controller.compactingSinceMs?.()
+					: undefined;
 				return Object.freeze({
+					...(compactingSinceMs !== undefined && { compactingSinceMs }),
 					backgroundTaskCount: controllerBackgroundTaskCount(record.controller),
 					identity: record.binding.identity,
 					pendingInteractionCount,

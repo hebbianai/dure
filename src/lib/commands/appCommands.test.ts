@@ -31,11 +31,15 @@ const EVERYTHING: AppCommandContext = {
 	views: [
 		{ key: "work", name: "Work", keywords: ["work"] },
 		{ key: "spaces", name: "Spaces", keywords: ["spaces"] },
-		{ key: "recovery", name: "Sessions", keywords: ["sessions", "history"] },
-		{ key: "ssh", name: "SSH", keywords: ["ssh"] },
+		{ key: "files", name: "Files", keywords: ["files", "folders"] },
+		{ key: "github", name: "Source Control", keywords: ["source control", "git"] },
 		{ key: '["dure.github","dure.github.views","dure.github.issues"]', name: "GitHub", keywords: ["GitHub"] },
 	],
 	shownView: "spaces",
+	sshHosts: [
+		{ id: "host-prod", name: "prod", address: "ubuntu@prod.example.com:22" },
+		{ id: "host-dev", name: "dev-box", address: "me@10.0.0.5:2222" },
+	],
 };
 
 const NOTHING: AppCommandContext = {
@@ -49,6 +53,7 @@ const NOTHING: AppCommandContext = {
 	proInterface: false,
 	views: [],
 	shownView: null,
+	sshHosts: [],
 };
 
 function itemFor(id: string, context = EVERYTHING, overrides = {}) {
@@ -166,14 +171,14 @@ describe("view commands (#2847)", () => {
 	it("opens every view the window can open but the one on screen, in its order", () => {
 		const rows = viewRows();
 		expect(rows.map(({ title }) => title)).toEqual(
-			["Work", "Sessions", "SSH", "GitHub"].map((name) =>
+			["Work", "Files", "Source Control", "GitHub"].map((name) =>
 				t("search.appCommand.showView", { name }),
 			),
 		);
 		expect(rows[1]?.action).toEqual({
 			type: "app-command",
 			command: "open-view",
-			view: "recovery",
+			view: "files",
 		});
 	});
 
@@ -188,12 +193,48 @@ describe("view commands (#2847)", () => {
 	});
 
 	it("finds a view by its English words under any UI language", () => {
-		const sessions = viewRows().find(
-			(row) => row.id === "command:app:open-view:recovery",
+		const files = viewRows().find(
+			(row) => row.id === "command:app:open-view:files",
 		);
-		expect(sessions?.keywords).toEqual(
-			expect.arrayContaining(["sessions", "history"]),
+		expect(files?.keywords).toEqual(
+			expect.arrayContaining(["files", "folders"]),
 		);
+	});
+});
+
+function sshHostRows(context = EVERYTHING) {
+	return appCommandSearchItems(context, {}).filter((item) =>
+		item.id.startsWith("command:app:open-ssh-terminal:"),
+	);
+}
+
+describe("SSH host terminal commands (#4620)", () => {
+	it("offers one Open SSH terminal command per registered SSH host", () => {
+		const rows = sshHostRows();
+		expect(rows.map(({ title }) => title)).toEqual([
+			t("search.appCommand.openSshTerminal", { name: "prod" }),
+			t("search.appCommand.openSshTerminal", { name: "dev-box" }),
+		]);
+		expect(rows.map(({ detail }) => detail)).toEqual([
+			"ubuntu@prod.example.com:22",
+			"me@10.0.0.5:2222",
+		]);
+		expect(rows.map(({ action }) => action)).toEqual([
+			{
+				type: "app-command",
+				command: "open-ssh-terminal",
+				hostId: "host-prod",
+			},
+			{
+				type: "app-command",
+				command: "open-ssh-terminal",
+				hostId: "host-dev",
+			},
+		]);
+	});
+
+	it("offers no SSH terminal host commands when no SSH hosts are registered", () => {
+		expect(sshHostRows(NOTHING)).toEqual([]);
 	});
 });
 
@@ -283,8 +324,10 @@ describe("app command matching", () => {
 	});
 
 	it("finds a view off the rail by its name", () => {
-		expect(firstId("> sessions")).toBe("command:app:open-view:recovery");
-		expect(firstId("> ssh")).toBe("command:app:open-view:ssh");
+		expect(firstId("> files")).toBe("command:app:open-view:files");
+		expect(
+			rankNativeSearchItems(items, "> source control").map(({ id }) => id),
+		).toContain("command:app:open-view:github");
 		expect(firstId("> github")).toBe(
 			'command:app:open-view:["dure.github","dure.github.views","dure.github.issues"]',
 		);
@@ -293,6 +336,14 @@ describe("app command matching", () => {
 	it("finds a Space by its name", () => {
 		expect(firstId("> plan")).toBe("command:app:switch-desktop:desk-plan");
 		expect(firstId("> switch api")).toBe("command:app:switch-desktop:desk-api");
+	});
+
+	it("finds an SSH host terminal command by host name or address", () => {
+		expect(firstId("> prod")).toBe("command:app:open-ssh-terminal:host-prod");
+		expect(firstId("> ssh dev-box")).toBe(
+			"command:app:open-ssh-terminal:host-dev",
+		);
+		expect(firstId("> 10.0.0.5")).toBe("command:app:open-ssh-terminal:host-dev");
 	});
 
 	it("does not start the list on a row Enter cannot run", () => {

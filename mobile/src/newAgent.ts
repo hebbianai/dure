@@ -61,6 +61,15 @@ export interface NewResult {
 		projectId?: string;
 	};
 	conversation: null | { conversation: string; seq: number };
+	/** Why Dure weighed the account; absent from an older computer. */
+	accountNotice?: LaunchNotice;
+}
+/** An account Dure chose has its `name`; other reasons than `first` say no numbers. */
+export interface LaunchNotice {
+	reason: string;
+	leftPercent?: number;
+	resetsAtMs?: number;
+	name?: string;
 }
 export interface NewFailure {
 	code: string;
@@ -88,6 +97,7 @@ export interface NewOffer {
 		executionProfile: ExecutionProfile;
 		availability?: string;
 		usage?: string;
+		signedOut?: { sinceMs?: number | null; lastSeen?: string | null };
 	}[];
 	models: { id: string; label: string }[];
 	efforts: string[];

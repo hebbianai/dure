@@ -558,6 +558,7 @@ fn typed_by_the_person_ignores_provider_inputs_and_requires_all_taken_prompts() 
         finished_at_ms: Some(2),
         inputs,
         inputs_complete: true,
+        earlier: Vec::new(),
         response: Some("ok".into()),
         chat_turn_id: None,
         initial_prompt_digest: None,

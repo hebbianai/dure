@@ -60,8 +60,10 @@
 
 mod alerts;
 mod answer_block;
+pub(crate) mod answer_files;
 mod chat_watch;
 mod chats;
+pub(crate) mod fault_choices;
 mod held_pushes;
 mod home;
 mod inbox_wakes;
@@ -377,6 +379,8 @@ pub(crate) struct PhoneHubService {
     pub(crate) secrets: personal_secret::Secrets,
     /// Quiet interim progress updates for unanswered direct conversations (#3568).
     pub(crate) personal_progress: personal_progress::PersonalProgressStore,
+    /// The files agents' answers carry, while they are read (#4479).
+    pub(crate) answer_files: answer_files::Reads,
     /// The clock of the rows the hub's readers keep: the wall clock, but in
     /// a test.
     rows_clock: watched_rows::Clock,
@@ -820,6 +824,7 @@ impl PhoneHubService {
             notices: notices::Notices::new(dure_home, notices::offered()),
             secrets: personal_secret::Secrets::default(),
             personal_progress: personal_progress::PersonalProgressStore::new(dure_home),
+            answer_files: answer_files::Reads::default(),
             rows_clock: Arc::new(alerts::now_ms),
         }
     }
@@ -850,6 +855,14 @@ impl PhoneHubService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The chat agents whose last turn in a cloud the hub's feed told as
+    /// unconfirmed ([`WatchedRows::unconfirmed`]).
+    fn unconfirmed_cloud_turns(&self) -> Vec<String> {
+        self.alerting()
+            .map(|alerting| alerting.rows.unconfirmed())
+            .unwrap_or_default()
     }
 
     /// The name the person knows one of this backend's Agents by (#3088),
@@ -1705,6 +1718,8 @@ impl PhoneHubService {
         let resumes = Arc::clone(&own_chats);
         // And holds their mutes.
         let mutes = Arc::clone(&own_chats);
+        // And takes a phone's choice for those that go on after a fault.
+        let faults = Arc::clone(&own_chats);
         // And removes its own agents when asked from a paired phone.
         let removals = Arc::clone(&own_chats);
         // And keeps what they say to the person.
@@ -1749,6 +1764,7 @@ impl PhoneHubService {
         .marking_reads(reads)
         .resuming_sessions(resumes)
         .holding_mutes(mutes)
+        .settling_faults(faults)
         .removing_agents(removals)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
@@ -2026,7 +2042,7 @@ fn persons_ssh(dure_home: &Path) -> PersonsSsh {
 }
 
 fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+    std::env::var_os(crate::person_home::VARIABLE)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }

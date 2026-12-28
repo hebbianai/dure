@@ -746,6 +746,7 @@ pub(crate) async fn pass(
                         route.reply_failed(agent, &count, Some(key), "reply_skipped");
                     }
                     passed.moved |= finished.posted;
+                    passed.waiting |= finished.reading;
                     if finished.unanswered
                         && !finished.posted
                         && matches!(&reading, Reading::Waiting { .. })
@@ -763,7 +764,10 @@ pub(crate) async fn pass(
                         route.replying.insert(agent.clone());
                         // Held notes have no pending delivery to rediscover
                         // on Resume. Keep the reply, asleep until then.
-                        if !finished.posted && matches!(reading, Reading::Exited) {
+                        if !finished.posted
+                            && !finished.reading
+                            && matches!(reading, Reading::Exited)
+                        {
                             route.asleep.insert(agent.clone());
                         }
                     } else {
@@ -820,8 +824,10 @@ pub(crate) async fn pass(
         };
         if here && busy {
             route.live.insert(agent.clone());
-        } else {
-            route.live.remove(agent);
+        } else if route.live.remove(agent) {
+            // Its turn on what it was given ended, or the agent did. The
+            // Work list reads again whether it has the person's message.
+            state.phone_hub.personal_progress.invalidate();
         }
     }
     for (delivery, agent) in pending {
@@ -1059,7 +1065,12 @@ async fn give(
         at_home,
     };
     inbox
-        .deliver_with(state, message, false, Some(typing))
+        .deliver_with(
+            state,
+            message,
+            false,
+            Some(crate::agent_inbox::Typing::Work(typing)),
+        )
         .await
 }
 

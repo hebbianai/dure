@@ -164,6 +164,7 @@ test("a response for a different account is refused instead of reported as regis
 });
 
 test("the CLI dispatches accounts help without an app, registry or backend", () => {
+  assert.match(ACCOUNTS_HELP, /open Settings → Agents, the new-agent dialog/u);
   const root = mkdtempSync(join(tmpdir(), "dure-accounts-help-"));
   const cli = join(import.meta.dirname, "../cli/dure.mjs");
   const env = { PATH: process.env.PATH, HOME: join(root, "home"), DURE_HOME: join(root, "dure"),
@@ -211,7 +212,7 @@ test("list shows one provider's logins on the chosen backend, signed in or not, 
   assert.equal(f.output.join("\n"), [
     "claude accounts on backend vm (automatic recovery: not configured)",
     "  claude-work   name unknown  5h 100% (reset time unknown) · observed 5m ago",
-    "  claude-spare  name unknown  signed out · usage unknown",
+    "  claude-spare  name unknown  signed out",
     "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
     ...FOOTER,
     "Sign claude in on this backend's host: dure accounts add claude --backend vm (see dure accounts help)",

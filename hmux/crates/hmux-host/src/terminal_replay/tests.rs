@@ -1652,6 +1652,7 @@ fn state_report(
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     }
 }
 

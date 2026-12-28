@@ -3,6 +3,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use SteerPolicy::{Background, Direct, Drain, Work};
+use TurnCommand::{Start, Steer};
 use dure_app::{
     AgentCompletePendingAnswerV1, AgentCompleteTurnEffectV1, AgentHistoryHydrationAuthorityV1,
     AgentHistorySnapshotReceiptV1, AgentHistorySnapshotV1, AgentInputOriginV1,
@@ -15,9 +17,11 @@ use dure_app::{
     AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1,
     AgentTurnEffectStateV1, DomainStoreErrorV1,
 };
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
+use tokio::time::{Instant, timeout_at};
 
 mod admission;
 pub use admission::Admission;
@@ -42,6 +46,8 @@ pub(crate) fn queue_runtime(provider: &dyn AgentProviderCommands) -> dure_app::A
 pub struct AgentProviderCommandErrorV1 {
     pub code: String,
     pub detail: String,
+    /// The provider surely has nothing of the message.
+    pub(crate) never_sent: bool,
 }
 
 impl AgentProviderCommandErrorV1 {
@@ -49,7 +55,13 @@ impl AgentProviderCommandErrorV1 {
         Self {
             code: bounded_provider_diagnostic(code.into(), 256),
             detail: bounded_provider_diagnostic(detail.into(), 8192),
+            never_sent: false,
         }
+    }
+
+    pub(crate) fn never_sent(mut self) -> Self {
+        self.never_sent = true;
+        self
     }
 
     fn receipt(&self) -> Value {
@@ -88,7 +100,7 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
 pub(crate) const STEER_UNANSWERED: &str = "steer_unanswered";
 
 /// The error of a steer that left Dure and got no answer: its provider may
-/// have taken it. [`Unanswered`] says what it is recorded as.
+/// have taken it. [`SteerPolicy`] says what it is recorded as.
 pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
     AgentProviderCommandErrorV1::new(
         STEER_UNANSWERED,
@@ -96,22 +108,26 @@ pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
     )
 }
 
-/// What a steer that got no answer is recorded as (#4301).
+/// Who can send again after a refused or unanswered steer (#4301).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Unanswered {
+pub(crate) enum SteerPolicy {
     /// Unconfirmed: the store queues no copy and nothing sends it again by
     /// itself. Whoever sent the message is shown that it may not have
-    /// arrived, and decides: where they wait for the answer, or under the
-    /// message when it had waited in the queue.
-    Unconfirmed,
-    /// A refusal, so the input is queued again: nobody would send Dure's own
-    /// input again.
-    Refused,
+    /// arrived, and decides.
+    Direct,
+    /// Work retries a refusal but leaves uncertainty to the sender.
+    Work,
+    /// A refusal, so the input is queued again. Nobody would send Dure's
+    /// own input again.
+    Background,
+    /// A drain keeps waiting for its own reply even if the turn ends.
+    /// Only a lost reply needs the sender marks from the claim.
+    Drain { sent: bool },
 }
 
-impl Unanswered {
+impl SteerPolicy {
     fn records(self, error: AgentProviderCommandErrorV1) -> AgentProviderCommandErrorV1 {
-        if self == Self::Unconfirmed && error.code == STEER_UNANSWERED {
+        if matches!(self, Direct | Work | Drain { sent: true }) && error.code == STEER_UNANSWERED {
             AgentProviderCommandErrorV1::new(
                 dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
                 format!(
@@ -134,15 +150,104 @@ pub enum ReservedInput {
     Queued,
 }
 
+/// An in-memory clock for providers that announce only the edges. A
+/// repeated start (or another read of Pi's busy state) keeps the same age.
+#[derive(Default)]
+pub(crate) struct CompactionClock(std::sync::atomic::AtomicU64);
+
+impl CompactionClock {
+    pub(crate) fn observe(&self, compacting: bool) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !compacting {
+            return self.0.swap(0, Relaxed) != 0;
+        }
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return false;
+        };
+        self.0
+            .compare_exchange(0, now.as_millis() as u64, Relaxed, Relaxed)
+            .is_ok()
+    }
+
+    pub(crate) fn since(&self) -> Option<u64> {
+        let since = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        (since != 0).then_some(since)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TurnCommand {
+    Start(ReservedInput),
+    Steer(SteerPolicy),
+}
+
+/// A live bridge can keep a command running after its caller leaves.
+/// The weak reference lives only as long as that exact connection.
+#[derive(Default)]
+pub struct TurnReplies {
+    owner: std::sync::OnceLock<std::sync::Weak<dyn AgentProviderCommands>>,
+    pub(crate) refresh: tokio::sync::Notify,
+    pub(crate) ended: tokio::sync::watch::Sender<()>,
+    starting: tokio::sync::watch::Sender<Option<(dure_app::AgentTimelineActiveTurnV1, Instant)>>,
+}
+
+impl TurnReplies {
+    pub(crate) fn attach(&self, commands: Arc<dyn AgentProviderCommands>) {
+        let _ = self.owner.set(Arc::downgrade(&commands));
+    }
+
+    pub(crate) fn starting(&self) -> bool {
+        self.starting.borrow().is_some()
+    }
+
+    /// A person's Stop waits out the start's remaining time. Only a
+    /// still-unanswered start on that same turn calls for ending the provider.
+    pub(crate) async fn ready(&self, request: &AgentInterruptTurnRequestV1) -> bool {
+        let mut start = self.starting.subscribe();
+        let Some((id, until)) = start.borrow_and_update().clone() else {
+            return true;
+        };
+        id.turn_id != request.turn_id
+            || id.client_message_id != request.client_message_id
+            || timeout_at(until, start.changed()).await.is_ok()
+    }
+}
+
 /// Provider-private command adapter. Event translation travels in the opposite
 /// direction through `commit_provider_event`; the common service never branches
 /// on provider identity.
 pub trait AgentProviderCommands: Send + Sync {
+    /// Live activity only. Never creates or completes a timeline turn.
+    fn compacting_since_ms(&self) -> Option<u64> {
+        None
+    }
+
+    fn turn_replies(&self) -> Option<(&TurnReplies, std::time::Duration)> {
+        None
+    }
+
     fn start_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a>;
+
+    /// Read provider state before taking the head of the queue. A failed
+    /// read leaves the same input in place for the replacement runtime.
+    fn queue_ready<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, AgentProviderCommandErrorV1>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn start_queued<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.start_turn(binding, intent)
+    }
 
     /// A provider that reserves input until it confirms a new turn.
     /// None as the message ID asks about the head of the queue.
@@ -182,6 +287,12 @@ pub trait AgentProviderCommands: Send + Sync {
     /// A steer to one without is refused before anything is recorded, and
     /// clients fall back to queueing.
     fn steers(&self) -> bool {
+        false
+    }
+
+    /// A cloud steer enters the provider's own queue. Losing the receipt
+    /// cannot tell us whether that input will start another turn.
+    fn queues_steers(&self) -> bool {
         false
     }
 
@@ -282,6 +393,8 @@ pub struct AgentConversationNotificationV1 {
     pub kinds: Vec<AgentConversationNotificationKindV1>,
 }
 
+type AcceptedInput = Box<dyn Fn(&dure_app::AgentIdV1) + Send + Sync>;
+
 /// Detached provider-neutral conversation authority. Broadcast messages are
 /// invalidation hints only; reconnect always fetches the durable store first.
 pub struct AgentConversationService<S> {
@@ -292,6 +405,9 @@ pub struct AgentConversationService<S> {
     /// token bursts.
     state_notifications: broadcast::Sender<AgentConversationNotificationV1>,
     backend_home: Option<std::path::PathBuf>,
+    // Admission publishes the row before the provider replies. Load depends
+    // on the subsequent acceptance, including a steer into a running turn.
+    accepted_inputs: Arc<std::sync::OnceLock<AcceptedInput>>,
 }
 
 impl<S> AgentConversationService<S>
@@ -306,6 +422,7 @@ where
             notifications,
             state_notifications,
             backend_home: None,
+            accepted_inputs: Default::default(),
         }
     }
 
@@ -338,6 +455,17 @@ where
         binding: &AgentInteractionBindingV1,
     ) -> Result<AgentInteractionBindingV1, AgentConversationErrorV1> {
         Ok(self.store.create_agent_interaction(binding).await?)
+    }
+
+    pub(crate) async fn recover_turn_effects(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        queues_steers: bool,
+    ) -> Result<(), AgentConversationErrorV1> {
+        Ok(self
+            .store
+            .recover_agent_turn_effects(binding, now_ms()?, queues_steers)
+            .await?)
     }
 
     pub async fn binding(
@@ -474,6 +602,18 @@ where
         let mut kinds = Vec::new();
         if receipt.timeline_changed {
             kinds.push(AgentConversationNotificationKindV1::Timeline);
+            if event
+                .mutations
+                .iter()
+                .any(|m| matches!(m, dure_app::AgentTimelineMutationV1::AcceptInput { .. }))
+                && let Some(listener) = self.accepted_inputs.get()
+                && let Ok(Some(binding)) = self
+                    .store
+                    .agent_interaction(&event.interaction_session_id)
+                    .await
+            {
+                listener(&binding.agent_id);
+            }
         }
         if receipt.live_text_changed {
             kinds.push(AgentConversationNotificationKindV1::LiveText);
@@ -654,13 +794,8 @@ where
                 reason: "another turn is already being admitted".into(),
             })?;
         let prepared = self.store.record_agent_turn_intent(intent, origin).await?;
-        self.execute_prepared_start(
-            provider,
-            intent,
-            prepared,
-            admission.map(|a| (a, ReservedInput::Direct)),
-        )
-        .await
+        self.execute_turn(provider, prepared, admission, Start(ReservedInput::Direct))
+            .await
     }
 
     pub async fn continue_turn<P>(
@@ -681,7 +816,7 @@ where
         let Some(prepared) = self.store.prepare_agent_continuation_turn(request).await? else {
             return Ok(None);
         };
-        self.execute_prepared_start(provider, &request.intent, prepared, None)
+        self.execute_turn(provider, prepared, None, Start(ReservedInput::Direct))
             .await
             .map(Some)
     }
@@ -800,18 +935,13 @@ where
                 )
                 .await?
         {
-            let intent = steer.effect.intent.clone();
             // Its sender was answered when it was queued, so nobody waits
             // for this steer. What someone sent is unconfirmed all the same:
             // its provider may have taken it and is not given it twice, and
             // the store says so under the message (#4301).
-            let unanswered = if steer.sent {
-                Unanswered::Unconfirmed
-            } else {
-                Unanswered::Refused
-            };
+            let policy = Drain { sent: steer.sent };
             return self
-                .execute_prepared_steer(provider, &intent, steer.effect, unanswered)
+                .execute_turn(provider, steer.effect, None, Steer(policy))
                 .await
                 .map(Some);
         }
@@ -821,6 +951,9 @@ where
             return Ok(None);
         };
         if admission.is_some_and(|a| a.delay().is_some()) {
+            return Ok(None);
+        }
+        if !provider.queue_ready(binding).await? {
             return Ok(None);
         }
         let quiet = admission.and_then(Admission::quiet);
@@ -849,12 +982,7 @@ where
             return Ok(None);
         };
         match self
-            .execute_prepared_start(
-                provider,
-                &prepared.intent.clone(),
-                prepared,
-                admission.map(|a| (a, ReservedInput::Queued)),
-            )
+            .execute_turn(provider, prepared, admission, Start(ReservedInput::Queued))
             .await
         {
             Err(AgentConversationErrorV1::Provider(error))
@@ -887,7 +1015,7 @@ where
             self.publish_goal_change(&request.agent_id).await?;
             return Ok(None);
         };
-        self.execute_prepared_start(provider, &request.intent, prepared, None)
+        self.execute_turn(provider, prepared, None, Start(ReservedInput::Direct))
             .await
             .map(Some)
     }
@@ -915,49 +1043,145 @@ where
         else {
             return Ok(None);
         };
-        self.execute_prepared_start(provider, &prepared.intent.clone(), prepared, None)
+        self.execute_turn(provider, prepared, None, Start(ReservedInput::Direct))
             .await
             .map(Some)
     }
 
-    async fn execute_prepared_start<P>(
+    async fn execute_turn<P: AgentProviderCommands + ?Sized>(
         &self,
         provider: &P,
-        intent: &AgentStartTurnIntentV1,
-        prepared: AgentTurnEffectReceiptV1,
-        admission: Option<(&Admission, ReservedInput)>,
-    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
-    where
-        P: AgentProviderCommands + ?Sized,
-    {
+        mut prepared: AgentTurnEffectReceiptV1,
+        admission: Option<&Admission>,
+        command: TurnCommand,
+    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1> {
         if !prepared.newly_prepared {
             return Ok(prepared);
         }
-        let probing = admission.is_some_and(|(a, _)| a.quiet().is_some());
-        if !probing {
+        let intent = &prepared.intent;
+        let binding = self
+            .exact_binding(&intent.interaction_session_id, &intent.runtime)
+            .await?;
+        if admission.and_then(Admission::quiet).is_none() {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),
                 prepared.timeline_cursor.clone(),
                 vec![AgentConversationNotificationKindV1::Timeline],
             );
         }
-        let binding = self
-            .exact_binding(&intent.interaction_session_id, &intent.runtime)
-            .await?;
-        let (outcome, committed) = if let Some((_, source)) = admission {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            (
-                provider.start_reserved(&binding, intent, source, rx).await,
-                Some(tx),
-            )
+        if let Some((replies, wait)) = provider.turn_replies()
+            && let Some(owner) = replies.owner.get().and_then(std::sync::Weak::upgrade)
+        {
+            let until = Instant::now() + wait;
+            let service = Self {
+                store: self.store.clone(),
+                notifications: self.notifications.clone(),
+                state_notifications: self.state_notifications.clone(),
+                backend_home: self.backend_home.clone(),
+                accepted_inputs: self.accepted_inputs.clone(),
+            };
+            let input = intent.clone();
+            if matches!(command, Start(_)) {
+                replies.starting.send_replace(Some((
+                    dure_app::AgentTimelineActiveTurnV1 {
+                        turn_id: input.turn_id.clone(),
+                        client_message_id: input.client_message_id.clone(),
+                    },
+                    until,
+                )));
+            }
+            // Direct background input waits for both the caller's deadline
+            // and the turn's end, in either order, even if the caller leaves.
+            let deadline = tokio::time::sleep_until(until).shared();
+            let wait = deadline.clone();
+            let task = tokio::spawn(async move {
+                service
+                    .send_turn(
+                        owner.as_ref(),
+                        &binding,
+                        &input,
+                        None,
+                        command,
+                        Some(deadline),
+                    )
+                    .await
+            });
+            // #2976: only the original response settles this prepared effect.
+            // A replay sees uncertainty and never sends a second command.
+            let result = tokio::select! {
+                biased;
+                done = task => done,
+                _ = wait => {
+                    prepared.state = AgentTurnEffectStateV1::Uncertain;
+                    return Ok(prepared);
+                }
+            };
+            result.map_err(|_| {
+                AgentProviderCommandErrorV1::new("connection_closed", "app-server disconnected")
+            })?
         } else {
-            (provider.start_turn(&binding, intent).await, None)
+            self.send_turn(provider, &binding, intent, admission, command, None)
+                .await
+        }
+    }
+
+    async fn send_turn<P: AgentProviderCommands + ?Sized>(
+        &self,
+        provider: &P,
+        binding: &AgentInteractionBindingV1,
+        intent: &AgentStartTurnIntentV1,
+        admission: Option<&Admission>,
+        command: TurnCommand,
+        deadline: Option<futures_util::future::Shared<tokio::time::Sleep>>,
+    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1> {
+        let probing = admission.and_then(Admission::quiet).is_some();
+        let (outcome, committed) = match command {
+            Steer(Background)
+                if let Some((replies, _)) = provider.turn_replies()
+                    && let Some(wait) = deadline.clone() =>
+            {
+                let mut end = replies.ended.subscribe();
+                let result = tokio::select! {
+                    biased;
+                    reply = provider.steer_turn(binding, intent) => reply,
+                    _ = async { let _ = end.changed().await; wait.await } => {
+                        Err(steer_unanswered(binding.provider_id.as_str()))
+                    }
+                };
+                (result, None)
+            }
+            Steer(policy) => (
+                provider
+                    .steer_turn(binding, intent)
+                    .await
+                    .map_err(|e| policy.records(e)),
+                None,
+            ),
+            Start(source) if admission.is_some() => {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                (
+                    provider.start_reserved(binding, intent, source, rx).await,
+                    Some(tx),
+                )
+            }
+            Start(ReservedInput::Queued) => (provider.start_queued(binding, intent).await, None),
+            Start(ReservedInput::Direct) => (provider.start_turn(binding, intent).await, None),
         };
+        if matches!(command, Start(_))
+            && let Some((replies, _)) = provider.turn_replies()
+            && replies.starting.send_if_modified(|start| {
+                start
+                    .take_if(|(turn, _)| turn.client_message_id == intent.client_message_id)
+                    .is_some()
+            })
+        {
+            replies.refresh.notify_one();
+        }
         let (state, receipt) = match &outcome {
             Ok(value) => (AgentTurnEffectStateV1::Accepted, value.clone()),
             Err(error) => (AgentTurnEffectStateV1::Failed, error.receipt()),
         };
-        let deferred = admission.map(|(a, _)| {
+        let mut deferred = admission.map(|a| {
             let failure = outcome.as_ref().err();
             let busy = failure.is_some_and(|e| e.code == "cloud_thread_busy");
             a.answered(busy || (probing && failure.is_some()));
@@ -971,22 +1195,45 @@ where
             };
             dure_app::AgentTurnAdmission { retry, rows }
         });
-        let completed = self
-            .store
-            .complete_agent_turn_effect_with_admission(
-                &AgentCompleteTurnEffectV1 {
-                    schema_version: intent.schema_version,
-                    interaction_session_id: intent.interaction_session_id.clone(),
-                    runtime: intent.runtime.clone(),
-                    client_message_id: intent.client_message_id.clone(),
-                    state,
-                    provider_receipt: Some(receipt),
-                    updated_at_ms: now_ms()?,
-                },
-                deferred,
-            )
-            .await?;
-        if outcome.is_err() || admission.is_some() {
+        // A direct sender already heard "unconfirmed". Keep the provider's
+        // late refusal on their message without closing the running turn.
+        if matches!(command, Steer(Direct))
+            && deadline.is_some_and(|wait| wait.peek().is_some())
+            && let Err(error) = &outcome
+            && error.code != dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        {
+            deferred = Some(dure_app::AgentTurnAdmission {
+                retry: false,
+                rows: vec![dure_app::AgentTimelineItemBodyV1::Error {
+                    code: "agent_conversation_provider_failed".into(),
+                    message: error.detail.clone(),
+                }],
+            });
+        }
+        let completion = AgentCompleteTurnEffectV1 {
+            schema_version: intent.schema_version,
+            interaction_session_id: intent.interaction_session_id.clone(),
+            runtime: intent.runtime.clone(),
+            client_message_id: intent.client_message_id.clone(),
+            state,
+            provider_receipt: Some(receipt),
+            updated_at_ms: now_ms()?,
+        };
+        let completed =
+            if matches!(command, Steer(Background | Work)) && provider.turn_replies().is_some() {
+                self.store
+                    .complete_agent_background_steer(&completion)
+                    .await?
+            } else {
+                self.store
+                    .complete_agent_turn_effect_with_admission(&completion, deferred)
+                    .await?
+            };
+        self.accepted(binding, &completed);
+        if outcome.is_err() && matches!(command, Steer(_)) {
+            self.announce_queue_change(&intent.interaction_session_id)
+                .await;
+        } else if outcome.is_err() || admission.is_some() || provider.turn_replies().is_some() {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),
                 completed.timeline_cursor.clone(),
@@ -995,6 +1242,11 @@ where
         }
         if let Some(tx) = committed {
             let _ = tx.send(());
+        }
+        // The provider's event stream may have already confirmed acceptance
+        // before a broken transport dropped the command reply (#4301).
+        if completed.state == AgentTurnEffectStateV1::Accepted {
+            return Ok(completed);
         }
         outcome
             .map(|_| completed)
@@ -1015,17 +1267,15 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
-        self.steer_turn_from(provider, intent, origin, None).await
+        self.steer_turn_from(provider, intent, origin, Direct).await
     }
 
-    /// [`Self::steer_turn`], with the steered row kept as Dure's `notice`
-    /// when the input is one.
     pub(crate) async fn steer_turn_from<P>(
         &self,
         provider: &P,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        policy: SteerPolicy,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
@@ -1033,12 +1283,9 @@ where
         if !provider.steers() {
             return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
         }
-        let prepared = self
-            .store
-            .record_agent_steer_intent_from(intent, origin, notice)
-            .await?;
+        let prepared = self.store.record_agent_steer_intent(intent, origin).await?;
         // Someone sent this message and is shown what became of it.
-        self.execute_prepared_steer(provider, intent, prepared, Unanswered::Unconfirmed)
+        self.execute_turn(provider, prepared, None, Steer(policy))
             .await
     }
 
@@ -1063,62 +1310,22 @@ where
             .record_agent_background_steer_intent_from(intent, notice)
             .await?;
         // Dure's own input: nobody would send it again.
-        self.execute_prepared_steer(provider, intent, prepared, Unanswered::Refused)
+        self.execute_turn(provider, prepared, None, Steer(Background))
             .await
     }
 
-    async fn execute_prepared_steer<P>(
+    pub(super) fn on_accepted_input(
         &self,
-        provider: &P,
-        intent: &AgentStartTurnIntentV1,
-        prepared: AgentTurnEffectReceiptV1,
-        unanswered: Unanswered,
-    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
-    where
-        P: AgentProviderCommands + ?Sized,
-    {
-        if prepared.newly_prepared {
-            self.publish_after_commit(
-                intent.interaction_session_id.clone(),
-                prepared.timeline_cursor.clone(),
-                vec![AgentConversationNotificationKindV1::Timeline],
-            );
-        } else {
-            return Ok(prepared);
-        }
-        let binding = self
-            .exact_binding(&intent.interaction_session_id, &intent.runtime)
-            .await?;
-        match provider.steer_turn(&binding, intent).await {
-            Ok(provider_receipt) => Ok(self
-                .store
-                .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
-                    schema_version: intent.schema_version,
-                    interaction_session_id: intent.interaction_session_id.clone(),
-                    runtime: intent.runtime.clone(),
-                    client_message_id: intent.client_message_id.clone(),
-                    state: AgentTurnEffectStateV1::Accepted,
-                    provider_receipt: Some(provider_receipt),
-                    updated_at_ms: now_ms()?,
-                })
-                .await?),
-            Err(error) => {
-                let error = unanswered.records(error);
-                self.store
-                    .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
-                        schema_version: intent.schema_version,
-                        interaction_session_id: intent.interaction_session_id.clone(),
-                        runtime: intent.runtime.clone(),
-                        client_message_id: intent.client_message_id.clone(),
-                        state: AgentTurnEffectStateV1::Failed,
-                        provider_receipt: Some(error.receipt()),
-                        updated_at_ms: now_ms()?,
-                    })
-                    .await?;
-                self.announce_queue_change(&intent.interaction_session_id)
-                    .await;
-                Err(AgentConversationErrorV1::Provider(error))
-            }
+        notify: impl Fn(&dure_app::AgentIdV1) + Send + Sync + 'static,
+    ) {
+        let _ = self.accepted_inputs.set(Box::new(notify));
+    }
+
+    fn accepted(&self, binding: &AgentInteractionBindingV1, receipt: &AgentTurnEffectReceiptV1) {
+        if receipt.state == AgentTurnEffectStateV1::Accepted
+            && let Some(listener) = self.accepted_inputs.get()
+        {
+            listener(&binding.agent_id);
         }
     }
 
@@ -1130,7 +1337,7 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
-        let prepared = self.store.prepare_agent_pending_answer(intent).await?;
+        let mut prepared = self.store.prepare_agent_pending_answer(intent).await?;
         if !prepared.newly_prepared {
             return Ok(prepared);
         }
@@ -1148,6 +1355,10 @@ where
                     provider_receipt,
                 )
                 .await
+            }
+            Err(error) if error.code == "answer_unconfirmed" => {
+                prepared.state = AgentPendingAnswerStateV1::Uncertain;
+                Ok(prepared)
             }
             Err(error) => {
                 self.store

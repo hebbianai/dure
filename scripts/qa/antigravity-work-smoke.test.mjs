@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
-import { exerciseWork, projectSettings, selectedCases } from "./antigravity-work-smoke.mjs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { prepareProbeHome, exerciseWork, projectSettings, selectedCases } from "./antigravity-work-smoke.mjs";
 
 async function exerciseStandIn(alter = () => {}, lastStep, list) {
   const lines = [];
@@ -95,4 +98,15 @@ test("two queued messages can arrive together, each exactly once", async () => {
       third.content.replace("<USER_REQUEST>", ""));
   });
   expect(result.ok).toBe(true);
+});
+
+test("the storage probe alone prepares a finished first setup", () => {
+  const home = mkdtempSync(join(tmpdir(), "agy-storage-"));
+  try {
+    prepareProbeHome(home);
+    expect(JSON.parse(readFileSync(join(home, ".gemini/antigravity-cli/cache/onboarding.json"), "utf8")))
+      .toMatchObject({ onboardingComplete: true });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

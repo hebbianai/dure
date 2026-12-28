@@ -6,10 +6,12 @@ import {
 	cloudChoices,
 	type CloudChoices,
 } from "../../../cli/lib/contracts/cloud-environments.mjs";
+import { chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
 import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
+import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 
@@ -24,6 +26,8 @@ interface CloudProvider {
 	environments?: { setup: string; settings: string };
 	externalSetup?: { url: string; label(): string };
 	requiresProject?: boolean;
+	/** Whether Dure can tell if a task can run there ("if possible"). */
+	decidable?: true;
 	writerCapability?: string;
 	validId(id: string): boolean;
 	failure(code: string): string | undefined;
@@ -55,6 +59,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	claude: {
 		name: "Claude Cloud",
+		decidable: true,
 		externalSetup: {
 			url: "https://claude.ai/code",
 			label: () => t("work.cloud.claudeSetup"),
@@ -83,6 +88,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	codex: {
 		name: "Codex Cloud",
+		decidable: true,
 		reviewIn: "Codex",
 		review() {
 			return t("work.cloud.review", {
@@ -127,6 +133,20 @@ export interface CloudPlace {
 	environmentId?: string;
 }
 
+/** The cloud a start goes to: the one the person picked or Dure chose. */
+export function startCloud(
+	request: { cloud?: CloudPlace },
+	chosen: ChosenPlace | undefined,
+): CloudPlace | undefined {
+	if (chosen?.kind !== "cloud") return request.cloud;
+	const { environmentId } = chosen;
+	return { kind: "cloud", ...(environmentId === undefined ? {} : { environmentId }) };
+}
+
+/** A kept attempt's place, as this build reads it. */
+export const keptPlace = (value: unknown) =>
+	chosenPlace({ schemaVersion: 1, destination: value });
+
 export function cloudProblem(
 	provider: Provider,
 	place: CloudPlace | undefined,
@@ -158,6 +178,44 @@ export function sameCloudPlace(value: unknown, place?: CloudPlace) {
 	);
 }
 
+const localRequester = () =>
+	createDureBackendRequester({
+		profileId: "local",
+		invalidResponseCode: "agent_run_response_invalid",
+		invalidResponseMessage: "ipc.dureRun.invalidResponse",
+		backendChangedCode: "agent_run_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "agent_run_transport_failed",
+		requestFailedMessage: "ipc.dureRun.requestFailed",
+	});
+
+/** Asks this computer's backend whether the cloud can run a task; undefined
+ * when this build can't read its answer. */
+export async function chooseCloudPlace(
+	body: Record<string, unknown>,
+): Promise<ChosenPlace | undefined> {
+	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
+/** The environments that `login` has published in the cloud, and the one the
+ * agent was started with; no `catalog` while the provider can't say. */
+export async function readCloudStep(
+	provider: Provider,
+	login: { referenceId: string; credentialGeneration: string },
+	agentId: string,
+): Promise<{ catalog?: CloudChoices["catalog"]; environmentId?: string }> {
+	const { result, routeAuthority } = await localRequester()("agent_spawn.cloud_environments", {
+		schemaVersion: 1,
+		providerId: provider,
+		...login,
+		place: { kind: "no_project" },
+	});
+	const run = await readAgentRun(agentId, routeAuthority);
+	if (!run) return {};
+	const { cloudEnvironmentId } = await readRunLaunch(routeAuthority, agentId, run.operationId);
+	return { catalog: cloudChoices(provider, result).catalog, environmentId: cloudEnvironmentId };
+}
+
 /** Local to this computer. An older backend still supplies recent choices. */
 export async function readCloudEnvironments(
 	provider: Provider,
@@ -166,15 +224,7 @@ export async function readCloudEnvironments(
 	path?: string,
 ): Promise<CloudChoices> {
 	try {
-		const request = createDureBackendRequester({
-			profileId: "local",
-			invalidResponseCode: "agent_run_response_invalid",
-			invalidResponseMessage: "ipc.dureRun.invalidResponse",
-			backendChangedCode: "agent_run_backend_changed",
-			backendChangedMessage: "ipc.dureBackend.generationChanged",
-			requestFailedCode: "agent_run_transport_failed",
-			requestFailedMessage: "ipc.dureRun.requestFailed",
-		});
+		const request = localRequester();
 		const body = {
 			schemaVersion: 1,
 			providerId: provider,

@@ -14,8 +14,8 @@ use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::git_status::BranchFacts;
 use dure_hub_protocol::session_account::{
-    AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
-    SessionAccountOutcome, UsageWindow,
+    AccountSignedOut, AccountSignedOutObservation, AccountUsage, HubSessionAccountResult,
+    SeparateLimitUsage, SessionAccountChoice, SessionAccountOutcome, UsageWindow,
 };
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::{
@@ -208,6 +208,13 @@ pub async fn hub_device_revoke(
     answer
 }
 
+/// A failed removal keeps a pairing around for retry. A window still
+/// showing that phone must not grant it access again.
+pub(crate) fn phone_removal_pending(app: &tauri::AppHandle, device_id: &str) -> bool {
+    let state = app.state::<HubState>();
+    removed_phones(app, &state).get(device_id).is_some()
+}
+
 /// The phones and codes that are still being removed. Off the main thread: it
 /// waits while a change to them is written.
 #[tauri::command(async)]
@@ -322,12 +329,14 @@ pub async fn hub_pairing_offer(
     advertised_address: String,
     relay_endpoint: String,
     one_time: bool,
+    ssh_host_ids: Vec<String>,
 ) -> Result<PairingOffer, String> {
     let request = phones::PairingRequest {
         device_label,
         advertised_address,
         relay_endpoint,
         one_time,
+        ssh_host_ids,
     };
     let asked = app.clone();
     let offer = host::task(&app)?
@@ -405,15 +414,26 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
     }
 }
 
-/// Take back the one-time code drawn for `device_id`, unless a phone has
-/// redeemed it. The server keys its SSH invite gave go as a removed phone's do
-/// ([`removed_phones::settle_code`]): the app goes on with a server that is off.
+/// End a pairing code without removing a phone that used it. An unused
+/// invite's keys go through the same removal queue as a removed phone's.
 #[tauri::command]
 pub async fn hub_code_withdraw(
     app: tauri::AppHandle,
     device_id: String,
 ) -> Result<Withdrawal, String> {
-    withdraw_code(&app, &device_id).await
+    let outcome = withdraw_code(&app, &device_id).await;
+    if stop_invite_after_withdrawal(&outcome) {
+        app.state::<crate::mobile_pairing::PairingProcess>()
+            .stop_for(&device_id);
+    }
+    outcome
+}
+
+/// A phone may still be installing keys after it connects to the hub.
+/// Unused codes go through settle_code. Only a missing answer leaves an
+/// unclaimed invite for the window to stop here.
+fn stop_invite_after_withdrawal(outcome: &Result<Withdrawal, String>) -> bool {
+    outcome.is_err()
 }
 
 async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {
@@ -437,6 +457,23 @@ async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redeemed_code_keeps_its_ssh_invite_for_the_connecting_phone() {
+        assert!(!stop_invite_after_withdrawal(&Ok(Withdrawal::Redeemed)));
+    }
+
+    #[test]
+    fn an_unanswered_withdrawal_stops_the_unclaimed_invite() {
+        assert!(stop_invite_after_withdrawal(&Err("No reply".into())));
+    }
+
+    #[test]
+    fn the_removal_queue_already_handles_unused_invites() {
+        for outcome in [Withdrawal::Withdrawn, Withdrawal::Gone] {
+            assert!(!stop_invite_after_withdrawal(&Ok(outcome)));
+        }
+    }
 
     /// A notice's receipt reaches the backend only as short tokens, so a
     /// window cannot hand it a text or a field the backend does not know.
@@ -1393,6 +1430,17 @@ struct HubSessionAccountChoiceReply {
     agent_ran: Option<bool>,
     #[serde(default)]
     unnamed: bool,
+    #[serde(default)]
+    signed_out: Option<HubAccountSignedOutReply>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HubAccountSignedOutReply {
+    #[serde(default)]
+    since_ms: Option<i64>,
+    #[serde(default)]
+    last_seen: Option<AccountSignedOutObservation>,
 }
 
 #[derive(Deserialize)]
@@ -1468,6 +1516,12 @@ impl HubSessionAccountReply {
                     .collect(),
                 agent_ran: choice.agent_ran,
                 unnamed: choice.unnamed,
+                signed_out: choice.signed_out.map(|signed_out| AccountSignedOut {
+                    since_ms: signed_out.since_ms.filter(|ms| *ms >= 0),
+                    last_seen: signed_out
+                        .last_seen
+                        .filter(|obs| *obs != AccountSignedOutObservation::Other),
+                }),
             })
             .collect();
         let mut result = HubSessionAccountResult::answered(self.outcome, accounts);

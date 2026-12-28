@@ -7,6 +7,12 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const chatContext = {
+  page: "scripts/qa/chat-next-turn-settings.fixture.html",
+  scenes: ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"],
+  about: "Chat composer with conversation context usage and its tooltip",
+};
+
 const restingTerminal = {
   page: "scripts/qa/native-conversation-launch.fixture.html",
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
@@ -17,6 +23,16 @@ const agentUpdate = {
   scenes: ["large-update-en", "large-update-ko"],
 };
 
+const agentUpdateProgress = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"],
+};
+
+const markdownSvg = {
+  page: "scripts/qa/markdown-svg.fixture.html",
+  scenes: ["picture", "source", "wide", "tall"],
+};
+
 const backendCommands = {
   page: "scripts/qa/backend-host-setup.fixture.html",
   scenes: ["en", "ko"].flatMap((lang) =>
@@ -25,8 +41,21 @@ const backendCommands = {
 
 const launchAccount = {
   page: "scripts/qa/first-start.fixture.html",
-  scenes: ["account-switched", "account-picked", "account-full",
+  scenes: ["account-first", "account-first-ko", "account-switched", "account-picked", "account-full",
     "account-default-switched", "account-default-picked", "account-cloud"],
+};
+
+const cloudStepScenes = ["waiting", "other", "sent"]
+  .flatMap((state) => ["", "-ko"].map((lang) => `cloud_environment_unavailable-${state}-narrow${lang}`))
+const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused"]
+  .flatMap((why) => [`place-${why}`, `place-${why}-ko`]);
+
+const paneHealthHover = {
+  page: "scripts/qa/pane-health-hover.fixture.html",
+  scenes: ["", "-ko"].flatMap((lang) =>
+    ["stopped-known", "stopped-unknown", "error-known", "error-unknown", "recovering-known", "stopped-nothing"].map(
+      (scene) => `${scene}${lang}`,
+    )),
 };
 
 /**
@@ -42,16 +71,32 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "markdown-svg": {
+    ...markdownSvg,
+    viewport: { width: 960, height: 840 },
+    about: "Markdown file diagrams and their SVG source",
+  },
+  "markdown-svg-narrow": {
+    ...markdownSvg,
+    viewport: { width: 380, height: 840 },
+    about: "Markdown file diagrams and their SVG source in a narrow pane",
+  },
   "first-start": {
     page: "scripts/qa/first-start.fixture.html",
     viewport: { width: 1100, height: 800 },
     scenes: ["new", "reply", "phone", "empty", "minimum"],
     about: "First-start guidance and the empty New greeting, over read-only conversation fixtures",
   },
+  "start-place": {
+    page: "scripts/qa/first-start.fixture.html",
+    viewport: { width: 440, height: 500 },
+    scenes: startPlaceScenes,
+    about: "Where Dure started an agent for the cloud if possible, and why, in a narrow pane",
+  },
   "launch-account": {
     ...launchAccount,
     viewport: { width: 1100, height: 660 },
-    about: "The first message on another login, a picked login or a login with no alternative",
+    about: "The first message on the login used first, on another login at a limit, on a picked login or on a login with no alternative",
   },
   "launch-account-narrow": {
     ...launchAccount,
@@ -62,14 +107,25 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
     scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
-      "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, a limited account, a start that failed, and one that waits about its folder",
+      "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
+      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko"],
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible, a limited account, a start that failed, and one that waits about its folder",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
     scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
+  },
+  "pane-health-hover": {
+    ...paneHealthHover,
+    viewport: { width: 560, height: 380 },
+    about: "The open hover of a pane's health chip: stopped answering, not connected or recovering, with a reason Dure knows, one it doesn't, or nothing known",
+  },
+  "pane-health-hover-narrow": {
+    ...paneHealthHover,
+    viewport: { width: 320, height: 380 },
+    about: "The same hover in a 320px window",
   },
   "backend-commands": {
     ...backendCommands,
@@ -95,8 +151,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-cloud": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup", "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko", "cloud_unanswered"],
-    about: "Codex Cloud turn failures with Dure's explanation below the reason",
+    scenes: ["cloud_sign_in", "cloud_sign_in-ko", "cloud_sign_in-narrow", "cloud_sign_in-narrow-ko", "cloud_environment_unavailable", "cloud_environment_unavailable-ko", "cloud_environment_unavailable-narrow", "cloud_environment_unavailable-narrow-ko", "cloud_environment_unavailable-later", ...cloudStepScenes, "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup", "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko", "cloud_unanswered"],
+    about: "Codex Cloud turn failures with Dure's explanation below the reason, and the question for a step only the person can do, before and after Not now and while Dure waits for it",
   },
   "chat-cloud-result": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -110,17 +166,37 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko"],
     about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, and those repositories in Settings",
   },
+  "chat-failed-turn": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane",
+  },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
     scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
     about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
   },
+  "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
+  "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "chat-unconfirmed": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["unconfirmed", "unconfirmed-ko", "unconfirmed-narrow", "unconfirmed-narrow-ko", "unconfirmedNext", "unconfirmedAlone"],
+    about: "A message whose delivery Dure could not confirm: the line under it with Retry, in Korean and in a narrow pane, the same once its person sent a newer message, and a page that does not hold the message",
+  },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },
     scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions"],
     about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
+  },
+  "grok-model-catalog": {
+    page: "scripts/qa/grok-model-catalog.fixture.html",
+    viewport: { width: 760, height: 480 },
+    scenes: ["unsupported", "not-signed-in", "dialog", "dialog-invalid", "models-few", "models-many"],
+    about: "Grok Build model menu states: older CLI without a listing, missing login, custom model dialog (valid and invalid), and loaded catalogs with few and many models",
   },
   "iphone-mirroring": {
     page: "scripts/qa/iphone-mirroring.fixture.html",
@@ -146,6 +222,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...agentUpdate,
     viewport: { width: 720, height: 760 },
     about: "The same large-window update offer at 720px",
+  },
+  "agent-update-progress": {
+    ...agentUpdateProgress,
+    viewport: { width: 1100, height: 760 },
+    about: "The corner's agent update progress with the hint on its × open, while the update runs and once it stopped, in English and Korean",
+  },
+  "agent-update-progress-narrow": {
+    ...agentUpdateProgress,
+    viewport: { width: 380, height: 760 },
+    about: "The same agent update progress and hint in a narrow window",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
@@ -205,8 +291,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "ssh-config-routes": {
     page: "scripts/qa/ssh-config-routes.fixture.html",
     viewport: { width: 480, height: 1200 },
-    scenes: ["few", "many", "refused", "narrow", "empty", "dialog", "dialog-refused"],
-    about: "The SSH sidebar's config aliases and the routes they go through; Add Host on one",
+    scenes: ["dialog", "dialog-refused"],
+    about: "Add SSH Host dialog with config aliases and the routes they go through",
   },
   "space-pane-controls": {
     page: "scripts/qa/space-pane-controls.fixture.html",
@@ -244,11 +330,23 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "busy-ko", "busy-narrow-ko", "away-ko", "away-narrow-ko", "transcript-ko", "transcript-narrow-ko"],
     about: "A slow or unreachable backend in Work and a slow server in an agent transcript, wide and narrow in English and Korean",
   },
+  "work-list-delivery": {
+    page: "scripts/qa/work-list-delivery.fixture.html",
+    viewport: { width: 304, height: 330 },
+    scenes: ["en", "ko"],
+    about: "The Work list at its narrowest with rows about the person's own message: delivery not confirmed for an agent that isn't running and for one that is, a message that waits, and an agent at work",
+  },
   "work-failed-start": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },
     scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow", "declined", "declined-menu"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder, and one whose folder wasn't trusted",
+  },
+  "work-goes-on": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
+    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
@@ -273,6 +371,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1200, height: 760 },
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
+  },
+  "work-versions": {
+    page: "scripts/qa/work-versions.fixture.html",
+    viewport: { width: 900, height: 760 },
+    scenes: ["none", "one", "three", "open", "answered", "three-ko", "answered-ko"],
+    about: "A picture an agent sent again because it changed: sent once, with one and with two earlier versions folded, both open, and one the person answered, which stays with a line to the newer one",
   },
 });
 

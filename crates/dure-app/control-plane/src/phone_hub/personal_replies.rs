@@ -4,17 +4,18 @@
 use std::collections::BTreeSet;
 
 use agent_orchestration::domain::SenderOrigin;
-use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
+use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentTurnEffectStateV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, MAX_BODY_BYTES};
 use dure_team::host::{Answer, Command, Query};
-use dure_team::id::{AgentRef, ClientId, HomeId};
+use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 use sha2::{Digest, Sha256};
 
 use crate::agent_final_response::{cut, turn};
-use crate::team::{Decided, Opened, PersonalError, Who};
+use crate::team::{Decided, EndedTurn, Opened, PersonalError, TurnSaid, Who};
 use crate::{ServiceState, agent_start, caller_agent_claim::CallerAgentClaimV1};
 
+use super::personal_delivery::{HandedTo, handed_to};
 use super::personal_direct::KeptAt;
 use super::personal_route::mention_ids;
 
@@ -25,6 +26,8 @@ tokio::task_local! {
     pub(crate) static LIMIT_PASSED_AFTER_STORING: std::time::Duration;
 }
 
+/// How long a notice waits for the files of the answer before it.
+const FILES_BEFORE_A_NOTICE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long an answer waits to learn its question's project.
 const PROJECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -40,10 +43,12 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
     let (delivery, choice, instead) = if auto_reply {
         (
             "Your final response returns to this conversation automatically, as text.",
-            "end your response with a fenced code block marked `dure` that holds `question: \
-             <question>` and 2 to 6 lines `- <choice>`, not a numbered list. One that asks leave \
-             to spend, delete, publish, give access or sign in: `dure notify --permission --option \
-             A --option B -- <question>`.",
+            "A choice for the person, or a picture, page or document: end your response with a \
+             fenced code block marked `dure`. It holds a line `file: <path>` for each file, and \
+             `question: <question>` with 2 to 6 lines `- <choice>`, not a numbered list. A file \
+             outside your working folder: `dure notify --file PATH -- <text>`. A question that asks \
+             leave to spend, delete, publish, give access or sign in: `dure notify --permission \
+             --option A --option B -- <question>`.",
             " Once a message by `dure notify` without `--progress` is kept, your final response is \
              not sent: put your whole answer in that message.",
         )
@@ -52,15 +57,15 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
         (
             "Your terminal response is not sent to this conversation automatically. To answer the \
              user, run `dure notify -- <text>`.",
-            "`dure notify --option A --option B -- <question>`, not a numbered list; add \
-             `--permission` only when it asks leave to spend, delete, publish, give access or sign \
-             in.",
+            "A choice for the person: `dure notify --option A --option B -- <question>`, not a \
+             numbered list; add `--permission` only when it asks leave to spend, delete, \
+             publish, give access or sign in. A picture, page or document: `dure notify --file \
+             PATH -- <text>`.",
             "",
         )
     };
     format!(
-        "{delivery} Use the form that fits. A choice for the person: {choice} A picture, page or \
-         document: `dure notify --file PATH -- <text>`. More than a minute of work: first `dure \
+        "{delivery} Use the form that fits. {choice} More than a minute of work: first `dure \
          notify --progress -- <one line>`. Several things compared: a table. Give a command the \
          person should run in a fenced code block of its own: the exact text to paste, without \
          `$`. Say why first.{instead} A kept message can be read even when nobody was notified: \
@@ -144,6 +149,8 @@ pub(crate) struct Finished {
     pub waiting: bool,
     /// This completed turn took Work input but supplied no final text.
     pub unanswered: bool,
+    /// An answer waits for its files, and later ones for it.
+    pub(super) reading: bool,
     pub(super) missing: bool,
     pub(super) limited: bool,
     pub(super) expired: Vec<String>,
@@ -190,7 +197,7 @@ pub(super) async fn finish_with_read_limit(
     let Some(first) = candidates.first() else {
         return Ok(Finished::default());
     };
-    let deliveries = opened
+    let mut deliveries = opened
         .message_deliveries(
             first.conversation.clone(),
             candidates.iter().map(|message| message.seq).collect(),
@@ -204,7 +211,7 @@ pub(super) async fn finish_with_read_limit(
     let limit = limit.map(|limit| LIMIT_PASSED_AFTER_STORING.try_get().unwrap_or(limit));
     let deadline = limit.map(|limit| tokio::time::Instant::now() + limit);
     // Receipt can be proven even while a first turn is still running.
-    let initial = held_start(state, agent, &deliveries, may_have_finished, deadline).await?;
+    let initial = held_start(state, agent, &mut deliveries, may_have_finished, deadline).await?;
     if !may_have_finished {
         return Ok(result);
     }
@@ -283,7 +290,9 @@ pub(super) async fn finish_with_read_limit(
             continue;
         }
         let next = turns.get(index + 1).and_then(|turn| turn.started_at_ms);
-        match conclude(state, opened, home, agent, completed, next).await {
+        // A notice behind this answer waits for its files, but not for long.
+        let files = limit.map(|_| FILES_BEFORE_A_NOTICE);
+        match conclude(state, opened, home, agent, completed, (next, files)).await {
             Ok(TurnAnswer::Posted) => {
                 result.posted = true;
                 if opened
@@ -294,8 +303,26 @@ pub(super) async fn finish_with_read_limit(
                     break;
                 }
             }
-            Ok(TurnAnswer::NoText) => result.unanswered = true,
-            Ok(TurnAnswer::Skipped) => result.skipped.push(completed.key.clone()),
+            Ok(TurnAnswer::NoText) => {
+                // A terminal without an inbox would be typed the reminder,
+                // which names no message its answer could return to.
+                let typed = typed_messages(state, opened, &first.conversation, agent, completed);
+                result.unanswered |= typed.await?.is_empty();
+            }
+            Ok(TurnAnswer::Reading) => {
+                result.unanswered = false;
+                result.waiting = true;
+                result.reading = true;
+                return Ok(result);
+            }
+            Ok(TurnAnswer::Skipped) => {
+                // A typed message that was answered before stays among the
+                // turns while a later one waits: nothing of it was missed.
+                let typed = typed_messages(state, opened, &first.conversation, agent, completed);
+                if typed.await?.is_empty() {
+                    result.skipped.push(completed.key.clone());
+                }
+            }
             Err(_) => return Err(Failure::Post(completed.key.clone())),
         }
     }
@@ -323,11 +350,11 @@ pub(super) async fn finish_with_read_limit(
 async fn held_start(
     state: &ServiceState,
     agent: &AgentIdV1,
-    deliveries: &[Delivery],
+    deliveries: &mut [Delivery],
     may_have_finished: bool,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Option<(turn::Source, u64)>, Failure> {
-    let Some(note) = deliveries.iter().find(|delivery| {
+    let Some(note) = deliveries.iter_mut().find(|delivery| {
         delivery.agent.as_str() == agent.as_str()
             && agent_start::is_note_delivery(&delivery.id)
             && (delivery.state == DeliveryState::Held
@@ -336,10 +363,30 @@ async fn held_start(
         return Ok(None);
     };
     let Some(receipt) =
-        read_before(deadline, agent_start::terminal_note(state, agent, &note.id)).await?
+        read_before(deadline, agent_start::start_note(state, agent, &note.id)).await?
     else {
         return Ok(None);
     };
+    if crate::agent_spawn_apply::structured_binding(&receipt).is_ok() {
+        if note.state == DeliveryState::Held
+            && let Some((_, _, status)) =
+                read_before(deadline, agent_start::structured_prompt(state, &receipt)).await?
+        {
+            match status {
+                AgentTurnEffectStateV1::Accepted => {
+                    agent_start::finish_note(state, &receipt)
+                        .await
+                        .map_err(|_| Failure::Unreadable)?;
+                    note.state = DeliveryState::Taken;
+                }
+                AgentTurnEffectStateV1::Failed => agent_start::drop_note(state, &receipt)
+                    .await
+                    .map_err(|_| Failure::Unreadable)?,
+                _ => {}
+            }
+        }
+        return Ok(None);
+    }
     if note.state == DeliveryState::Taken
         && receipt.state != dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
     {
@@ -449,6 +496,8 @@ async fn finish_unsupported_native(
 pub(crate) enum TurnAnswer {
     Skipped,
     NoText,
+    /// Its files are still read. The route is woken when they are.
+    Reading,
     Posted,
 }
 
@@ -460,7 +509,8 @@ pub(crate) async fn answer(
     agent: &AgentIdV1,
     turn: &turn::Completed,
 ) -> Result<bool, PersonalError> {
-    Ok(conclude(state, opened, home, agent, turn, None).await? == TurnAnswer::Posted)
+    let answer = conclude(state, opened, home, agent, turn, (None, None)).await?;
+    Ok(answer == TurnAnswer::Posted)
 }
 
 pub(crate) async fn conclude(
@@ -469,7 +519,7 @@ pub(crate) async fn conclude(
     home: &HomeId,
     agent: &AgentIdV1,
     turn: &turn::Completed,
-    next_started: Option<i64>,
+    (next_started, files_at_most): (Option<i64>, Option<std::time::Duration>),
 ) -> Result<TurnAnswer, PersonalError> {
     let Some(started_at_ms) = turn.started_at_ms else {
         return Ok(TurnAnswer::Skipped);
@@ -540,26 +590,35 @@ pub(crate) async fn conclude(
             }
         }
     }
+    let typed = typed_messages(state, opened, &conversation, agent, turn).await?;
     let initial = initial_note(state, agent, turn, &candidates, &deliveries).await?;
-    let mut received = inputs
-        .iter()
-        .filter_map(|input| {
-            super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
-        })
-        .filter(|seq| candidates.iter().any(|message| message.seq == *seq))
-        .chain(initial)
-        .max();
+    // Which of the waiting messages these inputs of a Chat are, at most.
+    let given = |inputs: &BTreeSet<&str>| {
+        let reminded = inputs
+            .iter()
+            .filter_map(|input| {
+                super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
+            })
+            .filter(|seq| candidates.iter().any(|message| message.seq == *seq));
+        let mentioned = deliveries.iter().filter(|delivery| {
+            let id = mention_ids(&opened.organization, &delivery.id).input_id;
+            delivery.agent == agent_ref
+                && (inputs.contains(id.as_str())
+                    || inputs.contains(dure_app::refused_steer_queue_id(&id).as_str())
+                    || inputs
+                        .iter()
+                        .any(|input| dure_app::is_edited_input_of(input, &id)))
+        });
+        reminded.chain(mentioned.map(|delivery| delivery.seq)).max()
+    };
+    let mut received = given(&inputs).max(initial);
     for delivery in &deliveries {
         if delivery.agent != agent_ref {
             continue;
         }
         let ids = mention_ids(&opened.organization, &delivery.id);
-        let mut taken = wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq))
-            || inputs.contains(ids.input_id.as_str())
-            || inputs.contains(dure_app::refused_steer_queue_id(&ids.input_id).as_str())
-            || inputs
-                .iter()
-                .any(|input| dure_app::is_edited_input_of(input, &ids.input_id));
+        let mut taken = typed.contains(&delivery.seq)
+            || wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq));
         // A wake may be coalesced while the first is unread. The inbox's
         // own observation time proves which further messages that same
         // turn read, even when they needed no second wake.
@@ -601,54 +660,108 @@ pub(crate) async fn conclude(
     else {
         return Err(unavailable("reply_post_failed"));
     };
-    let Some(text) = turn
-        .response
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
-    else {
-        return Ok(TurnAnswer::NoText);
+    // One turn can hold several answers. Each comes along if a message it
+    // answers still waits here: not to somebody else, and not where a notice
+    // answered it. The last one answers what no earlier one did.
+    let started_with = turn.inputs.first();
+    let started_with = started_with.and_then(|input| input.client_message_id.as_ref());
+    let open = |to: &BTreeSet<&str>| {
+        given(to).is_some()
+            || initial.is_some() && started_with.is_some_and(|id| to.contains(id.as_str()))
     };
-    let client_id = client_id(agent.as_str(), &turn.key, received);
+    let mut last_to = inputs.clone();
+    let mut said = Vec::new();
+    for answer in &turn.earlier {
+        let to: BTreeSet<_> = answer.to.iter().map(String::as_str).collect();
+        last_to.retain(|id| !to.contains(id));
+        if open(&to) {
+            said.push(answer.text.as_str());
+        }
+    }
+    if turn.earlier.is_empty() || open(&last_to) {
+        said.push(turn.response.as_deref().unwrap_or_default());
+    }
+    // A message without words of its own still waits, whatever came before.
+    if said.last().is_none_or(|text| text.trim().is_empty()) {
+        return Ok(TurnAnswer::NoText);
+    }
+    said.retain(|text| !text.trim().is_empty());
+    // The newest answer never gives way to one before it.
+    while said.len() > 1 && said.iter().map(|text| text.len() + 2).sum::<usize>() > MAX_BODY_BYTES {
+        said.remove(0);
+    }
+    let text = &said.join("\n\n");
+    let kept = EndedTurn {
+        home: home.clone(),
+        agent: agent_ref,
+        conversation: conversation.clone(),
+        received_seq: received,
+        client_id: client_id(agent.as_str(), &turn.key, received),
+        next_start: next,
+    };
     let claim = CallerAgentClaimV1 {
         agent_id: Some(agent.clone()),
         session: None,
     };
-    let whole = cut(text, MAX_BODY_BYTES).0.to_owned();
-    let mut said = (whole.clone(), None);
-    if let Some(asking) = super::answer_block::read(text) {
-        let mut question = asking.question.clone();
-        // As for `dure notify`, only this backend names the project.
-        if let Some(sender) = super::notices::resolve(state, &claim).await {
-            // A disk that does not answer holds no answer back.
-            let project = super::notices::project_of(state, &sender);
-            let project = tokio::time::timeout(PROJECT_WITHIN, project).await;
-            question.project = project.ok().flatten();
+    let as_written = TurnSaid {
+        text: cut(text, MAX_BODY_BYTES).0.to_owned(),
+        ..TurnSaid::default()
+    };
+    // A question or a file the host does not take is no reason to lose the
+    // answer: then it goes as it was written, with its files if it can.
+    let mut ways = vec![as_written];
+    let mut file_names = String::new();
+    if let Some(block) = super::answer_block::read(text) {
+        // The files of one already answered are not read.
+        if !opened.turn_waits(kept.clone()).await? {
+            state.phone_hub.answer_files.forget(kept.client_id.as_str());
+            return Ok(TurnAnswer::Skipped);
         }
-        said = (asking.body(MAX_BODY_BYTES), Some(question));
+        let sender = super::notices::resolve(state, &claim).await;
+        let finished = turn.finished_at_ms;
+        let sender = sender.as_ref();
+        let files = (&block.files[..], files_at_most);
+        let sent = super::answer_files::sent(state, opened, &kept, sender, finished, files).await;
+        let Some(sent) = sent else {
+            return Ok(TurnAnswer::Reading);
+        };
+        file_names = sent.names.join(", ");
+        let mut said = TurnSaid {
+            text: block.body(&sent.not_sent, MAX_BODY_BYTES),
+            ask: None,
+            attachments: sent.attachments.clone(),
+        };
+        let not_sent = sent.not_sent.join("\n");
+        let room = MAX_BODY_BYTES.saturating_sub(not_sent.len() + 2);
+        let plain = format!("{}\n\n{not_sent}", cut(text, room).0.trim_end());
+        ways.push(TurnSaid {
+            text: plain.trim_end().to_owned(),
+            ..said.clone()
+        });
+        if let Some((_, mut question)) = block.asks {
+            // As for `dure notify`, only this backend names the project.
+            if let Some(sender) = sender {
+                // A disk that does not answer holds no answer back.
+                let project = super::notices::project_of(state, sender);
+                let project = tokio::time::timeout(PROJECT_WITHIN, project).await;
+                question.project = project.ok().flatten();
+            }
+            said.ask = Some(question);
+        }
+        ways.push(said);
     }
-    let received_at = (conversation.clone(), received);
-    let mut posted = opened
-        .answer_turn(
-            home,
-            agent_ref.clone(),
-            received_at.clone(),
-            said.clone(),
-            client_id.clone(),
-            next,
-        )
-        .await?;
-    // A question the host does not take, such as one with a single choice,
-    // is no reason to lose the answer: it goes as it was written.
-    if said.1.is_some() && !matches!(posted, Decided::Done(_)) {
-        said = (whole, None);
-        posted = opened
-            .answer_turn(home, agent_ref, received_at, said.clone(), client_id, next)
-            .await?;
-    }
-    let seq = match posted {
-        Decided::Done(Some(seq)) => seq,
-        Decided::Done(None) => return Ok(TurnAnswer::Skipped),
-        _ => return Err(unavailable("reply_post_failed")),
+    let (said, posted) = loop {
+        let Some(said) = ways.pop() else {
+            return Err(unavailable("reply_post_failed"));
+        };
+        let posted = opened.answer_turn(kept.clone(), said.clone()).await?;
+        if let Decided::Done(posted) = posted {
+            break (said, posted);
+        }
+    };
+    state.phone_hub.answer_files.forget(kept.client_id.as_str());
+    let Some(seq) = posted else {
+        return Ok(TurnAnswer::Skipped);
     };
     #[cfg(test)]
     if let Ok(limit) = LIMIT_PASSED_AFTER_STORING.try_get() {
@@ -668,10 +781,16 @@ pub(crate) async fn conclude(
         return Ok(TurnAnswer::Posted);
     }
     if let Some(sender) = super::notices::resolve(state, &claim).await {
+        // An answer that is only files is announced by their names.
+        let alert = if said.text.trim().is_empty() {
+            &file_names
+        } else {
+            &said.text
+        };
         super::notices::alert_kept(
             state,
             &sender,
-            &said.0,
+            alert,
             KeptAt {
                 organization: opened.organization.clone(),
                 conversation,
@@ -692,6 +811,54 @@ fn client_id(agent: &str, turn: &str, received: u64) -> ClientId {
     digest.update(turn.as_bytes());
     ClientId::new(format!("reply-{:x}-{received}", digest.finalize()))
         .expect("the reply ID uses at most 91 ASCII identifier characters")
+}
+
+/// The messages of `conversation` that Dure typed to `agent` and this turn
+/// took. The turn's text only names a number, and anyone can copy it: Work's
+/// delivery of that message to this agent proves that it was handed over, and
+/// a Chat or an inbox that was given it proves that it was not typed.
+///
+/// Once the person stopped the agent, the answer may be to what they wrote in
+/// the terminal afterwards. So it stays there.
+async fn typed_messages(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: &ResourceId,
+    agent: &AgentIdV1,
+    turn: &turn::Completed,
+) -> Result<BTreeSet<u64>, PersonalError> {
+    let named: BTreeSet<u64> = turn
+        .inputs
+        .iter()
+        .filter(|input| input.taken)
+        .rev()
+        .take_while(|input| input.origin != InputOrigin::Interrupted)
+        .filter_map(|input| match input.origin {
+            InputOrigin::WorkMessage(seq) => Some(seq),
+            _ => None,
+        })
+        .collect();
+    let mut typed = BTreeSet::new();
+    if named.is_empty() || !turn.inputs_complete {
+        return Ok(typed);
+    }
+    // The newest that one read of deliveries takes.
+    let named = named.into_iter().rev().take(200).collect();
+    for delivery in opened
+        .message_deliveries(conversation.clone(), named)
+        .await?
+    {
+        if delivery.agent.as_str() != agent.as_str() || delivery.state != DeliveryState::Taken {
+            continue;
+        }
+        let handed_to = handed_to(state, opened, agent, &delivery)
+            .await
+            .map_err(|error| unavailable(error.message))?;
+        if matches!(handed_to, HandedTo::Terminal) {
+            typed.insert(delivery.seq);
+        }
+    }
+    Ok(typed)
 }
 
 /// New keeps its first Work note before the Run delivers it. Correlate that
@@ -731,23 +898,28 @@ async fn initial_note(
     }) {
         return Ok(None);
     }
-    Ok(received_initial(&receipt, turn).then_some(message.seq))
+    Ok(received_initial(state, &receipt, turn)
+        .await
+        .then_some(message.seq))
 }
 
 /// One source rule for automatic replies and answer-only alerts. The initial
 /// Run note stays identifiable after it has been answered. This reads only;
-/// an unreadable source must not authorize an additional alert.
+/// an unreadable source must not authorize an additional alert. A wake or a
+/// typed message only claims its source here: [`conclude`] looks it up.
 pub(crate) async fn answers_a_work_message(
     state: &ServiceState,
     agent: &AgentIdV1,
     turn: &turn::Completed,
 ) -> Result<bool, PersonalError> {
     if turn.inputs.iter().any(|input| {
-        matches!(&input.origin, InputOrigin::InboxWake(_))
-            || input
-                .client_message_id
-                .as_ref()
-                .is_some_and(|id| id.starts_with(super::personal_route::WORK_INPUT_PREFIX))
+        matches!(
+            &input.origin,
+            InputOrigin::InboxWake(_) | InputOrigin::WorkMessage(_)
+        ) || input
+            .client_message_id
+            .as_ref()
+            .is_some_and(|id| id.starts_with(super::personal_route::WORK_INPUT_PREFIX))
     }) {
         return Ok(true);
     }
@@ -762,7 +934,7 @@ pub(crate) async fn answers_a_work_message(
     else {
         return Ok(false);
     };
-    if !received_initial(&receipt, turn) {
+    if !received_initial(state, &receipt, turn).await {
         return Ok(false);
     }
     crate::agent_start::note_exists(state, &receipt)
@@ -770,7 +942,8 @@ pub(crate) async fn answers_a_work_message(
         .map_err(|error| unavailable(error.code))
 }
 
-fn received_initial(
+async fn received_initial(
+    state: &ServiceState,
     receipt: &dure_app::AgentSpawnJournalReceiptV1,
     turn: &turn::Completed,
 ) -> bool {
@@ -784,20 +957,16 @@ fn received_initial(
                 turn.initial_prompt_digest.as_ref(),
             );
     }
-    receipt.completed.iter().any(|stage| match &stage.evidence {
-        AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
-            turn_id,
-            client_message_id,
-            ..
-        } => {
-            turn.chat_turn_id.as_ref() == Some(turn_id)
-                && turn.inputs.iter().any(|input| {
-                    input.taken
-                        && input.client_message_id.as_deref() == Some(client_message_id.as_str())
-                })
-        }
-        _ => false,
-    })
+    let Some((id, client, AgentTurnEffectStateV1::Accepted)) =
+        agent_start::structured_prompt(state, receipt).await
+    else {
+        return false;
+    };
+    turn.chat_turn_id.as_ref() == Some(&id)
+        && turn
+            .inputs
+            .iter()
+            .any(|input| input.taken && input.client_message_id.as_deref() == Some(client.as_str()))
 }
 
 fn unavailable(error: impl std::fmt::Display) -> PersonalError {

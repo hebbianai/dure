@@ -9,6 +9,9 @@
 // `both` a Chat that ran two messages its provider ended on in one turn,
 // `toldBoth` a Chat that ran Dure's notice of the cut of such a turn, and
 // `stopped` a Chat whose person pressed Stop in the turn its provider ended on.
+// `unconfirmed` a message that joined a running turn and whose delivery Dure
+// could not confirm (#4301), `unconfirmedNext` the same once its person sent
+// a newer message, and `unconfirmedAlone` a page that does not hold it.
 // A cloud error code shows that failed turn. `cloud_refused_followup` also
 // gives the message back to the composer. `cloud_result_` and a state show where
 // the changes of a cloud agent's turn are, and `cloud_push_` what Dure asked
@@ -17,7 +20,10 @@
 // `cloud_lost` is a cloud turn that lost its connection, whose answer Dure
 // asks for, `cloud_answered` the same Chat once it came and
 // `cloud_unanswered` once Dure took its question back.
-// `-narrow` draws a narrow pane, and `-ko` reads it in Korean.
+// `failed_words`, `failed_limit` and `failed_again` are a turn that failed:
+// with the provider's words alone, at a limit, and for a cause that may pass.
+// After the button of a cloud's missing step, `-waiting`, `-other` and `-sent`
+// show what Dure does about it. `-narrow` draws a narrow pane, and `-ko` reads it in Korean.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -26,12 +32,14 @@ import { useChatContentTypography } from "@/components/agents/chat/useChatConten
 import { CloudPushes } from "@/components/settings/CloudPushes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
+import { beginCloudStepWait, updateCloudStepWait } from "@/lib/agents/chat/cloudStepWait";
 import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 import "@/index.css";
 
 const params = new URLSearchParams(location.search);
@@ -239,6 +247,50 @@ const stopped = [
 	row(8, { type: "lifecycle", state: "turn_canceled", detail: null }, "qa-message", "qa-turn"),
 	row(9, { type: "lifecycle", state: "session_ready", detail: null }),
 ];
+// A message waited, Dure handed it to the running turn and got no answer:
+// the store says so under the message's ID, in that turn.
+const unconfirmed = [
+	row(4, { type: "lifecycle", state: "turn_started", detail: null }, "qa-message", "qa-turn"),
+	row(5, { type: "message", role: "user", markdown: UNREAD }, "qa-message", "qa-turn"),
+	row(6, { type: "message", role: "assistant", markdown: "Starting the Windows run." }, null, "qa-turn"),
+	row(7, { type: "queued_input", state: "queued" }, "qa-joined"),
+	row(8, { type: "queued_input", state: "dispatched" }, "qa-joined"),
+	row(9, { type: "message", role: "user", markdown: "Use the release build." }, "qa-joined", "qa-turn"),
+	row(
+		10,
+		{
+			type: "error",
+			code: "agent_conversation_turn_unconfirmed",
+			message:
+				"Message delivery could not be confirmed. Check the conversation before sending again.",
+		},
+		"qa-joined",
+		"qa-turn",
+	),
+	row(
+		11,
+		{ type: "message", role: "assistant", markdown: "The Windows run passed: 412 tests." },
+		null,
+		"qa-turn",
+	),
+	row(12, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message", "qa-turn"),
+];
+const unconfirmedNext = [
+	...unconfirmed,
+	row(13, { type: "lifecycle", state: "turn_started", detail: null }, "qa-next", "qa-next-turn"),
+	row(
+		14,
+		{ type: "message", role: "user", markdown: "Did you use the release build?" },
+		"qa-next",
+		"qa-next-turn",
+	),
+	row(
+		15,
+		{ type: "message", role: "assistant", markdown: "No, the debug build. Running it again." },
+		null,
+		"qa-next-turn",
+	),
+];
 const SCENES: Record<string, AgentTimelineRowV1[]> = {
 	unread,
 	given,
@@ -246,6 +298,9 @@ const SCENES: Record<string, AgentTimelineRowV1[]> = {
 	both,
 	toldBoth,
 	stopped,
+	unconfirmed,
+	unconfirmedNext,
+	unconfirmedAlone: unconfirmed.filter((_, at) => at < 3 || at > 5),
 };
 const followup = scene === "cloud_refused_followup";
 const cloud = cloudTurnFailures.find(({ code }) => code === (followup ? "cloud_sign_in" : scene));
@@ -254,6 +309,26 @@ if (cloud) {
 		...unread.slice(0, 2),
 		row(6, { type: "error", code: cloud.code, message: cloud.words }, "qa-message"),
 		row(7, { type: "lifecycle", state: "turn_failed", detail: cloud.reason }, "qa-message"),
+	];
+}
+const FAILURES = {
+	failed_words: { reason: "provider_error", code: "codex_app_server_error", words: "stream disconnected before completion: the response ended early" },
+	failed_limit: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
+	failed_again: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
+} as const;
+const failure = Object.hasOwn(FAILURES, scene) ? FAILURES[scene as keyof typeof FAILURES] : undefined;
+if (failure) {
+	const ended = row(8, { type: "lifecycle", state: "turn_failed", detail: failure.reason }, "qa-message");
+	ended.item.createdAtMs = Date.now() - 240_000;
+	const [started, asked] = unread;
+	SCENES[scene] = [
+		{ ...started, item: { ...started.item, createdAtMs: Date.now() - 600_000 } },
+		asked,
+		...(scene === "failed_again"
+			? [row(6, { type: "provider_evidence", namespace: "provider.claude", kind: "turn_failure_cause", value: { error: "server_error", status: 529 } }, "qa-message")]
+			: [row(6, { type: "message", role: "assistant", markdown: "Starting the Windows run." }, "qa-message")]),
+		row(7, { type: "error", code: failure.code, message: failure.words }, "qa-message"),
+		ended,
 	];
 }
 const cloudResult = scene.match(/^cloud_result_(.+)$/)?.[1];
@@ -319,6 +394,7 @@ if (lost) {
 					kind: "codex_cloud_contact_lost",
 					reason: cause,
 					cause,
+					cause_code: "restarted",
 					resumable: true,
 					followed: true,
 				}),
@@ -380,10 +456,40 @@ const base = qaChatSessionView({
 			: hasTranscript
 				? [...talk, ...SCENES[scene]]
 				: [...talk, exit],
+	...(cloud &&
+		!followup && {
+			latestFailure: { itemId: SCENES[scene][3].item.itemId, createdAtMs: 7, reason: cloud.reason, userInput: UNREAD },
+		}),
+	...(failure && {
+		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: UNREAD },
+	}),
 });
 if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
+	if (cloud && !followup) base.page.binding.providerConversationRef = null;
+}
+
+// After the button of a cloud's missing step: Dure looks for it, found another
+// environment, or sent the message again.
+const step = (["waiting", "other", "sent"] as const).find((state) => variants.includes(state));
+if (cloud && step && base.page) {
+	const itemId = SCENES[scene][3].item.itemId;
+	base.page.binding.executionProfile = {
+		kind: "credential_reference",
+		reference_id: "qa-work",
+		credential_generation: "1",
+	};
+	useStore.setState({
+		agents: [{ id: identity.agentId, name: "tests", provider: "codex", projectId: "qa-project" } as Agent],
+	});
+	beginCloudStepWait(itemId);
+	updateCloudStepWait(itemId, { before: [] });
+	if (step === "other") updateCloudStepWait(itemId, { other: { id: "asenvcfg_web", name: "Web app" } });
+	if (step === "sent") {
+		updateCloudStepWait(itemId, { sent: true });
+		base.resentFailureItemId = itemId;
+	}
 }
 
 function EndedChat() {
@@ -402,6 +508,16 @@ function EndedChat() {
 		>
 			<AgentChatSurface
 				typography={typography}
+				recovery={
+					cloud?.code === "cloud_sign_in"
+						? { signIn: { label: t("agents.chat.recovery.signIn"), run: () => {} } }
+						: scene === "failed_limit"
+							? {
+									switchAccount: { targetName: "work", run: () => {} },
+									limit: { resetsAtMs: Date.now() + 7_200_000 },
+								}
+							: undefined
+				}
 				session={{
 					...base,
 					...(refused && { inputRefusedFor: base.page?.binding.runtime }),
@@ -458,6 +574,16 @@ createRoot(document.getElementById("root")!).render(
 	</TooltipProvider>,
 );
 
+if (variants.includes("later")) {
+	const timer = setInterval(() => {
+		const later = [...document.querySelectorAll("button")].find(
+			({ textContent }) => textContent === t("agents.chat.cloudQuestion.notNow"),
+		);
+		if (!later) return;
+		clearInterval(timer);
+		later.click();
+	}, 100);
+}
 if (scene === "starting" || scene === "refused" || followup) {
 	const timer = setInterval(() => {
 		const send = document.querySelector<HTMLButtonElement>(

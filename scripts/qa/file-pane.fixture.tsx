@@ -25,7 +25,7 @@ const fixture = {
     await dispatchCliDesktopPaneRequest({ reqId: `fixture-${++sequence}`, action: "pane.open", params }, {
       routeToSpaceOwner: async () => ({ kind: "local" }), claim: async () => true,
       complete: async (_id, result) => { receipt = result; }, openFile: openLocalFilePane,
-      openMobile: unsupported, closePanel: unsupported, movePanel: unsupported,
+      openMobile: unsupported, closePanel: unsupported, movePanel: unsupported, showSpace: unsupported,
       ownsFilePresentation: () => false, presentFile: unsupported,
       addSpace: () => { throw new Error("Unexpected fixture Space"); },
       waitForSpace: unsupported, removeSpace: () => {}, spaceName: () => "Review",

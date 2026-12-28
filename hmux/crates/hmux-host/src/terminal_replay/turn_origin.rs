@@ -133,9 +133,13 @@ impl TerminalReplay {
     }
 
     /// Records prompt authorship for a submit before the draft is cleared.
-    /// Dialog answers and bare Enters on an empty line are ignored.
+    /// Dialog answers and bare Enters on an empty line are ignored, even when
+    /// scripted (`person_override == Some(false)`), so an automated startup or
+    /// approval answer neither spends a brief nor taints turn authorship.
     /// `person_override` lets an admitted `ExistingConversation` prompt from
-    /// the phone Chat tab (`InputActor::Person`) count as the person's own.
+    /// the phone Chat tab (`InputActor::Person`) count as the person's own, and
+    /// scripted ordinary input (`InputActor::Automated` / `InputActor::Other`)
+    /// count as non-person.
     pub(super) fn record_turn_origin_submit(
         &mut self,
         write: SubmitWrite,
@@ -143,10 +147,6 @@ impl TerminalReplay {
         person_override: Option<bool>,
     ) {
         let active = self.foreground_turn_active();
-        if let Some(by_person) = person_override {
-            self.turn_origin.record_submit(active, by_person);
-            return;
-        }
         match write {
             SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText => {
                 if submitted == SubmittedInput::DialogAnswer
@@ -160,14 +160,16 @@ impl TerminalReplay {
                 {
                     return;
                 }
-                self.turn_origin.record_submit(active, true);
+                self.turn_origin
+                    .record_submit(active, person_override.unwrap_or(true));
             }
-            SubmitWrite::Automated
-            | SubmitWrite::Admitted
+            SubmitWrite::Admitted
+            | SubmitWrite::AdmittedEnter
             | SubmitWrite::Queueable
             | SubmitWrite::Brief
             | SubmitWrite::Resubmit => {
-                self.turn_origin.record_submit(active, false);
+                self.turn_origin
+                    .record_submit(active, person_override.unwrap_or(false));
             }
         }
     }
@@ -234,6 +236,7 @@ mod tests {
             question_request: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         }
     }
 
@@ -320,8 +323,8 @@ mod tests {
         let mut replay = test_replay();
         assert!(!complete_turn(&mut replay));
         for write in [
-            SubmitWrite::Automated,
             SubmitWrite::Admitted,
+            SubmitWrite::AdmittedEnter,
             SubmitWrite::Queueable,
             SubmitWrite::Brief,
             SubmitWrite::Resubmit,
@@ -331,6 +334,83 @@ mod tests {
                 .unwrap();
             assert!(!complete_turn(&mut replay), "{write:?}");
         }
+        // Scripted ordinary input (`person_override == Some(false)`) also stays non-person.
+        replay
+            .record_controller_submit_with_origin(
+                SubmitWrite::OrdinaryText,
+                ProgramStatusRead::Settled,
+                Some(false),
+            )
+            .unwrap();
+        assert!(!complete_turn(&mut replay));
+    }
+
+    #[test]
+    fn automated_dialog_answer_neither_spends_fresh_prompt_nor_taints_person_turn() {
+        let fence = crate::local_protocol::SessionFence {
+            workspace_id: "ws-1".into(),
+            session_id: "sess-1".into(),
+            runner_principal: "p".into(),
+            runner_instance: "i".into(),
+            channel_epoch: 1,
+            host_instance_id: "h".into(),
+            terminal_epoch: "epoch-1".into(),
+        };
+        let mut replay =
+            TerminalReplay::new(fence, 24, 80, TerminalReplayLimits::default()).unwrap();
+        // Before any provider state, an automated Down + Enter answers a startup
+        // dialog without spending the fresh prompt attempt.
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::InsertedUncounted,
+                ProgramStatusRead::Settled,
+            )
+            .unwrap();
+        replay
+            .record_controller_submit_with_origin(
+                SubmitWrite::OrdinaryEnter,
+                ProgramStatusRead::Settled,
+                Some(false),
+            )
+            .unwrap();
+        assert!(!replay.fresh_agent_prompt_consumed);
+
+        // Mid-turn, an automated approval dialog answer does not taint a person turn.
+        let mut running = test_replay();
+        running
+            .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+            .unwrap();
+        running
+            .apply_agent_state_report(report(
+                AgentRuntimeActivity::Working,
+                AgentRuntimeAttention::None,
+                false,
+            ))
+            .unwrap();
+        let mut approval = report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::ApprovalRequired,
+            false,
+        );
+        approval.approval_request = Some(AgentApprovalRequest {
+            tool_name: "Bash".into(),
+            summary: "echo hi".into(),
+            choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+            whole: true,
+            dialog: None,
+            dialog_name: None,
+            always: None,
+            reason: None,
+        });
+        running.apply_agent_state_report(approval).unwrap();
+        running
+            .record_controller_submit_with_origin(
+                SubmitWrite::OrdinaryEnter,
+                ProgramStatusRead::Settled,
+                Some(false),
+            )
+            .unwrap();
+        assert!(complete_turn(&mut running));
     }
 
     #[test]

@@ -118,6 +118,7 @@ impl Workspace {
             client_id: ClientId::new(format!("c-{}", self.sent)).expect("a client id"),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         };
         command(&mut post);

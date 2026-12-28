@@ -64,7 +64,7 @@ impl DureBackendTransportState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::time::Duration;

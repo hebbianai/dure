@@ -331,13 +331,19 @@ async fn baseline_turn(
 async fn alert(state: &ServiceState, agent: &AgentIdV1, turn: &Completed, now: i64) -> bool {
     let record = &state.phone_hub.notices.record;
     let since = record.answers_since(now).await;
-    let Some((sender, text)) = due(state, agent, turn, since, now).await else {
+    let Some((sender, text, started, finished)) = due(state, agent, turn, since, now).await else {
         return false;
     };
     let id = opaque(&("answer", agent, &turn.key));
     let open = record.open(now).await;
     if open.keep(id.clone(), now + ALERTED_FOR_MS).await {
-        alert_answer(state, sender, &id, text).await;
+        let from_phone = state
+            .phone_hub
+            .notices
+            .store
+            .activity()
+            .take_prompted_from_phone(&sender.key, started, finished);
+        alert_answer(state, sender, &id, text, finished, from_phone).await;
     }
     true
 }
@@ -354,7 +360,7 @@ async fn due(
     turn: &Completed,
     since: i64,
     now: i64,
-) -> Option<(Sender, String)> {
+) -> Option<(Sender, String, i64, i64)> {
     let (started, finished) = (turn.started_at_ms?, turn.finished_at_ms?);
     if !turn.inputs_complete
         || finished <= since
@@ -373,7 +379,7 @@ async fn due(
         agent_id: Some(agent.clone()),
         session: None,
     };
-    Some((resolve(state, &claim).await?, text))
+    Some((resolve(state, &claim).await?, text, started, finished))
 }
 
 /// Whether the person typed every prompt the turn took. What a provider adds

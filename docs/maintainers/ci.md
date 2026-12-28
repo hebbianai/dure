@@ -235,7 +235,8 @@ behind but the person's data.
 [The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
 last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
 installs the last nightly build and updates it to the new one from the app, with
-a terminal open. It answers the update feed's address on its own machine and never
+a terminal open; uninstalling then leaves nothing of either version, only the
+person's own files. It answers the update feed's address on its own machine and never
 reads the public feed. The kept build's own updater does the work, so a change
 that breaks the updater shows one night later. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
@@ -347,26 +348,35 @@ release, `main` or merge queue job waits for such a runner.
 ## Pull requests give way to merges and releases
 
 The account runs only so many hosted jobs at once, and GitHub gives a free
-machine to the job that has waited longest. So when the machines are full, pull
-request jobs that came first stand in front of the merge queue's and the
-release's. A pull request run therefore plans in one of three lanes, by the last
-digit of its number, one at a time in each: the others wait for their turn in
-the plan job's concurrency group, without a machine. The run at the front of a
-lane gives way while a job of `main`, its merge queue or a release has waited a
-minute or more for a hosted Linux or Windows machine; the Macs have [their own
-line](#the-line-for-hosted-macos-runners). It goes on once no such job waits, 15
-minutes after the run started at the latest, or at once when GitHub can't be
+machine to the job that has waited longest. So when the machines are full, jobs
+that came first stand in front of `main`'s, its merge queue's and the release's.
+Pull request runs, and dispatches of the public checks on a branch, therefore
+stand in one line of their own before they start: they plan one at a time, and
+the others wait in the plan job's concurrency group, without a machine. The run
+at the front gives way while any job, whoever's it is, has waited a minute or
+more for a hosted Linux or Windows machine, but not a job stuck for over an hour;
+the Macs have [their own line](#the-line-for-hosted-macos-runners). The line has
+100 places, and GitHub cancels every run beyond them. It goes on once no job waits that long,
+after 15 minutes at the front at the latest, or at once when GitHub can't be
 read, and it never fails the run. Its step summary names what it gave way to
-([script](../../scripts/pull-request-turn.mjs)). A pull request's run of the
-Linux package workflow gives way the same way before it builds, in a job of its
-own and without a lane.
+([script](../../scripts/pull-request-turn.mjs)). `main`, its merge queue, the
+release and a dispatch on `main` or a release tag never stand in this line. So
+only the jobs of the last run or two are in front of them. A pull request's run of
+the Linux package workflow gives way the same way before it builds, in a job of
+its own outside the line.
 
-On a calm day a lane costs a pull request about half a minute. When the machines
-are full, a run also waits behind the others in its lane, each of which still
-waits for a machine to plan. That is the point: pull requests give way. A newer
-push to the pull request cancels the waiting run, and the new one joins at the
-back of the lane. Maintainers can [switch it off](ci-switches.md#pull-requests-giving-way)
-without a merge.
+A branch that replaces a workflow with jobs of its own and dispatches it goes
+around this line. Such a run gives way when its jobs need a first job like
+`give-way` in [linux-desktop.yml](../../.github/workflows/linux-desktop.yml).
+
+On a calm day the line costs a run about half a minute. When the machines are
+full, a run also waits behind the others in the line. That is the point: these
+runs give way. A newer push to the pull request cancels the waiting run, and the
+new one joins at the back. Maintainers can [switch it
+off](ci-switches.md#pull-requests-giving-way) without a merge.
+
+To see how long `main` waits, compare each job's `created_at` and `started_at` in
+`gh api repos/hebbianai/dure/actions/runs/<run>/jobs`.
 
 ## A control-plane build for macOS QA
 

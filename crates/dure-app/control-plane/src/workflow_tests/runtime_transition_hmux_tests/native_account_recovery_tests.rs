@@ -5,6 +5,7 @@
 
 use super::super::agent_conversation_recovery_tests::iso_ms;
 use super::*;
+use crate::agent_runtime_transition_apply::left_work::{self, NONE_RUNS};
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
@@ -283,6 +284,7 @@ async fn launch_on_account(
                 working_directory: hmux.root.to_str().unwrap().into(),
                 prelaunch_command: None,
                 first_run_prompts: Vec::new(),
+                unattended: false,
             },
             environment,
             None,
@@ -595,16 +597,25 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
             provider_conversation_id: CONVERSATION.into(),
         }
     );
-    // It also says what the move ended.
-    assert_eq!(
-        typed[0].handoff,
-        format!(
+    // It also says what did not carry over, the restart gap (#4645), and
+    // that nothing still runs (#4681).
+    assert!(
+        typed[0].handoff.starts_with(&format!(
             "Your previous turn stopped at a usage limit. Dure moved this conversation from \
              account \"account-a\" (organization \"workspace-account-a\") to account \
              \"account-b\" (organization \"workspace-account-b\"); continue where you left \
-             off. {}",
+             off. {} The restart was asked for at ",
             agent_recovery::ACCOUNT_MOVE_ENDED
-        )
+        )),
+        "{}",
+        typed[0].handoff
+    );
+    assert!(
+        typed[0].handoff.ends_with(&format!(
+            " later: a cron job due in between may not have fired.{NONE_RUNS}"
+        )),
+        "{}",
+        typed[0].handoff
     );
 
     // Later wakes never type it again.
@@ -888,19 +899,165 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
     let typed = prompts.requests();
     assert_eq!(typed.len(), 1);
     assert_eq!(typed[0].session, target);
-    assert_eq!(
-        typed[0].handoff,
-        format!(
+    assert!(
+        typed[0].handoff.starts_with(&format!(
             "Your previous turn stopped because this account's sign-in expired. Dure moved \
              this conversation from account \"account-a\" (organization \
              \"workspace-account-a\") to account \"account-b\" (organization \
-             \"workspace-account-b\"); continue where you left off. {}",
+             \"workspace-account-b\"); continue where you left off. {} \
+             The restart was asked for at ",
             agent_recovery::ACCOUNT_MOVE_ENDED
-        )
+        )),
+        "{}",
+        typed[0].handoff
+    );
+    assert!(
+        typed[0].handoff.ends_with(&format!(
+            " later: a cron job due in between may not have fired.{NONE_RUNS}"
+        )),
+        "{}",
+        typed[0].handoff
     );
     agent_runtime_close_apply::apply(
         &state,
         "close-native-sign-in-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A provider that keeps a server running in a process session of its own, as
+/// a script started in the background, and a helper in the provider's.
+const PROVIDER_WITH_A_SERVER: &str = r#"#!/bin/sh
+folder="${0%/*}"
+if [ ! -f "$folder/server.pid" ]; then
+    perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sleep 631 &
+    echo "$!" > "$folder/server.next"
+    sleep 632 &
+    echo "$!" > "$folder/helper.pid"
+    mv "$folder/server.next" "$folder/server.pid"
+fi
+exec sleep 300
+"#;
+
+/// Recovery's own move, through the real stop of a real Host, leaves the
+/// server its provider had started running, and the new session is told of it
+/// by process ID and program, not of the helper that ended with the provider
+/// (#4681).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn native_limit_move_names_the_server_the_stopped_session_left_uses_real_hmux() {
+    /// Ends the server this test's provider started, also when it fails.
+    struct Ends(hmux_client::ProcessDescriptor);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            let pid = libc::pid_t::try_from(self.0.process_id).unwrap();
+            // SAFETY: `kill` takes no pointers, and this test recorded the
+            // server its own provider started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+
+    let NativeRecovery {
+        hmux,
+        mut state,
+        agent_id,
+        source,
+        prompts,
+        ..
+    } = native_recovery_running("left-server", Adopted::WithItsLogin, PROVIDER_WITH_A_SERVER).await;
+    let recorded = |name: &str| {
+        let path = hmux.root.join(name);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !path.exists() {
+            assert!(std::time::Instant::now() < deadline, "no {name}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let pid = fs::read_to_string(path).unwrap().trim().parse().unwrap();
+        hmux_client::exact_local_process_generation(pid).unwrap()
+    };
+    let server = Ends(recorded("server.pid"));
+    let helper = recorded("helper.pid");
+    let runs = |process: &hmux_client::ProcessDescriptor| {
+        hmux_client::probe_local_process_generation(process).unwrap()
+            == hmux_client::LocalProcessGenerationStatus::Live
+    };
+    assert!(runs(&server.0) && runs(&helper));
+    let original = hmux.session(&source);
+
+    // A Chat's process is found through the Host of its live generation.
+    let (chat, _) = super::super::child_result_delivery_tests::chat_agent(
+        &state,
+        "left-server-chat",
+        "Chat",
+        "chat-conversation",
+        "chat-interaction",
+    )
+    .await;
+    let binding = chat.binding;
+    let mut chats = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    chats
+        .register(
+            binding.provider_id.clone(),
+            Arc::new(HostingChatRuntime {
+                session: source.clone(),
+                binding: binding.clone(),
+                recorded_relay: None,
+                activity: ProviderActivity::Unreported,
+            }),
+        )
+        .unwrap();
+    let kept = std::mem::replace(&mut state.structured_runtimes, Arc::new(chats));
+    assert_eq!(
+        left_work::chat_process(&state, &binding).await,
+        Some(original.provider_process.process_id)
+    );
+    state.structured_runtimes = kept;
+
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::UsageLimit));
+    assert!(
+        agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    RealHmux::assert_exited(&original).await;
+    assert!(runs(&server.0), "nothing stops the server");
+    assert!(!runs(&helper), "the helper ends with its provider");
+
+    let target = current_generation(&state, &agent_id).await;
+    state_reporter::report_conversation(
+        &hmux,
+        &target,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+        Some(CONVERSATION),
+    );
+    assert!(
+        agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    let told = prompts.requests();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].session, target);
+    assert!(
+        told[0]
+            .handoff
+            .contains(&format!("stopped none of them: {} (", server.0.process_id)),
+        "{}",
+        told[0].handoff
+    );
+    assert!(runs(&server.0));
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-left-server-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,
@@ -988,9 +1145,16 @@ async fn native_account_switch_at_a_used_up_account_goes_past_its_dialog_uses_re
     assert_eq!(told.len(), 1);
     assert_ne!(told[0].session, source);
     assert!(
-        told[0].handoff.ends_with(&format!(
-            "as requested; continue where you left off. {}",
+        told[0].handoff.contains(&format!(
+            "as requested; continue where you left off. {} The restart was asked for at ",
             agent_recovery::ACCOUNT_MOVE_ENDED
+        )),
+        "{}",
+        told[0].handoff
+    );
+    assert!(
+        told[0].handoff.ends_with(&format!(
+            " later: a cron job due in between may not have fired.{NONE_RUNS}"
         )),
         "{}",
         told[0].handoff

@@ -21,8 +21,8 @@ import {
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import type { SshHostConfig } from "@/types";
 
-/** Whether this app can reach a Host's backend: the Windows app has no
- * backend profile client yet, so it lists no Host to set one up on. */
+/** Whether this app sets up and reaches a Host's backend. On Windows that
+ * hasn't been proven yet, so it lists no Host to set one up on. */
 export function hostsCanHaveBackends(
 	platform = detectDesktopPlatform(),
 ): boolean {

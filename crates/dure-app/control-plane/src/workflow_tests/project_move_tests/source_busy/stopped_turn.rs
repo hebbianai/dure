@@ -4,6 +4,7 @@
 //! automatic recovery makes is continued by recovery's own prompt, and a
 //! person who replaces such a move that could not start tells its session.
 use super::*;
+use crate::agent_runtime_transition_apply::left_work::NOT_KNOWN;
 use dure_app::{
     AgentNativeTurnFailureV1, AgentRecoveryStore as _, AgentTurnFailureReasonV1,
     ProviderCredentialProfileV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
@@ -88,21 +89,32 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
             told[0].intent,
             dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
         );
-        assert_eq!(
-            told[0].handoff,
-            format!(
-                "Your previous turn stopped at a usage limit. Dure moved this conversation to \
-                 another account, as requested; continue where you left off. {}",
-                agent_recovery::ACCOUNT_MOVE_ENDED
-            )
+        let expected_prefix = format!(
+            "Your previous turn stopped at a usage limit. Dure moved this conversation to \
+             another account, as requested; continue where you left off. {} \
+             The restart was asked for at ",
+            agent_recovery::ACCOUNT_MOVE_ENDED
+        );
+        assert!(
+            told[0].handoff.starts_with(&expected_prefix),
+            "{}",
+            told[0].handoff
+        );
+        assert!(
+            told[0].handoff.ends_with(&format!(
+                " later: a cron job due in between may not have fired.{NOT_KNOWN}"
+            )),
+            "{}",
+            told[0].handoff
         );
     }
 }
 
 /// A switch at the limit goes at once, so Claude Code drops the wakeup the
 /// session had set as it resumes on the new account: the same first prompt
-/// names it, to be set again. Its cron jobs come back, so it names none,
-/// and with no wakeup pending it adds nothing (#2662).
+/// names the restart gap, any cut-off workflows, and the wakeup to be set
+/// again. Its cron jobs come back, so it names none, and with no wakeup
+/// pending it adds none (#2662, #4645).
 #[tokio::test]
 async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() {
     for wakeup in [true, false] {
@@ -124,30 +136,203 @@ async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() 
         assert_eq!(told.len(), 1, "wakeup {wakeup}: one prompt");
         let continued = format!(
             "Your previous turn stopped at a usage limit. Dure moved this conversation to \
-             another account, as requested; continue where you left off. {}",
+             another account, as requested; continue where you left off. {} \
+             The restart was asked for at ",
             agent_recovery::ACCOUNT_MOVE_ENDED
         );
         let handoff = &told[0].handoff;
         assert!(handoff.starts_with(&continued), "{handoff}");
         assert!(!handoff.contains("Check the inbox"), "{handoff}");
+        let gap_end = " later: a cron job due in between may not have fired.";
+        let after_gap = handoff
+            .split_once(gap_end)
+            .map(|(_, rest)| rest)
+            .expect("gap sentence present");
         if wakeup {
-            let dropped = &handoff[continued.len()..];
             assert!(
-                dropped.starts_with(
+                after_gap.starts_with(
                     " The wakeup you had set with ScheduleWakeup did not carry over. \
                      It is due in 12 minutes, at "
                 ),
                 "{handoff}"
             );
             assert!(
-                dropped.contains(r#""prompt":"Check the deploy""#),
+                after_gap.contains(r#""prompt":"Check the deploy""#),
                 "{handoff}"
             );
             assert_eq!(handoff.matches("did not carry over").count(), 1);
         } else {
-            assert_eq!(*handoff, continued);
+            assert_eq!(after_gap, NOT_KNOWN, "{handoff}");
         }
     }
+}
+
+/// The new session is told by name which process of the old one still runs
+/// (#4681): one in a process session of its own that outlived the provider,
+/// neither one that ended nor a helper that shares the provider's session.
+/// Its arguments are told nowhere.
+#[tokio::test]
+async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
+    let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    let mut old = LeavingProvider::start(root.path()).await;
+    write_restart_inspection_of(
+        &mut state,
+        "claude",
+        settled_on("usage_limit"),
+        false,
+        None,
+        CONVERSATION,
+        Some(old.provider.id()),
+    );
+    let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+    let _ = agent_runtime_transition_apply::apply(&state, "left-work", switch.clone()).await;
+    assert!(active_switch(&state).await.is_some());
+    // What the Host's stop does: the provider ends, and what runs in a
+    // session of its own goes on. One of them then ends by itself.
+    old.end_provider();
+    old.end_second().await;
+
+    let (told, _) = commit(&state, &deliverer, "left-work", switch).await;
+    assert_eq!(told.len(), 1);
+    let handoff = &told[0].handoff;
+    assert!(
+        handoff.contains(&format!("stopped none of them: {} (sleep). ", old.survives)),
+        "{handoff}"
+    );
+    assert!(!handoff.contains("621"), "{handoff}");
+    assert!(!stored(root.path(), "sleep 621"));
+}
+
+/// Restarting a signed-out session on the same account after a renewed sign-in
+/// (new credential generation) continues the turn, names the restart gap, and
+/// still reads cut-off workflows even after the old generation is stale (#4645).
+/// An unchanged-login edit on the same signed-out generation does not continue.
+#[tokio::test]
+async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
+    let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Fail(
+        workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+        true,
+    )]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms().unwrap() - 30_000)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    append_records(
+        root.path(),
+        &[
+            json!({
+                "type": "assistant",
+                "timestamp": at,
+                "message": {
+                    "id": "m-wf",
+                    "role": "assistant",
+                    "content": [{ "type": "tool_use", "id": "tu-wf", "name": "Workflow", "input": { "script": "x" } }]
+                }
+            }),
+            json!({
+                "type": "user",
+                "timestamp": at,
+                "message": {
+                    "role": "user",
+                    "content": [{ "type": "tool_result", "tool_use_id": "tu-wf", "content": "ok" }]
+                },
+                "toolUseResult": {
+                    "status": "async_launched",
+                    "taskId": "task-wf",
+                    "runId": "wf_cut-1",
+                    "workflowName": "review-batch"
+                }
+            }),
+        ],
+    );
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        settled_on("authentication_failed"),
+        false,
+        None,
+    );
+    // Rotate the profile directory in place so the same reference_id gets a
+    // new credential_generation, matching a renewed sign-in.
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let AgentExecutionProfileV1::CredentialReference {
+        reference_id,
+        credential_generation: Some(old_generation),
+    } = selection.execution_profile.clone()
+    else {
+        panic!("the fixture runs on a registered account");
+    };
+    let profile_dir = root.path().join("accounts/claude-move");
+    let retired_dir = root.path().join("accounts/claude-move-retired");
+    fs::rename(&profile_dir, &retired_dir).unwrap();
+    fs::create_dir(&profile_dir).unwrap();
+    fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(
+        fs::canonicalize(root.path().join(".claude/projects")).unwrap(),
+        profile_dir.join("projects"),
+    )
+    .unwrap();
+    let renewed = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: reference_id.clone(),
+                profile_directory_name: "claude-move".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_ne!(renewed.credential_generation, old_generation);
+
+    let restart = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        target_execution_profile: Some(AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: Some(renewed.credential_generation),
+        }),
+        ..switch_to(AgentInteractionProfileV1::NativeCli)
+    };
+    let _ = agent_runtime_transition_apply::apply(&state, "relogin-restart", restart.clone()).await;
+    let admitted = active_switch(&state).await.unwrap();
+    assert!(!admitted.intent.moves_account());
+    assert!(!admitted.intent.keeps_source_login());
+    assert_eq!(
+        admitted.intent.continues_turn_stopped_by,
+        Some(AgentTurnFailureReasonV1::AuthenticationFailed)
+    );
+    let (told, _) = commit(&state, &deliverer, "relogin-restart", restart).await;
+    assert_eq!(told.len(), 1);
+    let handoff = &told[0].handoff;
+    assert!(
+        handoff.starts_with(&format!(
+            "Your previous turn stopped because this account's sign-in expired. \
+             Dure restarted this conversation in a new session, as requested; continue where you \
+             left off. {} The restart was asked for at ",
+            agent_recovery::SESSION_RESTART_ENDED
+        )),
+        "{handoff}"
+    );
+    assert!(
+        handoff.contains(" later: a cron job due in between may not have fired."),
+        "{handoff}"
+    );
+    assert!(
+        handoff.ends_with(&format!(
+            " These workflows were cut off: wf_cut-1 (review-batch). Their journals are kept; \
+             check what is done before you run them again.{NOT_KNOWN}"
+        )),
+        "{handoff}"
+    );
 }
 
 /// A move that would stop the same way, a failure another account does not
@@ -346,7 +531,7 @@ async fn to_another_account(
     fs::create_dir(&profile).unwrap();
     fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
     std::os::unix::fs::symlink(
-        fs::canonicalize(root.join(".claude/projects")).unwrap(),
+        dunce::canonicalize(root.join(".claude/projects")).unwrap(),
         profile.join("projects"),
     )
     .unwrap();

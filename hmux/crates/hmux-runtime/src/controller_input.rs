@@ -62,6 +62,9 @@ struct SubmitScan {
     /// The chunk put text into the line before its last submit, so that
     /// submit carries it.
     text_before_submit: bool,
+    /// Edits before a single Enter. Multiple submits keep only the
+    /// conservative text classification above.
+    submitted_edits: Vec<ControllerDraftEdit>,
     /// Edits to the line after the chunk's last submit, or the whole chunk's
     /// when it has none, in order with runs of one kind merged.
     edits: Vec<ControllerDraftEdit>,
@@ -69,13 +72,18 @@ struct SubmitScan {
 
 impl SubmitScan {
     fn submit(&mut self) {
-        self.submitted = true;
         self.text_before_submit |= self.edits.iter().any(|edit| match edit {
             ControllerDraftEdit::Inserted(text) => text.chars() > 0,
             ControllerDraftEdit::InsertedUncounted => true,
             ControllerDraftEdit::Erased(_) | ControllerDraftEdit::EditedUncounted => false,
         });
-        self.edits.clear();
+        if self.submitted {
+            self.submitted_edits.clear();
+            self.edits.clear();
+        } else {
+            self.submitted_edits = std::mem::take(&mut self.edits);
+            self.submitted = true;
+        }
     }
 
     /// One byte of text written into the line, joining the text written just
@@ -319,6 +327,7 @@ pub(crate) fn fold_written_input_prefix(
     scanner: &mut SubmitScanner,
     prefix: WrittenPrefix<'_>,
     admission: &InputAdmission,
+    person_override: Option<bool>,
     read: hmux_host::terminal_replay::ProgramStatusRead,
 ) -> Result<
     Option<hmux_host::local_protocol::AgentRuntimeStateProjection>,
@@ -355,11 +364,23 @@ pub(crate) fn fold_written_input_prefix(
     // decides whether it consumes fresh-prompt authority (a key answering a
     // program's dialog does not). Only a write with neither is recorded here.
     let mut runtime_state = if scan.submitted {
+        // A startup answer can arrive as one write (send-keys Down Enter).
+        // Let the Host settle it exactly as it does separate keypresses.
+        let mut carries_text = scan.text_before_submit;
+        if matches!(admission, InputAdmission::Ordinary)
+            && !host.has_agent_runtime_state()
+            && !scan.submitted_edits.is_empty()
+        {
+            for edit in scan.submitted_edits {
+                host.record_controller_draft_edit(fence, edit, read)?;
+            }
+            carries_text = false;
+        }
         host.record_controller_submit_with_origin(
             fence,
-            admission.submit_write(scan.text_before_submit),
+            admission.submit_write(carries_text),
             read,
-            admission.submit_person_override(),
+            person_override,
         )?
     } else {
         if scan.edits.is_empty() {

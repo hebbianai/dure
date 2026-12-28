@@ -39,9 +39,15 @@ async fn seed_old_fallback(
         .await
         .unwrap();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    crate::agent_queued_steer::requeue_refused_on(&mut tx, &interaction_binding(), &prepared, 202)
-        .await
-        .unwrap();
+    crate::agent_queued_steer::requeue_refused_on(
+        &mut tx,
+        false,
+        &interaction_binding(),
+        &prepared,
+        202,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     input
 }
@@ -326,6 +332,7 @@ async fn an_unconfirmed_drain_and_its_old_fallback_never_replay_after_restart() 
             let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             crate::agent_queued_steer::requeue_refused_on(
                 &mut tx,
+                false,
                 &interaction_binding(),
                 &prepared,
                 202,
@@ -490,6 +497,25 @@ async fn reserve_head(store: &SqliteDomainStore, first: &AgentStartTurnIntentV1)
         .unwrap();
     assert_eq!(attempt.intent.client_message_id, first.client_message_id);
     assert!(attempt.newly_prepared);
+}
+
+#[tokio::test]
+async fn canceling_a_prepared_input_keeps_the_private_owner_out_of_its_receipt() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("cancel.sqlite")).await;
+    let first = queued_input(1);
+    reserve_head(&store, &first).await;
+    store
+        .cancel_queued_agent_turn_unless(&cancel(&first), 190, &|_| false)
+        .await
+        .unwrap();
+    let effect = store
+        .agent_input_effect(&first.interaction_session_id, &first.client_message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+    assert_eq!(effect.provider_receipt, None);
 }
 
 #[tokio::test]
@@ -987,4 +1013,980 @@ async fn a_claimed_drain_says_whether_someone_sent_it() {
         );
         assert_eq!(claimed.sent, sent, "{origin:?} {route:?}");
     }
+}
+
+#[tokio::test]
+async fn recovery_settles_queued_steers_by_sender() {
+    use dure_app::AgentQueuedInputRouteV1::{Backend, Sent};
+    for (origin, route, sent) in [
+        (None, Backend(None), false),
+        (None, Sent, true),
+        (
+            Some(dure_app::AgentInputOriginV1::Person),
+            Backend(None),
+            true,
+        ),
+    ] {
+        for (replace, cloud) in [(false, false), (false, true), (true, false)] {
+            let root = TempDir::new().unwrap();
+            let store = provision(&root.path().join("recovery.sqlite")).await;
+            store
+                .record_agent_turn_intent(&start_turn(), None)
+                .await
+                .unwrap();
+            let input = queued_input(1);
+            store
+                .queue_agent_input(&input, origin, route)
+                .await
+                .unwrap();
+            let prepared = store
+                .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+                .await
+                .unwrap()
+                .unwrap();
+            // A previous backend could mark even a client's drain as background.
+            sqlx::query("UPDATE agent_turn_effects SET provider_receipt_json = json_object('owner', 'previous', 'background', ?2) WHERE client_message_id = ?1")
+                .bind(input.client_message_id.as_str()).bind(origin.is_none())
+                .execute(&store.pool).await.unwrap();
+            let binding = if replace {
+                store
+                    .replace_agent_interaction_runtime(&replacement(1, 2, 1, 210))
+                    .await
+                    .unwrap()
+            } else {
+                interaction_binding()
+            };
+            for _ in 0..2 {
+                store
+                    .recover_agent_turn_effects(&binding, 220, cloud)
+                    .await
+                    .unwrap();
+                let effect = store
+                    .agent_input_effect(&input.interaction_session_id, &input.client_message_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(effect.timeline_cursor, prepared.timeline_cursor);
+                assert_eq!(
+                    effect.state,
+                    if sent || cloud {
+                        AgentTurnEffectStateV1::Uncertain
+                    } else {
+                        AgentTurnEffectStateV1::Failed
+                    }
+                );
+                assert_eq!(
+                    dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref()),
+                    sent || cloud
+                );
+                assert_eq!(
+                    tail(&store).await.queued_inputs.inputs.len(),
+                    usize::from(!sent && !cloud)
+                );
+                let lines = said_unconfirmed(&store).await;
+                assert_eq!(lines.len(), usize::from(sent));
+                if sent {
+                    assert_eq!(lines[0].0, input.client_message_id.as_str());
+                    assert_eq!(lines[0].1, start_turn().turn_id.as_str());
+                }
+                assert_eq!(sent_marks(&store).await, 0);
+            }
+        }
+    }
+}
+
+// v0.3.84 consumed the client mark at claim time and wrote no owner.
+async fn recover_legacy_drain(replace: bool, cloud: bool) {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("legacy.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    store
+        .queue_agent_input(&input, None, dure_app::AgentQueuedInputRouteV1::Sent)
+        .await
+        .unwrap();
+    let claim = store
+        .claim_queued_agent_steer(session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claim.sent);
+    sqlx::query("DELETE FROM agent_sent_inputs")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let changed = sqlx::query(
+        "UPDATE agent_turn_effects SET provider_receipt_json = NULL
+        WHERE client_message_id = ?1 AND state = 'prepared' AND EXISTS
+        (SELECT 1 FROM agent_queued_turns WHERE client_message_id = ?1 AND state = 'dispatched')",
+    )
+    .bind(input.client_message_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    assert_eq!(sent_marks(&store).await, 0);
+    let binding = if replace {
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 210))
+            .await
+            .unwrap()
+    } else {
+        interaction_binding()
+    };
+    for _ in 0..2 {
+        store
+            .recover_agent_turn_effects(&binding, 220, cloud)
+            .await
+            .unwrap();
+        let effect = store
+            .agent_input_effect(session, &input.client_message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+        assert!(dure_app::agent_input_is_unconfirmed(
+            effect.provider_receipt.as_ref()
+        ));
+        assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+        assert_eq!(said_unconfirmed(&store).await.len(), 1);
+        assert_eq!(sent_marks(&store).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn legacy_drain_on_attach() {
+    recover_legacy_drain(false, false).await;
+}
+
+#[tokio::test]
+async fn legacy_drain_on_replacement() {
+    recover_legacy_drain(true, false).await;
+}
+
+#[tokio::test]
+async fn legacy_drain_on_claude_cloud() {
+    recover_legacy_drain(false, true).await;
+}
+
+fn accept_event(
+    sequence: i64,
+    runtime: AgentProviderRuntimeFenceV1,
+    client_message_id: &AgentClientMessageIdV1,
+    accepted_at_ms: i64,
+) -> dure_app::AgentProviderEventCommitV1 {
+    dure_app::AgentProviderEventCommitV1 {
+        schema_version: 1,
+        interaction_session_id: interaction_binding().interaction_session_id,
+        event: dure_app::AgentProviderEventIdentityV1 { runtime, sequence },
+        source_fingerprint: format!("accept-{sequence}-{}", client_message_id.as_str()),
+        mutations: vec![dure_app::AgentTimelineMutationV1::AcceptInput {
+            client_message_id: client_message_id.clone(),
+            accepted_at_ms,
+        }],
+        recorded_at_ms: accepted_at_ms,
+    }
+}
+
+#[tokio::test]
+async fn accept_input_settles_unconfirmed_drain_and_hides_line() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accept-drain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    let agent = &interaction_binding().agent_id;
+    store
+        .queue_agent_input(
+            &input,
+            Some(dure_app::AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    let claim = store
+        .claim_queued_agent_steer(session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claim.sent);
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: input.runtime.clone(),
+            client_message_id: input.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            })),
+            updated_at_ms: 201,
+        })
+        .await
+        .unwrap();
+    assert_eq!(said_unconfirmed(&store).await.len(), 1);
+    let before = tail(&store).await;
+    let err_seq = before
+        .rows
+        .iter()
+        .find(|row| {
+            matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        })
+        .unwrap()
+        .cursor
+        .sequence;
+
+    // Provider event confirms acceptance on the same runtime.
+    let event = accept_event(1, input.runtime.clone(), &input.client_message_id, 210);
+    let receipt = store.apply_agent_provider_event(&event).await.unwrap();
+    assert!(!receipt.duplicate);
+    assert!(receipt.timeline_changed);
+
+    let effect = store
+        .agent_input_effect(session, &input.client_message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Accepted);
+    assert_eq!(
+        effect.provider_receipt,
+        Some(json!({
+            "acceptedEventSequence": 1,
+            "clientMessageId": input.client_message_id.as_str(),
+        }))
+    );
+    assert!(!dure_app::agent_input_is_unconfirmed(
+        effect.provider_receipt.as_ref()
+    ));
+    assert_eq!(
+        store
+            .agent_input_taken(agent, &input.client_message_id)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert!(
+        !store
+            .agent_input_withdrawn(agent, &input.client_message_id)
+            .await
+            .unwrap()
+    );
+    // Unconfirmed line is gone, cursor is preserved as confirmed evidence,
+    // and a confirmation row was appended for live `after` readers.
+    assert!(said_unconfirmed(&store).await.is_empty());
+    let after = tail(&store).await;
+    let projected = after
+        .rows
+        .iter()
+        .find(|row| row.cursor.sequence == err_seq)
+        .unwrap();
+    assert!(matches!(
+        &projected.item.body,
+        AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, value }
+            if namespace == "dure.delivery"
+                && kind == "confirmed"
+                && value["clientMessageId"] == input.client_message_id.as_str()
+    ));
+    let delta = store
+        .read_agent_timeline(&AgentTimelineReadRequestV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            direction: AgentTimelineReadDirectionV1::After,
+            cursor: Some(before.final_cursor),
+            limit: 20,
+        })
+        .await
+        .unwrap();
+    let AgentTimelineReadV1::Page { page: delta } = delta else {
+        panic!("expected delta page");
+    };
+    assert!(delta.rows.iter().any(|row| {
+        row.item.client_message_id.as_ref() == Some(&input.client_message_id)
+            && matches!(
+                &row.item.body,
+                AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, .. }
+                    if namespace == "dure.delivery" && kind == "confirmed"
+            )
+    }));
+
+    // Replay is idempotent; unknown IDs and already-accepted IDs are no-ops.
+    let replay = store.apply_agent_provider_event(&event).await.unwrap();
+    assert!(replay.duplicate);
+    assert!(!replay.timeline_changed);
+    let unknown = AgentClientMessageIdV1::new("never-sent").unwrap();
+    let noop = store
+        .apply_agent_provider_event(&accept_event(2, input.runtime.clone(), &unknown, 220))
+        .await
+        .unwrap();
+    assert!(!noop.timeline_changed);
+    let already = store
+        .apply_agent_provider_event(&accept_event(
+            3,
+            input.runtime.clone(),
+            &input.client_message_id,
+            230,
+        ))
+        .await
+        .unwrap();
+    assert!(!already.timeline_changed);
+
+    // Bounded primary-key range scan for HAD_UNCONFIRMED_ROW_SQL (#4301).
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::agent_timeline::HAD_UNCONFIRMED_ROW_SQL
+    )))
+    .bind(session.as_str())
+    .bind(interaction_binding().timeline_epoch.as_str())
+    .bind(1_i64)
+    .bind(input.client_message_id.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    assert!(
+        details.iter().any(|line| {
+            line.contains("SEARCH agent_timeline_rows USING")
+                && line.contains("interaction_session_id=? AND timeline_epoch=? AND sequence>?")
+        }),
+        "{details:?}"
+    );
+}
+
+#[tokio::test]
+async fn accept_input_takes_back_waiting_fallback_and_restores_notices() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accept-fallback.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+
+    // 1. Remote message notice (Dure's own input) whose steer got no answer.
+    let remote = dure_app::AgentNoticeV1::remote_message(dure_app::AgentNoticeSenderV1 {
+        label: "build agent".into(),
+        remote: None,
+    });
+    let remote_input = queued_input(1);
+    let session = &remote_input.interaction_session_id;
+    store
+        .queue_agent_input(
+            &remote_input,
+            None,
+            dure_app::AgentQueuedInputRouteV1::Backend(Some(&remote)),
+        )
+        .await
+        .unwrap();
+    let claim = store
+        .claim_queued_agent_steer(session, &remote_input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!claim.sent);
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: remote_input.runtime.clone(),
+            client_message_id: remote_input.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "errorCode": "steer_unanswered" })),
+            updated_at_ms: 201,
+        })
+        .await
+        .unwrap();
+    let fallback_id = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+        remote_input.client_message_id.as_str(),
+    ))
+    .unwrap();
+    assert_eq!(
+        tail(&store)
+            .await
+            .queued_inputs
+            .inputs
+            .iter()
+            .map(|i| i.client_message_id.clone())
+            .collect::<Vec<_>>(),
+        vec![fallback_id.clone()]
+    );
+
+    // 2. Child results notice whose steer got no answer.
+    let child_id = AgentClientMessageIdV1::new("child-results-1").unwrap();
+    let child_fallback =
+        AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(child_id.as_str())).unwrap();
+    let child_part =
+        super::super::child_result_notices::notice("work-child-1", Some("child-results-1"));
+    store.put_child_result_notices(&[child_part]).await.unwrap();
+    let child_intent = AgentStartTurnIntentV1 {
+        client_message_id: child_id.clone(),
+        turn_id: AgentTurnIdV1::new("turn-child-1").unwrap(),
+        ..queued_input(2)
+    };
+    store
+        .queue_agent_input(
+            &child_intent,
+            None,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        )
+        .await
+        .unwrap();
+    store
+        .claim_queued_agent_steer(session, &child_intent.runtime, 205)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: child_intent.runtime.clone(),
+            client_message_id: child_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "errorCode": "steer_unanswered" })),
+            updated_at_ms: 206,
+        })
+        .await
+        .unwrap();
+    // Before settlement, child_result_notices points heardPart.inputId to fallback.
+    let before_child = store.child_result_notices(session).await.unwrap();
+    assert_eq!(
+        before_child[0].heard_part.as_ref().unwrap().input_id,
+        child_fallback
+    );
+
+    // Now the host's events confirm both inputs!
+    let r1 = store
+        .apply_agent_provider_event(&accept_event(
+            1,
+            remote_input.runtime.clone(),
+            &remote_input.client_message_id,
+            210,
+        ))
+        .await
+        .unwrap();
+    assert!(r1.timeline_changed);
+    let r2 = store
+        .apply_agent_provider_event(&accept_event(
+            2,
+            child_intent.runtime.clone(),
+            &child_id,
+            211,
+        ))
+        .await
+        .unwrap();
+    assert!(r2.timeline_changed);
+
+    // Both fallbacks are gone from the queue and notices are restored.
+    let page = tail(&store).await;
+    assert!(page.queued_inputs.inputs.is_empty());
+    assert!(store.agents_with_queued_turns().await.unwrap().is_empty());
+    assert!(page.rows.iter().any(|row| {
+        row.item.client_message_id.as_ref() == Some(&remote_input.client_message_id)
+            && matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. } if notice == &remote)
+    }));
+    // Fallback QueuedInput rows are projected as confirmed evidence so
+    // `input_shown_once` keeps the original notices visible.
+    let shown = dure_app::input_shown_once(
+        page.rows.iter(),
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|i| &i.client_message_id),
+    );
+    let remote_row = page
+        .rows
+        .iter()
+        .find(|row| {
+            row.item.client_message_id.as_ref() == Some(&remote_input.client_message_id)
+                && matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { .. })
+        })
+        .unwrap();
+    assert!(!shown.leaves_out(remote_row));
+    assert!(page.rows.iter().any(|row| {
+        row.item.client_message_id.as_ref() == Some(&fallback_id)
+            && matches!(
+                &row.item.body,
+                AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, .. }
+                    if namespace == "dure.delivery" && kind == "confirmed"
+            )
+    }));
+    // child_result_notices heardPart.inputId is restored to original `child_id`.
+    let after_child = store.child_result_notices(session).await.unwrap();
+    assert_eq!(
+        after_child[0].heard_part.as_ref().unwrap().input_id,
+        child_id
+    );
+    // And unhearing `child_id` works if the turn is later stopped.
+    let unheard = store
+        .unhear_child_result_notices(session, &[child_id])
+        .await
+        .unwrap();
+    assert_eq!(unheard.len(), 1);
+    assert!(unheard[0].pending.is_some());
+}
+
+#[tokio::test]
+async fn accept_input_leaves_already_dispatched_fallback_alone() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accept-dispatched-fallback.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    store
+        .queue_agent_input(
+            &input,
+            None,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        )
+        .await
+        .unwrap();
+    store
+        .claim_queued_agent_steer(session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: input.runtime.clone(),
+            client_message_id: input.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "errorCode": "steer_unanswered" })),
+            updated_at_ms: 201,
+        })
+        .await
+        .unwrap();
+    // End the turn and dispatch the fallback copy into a new turn.
+    store
+        .apply_agent_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: input.runtime.clone(),
+                sequence: 1,
+            },
+            source_fingerprint: "turn-done-1".into(),
+            mutations: vec![dure_app::AgentTimelineMutationV1::Append {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("done-1").unwrap(),
+                    turn_id: Some(start_turn().turn_id),
+                    client_message_id: Some(start_turn().client_message_id),
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::TurnCompleted,
+                        detail: None,
+                    },
+                    created_at_ms: 202,
+                },
+            }],
+            recorded_at_ms: 202,
+        })
+        .await
+        .unwrap();
+    let dispatched = store
+        .prepare_queued_agent_turn(session, &input.runtime, 203)
+        .await
+        .unwrap()
+        .unwrap();
+    let fallback_id = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+        input.client_message_id.as_str(),
+    ))
+    .unwrap();
+    assert_eq!(dispatched.intent.client_message_id, fallback_id);
+
+    // Late AcceptInput marks original accepted without deleting the dispatched copy.
+    store
+        .apply_agent_provider_event(&accept_event(
+            2,
+            input.runtime.clone(),
+            &input.client_message_id,
+            210,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .agent_input_effect(session, &input.client_message_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Accepted
+    );
+    let kept = store
+        .inspect_agent_input(session, &fallback_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        kept,
+        Some(dure_app::AgentInputReceiptV1::Queued { receipt })
+            if receipt.state == dure_app::AgentQueuedTurnStateV1::Dispatched
+    ));
+}
+
+#[tokio::test]
+async fn accept_input_settles_prepared_before_rpc_completion_without_conflict() {
+    for (name, second_state, second_receipt, expect_conflict) in [
+        (
+            "exact-accepted",
+            AgentTurnEffectStateV1::Accepted,
+            Some(json!({ "acceptedEventSequence": 1, "clientMessageId": "steer-race-1" })),
+            false,
+        ),
+        (
+            "other-accepted",
+            AgentTurnEffectStateV1::Accepted,
+            Some(json!({ "ok": true })),
+            false,
+        ),
+        (
+            "unconfirmed-failure",
+            AgentTurnEffectStateV1::Failed,
+            Some(json!({ "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE })),
+            false,
+        ),
+        (
+            "unanswered-failure",
+            AgentTurnEffectStateV1::Failed,
+            Some(json!({ "errorCode": "steer_unanswered" })),
+            false,
+        ),
+        (
+            "other-failure-still-conflicts",
+            AgentTurnEffectStateV1::Failed,
+            Some(json!({ "errorCode": "provider_failed" })),
+            true,
+        ),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join(format!("{name}.sqlite"))).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let steer = AgentStartTurnIntentV1 {
+            client_message_id: AgentClientMessageIdV1::new("steer-race-1").unwrap(),
+            turn_id: start_turn().turn_id,
+            ..queued_input(1)
+        };
+        store
+            .record_agent_steer_intent(&steer, Some(dure_app::AgentInputOriginV1::Person))
+            .await
+            .unwrap();
+        // Provider event arrives BEFORE RPC completes.
+        let committed = store
+            .apply_agent_provider_event(&accept_event(
+                1,
+                steer.runtime.clone(),
+                &steer.client_message_id,
+                210,
+            ))
+            .await
+            .unwrap();
+        assert!(committed.timeline_changed, "{name}");
+
+        let result = store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: steer.interaction_session_id.clone(),
+                runtime: steer.runtime.clone(),
+                client_message_id: steer.client_message_id.clone(),
+                state: second_state,
+                provider_receipt: second_receipt,
+                updated_at_ms: 211,
+            })
+            .await;
+        if expect_conflict {
+            assert!(
+                matches!(result, Err(DomainStoreErrorV1::IdempotencyConflict { .. })),
+                "{name}: {result:?}"
+            );
+        } else {
+            let receipt = result.expect(name);
+            assert_eq!(receipt.state, AgentTurnEffectStateV1::Accepted, "{name}");
+            assert!(said_unconfirmed(&store).await.is_empty(), "{name}");
+            assert!(tail(&store).await.queued_inputs.inputs.is_empty(), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn accept_input_settles_uncertain_drain_left_by_recovery() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accept-recovered.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    store
+        .queue_agent_input(
+            &input,
+            Some(dure_app::AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    store
+        .claim_queued_agent_steer(session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    // Simulate a previous backend process leaving it prepared.
+    sqlx::query(
+        "UPDATE agent_turn_effects SET provider_receipt_json = json_object('owner', 'previous') \
+         WHERE client_message_id = ?1",
+    )
+    .bind(input.client_message_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store
+        .recover_agent_turn_effects(&interaction_binding(), 210, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .agent_input_effect(session, &input.client_message_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Uncertain
+    );
+    assert_eq!(said_unconfirmed(&store).await.len(), 1);
+
+    // Host's user_message_accepted settles it and clears the line.
+    let receipt = store
+        .apply_agent_provider_event(&accept_event(
+            1,
+            input.runtime.clone(),
+            &input.client_message_id,
+            220,
+        ))
+        .await
+        .unwrap();
+    assert!(receipt.timeline_changed);
+    assert_eq!(
+        store
+            .agent_input_effect(session, &input.client_message_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Accepted
+    );
+    assert!(said_unconfirmed(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn accept_input_followed_by_cut_turn_requeues_unread_input_cleanly() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accept-then-cut.sqlite")).await;
+    let first = start_turn();
+    store.record_agent_turn_intent(&first, None).await.unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: first.interaction_session_id.clone(),
+            runtime: first.runtime.clone(),
+            client_message_id: first.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({ "ok": true })),
+            updated_at_ms: 150,
+        })
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    store
+        .queue_agent_input(
+            &input,
+            None,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        )
+        .await
+        .unwrap();
+    store
+        .claim_queued_agent_steer(session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: input.runtime.clone(),
+            client_message_id: input.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "errorCode": "steer_unanswered" })),
+            updated_at_ms: 201,
+        })
+        .await
+        .unwrap();
+    // Host confirms acceptance -> fallback taken back.
+    store
+        .apply_agent_provider_event(&accept_event(
+            1,
+            input.runtime.clone(),
+            &input.client_message_id,
+            210,
+        ))
+        .await
+        .unwrap();
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+
+    // Later the provider process exits without reading either message and the
+    // runtime is replaced -> both unread messages are queued again cleanly.
+    store
+        .apply_agent_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: input.runtime.clone(),
+                sequence: 2,
+            },
+            source_fingerprint: "exited-sigkill".into(),
+            mutations: vec![dure_app::AgentTimelineMutationV1::Append {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("exit-1").unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                        detail: Some(r#"{"code":null,"signal":"SIGKILL"}"#.into()),
+                    },
+                    created_at_ms: 220,
+                },
+            }],
+            recorded_at_ms: 220,
+        })
+        .await
+        .unwrap();
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 230))
+        .await
+        .unwrap();
+    let page = tail(&store).await;
+    let fallback_id = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+        input.client_message_id.as_str(),
+    ))
+    .unwrap();
+    assert!(
+        page.queued_inputs
+            .inputs
+            .iter()
+            .any(|i| i.client_message_id == fallback_id),
+        "unread input should be queued again after cut turn: {:?}",
+        page.queued_inputs.inputs
+    );
+    // The old pre-cut QueuedInput row stays projected as confirmed evidence so
+    // `input_shown_once` treats this as a cut turn rather than a refused steer.
+    let shown = dure_app::input_shown_once(
+        page.rows.iter(),
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|i| &i.client_message_id),
+    );
+    assert!(
+        !shown.queued_again.is_empty(),
+        "cut turn should still collapse as queued_again: {shown:?}"
+    );
+}
+
+#[tokio::test]
+async fn accept_input_clears_canceled_older_backend_fallback_without_hiding_original() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accept-canceled-fallback.sqlite")).await;
+    let input = seed_old_fallback(&store, None).await;
+    let session = &input.interaction_session_id;
+    let agent = &interaction_binding().agent_id;
+    let fallback_id = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+        input.client_message_id.as_str(),
+    ))
+    .unwrap();
+    // Person withdrew the older backend's erroneous fallback copy.
+    store
+        .cancel_queued_agent_turn(
+            &dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                client_message_id: fallback_id.clone(),
+                notice_revision: None,
+            },
+            205,
+        )
+        .await
+        .unwrap();
+
+    // Host later confirms the original input via `user_message_accepted`.
+    let receipt = store
+        .apply_agent_provider_event(&accept_event(
+            1,
+            input.runtime.clone(),
+            &input.client_message_id,
+            210,
+        ))
+        .await
+        .unwrap();
+    assert!(receipt.timeline_changed);
+
+    assert_eq!(
+        store
+            .agent_input_taken(agent, &input.client_message_id)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert!(
+        !store
+            .agent_input_withdrawn(agent, &input.client_message_id)
+            .await
+            .unwrap()
+    );
+    let page = tail(&store).await;
+    assert!(
+        !page.rows.iter().any(|row| {
+            row.item.client_message_id.as_ref() == Some(&fallback_id)
+                && matches!(&row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
+        }),
+        "canceled fallback rows must stay suppressed so they never hide the confirmed original"
+    );
+    let shown = dure_app::input_shown_once(
+        page.rows.iter(),
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|i| &i.client_message_id),
+    );
+    let original_row = page
+        .rows
+        .iter()
+        .find(|row| {
+            row.item.client_message_id.as_ref() == Some(&input.client_message_id)
+                && matches!(
+                    &row.item.body,
+                    AgentTimelineItemBodyV1::Message {
+                        role: dure_app::AgentTimelineMessageRoleV1::User,
+                        ..
+                    }
+                )
+        })
+        .unwrap();
+    assert!(!shown.leaves_out(original_row));
 }

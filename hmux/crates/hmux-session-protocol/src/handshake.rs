@@ -53,12 +53,16 @@ pub enum AuthorizationPosture {
 /// (ordinary input is the person's; admitted `AgentPrompt` writes are
 /// automated). Non-interactive writers (`hmux send-keys`, `hmux command-input`,
 /// CLI/pane automation) send `Automated`; the phone Chat tab's own
-/// `AgentPrompt` writer sends `Person`. Older Hosts ignore this field.
+/// `AgentPrompt` writer sends `Person`. Unknown future values decode to
+/// `Other` and are treated as non-person so older Hosts keep accepting newer
+/// clients. Older Hosts ignore this field.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputActor {
     Person,
     Automated,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -80,6 +84,51 @@ pub struct Hello {
     /// field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_actor: Option<InputActor>,
+}
+
+impl Hello {
+    /// Like viewport projection, the delivery option is a requested capability.
+    #[must_use]
+    pub fn requests_runtime_state_only(&self) -> bool {
+        self.requested_capabilities
+            .iter()
+            .any(|c| c == crate::AGENT_RUNTIME_STATE_ONLY_CAPABILITY)
+    }
+
+    /// Check before granting control or opening a local connection for a relay.
+    #[must_use]
+    pub fn valid_runtime_state_request(&self) -> bool {
+        !self.requests_runtime_state_only()
+            || (self.requested_mode == AttachMode::Observer
+                && self.reconnect_cursor.is_none()
+                && self.initial_snapshot_profile.is_none()
+                && self
+                    .requested_capabilities
+                    .iter()
+                    .any(|c| c == crate::AGENT_RUNTIME_STATE_CAPABILITY))
+    }
+
+    /// Ignore unserved names before making decisions about terminal access,
+    /// control, or connection priority on the Host or relay.
+    pub fn restrict_runtime_state_capabilities(&mut self) {
+        if self.requests_runtime_state_only() {
+            self.requested_capabilities
+                .retain(|c| Self::runtime_state_capability(c));
+        }
+    }
+
+    #[must_use]
+    pub fn runtime_state_capability(capability: &str) -> bool {
+        matches!(
+            capability,
+            crate::AGENT_RUNTIME_STATE_ONLY_CAPABILITY
+                | crate::AGENT_RUNTIME_STATE_CAPABILITY
+                | crate::PROVIDER_CONVERSATION_IDENTITY_CAPABILITY
+                | crate::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY
+                | crate::AGENT_IDENTITY_PROJECTION_CAPABILITY
+                | crate::WORKING_DIRECTORY_FRAME_CAPABILITY
+        )
+    }
 }
 
 impl fmt::Debug for Hello {

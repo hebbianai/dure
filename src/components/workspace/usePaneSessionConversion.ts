@@ -5,7 +5,10 @@
 
 import { ask, message as messageDialog } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
-import type { HmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
+import {
+	type HmuxManagedPromotionAvailability,
+	hmuxSessionsConvertHere,
+} from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import type { HmuxSessionConversionTarget } from "@/lib/hmux/conversion/hmuxSessionConversion";
 import { runHmuxSessionConversionWorkflow } from "@/lib/hmux/conversion/hmuxSessionConversionWorkflow";
 import { isHmuxProviderSessionSourceBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
@@ -36,8 +39,9 @@ export function usePaneSessionConversion({
 	// A session a provider can be promoted out of (a standalone shell, or a
 	// terminal on the canonical managed shell) converts to managed, as in
 	// Spaces; any other managed session converts back to standalone.
-	const target: HmuxSessionConversionTarget | undefined =
-		isHmuxProviderSessionSourceBinding(binding, component)
+	const target: HmuxSessionConversionTarget | undefined = !hmuxSessionsConvertHere()
+		? undefined
+		: isHmuxProviderSessionSourceBinding(binding, component)
 			? "managed"
 			: binding?.runtime === "hmux_managed_v1"
 				? "standalone"

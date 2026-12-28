@@ -425,6 +425,7 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
             folder: "/Users/dev/outside".into(),
             provider_id: "claude".into(),
             account: None,
+            server: None,
             trust: true,
         },
     };

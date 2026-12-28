@@ -22,9 +22,11 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_recovery.waits"
             | "agent_runtime.changes.subscribe"
             | "agent_runtime.inspect"
+            | "agent_runtime.follow_checks.get"
             | "agent_runtime.keep_awake.get"
             | "agent_runtime.projection.inspect"
             | "agent_runtime.resting.list"
+            | "agent_runtime.at_rest.inspect"
             | "agent_runtime.conversation_account.inspect"
             | "agent_runtime.conversation.resolve.v1"
             | "agent_runtime.native_session.list"
@@ -61,9 +63,11 @@ mod tests {
             "agent_recovery.waits",
             "agent_runtime.changes.subscribe",
             "agent_runtime.inspect",
+            "agent_runtime.follow_checks.get",
             "agent_runtime.keep_awake.get",
             "agent_runtime.projection.inspect",
             "agent_runtime.resting.list",
+            "agent_runtime.at_rest.inspect",
             "agent_runtime.conversation_account.inspect",
             "agent_runtime.conversation.resolve.v1",
             "agent_runtime.native_session.list",
@@ -87,6 +91,7 @@ mod tests {
             "agent_mute.set",
             "agent_name.set",
             "agent_read.mark",
+            "agent_runtime.follow_checks.set",
             "agent_runtime.transition",
             "provider_credential_profile.register",
             "agent_spawn.child_result_policy.put",

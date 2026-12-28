@@ -28,14 +28,17 @@ mod marker;
 #[path = "provider_credential_profile_servers.rs"]
 pub(crate) mod servers;
 
+pub(crate) const FIRST_SETUP_OPEN: &str = "antigravity_first_setup_open";
+
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
 use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
 use crate::owner_write_access::AccountDirectory;
 use crate::project_catalog::only_the_user_writes;
 use crate::provider_login_observation::{
-    CODEX_CREDENTIAL_FILE, ProviderLoginObservationV1, RegisteredLoginObservationV1, StoredLoginV1,
-    file_written_at_ms, keychain_item_written_at_ms,
+    CODEX_CREDENTIAL_FILE, ClaudeAuthStatus, LoginSignedOutV1, ProviderLoginObservationV1,
+    RegisteredLoginObservationV1, SignedOutObservation, StoredLoginV1, file_written_at_ms,
+    keychain_item_written_at_ms,
 };
 use crate::provider_sign_in::ProviderSignIns;
 use dure_provider_profile::claude_login::{self, StoredCredential};
@@ -123,6 +126,11 @@ impl PreparedProviderCredentialLaunchV1 {
 }
 
 pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
+    /// Only a confirmed missing program rules out an otherwise unknown login.
+    fn program_missing(&self, _provider: &ProviderIdV1) -> bool {
+        false
+    }
+
     /// How many process sessions run the provider on the account `folder`.
     fn sessions_on(
         &self,
@@ -282,6 +290,27 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// The provider's own answer with signed-out detail when available (for
+    /// example, Claude's `loginExpiresAt`). Defaults to `login_signed_in`.
+    fn login_auth_status<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a ProviderStateEnvironment,
+        observed_at_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = Option<ClaudeAuthStatus>> + Send + 'a>> {
+        Box::pin(async move {
+            self.login_signed_in(provider_id, environment, observed_at_ms)
+                .await
+                .map(|signed_in| {
+                    if signed_in {
+                        ClaudeAuthStatus::SignedIn
+                    } else {
+                        ClaudeAuthStatus::NotSignedIn
+                    }
+                })
+        })
+    }
+
     /// The login the provider has stored where a launch with this
     /// environment looks, asked without reading the secret.
     fn stored_login<'a>(
@@ -300,6 +329,8 @@ pub(crate) struct RecoveryPoolObservationV1 {
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
     /// Per-model readings that only rank accounts, never written to the store.
     pub(crate) rooms: Vec<ProviderAccountRoomV1>,
+    /// Listed accounts the source is signed in to itself, by any login.
+    pub(crate) own: Vec<ProviderCredentialProfileV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -321,6 +352,16 @@ impl NativeProviderCredentialProfileLaunchPreparer {
 }
 
 impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfileLaunchPreparer {
+    fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        use crate::provider_executable::{
+            provider_executable_missing, resolve_provider_executable,
+        };
+        dure_provider_adapter::native_provider_preflight_plan(provider).is_some_and(|plan| {
+            resolve_provider_executable(&plan.executable)
+                .is_err_and(|error| provider_executable_missing(&error))
+        })
+    }
+
     fn platform_home(&self) -> Option<&Path> {
         self.platform_home.as_deref()
     }
@@ -477,8 +518,11 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
     ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async move {
             let directory = self.dure_home.join("accounts").join(name.as_str());
-            let metadata = std::fs::symlink_metadata(&directory).ok()?;
-            if !metadata.is_dir() {
+            let entry = dure_private_files::Entry::at(&directory).ok()?;
+            if !entry.metadata().is_dir()
+                || entry.is_link()
+                || (cfg!(windows) && !entry.owner_only())
+            {
                 return None;
             }
             crate::provider_account_process::sign_out_account(provider_id, &directory).await
@@ -553,10 +597,31 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         observed_at_ms: i64,
     ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async move {
+            self.login_auth_status(provider_id, environment, observed_at_ms)
+                .await
+                .map(ClaudeAuthStatus::is_signed_in)
+        })
+    }
+
+    fn login_auth_status<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a ProviderStateEnvironment,
+        observed_at_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = Option<ClaudeAuthStatus>> + Send + 'a>> {
+        Box::pin(async move {
             if provider_id.as_str() == "claude" {
-                return claude_auth_status(environment, observed_at_ms).await;
+                return claude_auth_status_detail(environment, observed_at_ms).await;
             }
-            crate::provider_account_process::account_signed_in(provider_id, environment).await
+            crate::provider_account_process::account_signed_in(provider_id, environment)
+                .await
+                .map(|signed_in| {
+                    if signed_in {
+                        ClaudeAuthStatus::SignedIn
+                    } else {
+                        ClaudeAuthStatus::NotSignedIn
+                    }
+                })
         })
     }
 
@@ -658,25 +723,37 @@ async fn claude_keychain_item(config_root: Option<&str>) -> (StoredCredential, O
 }
 
 /// Claude Code's own answer to whether a launch with this environment finds
-/// a usable login. `None` when it gives none.
-async fn claude_auth_status(
+/// a usable login, keeping expiry time when expired. `None` when it gives none.
+async fn claude_auth_status_detail(
     environment: &ProviderStateEnvironment,
     observed_at_ms: i64,
-) -> Option<bool> {
+) -> Option<ClaudeAuthStatus> {
     let executable = crate::provider_executable::resolve_provider_executable("claude").ok()?;
     let ambient = std::env::vars_os().collect();
-    ask_claude_auth_status(&executable, ambient, environment, observed_at_ms).await
+    ask_claude_auth_status_detail(&executable, ambient, environment, observed_at_ms).await
 }
 
 /// `claude auth status --json`, run with exactly the environment a launch
 /// with this login gets: the backend's own (`ambient`) with the login's
 /// selection applied.
+#[cfg(test)]
 async fn ask_claude_auth_status(
     executable: &Path,
     ambient: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     environment: &ProviderStateEnvironment,
     observed_at_ms: i64,
 ) -> Option<bool> {
+    ask_claude_auth_status_detail(executable, ambient, environment, observed_at_ms)
+        .await
+        .map(ClaudeAuthStatus::is_signed_in)
+}
+
+async fn ask_claude_auth_status_detail(
+    executable: &Path,
+    ambient: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    environment: &ProviderStateEnvironment,
+    observed_at_ms: i64,
+) -> Option<ClaudeAuthStatus> {
     use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
     let mut command = CommandSpec::new(executable);
     command
@@ -705,7 +782,7 @@ async fn ask_claude_auth_status(
     if !output.status.success() && output.status.code() != Some(1) {
         return None;
     }
-    crate::provider_login_observation::claude_auth_status(&output.stdout, observed_at_ms)
+    crate::provider_login_observation::claude_auth_status_detail(&output.stdout, observed_at_ms)
 }
 
 /// Durable backend registration identity for a provider that the native
@@ -742,8 +819,9 @@ impl ResolvedProviderCredentialProfileV1 {
         credential_generation: &str,
         directory: PathBuf,
     ) -> Self {
-        let metadata = std::fs::symlink_metadata(&directory).expect("test profile directory");
-        use std::os::unix::fs::MetadataExt;
+        let id = dure_private_files::Entry::at(&directory)
+            .expect("test profile directory")
+            .id();
         Self {
             profile: ProviderCredentialProfileV1 {
                 schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
@@ -752,8 +830,8 @@ impl ResolvedProviderCredentialProfileV1 {
                 credential_generation: credential_generation.into(),
             },
             directory,
-            directory_device: metadata.dev(),
-            directory_inode: metadata.ino(),
+            directory_device: id.volume,
+            directory_inode: id.file.try_into().unwrap(),
         }
     }
 }
@@ -769,7 +847,7 @@ pub(crate) fn provider_state_directory(
         return resolved
             .map(|profile| profile.directory().join(".gemini"))
             .or_else(|| {
-                std::env::var_os("HOME")
+                std::env::var_os(crate::person_home::VARIABLE)
                     .map(PathBuf::from)
                     .map(|home| home.join(".gemini"))
             });
@@ -777,7 +855,7 @@ pub(crate) fn provider_state_directory(
     resolved
         .map(|profile| profile.directory().to_path_buf())
         .or_else(|| {
-            std::env::var_os("HOME")
+            std::env::var_os(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
                 .map(|home| home.join(format!(".{}", provider_id.as_str())))
         })
@@ -832,7 +910,7 @@ pub(crate) fn account_folder_environment(
         .to_str()
         .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
     let values = if provider_id.as_str() == "codex" {
-        let home = std::env::var_os("HOME")
+        let home = std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
             .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
@@ -1150,12 +1228,21 @@ where
         provider_id: &ProviderIdV1,
         name: &ProviderCredentialProfileDirectoryNameV1,
     ) -> Result<ProviderStateEnvironment, ProviderCredentialLaunchFailureV1> {
+        // The provider owns its login layout. Its secure_login operation
+        // is Unix-only, so refuse before a provider can replace the login.
+        #[cfg(windows)]
+        if dure_app::provider_account_invocation_v1(provider_id.as_str()).is_some() {
+            return Err(ProviderCredentialLaunchFailureV1::unavailable(
+                "Dure cannot secure this provider's login on Windows yet.".into(),
+            ));
+        }
         let directory = self
             .launch_preparer
             .create_profile_directory(provider_id, name)?;
         // The sign-in replaces a login that stays in the account's folder, so
         // one another user could read is closed first instead of refusing
         // the very sign-in that renews it.
+        #[cfg(unix)]
         if let Some(invocation) = dure_app::provider_account_invocation_v1(provider_id.as_str()) {
             invocation.secure_login(&directory).map_err(|refusal| {
                 ProviderCredentialLaunchFailureV1::unavailable(refusal.code().into())
@@ -1417,6 +1504,47 @@ where
             return Err(ProviderCredentialProfileErrorV1::Conflict);
         }
         Ok(final_registration.profile)
+    }
+
+    /// Read the same login agy would open, without preparing or changing it.
+    pub(crate) async fn first_setup_open(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> bool {
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        if provider.as_str() != agy.provider() {
+            return false;
+        }
+        let Ok(registration) = self
+            .inspect_registration(provider, profile, AccountLookup::Bound)
+            .await
+        else {
+            return false;
+        };
+        let home = match &registration {
+            Some(registered) => registered.directory.canonical_path.as_path(),
+            // The inherited launcher variable can redirect the default login.
+            None if std::env::var_os(agy.state_variable()).is_some_and(|dir| !dir.is_empty()) => {
+                return false;
+            }
+            None => match self.launch_preparer.platform_home() {
+                Some(home) => home,
+                None => return false,
+            },
+        };
+        let [folder, login] = agy.login_directories(home);
+        tokio::task::spawn_blocking(move || {
+            // SAFETY: geteuid only reads the process's effective user ID.
+            #[cfg(unix)]
+            let owner = Some(unsafe { libc::geteuid() });
+            // Windows files carry no user number to compare.
+            #[cfg(windows)]
+            let owner = None;
+            dure_provider_hooks::start::first_setup_open("antigravity", [&folder, &login], owner)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// A Run can check for conflicts before it acquires a workspace. This
@@ -1989,6 +2117,7 @@ where
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
+        terminal: bool,
     ) -> RecoveryPoolObservationV1 {
         let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
@@ -2019,6 +2148,10 @@ where
                 continue;
             }
             let target = account.execution_profile();
+            if terminal && self.first_setup_open(provider_id, &target).await {
+                pool.set_aside.unusable.push(account.profile.clone());
+                continue;
+            }
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
@@ -2064,10 +2197,11 @@ where
                     week: login.week(&models, observed_at_ms),
                 });
             }
-            if login.signed_in == Some(false)
-                || login.exhausted_for_model(model)
-                || (login.account.is_some() && login.account == source_login.account)
-            {
+            let own = login.account.is_some() && login.account == source_login.account;
+            if own {
+                pool.own.push(account.profile.clone());
+            }
+            if own || login.signed_in == Some(false) || login.exhausted_for_model(model) {
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }
@@ -2125,6 +2259,44 @@ where
         provider_id: &ProviderIdV1,
     ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
         self.launch_preparer.usage_check_stamp(provider_id)
+    }
+
+    pub(crate) fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        self.launch_preparer.program_missing(provider)
+    }
+
+    /// A suggestion must not create a generation marker or repair a
+    /// registration. Launch resolution repeats the identity check in full.
+    pub(crate) async fn inspect_launch_profile(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
+        let seen = self
+            .inspect_registration(provider, profile, AccountLookup::Registered)
+            .await
+            .map_err(|failure| failure.error)?;
+        Ok(seen.map(|entry| ResolvedProviderCredentialProfileV1 {
+            profile: entry.registration.profile,
+            directory: entry.directory.canonical_path,
+            directory_device: entry.directory.device,
+            directory_inode: entry.directory.inode,
+        }))
+    }
+
+    /// Check the launch environment without preparing or copying any profile.
+    pub(crate) async fn launch_sign_in(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        now: i64,
+    ) -> Result<Option<bool>, ProviderCredentialProfileErrorV1> {
+        let resolved = self.inspect_launch_profile(provider, profile).await?;
+        let environment = native_provider_state_environment(provider, resolved.as_ref())?;
+        Ok(self
+            .launch_preparer
+            .login_signed_in(provider, &environment, now)
+            .await)
     }
 
     /// The host's latest record of the login one execution profile runs.
@@ -2221,6 +2393,39 @@ where
     /// An answer already under way will do for it, and so will what the
     /// provider confirmed a moment ago unless such a report still stands. A
     /// caller about to launch passes `None` and gets an answer of its own.
+    /// Single owner for observing registered logins alongside standing Agent
+    /// sign-out reports: observes each login, drops reports superseded by a
+    /// newer sign-in or usage reading, and folds standing reports into each
+    /// login's observation so every surface (`provider_recovery.get`, phone
+    /// hub new-agent offers) reports the same signed-out state.
+    pub(crate) async fn observe_registered_logins_with_reports(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        mut signed_out: Vec<ProviderRecoverySignedOutV1>,
+        reuse_listed: bool,
+        observed_at_ms: i64,
+    ) -> (
+        Vec<RegisteredLoginObservationV1>,
+        Vec<ProviderRecoverySignedOutV1>,
+    ) {
+        let mut logins = self
+            .observe_registered_logins(
+                provider_id,
+                registered,
+                reuse_listed.then_some(signed_out.as_slice()),
+                observed_at_ms,
+            )
+            .await;
+        signed_out.retain(|report| !logins.iter().any(|login| login.supersedes(report)));
+        for report in &signed_out {
+            for login in &mut logins {
+                login.apply_signed_out_report(report);
+            }
+        }
+        (logins, signed_out)
+    }
+
     pub(crate) async fn observe_registered_logins(
         &self,
         provider_id: &ProviderIdV1,
@@ -2276,17 +2481,39 @@ where
             observed_at_ms,
         );
         let generation = &profile.credential_generation;
-        let observation = |sign_in: &ListedSignIn| RegisteredLoginObservationV1 {
-            credential_generation: generation.clone(),
-            signed_in: sign_in.signed_in,
-            confirmed: sign_in.confirmed,
-            renewed_at_ms: sign_in.written_at_ms.max(login.usage.captured_at_ms),
-            usage: Some(login.usage.clone()).filter(|usage| !usage.is_unknown()),
-            organization: login.organization.clone(),
+        let observation = |sign_in: &ListedSignIn| {
+            let renewed_at_ms = sign_in.written_at_ms.max(login.usage.captured_at_ms);
+            let check_signed_out = login.signed_out.filter(|detail| {
+                renewed_at_ms.is_none_or(|renewed| {
+                    let check_at = login
+                        .usage
+                        .last_check
+                        .as_ref()
+                        .map(|check| check.checked_at_ms)
+                        .max(detail.since_ms);
+                    check_at.is_some_and(|at| at >= renewed)
+                })
+            });
+            let signed_out = (sign_in.signed_in == Some(false))
+                .then(|| LoginSignedOutV1::merge(sign_in.signed_out, check_signed_out))
+                .flatten();
+            let mut usage = login.usage.clone();
+            if sign_in.signed_in == Some(true) || check_signed_out.is_none() {
+                usage.signed_out = None;
+            }
+            RegisteredLoginObservationV1 {
+                credential_generation: generation.clone(),
+                signed_in: sign_in.signed_in,
+                signed_out,
+                confirmed: sign_in.confirmed,
+                renewed_at_ms,
+                usage: Some(usage).filter(|usage| !usage.is_unknown()),
+                organization: login.organization.clone(),
+            }
         };
         // A check that found the login signed out needs no question.
         if login.signed_in == Some(false) {
-            return Some(observation(&ListedSignIn::SIGNED_OUT));
+            return Some(observation(&ListedSignIn::signed_out(login.signed_out)));
         }
         let Ok(environment) = native_provider_state_environment(provider_id, Some(&resolved))
         else {
@@ -2324,16 +2551,26 @@ where
         observed_at_ms: i64,
     ) -> ListedSignIn {
         if stored.present == Some(false) {
-            return ListedSignIn::SIGNED_OUT;
+            return ListedSignIn::signed_out(Some(LoginSignedOutV1 {
+                since_ms: None,
+                last_seen: Some(SignedOutObservation::NoStoredLogin),
+            }));
         }
         let status = self
             .launch_preparer
-            .login_signed_in(provider_id, environment, observed_at_ms)
+            .login_auth_status(provider_id, environment, observed_at_ms)
             .await;
+        let signed_in = crate::provider_login_observation::listed_sign_in(
+            stored.present,
+            status.map(ClaudeAuthStatus::is_signed_in),
+        );
         ListedSignIn {
-            signed_in: crate::provider_login_observation::listed_sign_in(stored.present, status),
-            confirmed: status == Some(true),
+            signed_in,
+            confirmed: status == Some(ClaudeAuthStatus::SignedIn),
             written_at_ms: stored.written_at_ms,
+            signed_out: (signed_in == Some(false))
+                .then(|| status.and_then(ClaudeAuthStatus::signed_out_detail))
+                .flatten(),
         }
     }
 
@@ -2873,7 +3110,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("project");
         std::fs::create_dir(&workspace).unwrap();
-        let workspace = workspace.canonicalize().unwrap();
+        let workspace = dunce::canonicalize(workspace).unwrap();
         let preparer = NativeProviderCredentialProfileLaunchPreparer::new(
             root.path().join("dure"),
             Some(root.path().into()),
@@ -2971,7 +3208,7 @@ mod tests {
         let selected = root.path().join("selected");
         std::fs::create_dir(&workspace).unwrap();
         std::fs::create_dir(&selected).unwrap();
-        let workspace = workspace.canonicalize().unwrap();
+        let workspace = dunce::canonicalize(workspace).unwrap();
         std::fs::write(
             selected.join(".claude.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -3002,13 +3239,14 @@ mod tests {
     use super::*;
     use dure_app_sqlite::SqliteDomainStore;
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    #[cfg(unix)]
     use std::ffi::CString;
     use std::fs;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     fn owner_directory_at(path: &Path) {
-        fs::create_dir(path).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(path).unwrap();
     }
 
     fn profile_generation_path(profile_path: &Path) -> PathBuf {
@@ -3023,7 +3261,9 @@ mod tests {
         loop {
             let file = fs::File::create(&probe).unwrap();
             file.set_modified(std::time::SystemTime::now()).unwrap();
-            let stamped = marker::changed_unix_ms(&file.metadata().unwrap());
+            let stamped = dure_private_files::Entry::of(&file)
+                .unwrap()
+                .changed_unix_ms();
             if u64::try_from(stamped).unwrap() >= unix_ms {
                 return;
             }
@@ -3037,7 +3277,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_worktree_takes_on_the_trust_agy_has_in_its_repository() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().canonicalize().unwrap();
+        let home = dunce::canonicalize(root.path()).unwrap();
         let repository = home.join("project");
         std::fs::create_dir_all(repository.join("packages/app")).unwrap();
         let git = |arguments: &[&str]| {
@@ -3265,7 +3505,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             resolved.directory(),
-            home.join("accounts/claude-work").canonicalize().unwrap()
+            dunce::canonicalize(home.join("accounts/claude-work")).unwrap()
         );
         assert!(!format!("{resolved:?}").contains("claude-work"));
         let environment = native_provider_state_environment(
@@ -3285,10 +3525,11 @@ mod tests {
 
     /// A refused account names the reference and the failed check, so the
     /// person can fix the setup, while the directory locator stays private.
+    #[cfg(unix)]
     #[tokio::test]
     async fn unavailable_account_says_what_was_missing_without_its_directory() {
         let temporary = tempfile::tempdir().unwrap();
-        let platform_home = temporary.path().canonicalize().unwrap();
+        let platform_home = dunce::canonicalize(temporary.path()).unwrap();
         let dure_home = platform_home.join(".dure");
         owner_directory_at(&dure_home);
         owner_directory_at(&dure_home.join("accounts"));
@@ -3653,7 +3894,10 @@ mod tests {
         fs::remove_file(profile_generation_path(&profile_path)).unwrap();
         store.close().await;
 
-        let current_device = fs::symlink_metadata(&profile_path).unwrap().dev();
+        let current_device = dure_private_files::Entry::at(&profile_path)
+            .unwrap()
+            .id()
+            .volume;
         let mut connection = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(&database)
@@ -3725,7 +3969,7 @@ mod tests {
             .unwrap();
         store.close().await;
 
-        let metadata = fs::symlink_metadata(&profile_path).unwrap();
+        let id = dure_private_files::Entry::at(&profile_path).unwrap().id();
         let mut connection = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(&database)
@@ -3736,8 +3980,8 @@ mod tests {
         sqlx::query(
             "UPDATE provider_credential_profiles SET profile_device = ?1, profile_inode = ?2 WHERE provider_id = 'claude' AND reference_id = 'acc-profile-a'",
         )
-        .bind(metadata.dev().wrapping_add(1).to_string())
-        .bind(metadata.ino().wrapping_add(1).to_string())
+        .bind(id.volume.wrapping_add(1).to_string())
+        .bind(id.file.wrapping_add(1).to_string())
         .execute(&mut connection)
         .await
         .unwrap();
@@ -3858,8 +4102,9 @@ mod tests {
         };
         let id_alone = login("acc-profile-a", None);
         let changed_at_ms = || {
-            let metadata = fs::metadata(profile_generation_path(&profile_path)).unwrap();
-            u64::try_from(marker::changed_unix_ms(&metadata)).unwrap()
+            let entry =
+                dure_private_files::Entry::at(&profile_generation_path(&profile_path)).unwrap();
+            u64::try_from(entry.changed_unix_ms()).unwrap()
         };
 
         let first = register().await;
@@ -3967,6 +4212,7 @@ mod tests {
         assert!(!generation_predates_host(i64::MAX, i64::MAX as u64));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn mismatched_or_symlinked_generation_marker_is_stale() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4343,9 +4589,7 @@ mod tests {
         // The provider is asked once per login, with its own launch
         // directory; the logins are observed concurrently.
         let canonical = |directory: &str| {
-            home.join("accounts")
-                .join(directory)
-                .canonicalize()
+            dunce::canonicalize(home.join("accounts").join(directory))
                 .unwrap()
                 .to_string_lossy()
                 .into_owned()
@@ -4570,7 +4814,7 @@ mod tests {
             .await
             .unwrap();
         folders.sort();
-        let work = home.join("accounts/claude-work").canonicalize().unwrap();
+        let work = dunce::canonicalize(home.join("accounts/claude-work")).unwrap();
         assert_eq!(
             folders,
             [
@@ -4625,7 +4869,10 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(resolved.profile(), profile);
-            assert_eq!(resolved.directory(), directory.canonicalize().unwrap());
+            assert_eq!(
+                resolved.directory(),
+                dunce::canonicalize(&directory).unwrap()
+            );
         }
         assert_eq!(
             registry

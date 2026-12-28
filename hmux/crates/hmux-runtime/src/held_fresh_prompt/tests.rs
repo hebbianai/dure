@@ -52,7 +52,7 @@ struct Runtime {
     overtakes_second: Mutex<Option<&'static [u8]>>,
 }
 
-impl HeldPromptRuntime for Runtime {
+impl HostWriterRuntime for Runtime {
     fn admission_signal(&self) -> &AgentPromptAdmissionSignal {
         &self.signal
     }
@@ -69,7 +69,7 @@ impl HeldPromptRuntime for Runtime {
         self.exiting.load(Ordering::Acquire)
     }
 
-    fn write_held_prompt(
+    fn write_for_sender(
         &self,
         intent: &InputIntent,
         input_effect: ControllerInputEffect,
@@ -231,17 +231,20 @@ impl Runtime {
         self.signal.notify();
     }
 
-    /// The provider's report that it is ready for a prompt.
-    fn provider_reports_ready(&self) {
-        self.host
-            .lock()
-            .unwrap()
-            .observe_agent_runtime_state(
-                &self.fence,
-                AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
-            )
-            .unwrap();
+    /// Reports readiness and returns whether input still waits, before
+    /// the writer can submit the brief itself.
+    fn provider_reports_ready(&self) -> bool {
+        let mut host = self.host.lock().unwrap();
+        host.observe_agent_runtime_state(
+            &self.fence,
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+        )
+        .unwrap();
+        let (state, _) = host.inspect_metadata(&self.fence).unwrap();
+        let pending = state.controller_input_pending.unwrap();
+        drop(host);
         self.signal.notify();
+        pending
     }
 
     fn provider_reports_a_turn(&self) {
@@ -386,6 +389,50 @@ fn a_held_brief_is_typed_once_after_the_persons_answer_and_ends_the_hold() {
     ends(writer);
     assert_eq!((runtime.attempts(), runtime.typed()), (1, 1));
     assert!(runtime.holds_nothing());
+}
+
+/// No process observation or dialog report preceded the provider's start.
+#[test]
+fn startup_choices_leave_no_pending_draft_at_the_first_report() {
+    let choices: &[&[&[u8]]] = &[
+        &[b"\x1b[B", b"\r"],
+        &[b"\x1b[A", b"\r"],
+        &[b"\t", b"\r"],
+        &[b"\x1b", b"\r"],
+        &[b"1", b"\r"],
+        &[b"hi", b"\x7f", b"\x7f", b"\r"],
+        &[b"\x1b[B\r"],
+        &[b"\t\r"],
+        &[b"1\r"],
+        &[b"hi\x7f\x7f\r"],
+    ];
+    for &keys in choices {
+        let runtime = Runtime::new();
+        let writer = hold(&runtime);
+        for key in keys {
+            runtime.person_types(key);
+        }
+        assert_eq!(runtime.typed(), 0, "{keys:?}");
+        assert!(!runtime.provider_reports_ready(), "{keys:?}");
+        ends(writer);
+        assert_eq!((runtime.attempts(), runtime.typed()), (1, 1), "{keys:?}");
+        assert!(runtime.holds_nothing());
+    }
+}
+
+#[test]
+fn a_persons_line_before_the_first_report_keeps_the_brief_out() {
+    for (line, submitted) in [("mine", false), ("1", false), ("mine", true), ("x", true)] {
+        let runtime = Runtime::new();
+        let writer = hold(&runtime);
+        runtime.person_types(line.as_bytes());
+        if submitted {
+            runtime.person_types(b"\r");
+        }
+        assert_eq!(runtime.provider_reports_ready(), !submitted);
+        ends(writer);
+        assert_eq!(runtime.typed(), 0);
+    }
 }
 
 /// Claude Code's folder-trust question takes a number: once the program that

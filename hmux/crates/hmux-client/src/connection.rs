@@ -27,23 +27,23 @@ use hmux_runtime_contract::{
 #[cfg(feature = "terminal-state-stream")]
 use hmux_session_protocol::transport::TransportError;
 use hmux_session_protocol::transport::{FrameReader, FrameWriter, TransportInterrupt};
+use hmux_session_protocol::{
+    AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_RUNTIME_STATE_CAPABILITY,
+    AGENT_RUNTIME_STATE_ONLY_CAPABILITY, AGENT_STATE_REPORT_CAPABILITY,
+    AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AttachMode, DEFAULT_MAX_FRAME_BYTES, Detach,
+    FrameBody, FrameCodec, FrameCodecError, FrameLimits, Hello, HelloAck, LifecycleState,
+    PROTOCOL_V1, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, ProcessProof,
+    RECONNECT_RESUME_CAPABILITY, ReconnectCursor, ReplayGap, STANDALONE_TERMINATION_CAPABILITY,
+    ScreenSnapshot, ScreenSnapshotProfile, SessionFence, UNPRESENTED_CREATION_ABANDON_CAPABILITY,
+    VersionRange, WORKING_DIRECTORY_FRAME_CAPABILITY, WireFrame,
+};
 #[cfg(feature = "terminal-state-stream")]
 use hmux_session_protocol::{
-    AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_PROMPT_CAPABILITY,
-    AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AGENT_RUNTIME_STATE_CAPABILITY, AgentIdentityProjection,
+    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentIdentityProjection,
     AgentPromptCapabilitySelection, AgentRuntimeStateProjection,
     LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
-    PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, ProviderConversationIdentityProjection,
-    WORKING_DIRECTORY_FRAME_CAPABILITY, WorkingDirectoryProjection,
+    ProviderConversationIdentityProjection, WorkingDirectoryProjection,
     select_managed_agent_prompt_capability,
-};
-use hmux_session_protocol::{
-    AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AttachMode,
-    DEFAULT_MAX_FRAME_BYTES, Detach, FrameBody, FrameCodec, FrameCodecError, FrameLimits, Hello,
-    HelloAck, LifecycleState, PROTOCOL_V1, ProcessProof, RECONNECT_RESUME_CAPABILITY,
-    ReconnectCursor, ReplayGap, STANDALONE_TERMINATION_CAPABILITY, ScreenSnapshot,
-    ScreenSnapshotProfile, SessionFence, UNPRESENTED_CREATION_ABANDON_CAPABILITY, VersionRange,
-    WireFrame,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -200,6 +200,7 @@ enum TerminalInputRequest {
 pub struct ConnectionOptions {
     role: LocalAttachRole,
     authorization_proof_reference: Option<String>,
+    runtime_state_only: bool,
     optional_capabilities: Vec<&'static str>,
     initial_snapshot_profile: Option<ScreenSnapshotProfile>,
     input_actor: Option<hmux_session_protocol::InputActor>,
@@ -228,6 +229,7 @@ impl ConnectionOptions {
         Self {
             role,
             authorization_proof_reference,
+            runtime_state_only: false,
             optional_capabilities: Vec::new(),
             initial_snapshot_profile: None,
             input_actor: None,
@@ -248,6 +250,16 @@ impl ConnectionOptions {
             terminal_history_find: false,
             #[cfg(feature = "terminal-state-stream")]
             agent_runtime_state: false,
+        }
+    }
+
+    /// For a Host advertising agent_runtime_state_only_v1. HelloAck commits
+    /// the subscription even if there is no agent state to report yet.
+    #[must_use]
+    pub fn runtime_state_only() -> Self {
+        Self {
+            runtime_state_only: true,
+            ..Self::new(LocalAttachRole::Observer, None)
         }
     }
 
@@ -557,6 +569,8 @@ pub enum AttachReplay {
     /// One complete replaceable viewport frame for this connection. No
     /// terminal history replica or raw ANSI replay accompanies it.
     TerminalViewportFrame,
+    /// Semantic records follow HelloAck directly. There is no terminal replay.
+    RuntimeStateOnly,
 }
 
 /// The binary records that atomically seeded a structured attach.
@@ -859,10 +873,7 @@ impl LocalConnection {
 
     /// The snapshot that seeded this attach, when one did.
     ///
-    /// `None` exactly when [`Self::attach_replay`] is [`AttachReplay::Resumed`]
-    /// — a resumed attach deliberately has no snapshot, because the caller
-    /// already holds the screen it would redraw and downloading it again is the
-    /// cost resume exists to avoid.
+    /// Absent for resumed, viewport and runtime-state-only connections.
     ///
     /// It returns `Option` rather than synthesizing an empty snapshot on
     /// resume. Empty `repaint_bytes` is not "no change" to a caller that paints
@@ -882,17 +893,12 @@ impl LocalConnection {
 
     /// The seeding snapshot, for callers whose flow has no other answer.
     ///
-    /// An attach that offered no `reconnect_cursor` always has one, so for every
-    /// such caller this cannot fail. It returns a `Result` rather than
-    /// unwrapping so that adding a cursor to one of those call sites without
-    /// also handling [`AttachReplay::Resumed`] is a refusal at run time instead
-    /// of a panic — and so no `expect` grows here that a later reader would
-    /// have to re-derive the safety of.
+    /// Resumed, viewport and state-only attaches have no seeding snapshot.
     pub fn require_initial_snapshot(&self) -> Result<&ScreenSnapshot, ClientError> {
         self.initial_snapshot
             .as_ref()
             .ok_or(ClientError::InconsistentStream {
-                reason: "this attach resumed from a cursor and has no seeding snapshot",
+                reason: "This attach has no seeding snapshot",
             })
     }
 
@@ -1150,6 +1156,36 @@ impl LocalConnection {
             if frame.protocol_version != self.selected_version {
                 return Err(ClientError::ProtocolVersionMismatch);
             }
+            if self.attach_replay == AttachReplay::RuntimeStateOnly {
+                // No delta or viewport can advance the output fence here. An
+                // observation proves its own lower bound. Keep the epoch,
+                // identity, revision and final output checks in the reducer.
+                let through = match &frame.body {
+                    FrameBody::AgentRuntimeState(s) => s.observed_through_output_seq,
+                    FrameBody::ProviderConversationIdentity(i)
+                        if self.supports(PROVIDER_CONVERSATION_IDENTITY_CAPABILITY) =>
+                    {
+                        i.observed_through_output_seq
+                    }
+                    FrameBody::AgentIdentity(i)
+                        if self.supports(AGENT_IDENTITY_PROJECTION_CAPABILITY) =>
+                    {
+                        i.observed_through_output_seq
+                    }
+                    FrameBody::WorkingDirectory(d)
+                        if self.supports(WORKING_DIRECTORY_FRAME_CAPABILITY) =>
+                    {
+                        d.observed_through_output_seq
+                    }
+                    FrameBody::Exit(_) | FrameBody::Error(_) => self.stream.last_output_seq,
+                    _ => {
+                        return Err(ClientError::InconsistentStream {
+                            reason: "unexpected record on runtime state subscription",
+                        });
+                    }
+                };
+                self.stream.last_output_seq = self.stream.last_output_seq.max(through);
+            }
             if self.stream.accept(&frame.body)? {
                 return Ok(Some(frame.body));
             }
@@ -1245,7 +1281,7 @@ impl LocalConnection {
     }
 
     #[cfg(feature = "terminal-state-stream")]
-    pub(crate) fn detach_confirmed(
+    pub fn detach_confirmed(
         &mut self,
         reason: &'static str,
         timeout: Duration,
@@ -1283,7 +1319,7 @@ impl LocalConnection {
     }
 
     #[cfg(feature = "terminal-state-stream")]
-    pub(crate) fn terminal_surface_detach_handle(&self) -> TerminalSurfaceDetachHandle {
+    pub fn terminal_surface_detach_handle(&self) -> TerminalSurfaceDetachHandle {
         TerminalSurfaceDetachHandle {
             writer: self.writer.clone(),
             started: Arc::clone(&self.detach_started),
@@ -2607,6 +2643,13 @@ fn complete_attach(
         initial_snapshot_profile: options.initial_snapshot_profile,
         input_actor: options.input_actor,
     };
+    if !hello.valid_runtime_state_request()
+        || hello.requests_runtime_state_only() != options.runtime_state_only
+    {
+        return Err(ClientError::InconsistentStream {
+            reason: "invalid runtime state delivery options",
+        });
+    }
     // Hosts accept more than a client asks for, so this build asks only for
     // what the oldest Host in use accepts.
     hello
@@ -2683,7 +2726,26 @@ fn complete_attach(
         initial_terminal_state,
         replayed,
         sequence_through,
-    } = {
+    } = if options.runtime_state_only {
+        if hello_ack
+            .selected_capabilities
+            .iter()
+            .any(|c| !capability_profile.requested.contains(c))
+            || hello_ack.lifecycle == LifecycleState::Controlling
+        {
+            return Err(ClientError::InconsistentStream {
+                reason: "unexpected authority on runtime state subscription",
+            });
+        }
+        AttachSeed {
+            replay: AttachReplay::RuntimeStateOnly,
+            initial_snapshot: None,
+            #[cfg(feature = "terminal-state-stream")]
+            initial_terminal_state: None,
+            replayed: VecDeque::new(),
+            sequence_through: hello_ack.current_output_seq,
+        }
+    } else {
         #[cfg(feature = "terminal-state-stream")]
         {
             if options.terminal_viewport_projection {
@@ -2754,7 +2816,8 @@ fn complete_attach(
             &hello_ack.selected_capabilities,
         );
     #[cfg(feature = "terminal-state-stream")]
-    let terminal_viewport_projection = options.terminal_viewport_projection;
+    let terminal_viewport_projection =
+        options.terminal_viewport_projection && !options.runtime_state_only;
     #[cfg(feature = "terminal-state-stream")]
     let initial_structured_provider_identity = initial_terminal_state
         .as_ref()
@@ -3346,7 +3409,7 @@ fn read_handshake_frame(
         Ok(Some(frame)) => frame.into_valid().map_err(ClientError::Protocol),
         Ok(None) => Err(ClientError::UnexpectedFrame {
             expected,
-            actual: "closed transport".to_string(),
+            actual: crate::error::CLOSED_TRANSPORT.to_string(),
         }),
         Err(error) => Err(classify_handshake_failure(error, expected)),
     }
@@ -3434,6 +3497,24 @@ struct AttachCapabilityProfile {
 }
 
 fn attach_capability_profile(options: &ConnectionOptions) -> AttachCapabilityProfile {
+    if options.runtime_state_only {
+        let required = vec![
+            AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+            AGENT_RUNTIME_STATE_CAPABILITY,
+        ];
+        let mut requested: Vec<_> = required
+            .iter()
+            .chain(&options.optional_capabilities)
+            .filter(|c| Hello::runtime_state_capability(c))
+            .map(|s| (*s).to_owned())
+            .collect();
+        requested.sort();
+        requested.dedup();
+        return AttachCapabilityProfile {
+            requested,
+            required,
+        };
+    }
     #[cfg(feature = "terminal-state-stream")]
     let uses_structured_terminal = options.terminal_viewport_projection;
     #[cfg(not(feature = "terminal-state-stream"))]

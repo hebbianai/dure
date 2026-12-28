@@ -1,3 +1,4 @@
+import { ownerOnly } from "./owner-file.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -6,7 +7,7 @@ import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
-import { notAgentNorSession } from "./exact-session-input.mjs";
+import { backgroundAtSend, notAgentNorSession } from "./exact-session-input.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { sessionExitedError } from "./send-target-session.mjs";
@@ -72,7 +73,7 @@ function validChatInputTracking(value) {
  * Chat agent's conversation input's (apiVersion CHAT_INPUT_TRACKING). */
 export function readMessageTracking(file) {
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.size > 32768 || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) throw new Error("Message tracking requires a private regular receipt file (mode 0600).");
+  if (!stat.isFile() || stat.size > 32768 || !ownerOnly(stat, process.platform, stat.uid)) throw new Error("Message tracking requires a private regular receipt file (mode 0600).");
   const value = JSON.parse(fs.readFileSync(file, "utf8"));
   if (value.apiVersion === CHAT_INPUT_TRACKING && validChatInputTracking(value)) return value;
   if (value.apiVersion !== "dure.message-tracking/v1" || !value.session || !value.query ||
@@ -150,7 +151,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   if (!query.readCapability || !context.endpointFence?.endpointRef) throw new SendFailure(CONTEXT_UNAVAILABLE, "Exact message context unavailable. Nothing was sent.");
   const receiptPath = writeMessageTracking({ environment, name: interactionId,
     value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query } });
-  const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId,
+  const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId, ...backgroundAtSend(live),
     receipt: { kind: "durable_message", interactionId, receiptPath, delivery: "accepted", deliveries } });
   const claim = senderClaim(backend, sender);
   let failure;

@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   draftFilesToAdd,
+  externalFileDropErrorFromNative,
   isWindowsFilePath,
   MAX_EXTERNAL_DROP_BYTES,
+  mediaTypeForFileName,
+  needsNativeClipboardFiles,
   pastedFiles,
   preparedFilePaths,
   prepareDroppedFilePayloads,
@@ -93,6 +96,94 @@ describe("files a paste brings", () => {
       ),
     ).toEqual([]);
     expect(pastedFiles(null)).toEqual([]);
+  });
+});
+
+// What WebKitGTK 2.50.6 puts on a paste event, measured under Xvfb (#3031).
+describe("Linux native clipboard fallback", () => {
+  const picture = file("image.png", [2]);
+  const clipboard = (
+    types: string[] | undefined,
+    files: File[] = [],
+    data: Record<string, string> = {},
+  ) => ({
+    types,
+    files,
+    getData: (format: string) => data[format] ?? "",
+  });
+
+  it("triggers on Linux for stripped file:// URI lists and image-only clipboards", () => {
+    // Nautilus / Dolphin copied file(s): WebKitGTK lists text/uri-list with empty
+    // data, and file managers may also expose text/plain with the file path.
+    expect(
+      needsNativeClipboardFiles(clipboard(["text/uri-list"]), "linux"),
+    ).toBe(true);
+    expect(
+      needsNativeClipboardFiles(
+        clipboard(["text/uri-list", "text/plain"], [], {
+          "text/plain": "/tmp/report.pdf",
+        }),
+        "linux",
+      ),
+    ).toBe(true);
+    // Screenshot: WebKitGTK exposes an empty types list.
+    expect(needsNativeClipboardFiles(clipboard([]), "linux")).toBe(true);
+  });
+
+  it("stays off for words, cells, web links, populated files, and non-Linux desktops", () => {
+    expect(
+      needsNativeClipboardFiles(
+        clipboard(["text/plain"], [], { "text/plain": "hello" }),
+        "linux",
+      ),
+    ).toBe(false);
+    expect(
+      needsNativeClipboardFiles(
+        clipboard(["text/html"], [], { "text/html": "<table><tr><td>42</td></tr></table>" }),
+        "linux",
+      ),
+    ).toBe(false);
+    expect(
+      needsNativeClipboardFiles(
+        clipboard(["text/uri-list", "text/html"], [], {
+          "text/uri-list": "https://example.test/shot.png",
+        }),
+        "linux",
+      ),
+    ).toBe(false);
+    expect(
+      needsNativeClipboardFiles(clipboard(["Files"], [picture]), "linux"),
+    ).toBe(false);
+    expect(
+      needsNativeClipboardFiles(clipboard(undefined), "linux"),
+    ).toBe(false);
+    expect(
+      needsNativeClipboardFiles(clipboard(["text/uri-list"]), "macos"),
+    ).toBe(false);
+    expect(needsNativeClipboardFiles(clipboard([]), "windows")).toBe(false);
+  });
+
+  it("maps native clipboard errors and infers media types", () => {
+    expect(externalFileDropErrorFromNative("too_many_files")).toMatchObject({
+      code: "too_many_files",
+    });
+    expect(externalFileDropErrorFromNative("total_too_large")).toMatchObject({
+      code: "total_too_large",
+    });
+    expect(
+      externalFileDropErrorFromNative("file_too_large:big.pdf"),
+    ).toMatchObject({ code: "file_too_large", fileName: "big.pdf" });
+    expect(
+      externalFileDropErrorFromNative("invalid_file:gone.pdf"),
+    ).toMatchObject({ code: "invalid_file", fileName: "gone.pdf" });
+    expect(externalFileDropErrorFromNative("unexpected")).toMatchObject({
+      code: "invalid_file",
+    });
+    expect(mediaTypeForFileName("image.png")).toBe("image/png");
+    expect(mediaTypeForFileName("report.PDF")).toBe("application/pdf");
+    expect(mediaTypeForFileName("README")).toBe("");
+    expect(mediaTypeForFileName("foo.constructor")).toBe("");
+    expect(mediaTypeForFileName("foo.__proto__")).toBe("");
   });
 });
 

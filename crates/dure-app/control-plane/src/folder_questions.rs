@@ -24,6 +24,7 @@ use crate::agent_spawn_discard::{discard_as, left_nothing};
 use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
 use crate::asked_folders::AskedFolders;
+use crate::start_attendance::Attendance;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) mod delegated;
@@ -216,7 +217,7 @@ async fn tried_folder(
 
 /// The folder as the person has to see it, and as the provider records it.
 pub(crate) fn whole_path(folder: &str) -> Option<String> {
-    let folder = Path::new(folder).canonicalize().ok()?;
+    let folder = dunce::canonicalize(folder).ok()?;
     folder.to_str().map(str::to_string)
 }
 
@@ -564,6 +565,7 @@ pub(crate) async fn settle(
         apply,
         UntrustedFolder::AskFromStart,
         cause,
+        Attendance::Recorded,
     )
     .await
 }

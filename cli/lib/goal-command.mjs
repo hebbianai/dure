@@ -23,9 +23,11 @@ Dure itself. Dure tells them apart by route, not identity: any process of the sa
 user can still act as the person.
 Pausing stops future continuation; already admitted work keeps running. Failed
 segments are not automatically retried.
-Goals need a structured conversation such as the app's chat; an agent running a
-native CLI (dure run, a terminal pane) is refused with
-agent_goal_interaction_profile_unsupported, which retrying cannot change.
+Goals go on only in Chat (a structured conversation). In a terminal (native CLI,
+such as dure run or a terminal pane), starting a new goal or setting one active
+is refused with agent_goal_interaction_profile_unsupported, which retrying
+cannot change; an existing goal can still be marked complete or paused here,
+and a person can switch the agent back to Chat to continue it.
 Results are JSON. Goal changes and conversation messages use the same Dure backend.`;
 
 export function parseGoalCommand(args) {

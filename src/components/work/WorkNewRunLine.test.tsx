@@ -4,16 +4,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { agentTitle } from "@/lib/agents/agentTitle";
+import {
+	launchPermissionDescription,
+	launchPermissionLabel,
+} from "@/lib/agents/providerPermissions";
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
+import { PROVIDERS } from "@/types";
 import type { useWorkNew } from "./useWorkNew";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
-const signIn = vi.hoisted(() => ({ run: vi.fn(), cancel: vi.fn() }));
+const signIn = vi.hoisted(() => ({
+	run: vi.fn(),
+	cancel: vi.fn(),
+	localOpen: vi.fn(),
+}));
 vi.mock("@/lib/agents/backendSignIn", async (original) => ({
 	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
 	runBackendSignIn: signIn.run,
+}));
+vi.mock("@/components/agents/useSignInDialog", () => ({
+	useSignInDialog: () => ({ open: signIn.localOpen, dialog: null }),
 }));
 vi.mock("@/components/agents/AccountsDialog", () => ({
 	AccountsDialog: () => <div>accounts of this computer</div>,
@@ -21,7 +33,10 @@ vi.mock("@/components/agents/AccountsDialog", () => ({
 vi.mock("@/lib/agents/repoBranchLoad", () => ({
 	readRepoBranchState: async () => ({ branches: [], worktrees: [] }),
 }));
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	signIn.localOpen.mockReset();
+});
 
 function newState(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = []) {
 	const folder = { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local", isRepo };
@@ -56,6 +71,30 @@ function line(...args: Parameters<typeof newState>) {
 const item = (label: string) =>
 	screen.queryByRole("menuitem", { name: new RegExp(`^${label}`) });
 
+it("offers the cloud if possible, and says what it leaves", async () => {
+	line(true, { kind: "new" });
+	const computer = item(t("work.new.computer"));
+	if (!computer) throw new Error("no computer menu");
+	fireEvent.keyDown(computer, { key: "ArrowRight" });
+	const entry = await screen.findByRole("menuitemradio", {
+		name: new RegExp(t("work.place.ifPossible", { name: "Codex Cloud" })),
+	});
+	expect(entry.textContent).toContain(t("work.place.otherwise"));
+	expect(entry.previousElementSibling?.textContent).toBe(t("work.cloud.on", { name: "Codex Cloud" }));
+});
+
+it("keeps the project and account when a start leaves the cloud for this computer", async () => {
+	const state = newState(true, { kind: "new" });
+	Object.assign(state.choices, { cloudIfPossible: true });
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+	const computer = item(t("work.new.computer"));
+	if (!computer) throw new Error("no computer menu");
+	fireEvent.keyDown(computer, { key: "ArrowRight" });
+	fireEvent.click(await screen.findByRole("menuitemradio", { name: t("common.backend.thisComputer") }));
+	expect(state.change).toHaveBeenCalledWith({ cloud: undefined, cloudIfPossible: undefined });
+});
+
 it("offers no worktree or branch in a folder that is no repository", () => {
 	const text = line(false, { kind: "own" });
 	expect(text).not.toContain(t("work.new.inOwnCheckout"));
@@ -86,6 +125,98 @@ it("names the agent in a place as its Work row does", async () => {
 		t("work.new.agentWorksHere", { name: agentTitle(app, { sessionTitle: {}, sessionCwd: {} }) }),
 	);
 	expect(own.textContent).not.toContain("launch-name");
+});
+
+it("shows permission descriptions and danger tone for bypass_approvals in both trigger summary and submenu", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.permission = "bypass_approvals";
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	const triggerButton = screen.getByRole("button", {
+		name: t("work.new.runSettings"),
+	});
+	expect(triggerButton.querySelector(".text-destructive")?.textContent).toBe(
+		launchPermissionLabel("bypass_approvals"),
+	);
+	fireEvent.keyDown(triggerButton, { key: "Enter" });
+	const trigger = item(t("agents.chat.permissionLabel"))!;
+	expect(trigger.querySelector(".text-destructive")?.textContent).toBe(
+		launchPermissionLabel("bypass_approvals"),
+	);
+	fireEvent.keyDown(trigger, { key: "Enter" });
+	for (const permission of [
+		"inherit",
+		"require_approvals",
+		"auto_edit",
+		"bypass_approvals",
+	] as const) {
+		const radio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(launchPermissionLabel(permission)),
+		});
+		expect(radio.textContent).toContain(
+			launchPermissionDescription(permission),
+		);
+		if (permission === "bypass_approvals") {
+			expect(radio.className).toContain("text-destructive");
+		} else {
+			expect(radio.className).not.toContain("text-destructive");
+		}
+	}
+});
+
+describe("N6: decluttered closed run-line summary", () => {
+	it("shows only the provider name when defaults apply and weekly usage is unknown, while keeping all popover options", () => {
+		const state = newState(true, { kind: "new" });
+		state.choices.provider = "claude";
+		state.choices.model = null;
+		state.choices.effort = null;
+		state.choices.permission = "inherit";
+		state.weeklyPercent = null;
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		const button = screen.getByRole("button", {
+			name: t("work.new.runSettings"),
+		});
+		expect(button.textContent).toBe(PROVIDERS.claude.label);
+		expect(button.textContent).not.toContain(t("common.backend.thisComputer"));
+		expect(button.textContent).not.toContain(t("agents.quickDispatch.defaultAccount"));
+		expect(button.textContent).not.toContain(t("usage.account.notCheckedYet"));
+		expect(button.textContent).not.toContain(t("agents.quickDispatch.autoModel"));
+
+		fireEvent.keyDown(button, { key: "Enter" });
+		expect(item(t("work.new.computer"))).not.toBeNull();
+		expect(item(t("common.provider"))).not.toBeNull();
+		expect(item(t("work.new.account"))).not.toBeNull();
+		expect(item(t("agents.chat.modelLabel"))).not.toBeNull();
+		expect(item(t("agents.chat.effortLabel"))).not.toBeNull();
+		expect(item(t("agents.chat.permissionLabel"))).not.toBeNull();
+	});
+
+	it("surfaces remote host, account choice, weekly usage, model, and labeled effort when non-default", () => {
+		const state = newState(true, { kind: "new" });
+		state.hosts = [{ id: "host-1", name: "Build" }] as typeof state.hosts;
+		state.accountChoices = [
+			{ id: "codex-work", name: "work" },
+		] as typeof state.accountChoices;
+		state.choices.accountId = "codex-work";
+		state.choices.model = "gpt-5";
+		state.models = { options: [{ value: "gpt-5", label: "GPT-5" }] } as typeof state.models;
+		state.choices.effort = "high";
+		state.efforts = [{ value: "high", label: "High" }] as typeof state.efforts;
+		state.weeklyPercent = 18;
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		const text = screen.getByRole("button", {
+			name: t("work.new.runSettings"),
+		}).textContent;
+		expect(text).toBe(
+			[
+				t("common.backend.thisComputer"),
+				"work",
+				PROVIDERS.codex.label,
+				t("work.new.weekUse", { percent: 18 }),
+				"GPT-5",
+				t("work.new.effortSummary", { effort: "High" }),
+			].join(" ·"),
+		);
+	});
 });
 
 describe("signing in on a server (#3940)", () => {
@@ -215,5 +346,76 @@ describe("signing in on a server (#3940)", () => {
 		fireEvent.click(await openAccounts());
 		expect(await screen.findByText("accounts of this computer")).toBeTruthy();
 		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+});
+
+it("explains an unsupported installed version and lets the person enter a model name for a new run", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.provider = "grok";
+	state.choices.model = null;
+	state.choices.effort = null;
+	state.providers = ["grok"];
+	state.catalog = {
+		onOpenChange: vi.fn(),
+		loading: false,
+		error: true,
+		failure: "version_unsupported",
+		refresh: vi.fn(),
+		catalog: undefined,
+	};
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(
+		screen.getByRole("button", { name: t("work.new.runSettings") }),
+		{ key: "Enter" },
+	);
+	fireEvent.keyDown(item(t("agents.chat.modelLabel"))!, { key: "Enter" });
+	expect(
+		await screen.findByText(
+			t("agents.catalog.versionUnsupported", { provider: "Grok Build" }),
+		),
+	).toBeTruthy();
+	fireEvent.click(
+		screen.getByRole("menuitem", { name: t("agents.catalog.enterModelName") }),
+	);
+	const input = await screen.findByRole("textbox", {
+		name: t("agents.catalog.customModelTitle"),
+	});
+	fireEvent.change(input, { target: { value: "grok-4.5" } });
+	fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+	expect(state.change).toHaveBeenCalledWith({
+		model: "grok-4.5",
+		effort: null,
+	});
+});
+
+it("offers provider sign-in in the Model submenu when the catalog reports a missing login", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.provider = "grok";
+	state.choices.model = null;
+	state.choices.effort = null;
+	state.providers = ["grok"];
+	state.catalog = {
+		onOpenChange: vi.fn(),
+		loading: false,
+		error: true,
+		failure: "not_signed_in",
+		refresh: vi.fn(),
+		catalog: undefined,
+	};
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(
+		screen.getByRole("button", { name: t("work.new.runSettings") }),
+		{ key: "Enter" },
+	);
+	fireEvent.keyDown(item(t("agents.chat.modelLabel"))!, { key: "Enter" });
+	expect(await screen.findByText(t("agents.catalog.notSignedIn"))).toBeTruthy();
+	fireEvent.click(
+		screen.getByRole("menuitem", {
+			name: t("agents.catalog.signInToProvider", { provider: "Grok Build" }),
+		}),
+	);
+	expect(signIn.localOpen).toHaveBeenCalledOnce();
+	expect(signIn.localOpen.mock.calls[0]?.[0]).toMatchObject({
+		action: { kind: "command", command: "grok login" },
 	});
 });

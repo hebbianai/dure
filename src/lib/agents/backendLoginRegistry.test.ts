@@ -261,10 +261,11 @@ describe("useBackendLoginRegistries", () => {
 			}),
 		);
 		await waitFor(() =>
-			expect(page.result.current.get("claude")?.profiles).toHaveLength(1),
+			expect(page.result.current.registries.get("claude")?.profiles).toHaveLength(1),
 		);
+		expect(page.result.current.failed.has("codex")).toBe(true);
 		// A provider whose read failed is absent.
-		expect([...page.result.current.keys()]).toEqual(["claude"]);
+		expect([...page.result.current.registries.keys()]).toEqual(["claude"]);
 		expect(registry.get.mock.calls).toEqual([
 			["claude", undefined, { observeLogins: true }],
 			["codex", undefined, { observeLogins: true }],
@@ -273,7 +274,7 @@ describe("useBackendLoginRegistries", () => {
 		const menu = renderHook(() =>
 			useBackendLogins(profileId, "claude", { open: false, observe: true }),
 		);
-		expect(menu.result.current.registry).toBe(page.result.current.get("claude"));
+		expect(menu.result.current.registry).toBe(page.result.current.registries.get("claude"));
 		const before = page.result.current;
 		page.rerender();
 		expect(page.result.current).toBe(before);

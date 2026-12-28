@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1,
+    AgentFailureObservationV1, AgentIdV1, AgentInteractionProfileV1,
+    AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
     AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
     AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1,
@@ -42,6 +43,14 @@ const MAX_RESET_AHEAD_MS: i64 = 8 * 24 * 60 * 60 * 1000;
 /// instead of all landing on its first second.
 const RESET_JITTER_MIN_MS: i64 = 60 * 1000;
 const RESET_JITTER_SPAN_MS: i64 = 2 * 60 * 1000;
+/// How long after a passing fault each try in a row goes on, before its
+/// jitter: the fault after the last one is left to a person.
+const FAULT_WAITS_MS: [i64; 5] = [15_000, 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000];
+/// Agents that one fault stopped together spread out over some seconds.
+const FAULT_JITTER_SPAN_MS: i64 = 10_000;
+/// A turn that ran this long after a try was no failed try. Longer than
+/// Claude Code itself waits for an answer before it gives up (14 minutes).
+const FAULT_RUN_GAP_MS: i64 = 30 * 60_000;
 /// Recovery turns are followed back this far to find an earlier wait.
 const MAX_RECOVERY_CHAIN: usize = 16;
 
@@ -134,15 +143,67 @@ fn resume_after(reset_ms: i64, failed_at_ms: i64, digest: &[u8]) -> Option<i64> 
     if !credible_reset(reset_ms, failed_at_ms) {
         return None;
     }
-    let jitter = i64::from(u16::from_be_bytes([digest[0], digest[1]])) * RESET_JITTER_SPAN_MS
-        / i64::from(u16::MAX);
-    Some(reset_ms + RESET_JITTER_MIN_MS + jitter)
+    Some(reset_ms + RESET_JITTER_MIN_MS + jitter(digest, RESET_JITTER_SPAN_MS))
+}
+
+fn jitter(digest: &[u8], span_ms: i64) -> i64 {
+    i64::from(u16::from_be_bytes([digest[0], digest[1]])) * span_ms / i64::from(u16::MAX)
+}
+
+/// How many tries in a row went on in this terminal after a passing fault
+/// and were cut off again, the last one by `failure`. A turn that completed,
+/// by the Host's count or the conversation's records, or a try that ran for
+/// long, ends the row.
+async fn fault_tries_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+    failure: &AgentNativeTurnFailureV1,
+    last_turn_finished_at_ms: Option<i64>,
+) -> Result<usize, DomainStoreErrorV1> {
+    let newest_first = sqlx::query_scalar::<_, String>(
+        "SELECT record_json FROM agent_recoveries WHERE agent_id = ?1 \
+        AND json_extract(record_json, '$.nativeFailure.terminalEpoch') = ?2 \
+        ORDER BY json_extract(record_json, '$.createdAtMs') DESC, rowid DESC LIMIT ?3",
+    )
+    .bind(agent_id.as_str())
+    .bind(&failure.terminal_epoch)
+    .bind(FAULT_WAITS_MS.len() as i64)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_passing_fault_tries", error))?;
+    let mut tries = 0;
+    let mut cut_at_ms = failure.observed_at_ms;
+    for source in &newest_first {
+        let attempt = decode(source)?;
+        let repairs = attempt.repairs_passing_fault();
+        let AgentRecoveryAttemptV1::Native(record) = attempt else {
+            break;
+        };
+        let went_on = matches!(
+            record.continuation,
+            AgentNativeRecoveryContinuationV1::Delivered { .. }
+        );
+        if !repairs
+            || !went_on
+            || record.native_failure.turn_completed_count != failure.turn_completed_count
+            || record.resume_at_ms.is_none_or(|at| {
+                cut_at_ms - at > FAULT_RUN_GAP_MS
+                    || last_turn_finished_at_ms.is_some_and(|finished| finished > at)
+            })
+        {
+            break;
+        }
+        tries += 1;
+        cut_at_ms = record.native_failure.observed_at_ms;
+    }
+    Ok(tries)
 }
 
 /// Whether a recovery already waited for a reset in this terminal and no
 /// turn completed since: the continued turn, or one sent after it, failed
 /// again. The Host's count or the conversation's records can say that one
-/// did. An unknown count on either side counts as no turn completed.
+/// did. An unknown count on either side counts as no turn completed. A wait
+/// after a passing fault was for no reset.
 async fn native_waited_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
@@ -153,6 +214,7 @@ async fn native_waited_on(
         "SELECT EXISTS(SELECT 1 FROM agent_recoveries WHERE agent_id = ?1 \
         AND json_extract(record_json, '$.nativeFailure.terminalEpoch') = ?2 \
         AND json_type(record_json, '$.resumeAtMs') = 'integer' \
+        AND json_extract(record_json, '$.nativeFailure.reason') != 'provider_error' \
         AND json_extract(record_json, '$.continuation.state') != 'not_started' \
         AND (?3 IS NULL OR json_type(record_json, '$.nativeFailure.turnCompletedCount') IS NOT 'integer' \
         OR json_extract(record_json, '$.nativeFailure.turnCompletedCount') = ?3) \
@@ -226,7 +288,8 @@ async fn applied_on(
     Ok(false)
 }
 
-/// The reset the failed turn's provider reported, unless an earlier wait in
+/// The reset the failed turn's provider reported, or else `quota_reset`, the
+/// one a usage reading gave a Chat's turn, unless an earlier wait in
 /// the same terminal, or in the chain of recovery turns that sent it, already
 /// ended in another limit. Only a limit resets: a signed-out login stays
 /// signed out until a person signs it in.
@@ -234,13 +297,15 @@ async fn unwaited_reset_on(
     connection: &mut SqliteConnection,
     attempt: &AgentRecoveryAttemptV1,
     last_turn_finished_at_ms: Option<i64>,
+    quota_reset: Option<i64>,
 ) -> Result<Option<i64>, DomainStoreErrorV1> {
     if attempt.cause() != Some(dure_app::AccountRecoveryCauseV1::Limit) {
         return Ok(None);
     }
     match attempt {
         AgentRecoveryAttemptV1::Conversation(record) => {
-            match reported_reset_on(connection, &record.source, &record.failure).await? {
+            let reported = reported_reset_on(connection, &record.source, &record.failure).await?;
+            match reported.or(quota_reset) {
                 Some(reset)
                     if !chain_waited_on(connection, &record.source, &record.failure).await? =>
                 {
@@ -278,15 +343,21 @@ async fn settle_without_target_on(
     policy: Option<&ProviderRecoveryPolicyV1>,
     failure_code: Option<&str>,
     last_turn_finished_at_ms: Option<i64>,
+    quota_reset: Option<i64>,
 ) -> Result<(), DomainStoreErrorV1> {
     let waits = policy
         .is_some_and(|policy| policy.permits(attempt.failure_created_at_ms(), None, true))
         && !applied_on(connection, attempt).await?;
     let resume = if waits {
         let digest = Sha256::digest(attempt.attempt_id().as_bytes());
-        unwaited_reset_on(connection, attempt, last_turn_finished_at_ms)
+        unwaited_reset_on(connection, attempt, last_turn_finished_at_ms, quota_reset)
             .await?
             .and_then(|reset| resume_after(reset, attempt.failure_created_at_ms(), &digest))
+            // A reset that a usage reading gave is in the attempt alone.
+            .or(match attempt {
+                AgentRecoveryAttemptV1::Conversation(record) => record.resume_at_ms,
+                AgentRecoveryAttemptV1::Native(_) => None,
+            })
     } else {
         None
     };
@@ -309,7 +380,7 @@ async fn prepare_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
-    native: Option<AgentNativeFailureObservationV1<'_>>,
+    observed: Option<AgentFailureObservationV1<'_>>,
 ) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
     // Resume the saved intent even if runtime replacement is incomplete. The
     // runtime journal, rather than a new failure observation, owns that effect.
@@ -325,14 +396,18 @@ async fn prepare_on(
     }
     // A native terminal's failure is the Host's, not a timeline row: any
     // conversation attempt the Agent kept from an earlier Chat is history.
-    match native {
-        Some(native) => prepare_native_on(connection, agent_id, observed_at_ms, native).await,
-        None => Ok(
-            prepare_conversation_on(connection, agent_id, observed_at_ms)
-                .await?
-                .map(|record| AgentRecoveryAttemptV1::Conversation(Box::new(record))),
-        ),
-    }
+    let quota_reset = match observed {
+        Some(AgentFailureObservationV1::Native(native)) => {
+            return prepare_native_on(connection, agent_id, observed_at_ms, native).await;
+        }
+        Some(AgentFailureObservationV1::QuotaReset(resets_at_ms)) => Some(resets_at_ms),
+        None => None,
+    };
+    Ok(
+        prepare_conversation_on(connection, agent_id, observed_at_ms, quota_reset)
+            .await?
+            .map(|record| AgentRecoveryAttemptV1::Conversation(Box::new(record))),
+    )
 }
 
 /// Each provider's active policy, its registered accounts and those its pool
@@ -533,11 +608,9 @@ async fn prepare_native_on(
     AgentNativeFailureObservationV1 {
         failure: native,
         last_turn_finished_at_ms,
+        passes,
     }: AgentNativeFailureObservationV1<'_>,
 ) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
-    let Some(cause) = native.reason.account_recovery_cause() else {
-        return Ok(None);
-    };
     // The Host's failure episode survives account replacement and restarts,
     // so a repeated observation cannot create a second attempt.
     let identity = encode(&(
@@ -551,6 +624,21 @@ async fn prepare_native_on(
     if let Some(record) = read_on(connection, &attempt_id).await? {
         return Ok(Some(record));
     }
+    let Some(cause) = native.reason.account_recovery_cause() else {
+        if !passes {
+            return Ok(None);
+        }
+        return prepare_passing_fault_on(
+            connection,
+            agent_id,
+            observed_at_ms,
+            native,
+            last_turn_finished_at_ms,
+            attempt_id,
+            &digest,
+        )
+        .await;
+    };
     let mut scope_pools = RecoveryPools::at(native.observed_at_ms);
     let Some(NativeRecoveryScope {
         selection,
@@ -608,9 +696,67 @@ async fn prepare_native_on(
             Some(&policy),
             None,
             last_turn_finished_at_ms,
+            None,
         )
         .await?;
     }
+    save_on(connection, &record).await?;
+    Ok(Some(record))
+}
+
+/// The attempt that goes on in the same terminal after a passing fault, or,
+/// after as many tries in a row as there are waits, one that has stopped, so
+/// the episode is a person's.
+async fn prepare_passing_fault_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+    observed_at_ms: i64,
+    native: &AgentNativeTurnFailureV1,
+    last_turn_finished_at_ms: Option<i64>,
+    attempt_id: String,
+    digest: &[u8],
+) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
+    let Some(selection) =
+        crate::agent_runtime_transition::selection_on(connection, agent_id).await?
+    else {
+        return Ok(None);
+    };
+    let runs_there = crate::checkpoint_bindings::authority_on(connection, agent_id)
+        .await?
+        .is_some_and(|authority| authority.terminal_epoch == native.terminal_epoch);
+    if selection.interaction_profile != AgentInteractionProfileV1::NativeCli
+        || !runs_there
+        || !crate::agent_runtime_close::is_open_on(connection, agent_id).await?
+        || crate::agent_runtime_transition::active_transition_on(connection, agent_id)
+            .await?
+            .is_some()
+    {
+        return Ok(None);
+    }
+    let resume_at_ms = FAULT_WAITS_MS
+        .get(fault_tries_on(connection, agent_id, native, last_turn_finished_at_ms).await?)
+        .map(|wait_ms| native.observed_at_ms + wait_ms + jitter(digest, FAULT_JITTER_SPAN_MS));
+    let record = AgentRecoveryAttemptV1::Native(Box::new(AgentNativeRecoveryRecordV1 {
+        schema_version: 1,
+        attempt_id,
+        agent_id: agent_id.clone(),
+        provider_id: selection.provider_id,
+        source_execution_profile: selection.execution_profile,
+        source_selection_revision: selection.revision,
+        native_failure: native.clone(),
+        policy_revision: 0,
+        target: None,
+        unusable_targets: Vec::new(),
+        other_organization_targets: Vec::new(),
+        pinned: false,
+        unlisted: false,
+        stopped: resume_at_ms
+            .is_none()
+            .then_some(AgentRecoveryStopV1::Exhausted),
+        resume_at_ms,
+        continuation: AgentNativeRecoveryContinuationV1::NotStarted,
+        created_at_ms: observed_at_ms,
+    }));
     save_on(connection, &record).await?;
     Ok(Some(record))
 }
@@ -659,6 +805,7 @@ async fn prepare_conversation_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
+    quota_reset: Option<i64>,
 ) -> Result<Option<AgentRecoveryRecordV1>, DomainStoreErrorV1> {
     let Some(source) = binding_for_agent_on(connection, agent_id).await? else {
         return Ok(None);
@@ -768,7 +915,15 @@ async fn prepare_conversation_on(
     };
     let mut record = AgentRecoveryAttemptV1::Conversation(Box::new(record));
     if record.target().is_none() {
-        settle_without_target_on(connection, &mut record, Some(&policy), None, None).await?;
+        settle_without_target_on(
+            connection,
+            &mut record,
+            Some(&policy),
+            None,
+            None,
+            quota_reset,
+        )
+        .await?;
     }
     save_on(connection, &record).await?;
     Ok(record.into_conversation())
@@ -1064,6 +1219,7 @@ async fn reselect_on(
             policy.as_ref(),
             failure_code,
             last_turn_finished_at_ms,
+            None,
         )
         .await?;
     }
@@ -1400,7 +1556,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         &'a self,
         agent_id: &'a AgentIdV1,
         observed_at_ms: i64,
-        native: Option<AgentNativeFailureObservationV1<'a>>,
+        observed: Option<AgentFailureObservationV1<'a>>,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>> {
         Box::pin(async move {
             let mut transaction = self
@@ -1408,7 +1564,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("prepare_agent_recovery", error))?;
-            let result = prepare_on(&mut transaction, agent_id, observed_at_ms, native).await?;
+            let result = prepare_on(&mut transaction, agent_id, observed_at_ms, observed).await?;
             transaction
                 .commit()
                 .await
@@ -1468,10 +1624,93 @@ impl AgentRecoveryStore for SqliteDomainStore {
                         agent_id: attempt.agent_id().clone(),
                         attempt_id: attempt.attempt_id().to_owned(),
                         resume_at_ms,
+                        repairs_passing_fault: attempt.repairs_passing_fault(),
                     });
                 }
             }
             Ok(waits)
+        })
+    }
+
+    fn settle_passing_fault<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        attempt_id: &'a str,
+        go_on: bool,
+        now_ms: i64,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(async move {
+            let mut transaction = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            let Some(mut attempt) = read_on(&mut transaction, attempt_id).await? else {
+                return Ok(false);
+            };
+            let repairs = attempt.repairs_passing_fault() && attempt.agent_id() == agent_id;
+            match &mut attempt {
+                AgentRecoveryAttemptV1::Native(record)
+                    if repairs
+                        && record.stopped.is_none()
+                        && record.continuation == AgentNativeRecoveryContinuationV1::NotStarted =>
+                {
+                    if go_on {
+                        record.resume_at_ms = record.resume_at_ms.map(|at| at.min(now_ms));
+                    } else {
+                        record.stopped = Some(AgentRecoveryStopV1::Failed {
+                            code: dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1.into(),
+                        });
+                    }
+                }
+                _ => return Ok(false),
+            }
+            save_on(&mut transaction, &attempt).await?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            Ok(true)
+        })
+    }
+
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_settled_passing_faults", error))?;
+            // No attempt is ever deleted, so only one whose terminal its Agent
+            // still has can be on a screen, also while a close stops it.
+            let terminals: BTreeMap<String, String> = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT sb.agent_id, authority.terminal_epoch FROM {AUTHORITY_TABLES} \
+                 WHERE NOT EXISTS (SELECT 1 FROM agent_runtime_selections AS selections \
+                 JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                 WHERE selections.agent_id = sb.agent_id AND closes.state = 'stopped')"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_open_agent_terminals", error))?
+            .into_iter()
+            .collect();
+            let mut settled = Vec::new();
+            for (agent_id, unfinished, source) in latest_native_attempts_on(&mut connection).await?
+            {
+                let Some(terminal_epoch) = terminals.get(&agent_id) else {
+                    continue;
+                };
+                let attempt = decode(&source)?;
+                if unfinished || !attempt.repairs_passing_fault() {
+                    continue;
+                }
+                if let AgentRecoveryAttemptV1::Native(record) = attempt
+                    && record.native_failure.terminal_epoch == *terminal_epoch
+                {
+                    settled.push(*record);
+                }
+            }
+            Ok(settled)
         })
     }
 
@@ -1708,6 +1947,7 @@ async fn update_native_continuation(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeRecoveryCandidateV1 {
     pub agent_id: AgentIdV1,
+    pub provider_id: ProviderIdV1,
     /// The Agent has a native attempt that still owns work.
     pub unfinished_attempt: bool,
     /// See `NativeTerminalAgentV1::recovery_candidate`: `false` for an Agent
@@ -1766,6 +2006,7 @@ const READS_QUOTA_GROUPS: &str = "(selections.provider_id IN (SELECT value FROM 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeTerminalAgentV1 {
     pub agent_id: AgentIdV1,
+    pub provider_id: ProviderIdV1,
     /// Native account recovery lists the Agent too, as
     /// `agent_native_recovery_candidates` does, for its provider's switching
     /// or continuing policy or its unfinished attempt. Not for an Agent that
@@ -1786,6 +2027,7 @@ impl From<NativeRecoveryCandidateV1> for NativeTerminalAgentV1 {
     fn from(candidate: NativeRecoveryCandidateV1) -> Self {
         Self {
             agent_id: candidate.agent_id,
+            provider_id: candidate.provider_id,
             recovery_candidate: candidate.recovers,
             unfinished_attempt: candidate.unfinished_attempt,
             reads_quota_groups: candidate.reads_quota_groups,
@@ -1808,6 +2050,7 @@ async fn native_recovery_candidates_on(
         .into_iter()
         .map(|agent| NativeRecoveryCandidateV1 {
             agent_id: agent.agent_id,
+            provider_id: agent.provider_id,
             unfinished_attempt: agent.unfinished_attempt,
             recovers: agent.recovery_candidate,
             reads_quota_groups: agent.reads_quota_groups,
@@ -1830,7 +2073,9 @@ async fn native_terminal_agents_on(
     let (open, operation) = if every_provider {
         (
             format!(
-                "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
+                "SELECT selections.agent_id AS agent_id, \
+                 selections.provider_id AS selection_provider, NULL AS recovery_provider, \
+                 COALESCE({RECOVERS}, 0) AS candidate, \
                  0 AS unfinished, {READS_QUOTA_GROUPS} AS quota_groups \
                  FROM agent_runtime_selections AS selections \
                  LEFT JOIN provider_recovery_policies AS policies \
@@ -1842,7 +2087,9 @@ async fn native_terminal_agents_on(
     } else {
         (
             format!(
-                "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
+                "SELECT selections.agent_id AS agent_id, \
+                 selections.provider_id AS selection_provider, NULL AS recovery_provider, \
+                 COALESCE({RECOVERS}, 0) AS candidate, \
                  0 AS unfinished, {READS_QUOTA_GROUPS} AS quota_groups \
                  FROM agent_runtime_selections AS selections \
                  LEFT JOIN provider_recovery_policies AS policies \
@@ -1856,10 +2103,12 @@ async fn native_terminal_agents_on(
     let quota_group_providers =
         serde_json::to_string(&dure_app::quota_group_providers_v1().collect::<Vec<_>>())
             .map_err(|error| serialization("quota group providers", error))?;
-    let rows = sqlx::query_as::<_, (String, bool, bool, bool)>(AssertSqlSafe(format!(
-        "SELECT agent_id, MAX(candidate), MAX(unfinished), MAX(quota_groups) FROM ({open} \
+    let rows = sqlx::query_as::<_, (String, String, bool, bool, bool)>(AssertSqlSafe(format!(
+        "SELECT agent_id, COALESCE(MAX(selection_provider), MAX(recovery_provider)), \
+         MAX(candidate), MAX(unfinished), MAX(quota_groups) FROM ({open} \
          AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
-         UNION ALL SELECT agent_id, 1, 1, 0 FROM agent_recoveries \
+         UNION ALL SELECT agent_id, NULL, json_extract(record_json, '$.providerId'), 1, 1, 0 \
+         FROM agent_recoveries \
          WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED}) \
          WHERE ?1 IS NULL OR agent_id > ?1 GROUP BY agent_id ORDER BY agent_id LIMIT ?2"
     )))
@@ -1871,10 +2120,19 @@ async fn native_terminal_agents_on(
     .map_err(|error| map_sqlx(operation, error))?;
     rows.into_iter()
         .map(
-            |(agent_id, recovery_candidate, unfinished_attempt, reads_quota_groups)| {
+            |(
+                agent_id,
+                provider_id,
+                recovery_candidate,
+                unfinished_attempt,
+                reads_quota_groups,
+            )| {
                 Ok(NativeTerminalAgentV1 {
                     agent_id: AgentIdV1::new(agent_id)
                         .map_err(|error| corrupt_identifier("native recovery candidate", error))?,
+                    provider_id: ProviderIdV1::new(provider_id).map_err(|error| {
+                        corrupt_identifier("native recovery candidate provider", error)
+                    })?,
                     recovery_candidate,
                     unfinished_attempt,
                     reads_quota_groups,
@@ -1900,6 +2158,21 @@ impl SqliteDomainStore {
         Ok(reported_reset_on(&mut connection, conversation, failure)
             .await?
             .filter(|reset| credible_reset(*reset, failure.created_at_ms)))
+    }
+
+    /// Whether the conversation's failed turn is one that recovery sent after
+    /// it had waited for a reset, so it waits for no other.
+    pub async fn waited_for_a_reset(
+        &self,
+        conversation: &dure_app::AgentInteractionBindingV1,
+        failure: &dure_app::AgentTimelineFailureV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_recovery_chain", error))?;
+        chain_waited_on(&mut connection, conversation, failure).await
     }
 
     /// Candidate enumeration for native account recovery, in pages: open

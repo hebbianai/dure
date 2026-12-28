@@ -121,12 +121,7 @@ use windows_provider_environment::provider_environment;
 use crate::structured_upstream::StructuredUpstream;
 use windows_terminal::WindowsTerminalSurface;
 use crate::controller_input_effect::ControllerInputEffect;
-use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-};
-use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetProcessTimes, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -212,9 +207,11 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+        hmux_host::local_protocol::AGENT_STATE_REPORT_COMPACTION_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
         hmux_host::local_protocol::MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY,
         AGENT_RUNTIME_STATE_CAPABILITY,
+        hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
         AGENT_STATE_REPORT_CAPABILITY,
         AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
         AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
@@ -310,6 +307,8 @@ struct WindowsHostLaunchPacket {
     retirement_policy: Option<SessionRetirementPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unattended: bool,
 }
 
 fn main() {
@@ -557,6 +556,7 @@ fn launch_managed_with_lineage(
         launch_owner_proof: None,
         retirement_policy: None,
         first_run_prompts: request.first_run_prompts().to_vec(),
+        unattended: request.unattended(),
     };
     spawn_host_after_preflight(&packet, |host_process| {
         intent.mark_spawn_reserved(host_process)?;
@@ -1123,6 +1123,7 @@ fn launch_standalone(request: StandaloneCreateRequest) -> Result<StandaloneCreat
         launch_owner_proof: Some(launch_owner_proof.clone()),
         retirement_policy: request.retirement_policy(),
         first_run_prompts: Vec::new(),
+        unattended: false,
     };
     spawn_host(&packet)?;
     Ok(StandaloneCreateReceipt::new(
@@ -1145,7 +1146,9 @@ fn spawn_host_after_preflight(
     // The broker's standard streams are inherited pipe handles. A long-lived
     // Host must not retain them when Windows enables handle inheritance for
     // the launch packet pipe, or the caller can never observe broker EOF.
-    seal_broker_standard_handles()?;
+    hmux_local_platform::standard_handles::keep_from_children().map_err(|error| {
+        format!("Windows Hmux broker could not seal a standard handle before Host launch: {error}")
+    })?;
     let capture_stderr = env::var_os("HMUX_RUNTIME_LOG")
         .filter(|value| !value.is_empty())
         .is_none();
@@ -1236,23 +1239,6 @@ fn spawn_host_after_preflight(
         }
         thread::sleep(READY_POLL);
     }
-}
-
-fn seal_broker_standard_handles() -> Result<()> {
-    for standard_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        let handle = unsafe { GetStdHandle(standard_handle) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
-        }
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(format!(
-                "Windows Hmux broker could not seal a standard handle before Host launch: {}",
-                io::Error::last_os_error()
-            )
-            .into());
-        }
-    }
-    Ok(())
 }
 
 fn host_is_ready(packet: &WindowsHostLaunchPacket) -> Result<bool> {
@@ -1458,7 +1444,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     // conversation says that it goes on with an agent.
     let declined_prompts = provider_start::declined(
         &packet.provider_id,
-        packet.conversation_identity.is_some(),
+        packet.unattended || packet.conversation_identity.is_some(),
         &packet.provider_state_environment,
     );
     let mut environment = provider_environment(&packet, &fence);
@@ -1692,6 +1678,11 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
                 .agent_prompt_admission
                 .seal_and_wait_for_publications(),
         )?;
+        if let Some(runtime) = completed.changed_agent_runtime_state {
+            state.broadcast_control_to(FrameBody::AgentRuntimeState(runtime), |subscriber| {
+                subscriber.runtime_state_only.is_some()
+            });
+        }
         state.broadcast_control(FrameBody::Exit(completed.tombstone.exit.clone()));
         Ok(completed.tombstone)
     };
@@ -1763,14 +1754,32 @@ fn drain_console(
         .map_err(|_| "output_drain")?
 }
 
+type RuntimeStateSlot = Arc<Mutex<pending_runtime_state::PendingRuntimeState<Box<FrameBody>>>>;
+
+fn offer_runtime_state(
+    slot: &RuntimeStateSlot,
+    state: &hmux_host::local_protocol::AgentRuntimeStateProjection,
+) -> Option<WindowsOutboundRecord> {
+    slot.lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .offer(
+            state.revision,
+            Box::new(FrameBody::AgentRuntimeState(state.clone())),
+        )
+        .map(|position| WindowsOutboundRecord::RuntimeState(Arc::clone(slot), position))
+}
+
 enum WindowsOutboundRecord {
     Control(Box<FrameBody>),
+    RuntimeState(RuntimeStateSlot, u64),
     TerminalStateBatch(Vec<Vec<u8>>),
 }
 
 #[derive(Clone)]
 struct WindowsSubscriber {
     sender: mpsc::SyncSender<WindowsOutboundRecord>,
+    runtime_state_only: Option<RuntimeStateSlot>,
+    provider_conversation_identity: bool,
     interrupt: Arc<dyn TransportInterrupt>,
     surface: Option<Arc<Mutex<WindowsTerminalSurface>>>,
 }
@@ -1817,7 +1826,7 @@ struct WindowsServerState {
     termination_tx: mpsc::SyncSender<()>,
 }
 
-impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
+impl held_fresh_prompt::HostWriterRuntime for WindowsServerState {
     fn admission_signal(&self) -> &agent_prompt_admission::AgentPromptAdmissionSignal {
         &self.agent_prompt_admission
     }
@@ -1834,13 +1843,13 @@ impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
         self.stopping.load(Ordering::Acquire)
     }
 
-    fn write_held_prompt(
+    fn write_for_sender(
         &self,
         intent: &terminal_state_protocol::InputIntent,
         input_effect: ControllerInputEffect,
         admission: &crate::input_transaction::InputAdmission,
     ) -> Option<crate::input_transaction::InputTransactionOutcome> {
-        self.try_write_held_prompt(intent, input_effect, admission)
+        self.try_write_for_sender(intent, input_effect, admission)
             .ok()
             .flatten()
     }
@@ -1862,6 +1871,7 @@ impl WindowsServerState {
         input: crate::input_transaction::PtyInput<'_>,
         input_effect: ControllerInputEffect,
         admission: crate::input_transaction::InputAdmission,
+        input_actor: Option<hmux_host::local_protocol::InputActor>,
     ) -> Result<
         std::result::Result<
             crate::input_transaction::InputTransaction,
@@ -1869,13 +1879,14 @@ impl WindowsServerState {
         >,
     > {
         let mut controller_submit = lock(&self.controller_submit)?;
-        let transaction = crate::input_transaction::apply_input_transaction(
+        let transaction = crate::input_transaction::apply_input_transaction_with_actor(
             host,
             &self.fence,
             &mut controller_submit,
             input,
             input_effect,
             admission,
+            input_actor,
             |bytes| {
                 let (written, outcome) = self.provider.write_with_progress(bytes);
                 let outcome = outcome.map_err(|_| {
@@ -1896,11 +1907,11 @@ impl WindowsServerState {
         Ok(transaction)
     }
 
-    /// Writes the brief the Host holds (`held_fresh_prompt`) in the order of
-    /// every structured write, so it never lands inside a reply to the
-    /// provider's output, and keeps the exit from being published before what
+    /// Writes what the Host itself types for a sender (`held_fresh_prompt`,
+    /// `resubmit`) in the order of every structured write, so it never lands
+    /// inside a reply to the provider's output, and keeps the exit from being published before what
     /// it changed. `None` once the Host exits.
-    fn try_write_held_prompt(
+    fn try_write_for_sender(
         &self,
         intent: &terminal_state_protocol::InputIntent,
         input_effect: ControllerInputEffect,
@@ -1919,6 +1930,7 @@ impl WindowsServerState {
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission.clone(),
+            None,
         )? {
             Ok(transaction) => transaction,
             Err(failure) => return Ok(Some(failure.outcome())),
@@ -1930,11 +1942,16 @@ impl WindowsServerState {
         Ok(Some(transaction.outcome))
     }
 
-    fn expire_agent_runtime_state(&self, now: Instant) -> Result<()> {
-        let runtime_state = {
+    /// The Host's own time-based steps, once per `AGENT_RUNTIME_EXPIRY_POLL`.
+    fn expire_agent_runtime_state(self: &Arc<Self>, now: Instant) -> Result<()> {
+        let (runtime_state, resubmit_due) = {
             let mut host = lock(&self.host)?;
-            host.expire_agent_runtime_state(&self.fence, now)?
+            let runtime_state = host.expire_agent_runtime_state(&self.fence, now)?;
+            (runtime_state, host.claim_resubmit(&self.fence, now)?)
         };
+        if resubmit_due {
+            resubmit::start_writer(self);
+        }
         if let Some(runtime_state) = runtime_state {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
             self.agent_prompt_admission.notify();
@@ -1943,13 +1960,40 @@ impl WindowsServerState {
     }
 
     fn broadcast_control(&self, body: FrameBody) {
+        self.broadcast_control_to(body, |_| true);
+    }
+
+    fn broadcast_control_to(&self, body: FrameBody, accepts: impl Fn(&WindowsSubscriber) -> bool) {
         if let Ok(subscribers) = self.subscribers.lock() {
-            for subscriber in subscribers.values() {
-                if subscriber
-                    .sender
-                    .try_send(WindowsOutboundRecord::Control(Box::new(body.clone())))
-                    .is_err()
-                {
+            for subscriber in subscribers
+                .values()
+                .filter(|subscriber| accepts(subscriber))
+            {
+                let record = if let Some(slot) = &subscriber.runtime_state_only {
+                    match &body {
+                        FrameBody::AgentRuntimeState(state) => {
+                            let Some(record) = offer_runtime_state(slot, state) else {
+                                continue;
+                            };
+                            record
+                        }
+                        FrameBody::ProviderConversationIdentity(_)
+                            if subscriber.provider_conversation_identity =>
+                        {
+                            slot.lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .identity_queued();
+                            WindowsOutboundRecord::Control(Box::new(body.clone()))
+                        }
+                        FrameBody::Exit(_) => {
+                            WindowsOutboundRecord::Control(Box::new(body.clone()))
+                        }
+                        _ => continue,
+                    }
+                } else {
+                    WindowsOutboundRecord::Control(Box::new(body.clone()))
+                };
+                if subscriber.sender.try_send(record).is_err() {
                     subscriber.interrupt.interrupt();
                 }
             }
@@ -1959,7 +2003,7 @@ impl WindowsServerState {
     fn broadcast_classic_output(&self, body: FrameBody) {
         if let Ok(subscribers) = self.subscribers.lock() {
             for subscriber in subscribers.values() {
-                if subscriber.surface.is_some() {
+                if subscriber.surface.is_some() || subscriber.runtime_state_only.is_some() {
                     continue;
                 }
                 if subscriber
@@ -2039,7 +2083,10 @@ impl WindowsServerState {
         let _publication = lock(&self.structured_publication)?;
         match upstream {
             StructuredUpstream::Input {
-                record_id, record, ..
+                record_id,
+                record,
+                input_actor,
+                ..
             } => {
                 let (receipt, publish_viewport) = self.apply_structured_input(
                     client_id,
@@ -2047,6 +2094,7 @@ impl WindowsServerState {
                     record_id,
                     &record,
                     input_admission.expect("input record must carry prepared admission"),
+                    input_actor,
                     agent_prompt_wait,
                 )?;
                 self.enqueue_terminal_record(client_id, receipt)?;
@@ -2133,6 +2181,7 @@ impl WindowsServerState {
             .map(Some)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_structured_input(
         self: &Arc<Self>,
         client_id: u64,
@@ -2140,6 +2189,7 @@ impl WindowsServerState {
         record_id: u64,
         record: &terminal_state_protocol::TerminalStateRecord,
         admission: PreparedStructuredInput,
+        input_actor: Option<hmux_host::local_protocol::InputActor>,
         agent_prompt_wait: Option<crate::agent_prompt_admission::AgentPromptWaitOutcome>,
     ) -> Result<(terminal_state_protocol::TerminalStateRecord, bool)> {
         use terminal_state_protocol::{
@@ -2374,6 +2424,7 @@ impl WindowsServerState {
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission,
+            input_actor,
         )?;
         let (outcome, detail) = match &applied {
             Ok(transaction) => (transaction.outcome, None),
@@ -2434,6 +2485,7 @@ impl WindowsServerState {
                         crate::input_transaction::PtyInput::Bytes(&application.pty_bytes),
                         ControllerInputEffect::ControlOnly,
                         crate::input_transaction::InputAdmission::Ordinary,
+                        None,
                     )? {
                         Ok(transaction) => transaction.outcome.is_written(),
                         Err(_) => false,
@@ -2586,7 +2638,12 @@ fn accept_loop(
             Err(TransportError::FirstByteTimeout) => continue,
             Err(TransportError::Interrupted) => break,
             Err(_) if state.stopping.load(Ordering::Acquire) => break,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("accept", &error);
+                // A failure that lasts must not fill the log.
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let (first, attestable) = match accepted.read_first_frame_before(
@@ -2595,7 +2652,10 @@ fn accept_loop(
             FRAME_COMPLETION_TIMEOUT,
         ) {
             Ok(value) => value,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("first frame", &error);
+                continue;
+            }
         };
         let scope = SessionScope::new(
             state.fence.workspace_id.clone(),
@@ -2604,7 +2664,10 @@ fn accept_loop(
         );
         let verified = match attestable.verify_same_user(scope) {
             Ok(verified) => verified,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("same-user check", &error);
+                continue;
+            }
         };
         let (reader, writer, interrupt, _peer) = verified.into_parts();
         let interrupt: Arc<dyn TransportInterrupt> = interrupt;
@@ -2612,9 +2675,21 @@ fn accept_loop(
         let client_state = Arc::clone(&state);
         let client_token = token.clone();
         thread::spawn(move || {
-            let _ = serve_client(first, transport, client_state, &client_token);
+            if let Err(error) = serve_client(first, transport, client_state, &client_token) {
+                log_connection_failure("serving", &error);
+            }
         });
     }
+}
+
+/// Standard error is `HMUX_RUNTIME_LOG` when that is set (`host_stderr`).
+/// Without it nobody may read this pipe, where `eprintln!` would panic.
+fn log_connection_failure(stage: &str, error: &dyn std::fmt::Display) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        io::stderr(),
+        "hmux-runtime: client connection closed at {stage}: {error}"
+    );
 }
 
 fn serve_client(
@@ -2624,7 +2699,7 @@ fn serve_client(
     token: &str,
 ) -> Result<()> {
     let frame = first.into_valid()?;
-    let FrameBody::Hello(hello) = frame.body else {
+    let FrameBody::Hello(mut hello) = frame.body else {
         return Err("first Hmux frame must be hello".into());
     };
     let writer = transport.writer();
@@ -2667,6 +2742,20 @@ fn serve_client(
             error_body(
                 ErrorCode::SessionExited,
                 "Hmux Host is terminating",
+                RetryPosture::Never,
+            ),
+        )?;
+        return Ok(());
+    }
+    hello.restrict_runtime_state_capabilities();
+    if !hello.valid_runtime_state_request() {
+        send_body(
+            &codec,
+            &writer,
+            1,
+            error_body(
+                ErrorCode::AuthorizationDenied,
+                "runtime state delivery needs observer mode and agent_runtime_state_v1, without a reconnect cursor or snapshot profile",
                 RetryPosture::Never,
             ),
         )?;
@@ -2907,6 +2996,8 @@ fn serve_client(
     let profiles = selected(SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
     let reconnect = selected(RECONNECT_RESUME_CAPABILITY);
     let structured = selected(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
+    let runtime_state_only =
+        selected(hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY);
     let profile = if profiles {
         hello
             .initial_snapshot_profile
@@ -2962,7 +3053,28 @@ fn serve_client(
             )?;
             sender.send(WindowsOutboundRecord::TerminalStateBatch(records))?;
         }
-        if !structured {
+        let state_slot = runtime_state_only.then(Default::default);
+        if let Some(slot) = &state_slot {
+            let (inspection, tombstone) = host.inspect_metadata(&state.fence)?;
+            if let Some(runtime) = inspection.agent_runtime_state
+                && let Some(record) = offer_runtime_state(slot, runtime)
+            {
+                sender.send(record)?;
+            }
+            if provider_conversation_identity
+                && let Some(identity) = inspection.provider_conversation_identity
+            {
+                lock(slot)?.identity_queued();
+                sender.send(WindowsOutboundRecord::Control(Box::new(
+                    FrameBody::ProviderConversationIdentity(identity.clone()),
+                )))?;
+            }
+            if let Some(tombstone) = tombstone {
+                sender.send(WindowsOutboundRecord::Control(Box::new(FrameBody::Exit(
+                    tombstone.exit.clone(),
+                ))))?;
+            }
+        } else if !structured {
             for body in attach_seed(
                 &host,
                 &state.fence,
@@ -2986,6 +3098,8 @@ fn serve_client(
             client_id,
             WindowsSubscriber {
                 sender: sender.clone(),
+                runtime_state_only: state_slot,
+                provider_conversation_identity,
                 interrupt: Arc::clone(&writer_interrupt),
                 surface,
             },
@@ -2997,6 +3111,16 @@ fn serve_client(
         while let Ok(record) = receiver.recv() {
             let (sent, count) = match record {
                 WindowsOutboundRecord::Control(body) => {
+                    (send_body(&codec, &writer, frame_id, *body), 1)
+                }
+                WindowsOutboundRecord::RuntimeState(slot, position) => {
+                    let Some(body) = slot
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take(position)
+                    else {
+                        continue;
+                    };
                     (send_body(&codec, &writer, frame_id, *body), 1)
                 }
                 WindowsOutboundRecord::TerminalStateBatch(records) => (
@@ -3046,7 +3170,7 @@ fn serve_client(
                         WindowsOutboundRecord::Control(Box::new(FrameBody::ResizeReceipt(receipt))),
                     )?;
                 }
-                FrameBody::ScreenSnapshotRequest(request) => {
+                FrameBody::ScreenSnapshotRequest(request) if !runtime_state_only => {
                     let profile = if profiles {
                         request.profile.unwrap_or(ScreenSnapshotProfile::Full)
                     } else {
@@ -3260,11 +3384,8 @@ fn apply_input(
                 &mut host,
                 crate::input_transaction::PtyInput::Bytes(&input.bytes),
                 ControllerInputEffect::DraftCapable,
-                if input_actor == Some(hmux_host::local_protocol::InputActor::Automated) {
-                    crate::input_transaction::InputAdmission::Automated
-                } else {
-                    crate::input_transaction::InputAdmission::Ordinary
-                },
+                crate::input_transaction::InputAdmission::Ordinary,
+                input_actor,
             )
             .map_err(|_| {
                 (
@@ -3571,6 +3692,16 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
     mutex
         .lock()
         .map_err(|_| "hmux runtime lock was poisoned".into())
+}
+
+#[cfg(test)]
+#[test]
+fn managed_hosts_offer_runtime_state_only() {
+    assert!(
+        managed_host_capabilities(false)
+            .iter()
+            .any(|c| c == "agent_runtime_state_only_v1")
+    );
 }
 
 #[cfg(test)]

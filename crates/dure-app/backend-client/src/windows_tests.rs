@@ -1,7 +1,7 @@
 //! A profile on disk, the pipe it names, a request and its answer, and what is
 //! refused on the way.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::json;
@@ -9,10 +9,17 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::time::{Duration, Instant};
 
 use super::*;
-use crate::local_stream::{LocalListener, comes_from_this_account};
+use crate::local_stream::LocalListener;
 use crate::test_support::{
     for_everyone, local_profile, ssh_selected, write_catalog, write_ssh_reference_fixture,
 };
+
+/// A name as a backend gives its pipe, of which every call has its own.
+fn pipe() -> PathBuf {
+    let mut name = [0; 16];
+    getrandom::fill(&mut name).unwrap();
+    format!(r"\\.\pipe\dure-{:032x}", u128::from_ne_bytes(name)).into()
+}
 
 fn junction(at: &Path, to: &Path) {
     let output = Command::new("cmd")
@@ -26,9 +33,8 @@ fn junction(at: &Path, to: &Path) {
 #[tokio::test]
 async fn a_saved_profile_reaches_the_backend_behind_its_pipe() {
     let root = tempfile::tempdir().unwrap();
-    let name = root.path().file_name().unwrap().to_str().unwrap();
-    let address = format!(r"\\.\pipe\dure-test-{name}");
-    write_catalog(root.path(), local_profile(Path::new(&address)));
+    let address = pipe();
+    write_catalog(root.path(), local_profile(&address));
     let config = RuntimeConfig::default();
     let selected = selected_profile(root.path(), &config, Some("local")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -41,11 +47,10 @@ async fn a_saved_profile_reaches_the_backend_behind_its_pipe() {
 
     let listener = LocalListener::bind(&address).unwrap();
     let backend = async {
-        let (stream, ()) = listener.accept().await.unwrap();
+        let stream = listener.accept().await.unwrap().check().await.unwrap();
         let mut stream = BufReader::new(stream);
         let mut request = String::new();
         stream.read_line(&mut request).await.unwrap();
-        comes_from_this_account(stream.get_ref()).unwrap();
         stream.get_mut().write_all(b"answer\n").await.unwrap();
         request
     };
@@ -61,7 +66,7 @@ async fn a_saved_profile_reaches_the_backend_behind_its_pipe() {
 #[test]
 fn a_catalog_others_may_read_is_not_taken() {
     let root = tempfile::tempdir().unwrap();
-    write_catalog(root.path(), local_profile(Path::new(r"\\.\pipe\dure-test")));
+    write_catalog(root.path(), local_profile(&pipe()));
     assert_eq!(read_catalog(root.path()).unwrap().profiles.len(), 1);
     for_everyone(&root.path().join("backend-profiles.json"));
     let refused = read_catalog(root.path()).unwrap_err();
@@ -160,7 +165,7 @@ fn for_administrators(path: &Path) {
 #[test]
 fn a_file_an_administrators_program_left_is_taken_back_or_the_way_out_is_named() {
     let root = tempfile::tempdir().unwrap();
-    write_catalog(root.path(), local_profile(Path::new(r"\\.\pipe\dure-test")));
+    write_catalog(root.path(), local_profile(&pipe()));
     write_ssh_reference_fixture(root.path());
     let record = root
         .path()
@@ -222,4 +227,96 @@ fn a_files_state_counts_from_1970_and_sees_a_rename_and_a_new_access_list() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     for_everyone(&renamed);
     assert_ne!(state(&renamed), second);
+}
+
+/// Node writes down which Claude program it checked, and Rust compares that with
+/// what it is about to start.
+#[test]
+fn a_files_state_is_what_node_says_of_it() {
+    const NODE: &str = r#"
+        const fs = require("node:fs");
+        const s = 1000000000n;
+        for (const file of process.argv.slice(1)) {
+            const open = fs.openSync(file, "r");
+            const options = { bigint: true };
+            for (const t of [fs.lstatSync(file, options), fs.statSync(file, options), fs.fstatSync(open, options)])
+                console.log([t.dev, t.ino, t.size, t.mtimeNs / s, t.mtimeNs % s, t.ctimeNs / s, t.ctimeNs % s].join(" "));
+            fs.closeSync(open);
+        }"#;
+    let root = tempfile::tempdir().unwrap();
+    let [plain, aged, first, renamed] =
+        ["plain", "aged", "first", "Renamed \u{fc}"].map(|name| root.path().join(name));
+    std::fs::write(&plain, "12345").unwrap();
+    std::fs::write(&first, "abc").unwrap();
+    std::fs::rename(&first, &renamed).unwrap();
+    // Its two times must differ, or a mix-up would not show.
+    std::fs::write(&aged, "1234567").unwrap();
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_001_250);
+    let file = std::fs::File::options().write(true).open(&aged).unwrap();
+    file.set_modified(long_ago).unwrap();
+    drop(file);
+
+    let files = [plain, aged, renamed];
+    let said = std::process::Command::new("node")
+        .args(["-e", NODE])
+        .args(&files)
+        .output()
+        .unwrap();
+    assert!(said.status.success(), "{said:?}");
+    let ours = files.iter().flat_map(|path| {
+        let state = FileState::of(&dure_private_files::Entry::at(path).unwrap());
+        let line = format!(
+            "{} {} {} {} {} {} {}",
+            state.device,
+            state.inode,
+            state.size,
+            state.modified_seconds,
+            state.modified_nanoseconds,
+            state.changed_seconds,
+            state.changed_nanoseconds,
+        );
+        // As `lstat`, `stat` and `fstat` give it.
+        std::iter::repeat_n(line, 3)
+    });
+    assert_eq!(
+        String::from_utf8(said.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ours.collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn only_a_pipe_a_backend_can_have_is_this_computers() {
+    let taken = |endpoint: serde_json::Value| {
+        let root = tempfile::tempdir().unwrap();
+        let mut profile = local_profile(&pipe());
+        profile["transport"]["endpoint"] = endpoint;
+        write_catalog(root.path(), profile);
+        let config = RuntimeConfig::default();
+        selected_profile(root.path(), &config, Some("local")).map(|_| ())
+    };
+    let named = |name: &str| json!({ "kind": "windows_named_pipe", "name": name });
+    let name = pipe().to_str().unwrap().to_owned();
+    taken(named(&name)).unwrap();
+    for other in [
+        name.to_uppercase(),
+        format!("{name}0"),
+        name.replace(r"\\.\", r"\\server\"),
+        name.replace("dure-", "other-"),
+        r"C:\dure.sock".to_owned(),
+    ] {
+        let refused = taken(named(&other)).unwrap_err();
+        assert_eq!(
+            refused.code(),
+            "backend_transport_profile_invalid",
+            "{other}"
+        );
+    }
+    let socket = json!({ "kind": "unix_socket", "path": name });
+    assert_eq!(
+        taken(socket).unwrap_err().code(),
+        "backend_transport_profile_invalid"
+    );
 }

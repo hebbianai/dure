@@ -168,6 +168,10 @@ pub struct AgentNativeFailureObservationV1<'a> {
     /// records say. The Host counts no turn that left prompts scheduled
     /// (#3611). Attempts don't keep it: it can be read again.
     pub last_turn_finished_at_ms: Option<i64>,
+    /// The provider's own records say that this provider error passes by
+    /// itself (`AgentTurnFailureCauseV1::passing`), so the same terminal goes
+    /// on after a short wait, whatever the provider's recovery policy.
+    pub passes: bool,
 }
 
 impl<'a> From<&'a AgentNativeTurnFailureV1> for AgentNativeFailureObservationV1<'a> {
@@ -175,7 +179,30 @@ impl<'a> From<&'a AgentNativeTurnFailureV1> for AgentNativeFailureObservationV1<
         Self {
             failure,
             last_turn_finished_at_ms: None,
+            passes: false,
         }
+    }
+}
+
+/// What the owner observed of a failure that the store itself doesn't hold.
+#[derive(Clone, Copy, Debug)]
+pub enum AgentFailureObservationV1<'a> {
+    /// The settled failure the Host of a native terminal Agent showed.
+    Native(AgentNativeFailureObservationV1<'a>),
+    /// When the quota that a Chat Agent's last turn stopped at resets, by its
+    /// account's usage reading: agy reports no reset with the turn (#1925).
+    QuotaReset(i64),
+}
+
+impl<'a> From<AgentNativeFailureObservationV1<'a>> for AgentFailureObservationV1<'a> {
+    fn from(native: AgentNativeFailureObservationV1<'a>) -> Self {
+        Self::Native(native)
+    }
+}
+
+impl<'a> From<&'a AgentNativeTurnFailureV1> for AgentFailureObservationV1<'a> {
+    fn from(failure: &'a AgentNativeTurnFailureV1) -> Self {
+        Self::Native(failure.into())
     }
 }
 
@@ -400,6 +427,15 @@ impl AgentRecoveryAttemptV1 {
         .account_recovery_cause()
     }
 
+    /// Whether the attempt goes on in the same terminal after a fault that
+    /// passes by itself (#4529). No other attempt is made for a provider
+    /// error, which no account and no reset repairs.
+    #[must_use]
+    pub fn repairs_passing_fault(&self) -> bool {
+        matches!(self, Self::Native(record)
+            if record.native_failure.reason == AgentTurnFailureReasonV1::ProviderError)
+    }
+
     /// When the failure happened, which a recovery policy must predate.
     #[must_use]
     pub fn failure_created_at_ms(&self) -> i64 {
@@ -484,6 +520,11 @@ pub struct AgentRecoveryPinV1 {
     pub chosen_at_ms: i64,
 }
 
+/// The code of the stop a person chose for an Agent that waited after a
+/// passing fault (#4529). Recovery supersedes attempts by itself, and an older
+/// backend reads no stop kind it doesn't know.
+pub const AGENT_RECOVERY_LEFT_STOPPED_V1: &str = "agent_recovery_left_stopped";
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRecoveryStopV1 {
@@ -509,15 +550,20 @@ pub struct AgentRecoveryObservationV1 {
     pub created_at_ms: i64,
 }
 
-/// An Agent whose unfinished recovery waits for its usage limit to reset:
-/// the same account continues it at `resume_at_ms`, a Chat agent by resending
-/// its failed turn and a terminal agent with one prompt in the same terminal.
+/// An Agent whose unfinished recovery waits, for its usage limit to reset or
+/// for a passing fault to be over: the same account continues it at
+/// `resume_at_ms`, a Chat agent by resending its failed turn and a terminal
+/// agent with one prompt in the same terminal.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentRecoveryWaitV1 {
     pub agent_id: AgentIdV1,
     pub attempt_id: String,
     pub resume_at_ms: i64,
+    /// See `AgentRecoveryAttemptV1::repairs_passing_fault`. Clients read a
+    /// wait's keys exactly, so `agent_recovery.waits` says it beside them.
+    #[serde(skip)]
+    pub repairs_passing_fault: bool,
 }
 
 /// A native terminal Agent whose recovery moves it to another account if
@@ -599,10 +645,26 @@ pub trait AgentRecoveryStore: Send + Sync {
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryObservationV1>>;
 
-    /// Every Agent whose unfinished attempt waits for a reset, Chat and
-    /// terminal alike, in Agent order. A wait that a person's input or a
-    /// stop superseded leaves the list when its attempt is stopped.
+    /// Every Agent whose unfinished attempt waits, for a reset or to go on
+    /// after a passing fault, Chat and terminal alike, in Agent order. A wait
+    /// that a person's input or a stop superseded leaves the list when its
+    /// attempt is stopped.
     fn agent_recovery_waits(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryWaitV1>>;
+
+    /// What a person chose for the Agent that waits in `attempt_id` after a
+    /// passing fault: the wait is over at `now_ms`, or the attempt stops.
+    /// False when that attempt no longer waits.
+    fn settle_passing_fault<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        attempt_id: &'a str,
+        go_on: bool,
+        now_ms: i64,
+    ) -> DomainStoreFuture<'a, bool>;
+
+    /// Each open Agent whose latest native attempt was for a passing fault in
+    /// the terminal it still has, and went on or stopped, with that attempt.
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>>;
 
     /// Every native terminal Agent whose expired sign-in recovery moves to
     /// another account, in Agent order: by the same preconditions the owner
@@ -616,13 +678,13 @@ pub trait AgentRecoveryStore: Send + Sync {
 
     /// Resumes the Agent's unfinished attempt, or reads its current failure
     /// and selects from its owning backend's explicitly configured pool in
-    /// the same transaction. `native` is the settled failure the Host showed
-    /// for a native terminal Agent; a conversation's failure is its own.
+    /// the same transaction. `observed` is what the owner saw of that failure
+    /// beyond the store; a conversation's failure is its own.
     fn prepare_agent_recovery<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
         observed_at_ms: i64,
-        native: Option<AgentNativeFailureObservationV1<'a>>,
+        observed: Option<AgentFailureObservationV1<'a>>,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>>;
 
     fn agent_recovery<'a>(

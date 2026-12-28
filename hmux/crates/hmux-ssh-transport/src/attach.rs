@@ -169,6 +169,16 @@ pub fn attach_observer_over_ssh(
     AttachedSessionObserver::from_connection(connection).map_err(AttachError::Session)
 }
 
+/// Connects with the gateway's delegated credential and the same options
+/// the caller would pass to a local session.
+pub fn connect_over_ssh(
+    ssh: SshExecConfig,
+    fence: SessionFence,
+    options: ConnectionOptions,
+) -> Result<LocalConnection, AttachError> {
+    attach_with_options(ssh, fence, GATEWAY_DELEGATED_ATTACH.to_string(), options)
+}
+
 /// Opens one bounded Host-owned terminal viewport over the SSH relay.
 ///
 /// Both access postures attach as observers. A writable surface asks the
@@ -212,8 +222,7 @@ fn attach_terminal_surface_over_ssh_with_options(
         TerminalSurfaceAccess::ReadOnly => ssh,
         TerminalSurfaceAccess::Writer => ssh.with_controller_gateway(),
     };
-    let connection =
-        attach_with_options(ssh, fence, GATEWAY_DELEGATED_ATTACH.to_string(), options)?;
+    let connection = connect_over_ssh(ssh, fence, options)?;
     TerminalSurfaceAttachment::from_connection(connection).map_err(AttachError::Session)
 }
 
@@ -393,7 +402,7 @@ pub fn relay_output(
                 after_output_seq: snapshot.sequence_through,
             }
         }
-        AttachReplay::TerminalViewportFrame => {
+        AttachReplay::TerminalViewportFrame | AttachReplay::RuntimeStateOnly => {
             return Err(ClientError::InconsistentStream {
                 reason: "the ANSI SSH relay cannot render a structured terminal-state attach",
             });

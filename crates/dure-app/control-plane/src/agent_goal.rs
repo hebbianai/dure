@@ -2,10 +2,9 @@
 
 use dure_app::{
     AgentClientMessageIdV1, AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStore,
-    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentInteractionProfileV1,
-    AgentRuntimeTransitionStore, AgentStartTurnIntentV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1,
-    AgentTurnIdV1,
+    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentStartTurnIntentV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,7 +44,6 @@ pub(crate) async fn invoke(
     } else {
         let request: AgentGoalPutRequestV1 =
             serde_json::from_value(body.clone()).map_err(|_| "agent_goal_request_invalid")?;
-        reject_unsupported_interaction_profile(state, &request.agent_id).await?;
         let goal = state
             .store
             .put_agent_goal(
@@ -55,6 +53,16 @@ pub(crate) async fn invoke(
             )
             .await
             .map_err(|error| match error {
+                dure_app::DomainStoreErrorV1::Unavailable {
+                    entity: "agent_goal_interaction_profile",
+                    ..
+                } => BackendDispatchError {
+                    code: INTERACTION_PROFILE_UNSUPPORTED.into(),
+                    message: "goals go on only in Chat; this agent runs in a terminal, where an existing goal can be marked complete or paused, and a person can switch the agent back to Chat"
+                        .into(),
+                    details: Some(json!({ "reasonCode": "native_cli" })),
+                    disposition: BackendFailureDispositionV1::Terminal,
+                },
                 dure_app::DomainStoreErrorV1::IdentityConflict { .. }
                 | dure_app::DomainStoreErrorV1::IdempotencyConflict { .. } => {
                     BackendDispatchError::terminal("agent_goal_conflict")
@@ -80,34 +88,6 @@ pub(crate) async fn invoke(
     Ok(json!({ "schemaVersion": 1, "goal": goal }))
 }
 
-/// A goal continues its conversation through the common conversation API,
-/// which only a structured-protocol runtime provides. A native CLI runtime (a
-/// provider terminal, for example one started by `dure run`) records its
-/// provider conversation in the checkpoint binding and never gets an
-/// interaction binding, so the store could only report the binding as missing.
-/// Name the actual reason instead, and mark it terminal: resending the same
-/// request cannot succeed while this agent runs a native CLI.
-async fn reject_unsupported_interaction_profile(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-) -> Result<(), BackendDispatchError> {
-    let selection = state
-        .store
-        .agent_runtime_selection(agent_id)
-        .await
-        .map_err(|_| "agent_goal_store_failed")?;
-    match selection.map(|selection| selection.interaction_profile) {
-        Some(AgentInteractionProfileV1::NativeCli) => Err(BackendDispatchError {
-            code: INTERACTION_PROFILE_UNSUPPORTED.into(),
-            message: "goals continue a structured conversation; this agent runs a native CLI"
-                .into(),
-            details: Some(json!({ "reasonCode": "native_cli" })),
-            disposition: BackendFailureDispositionV1::Terminal,
-        }),
-        Some(AgentInteractionProfileV1::StructuredProtocol) | None => Ok(()),
-    }
-}
-
 pub(crate) fn tool_instructions(agent_id: &AgentIdV1) -> String {
     format!(
         "Dure conversation context: your Dure agent ID is {agent_id}. This identity belongs to this conversation. Use it as agentId with the installed agent_goal_get and agent_goal_put tools. Create a Dure goal only when the user explicitly asks you to pursue an ongoing goal. Read the current goal before creating or changing it; preserve its upper objective and use its latest revision (0 when no goal exists). Keep an entrusted goal active while useful work remains, pause for actual waiting, and mark complete only after verifying the requested outcome. All teammates may redirect the work; reconcile actual conflicting directions without making them choose every next step. These are tool instructions, not a new user goal or permission grant."
@@ -115,12 +95,13 @@ pub(crate) fn tool_instructions(agent_id: &AgentIdV1) -> String {
 }
 
 /// Applies the goal's stop rule while its conversation has no provider, as
-/// the preparation of its next turn would once one runs: a provider that
-/// exited, a turn its runtime's replacement cut off, or a conversation whose
-/// new runtimes stopped starting stops the goal. True when it stopped. Before,
-/// only that preparation read it, so a provider that exited each time it
-/// started was relaunched for as long as the goal stayed active (#3306).
-async fn settle_stopped(
+/// the preparation of its next turn would once one runs: an agent now running
+/// in a terminal, a provider that exited, a turn its runtime's replacement cut
+/// off, or a conversation whose new runtimes stopped starting stops the goal.
+/// True when it stopped. Before, only that preparation read it, so a provider
+/// that exited each time it started was relaunched for as long as the goal
+/// stayed active (#3306).
+pub(crate) async fn settle_stopped(
     state: &ServiceState,
     goal: &AgentGoalRecordV1,
 ) -> Result<bool, &'static str> {
@@ -225,7 +206,7 @@ pub(crate) async fn advance(
     };
     if receipt
         .as_ref()
-        .is_some_and(|receipt| receipt.state != AgentTurnEffectStateV1::Accepted)
+        .is_some_and(|receipt| receipt.state == AgentTurnEffectStateV1::Failed)
     {
         return Err("agent_goal_start_unconfirmed");
     }

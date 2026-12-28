@@ -3,8 +3,10 @@ use std::error::Error;
 use std::fmt;
 
 mod launch_selection;
+mod refused;
 mod worktree;
 pub use launch_selection::{AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1};
+pub use refused::{RefusedCloudStartV1, refused_cloud_start_v1};
 use worktree::validate_worktree;
 pub use worktree::{AgentSpawnBranchModeV1, AgentSpawnWorktreePolicyV1, worktree_directory_name};
 
@@ -1436,10 +1438,10 @@ pub fn fold_agent_spawn_journal_v1(
 }
 
 fn prompt_write_is_uncertain(stage: AgentSpawnStageV1, may_have_written: Option<bool>) -> bool {
-    // Structured prompt effects carry a stable client-message identity and are
-    // safely inspected through the canonical effect journal after response
-    // loss. Native PTY paste has no equivalent receipt and stays fail-closed.
-    stage == AgentSpawnStageV1::PromptDelivery && may_have_written != Some(false)
+    // A structured start can outlive its caller. Only its Chat effect can
+    // settle it. The spawn has finished and must never replay that prompt.
+    (stage == AgentSpawnStageV1::PromptDelivery && may_have_written != Some(false))
+        || (stage == AgentSpawnStageV1::StructuredPromptDelivery && may_have_written == Some(true))
 }
 
 fn planned_stages(plan: &AgentSpawnPlanV1) -> Vec<AgentSpawnStageV1> {
@@ -2140,6 +2142,7 @@ mod tests {
 
     mod checkout_registration_tests;
     mod destination_tests;
+    mod refused_tests;
 
     #[test]
     fn only_an_account_somebody_named_moves_a_resumed_conversation() {

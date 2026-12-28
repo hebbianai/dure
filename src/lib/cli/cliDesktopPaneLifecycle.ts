@@ -43,6 +43,10 @@ export interface CliDesktopPaneDependencies {
 		fromSpaceId: string,
 		spaceId: string,
 	): Promise<object>;
+	/** Shows a Space that only its own window shows: that window opens when
+	 * it is closed, without the keyboard, and is waited for a few seconds.
+	 * Nothing happens for a Space other windows show. */
+	showSpace(spaceId: string): Promise<unknown>;
 	addSpace(name?: string, select?: boolean): string;
 	waitForSpace(spaceId: string): Promise<unknown | undefined>;
 	removeSpace(spaceId: string): void;
@@ -166,10 +170,13 @@ async function handlePaneMove(
 			return null;
 		claimed = await dependencies.claim(request.reqId);
 		if (!claimed) return null;
-		return {
-			ok: true,
-			pane: await dependencies.movePanel(panelId, fromSpaceId, spaceId),
-		};
+		const pane = await dependencies.movePanel(panelId, fromSpaceId, spaceId);
+		// The pane is in that Space now, or was there already. A pane without
+		// a chat moves from the saved layouts, also into a Space whose own
+		// window is closed, and no other window lists such a Space: the window
+		// opens. One that could not open does not undo the move.
+		await dependencies.showSpace(spaceId).catch(() => undefined);
+		return { ok: true, pane };
 	} catch (error) {
 		if (!claimed && !(await dependencies.claim(request.reqId))) return null;
 		return {
