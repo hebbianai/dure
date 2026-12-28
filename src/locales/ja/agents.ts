@@ -988,6 +988,7 @@ export const agents: Record<string, string> = {
 	"agents.status.signedOut.notSignedIn": "{provider}がサインアウト状態を報告しました。",
 	"agents.status.signedOut.noStoredLogin": "保存されたサインインがありません。",
 	"agents.status.signedOut.providerFallback": "プロバイダー",
+	"agents.status.signInEnds": "{date}にサインイン終了",
 	"agents.status.signedOutGuidance": "サインアウト済み。再度サインインするか、アカウントを切り替えてください",
 	"agents.status.awaitingInput": "入力待ち",
 	"agents.status.unknown": "状態を確認できません",

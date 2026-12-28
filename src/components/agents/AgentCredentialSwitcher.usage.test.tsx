@@ -353,6 +353,52 @@ describe("pane account usage", () => {
 			).toContain(t("common.checking"));
 		});
 
+		it("shows when a sign-in ends once within a week on the account menu", async () => {
+			const soonMs = Date.now() + 3 * 24 * 60 * 60 * 1000;
+			const farMs = Date.now() + 10 * 24 * 60 * 60 * 1000;
+			const expected = t("agents.status.signInEnds", {
+				date: new Intl.DateTimeFormat("en", {
+					month: "long",
+					day: "numeric",
+				}).format(new Date(soonMs)),
+			});
+			render(
+				<AgentCredentialSwitcher
+					{...remote}
+					accounts={[
+						{
+							id: "work",
+							name: "work",
+							reading: { signedIn: true, loginExpiresAtMs: soonMs, usage: null },
+						},
+						{
+							id: "fresh",
+							name: "fresh",
+							reading: { signedIn: true, loginExpiresAtMs: farMs, usage: null },
+						},
+						{
+							id: "out",
+							name: "out",
+							reading: {
+								signedIn: false,
+								loginExpiresAtMs: soonMs,
+								usage: null,
+							},
+						},
+					]}
+				/>,
+			);
+			openMenu();
+			const workRow = await screen.findByRole("menuitem", { name: /work/ });
+			expect(workRow.textContent).toContain(expected);
+			expect(
+				screen.getByRole("menuitem", { name: /fresh/ }).textContent,
+			).not.toContain(expected);
+			expect(
+				screen.getByRole("menuitem", { name: /out/ }).textContent,
+			).not.toContain(expected);
+		});
+
 		it("keeps the host's name whole when it can't be read, and offers to read it again", async () => {
 			const retry = vi.fn();
 			render(

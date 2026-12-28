@@ -665,6 +665,47 @@ test("a login an agent found signed out reads as signed out on any backend", asy
   assert.deepEqual(jsonAccount.signedOut, { sinceMs: NOW - HOUR, lastSeen: "login_refused" });
 });
 
+test("accounts list says when a sign-in ends once within a week and exposes loginExpiresAtMs in json", async () => {
+  const soon = NOW + 3 * DAY;
+  const far = NOW + 10 * DAY;
+  const soonDate = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" }).format(new Date(soon));
+  const { home, environment } = localAccountsFixture({
+    profiles: { "claude-soon": "credential-v2-soon", "claude-far": "credential-v2-far" },
+  });
+  const result = {
+    schemaVersion: 1,
+    policy: null,
+    signedOut: [],
+    profiles: [
+      claudeProfile("acc-soon", "credential-v2-soon"),
+      claudeProfile("acc-far", "credential-v2-far"),
+    ],
+    logins: [
+      { credentialGeneration: "credential-v2-soon", signedIn: true, loginExpiresAtMs: soon, usage: null },
+      { credentialGeneration: "credential-v2-far", signedIn: true, loginExpiresAtMs: far, usage: null },
+    ],
+  };
+  const human = accountsCommand({ result, kind: "local", home, environment });
+  assert.equal(await human.run(), true);
+  const text = human.output.join("\n");
+  assert.match(text, new RegExp(`acc-soon\\s+claude-soon\\s+sign-in ends ${soonDate} · usage unknown`));
+  assert.match(text, /acc-far\s+claude-far\s+usage unknown/);
+  assert.doesNotMatch(text, /acc-far.*sign-in ends/);
+
+  const jsonCmd = accountsCommand({ result, kind: "local", home, environment, args: ["--json"] });
+  assert.equal(await jsonCmd.run(), true);
+  assert.deepEqual(
+    JSON.parse(jsonCmd.output[0]).registeredAccounts.map(({ referenceId, loginExpiresAtMs }) => ({
+      referenceId,
+      loginExpiresAtMs,
+    })),
+    [
+      { referenceId: "acc-soon", loginExpiresAtMs: soon },
+      { referenceId: "acc-far", loginExpiresAtMs: far },
+    ],
+  );
+});
+
 test("unreadable or ambiguous markers and malformed observations leave the name or usage unknown", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-work": "credential-v2-work", "claude-copy": "credential-v2-work" },

@@ -4,10 +4,14 @@
  */
 
 import {
+	formatLoginExpiryDate,
 	formatSignedOutTime,
 	hasSignedOutContext,
+	isLoginExpiringSoon,
 	mergeSignedOutDetails,
+	parseLoginExpiresAtMs,
 	parseSignedOutDetail,
+	SIGN_IN_EXPIRES_SOON_MS,
 	type SignedOutDetail,
 	type SignedOutObservation,
 	signedOutFromCheckError,
@@ -16,8 +20,11 @@ import {
 
 export {
 	hasSignedOutContext,
+	isLoginExpiringSoon,
 	mergeSignedOutDetails,
+	parseLoginExpiresAtMs,
 	parseSignedOutDetail,
+	SIGN_IN_EXPIRES_SOON_MS,
 	type SignedOutDetail,
 	type SignedOutObservation,
 	signedOutFromCheckError,
@@ -92,4 +99,28 @@ export function formatSignedOutDetail(
 		});
 	}
 	return translate("agents.status.signedOut");
+}
+
+/**
+ * Formats an upcoming sign-in end date once within a week (e.g. "Sign-in ends
+ * January 3"), or null when absent, past, or more than a week away.
+ */
+export function formatLoginExpiry(
+	expiresAtMs: number | null | undefined,
+	{
+		locale,
+		nowMs = Date.now(),
+		translate,
+	}: {
+		locale: string;
+		nowMs?: number;
+		translate: SignedOutTranslate;
+	},
+): string | null {
+	if (!isLoginExpiringSoon(expiresAtMs, nowMs) || expiresAtMs == null) {
+		return null;
+	}
+	return translate("agents.status.signInEnds", {
+		date: formatLoginExpiryDate(expiresAtMs, locale),
+	});
 }

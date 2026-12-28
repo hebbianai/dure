@@ -987,6 +987,7 @@ export const agents: Record<string, string> = {
 	"agents.status.signedOut.notSignedIn": "{provider} a indiqué que le compte est déconnecté.",
 	"agents.status.signedOut.noStoredLogin": "Aucune connexion enregistrée.",
 	"agents.status.signedOut.providerFallback": "Le fournisseur",
+	"agents.status.signInEnds": "La connexion se termine le {date}",
 	"agents.status.signedOutGuidance": "Déconnecté. Reconnectez-vous ou changez de compte",
 	"agents.status.awaitingInput": "En attente de saisie",
 	"agents.status.unknown": "État indisponible",

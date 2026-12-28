@@ -160,6 +160,7 @@ export const en: Record<string, string> = {
   "agents.status.signedOut.notSignedIn": "{provider} says it isn't signed in.",
   "agents.status.signedOut.noStoredLogin": "No sign-in is stored for it.",
   "agents.status.signedOut.providerFallback": "The provider",
+  "agents.status.signInEnds": "Sign-in ends {date}",
   "agents.status.signedOutGuidance": "Signed out. Sign in again or switch accounts",
   "agents.status.awaitingInput": "Awaiting input",
   "agents.status.awaitingResponse": "Waiting for response",

@@ -39,7 +39,7 @@ import {
 	type SignedOutDetail,
 	hasSignedOutContext,
 } from "@/lib/usage/signedOutDetail";
-import { accountSignedOutText } from "@/lib/usage/usageLabels";
+import { accountSignInExpiryText, accountSignedOutText } from "@/lib/usage/usageLabels";
 import { useOnShown } from "@/components/usage/useOnShown";
 import type { AgentPart } from "@/lib/settings/settingsNavigation";
 import { refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
@@ -51,6 +51,7 @@ import {
 	accountProviders,
 	accountThroughDureFolderName,
 	providerAccountDirectoryName,
+	signInKeepsWorkingLogin,
 	supportsAccounts,
 	supportsLimitResetContinuation,
 	supportsStructuredChat,
@@ -80,6 +81,8 @@ interface AccountLogin {
 	signedIn?: boolean | null;
 	/** When and how Dure last saw this login signed out, if known. */
 	signedOutDetail?: SignedOutDetail | null;
+	/** Epoch milliseconds when the provider says this sign-in ends, if known. */
+	loginExpiresAtMs?: number | null;
 	onSignIn: () => void;
 	first?: boolean;
 }
@@ -90,13 +93,14 @@ interface AccountLogin {
  *  place of the stale usage and its note. The active login says what that
  *  costs, since new agents start on it. */
 function useAccountLoginParts(
-	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, signedOutDetail, onSignIn, first }: AccountLogin,
+	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, signedOutDetail, loginExpiresAtMs, onSignIn, first }: AccountLogin,
 	active: boolean,
 	items?: AccountMenuItems,
 ): {
 	desc: ReactNode;
 	trailing: ReactNode;
 	usageNote?: AccountLogin["usageNote"];
+	expiryNote?: string;
 	signInNote?: ReactNode;
 	menu?: ReactNode;
 } {
@@ -107,19 +111,23 @@ function useAccountLoginParts(
 		onIdentity?.(account?.id ?? `system:${provider}`, refused);
 	}, [account?.id, provider, refused, onIdentity]);
 	const signedOut = !issue && (refused || signedIn === false);
-	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items);
+	const canSignInWorking = !first && signInKeepsWorkingLogin(provider);
+	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items, canSignInWorking);
 	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
 	if (issue) return { ...actions, desc: detail, trailing: <span className="text-xs text-status-warn">{issue}</span> };
 	const reserve = !detail && actions.pending && !actions.signInNote;
-	if (!signedOut)
+	if (!signedOut) {
+		const expiryNote = accountSignInExpiryText(loginExpiresAtMs) ?? undefined;
 		// On first open, hold the address slot until both reads finish.
 		// A returning warning already reserves its own space.
 		return {
 			desc: reserve ? "\u00a0" : detail,
 			trailing: usage,
 			usageNote,
+			expiryNote,
 			...actions,
 		};
+	}
 	const signedOutStatus = accountSignedOutText(signedOutDetail, provider);
 	return {
 		...actions,
@@ -182,7 +190,7 @@ function AccountRow({
 	note?: string;
 	editor?: ReactNode;
 }) {
-	const { desc, trailing, usageNote, signInNote, menu } = useAccountLoginParts(login, active, items);
+	const { desc, trailing, usageNote, expiryNote, signInNote, menu } = useAccountLoginParts(login, active, items);
 	return (
 		<div
 			onClick={onSelect}
@@ -225,9 +233,14 @@ function AccountRow({
 			>
 				{menu}
 			</span>
-			{(signInNote || usageNote || note) && (
+			{(signInNote || expiryNote || usageNote || note) && (
 				<div className="col-start-2 col-end-[-1] flex min-w-0 flex-col gap-1.5">
 					{signInNote}
+					{expiryNote && (
+						<p data-slot="account-expiry-note" className="w-full text-meta text-status-warn">
+							{expiryNote}
+						</p>
+					)}
 					{usageNote && <AccountNote slot="account-usage-note" text={usageNote.label} hint={usageNote.hint} />}
 					{note && <AccountNote slot="account-note" text={note} />}
 				</div>
@@ -326,7 +339,14 @@ export function AccountsPage({
 	const [newAccountId, setNewAccountId] = useState<string>();
 	const signIn = (provider: Provider, name: string, account?: AccountProfile, first = false) => {
 		setNewAccountId(first ? account?.id : undefined);
-		void terminal.open(providerSignIn(provider, name, account, first));
+		const target = providerSignIn(provider, name, account, first);
+		void terminal.open({
+			...target,
+			onSignedIn: () => {
+				target.onSignedIn();
+				void refreshBackendLogins("local", provider);
+			},
+		});
 	};
 
 	const add = async (provider: Provider) => {
@@ -592,6 +612,7 @@ export function AccountsPage({
 												first: a.id === newAccountId && !!terminal.dialog,
 												signedIn: reading?.signedIn,
 												signedOutDetail: reading ? reading.signedOut : localSignedOut(a.id),
+												loginExpiresAtMs: reading?.loginExpiresAtMs,
 												usage: <AccountUsageSummary use={use} />,
 												usageNote: use?.note,
 												onSignIn: () => signIn(provider, a.name, a),

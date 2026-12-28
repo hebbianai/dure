@@ -222,6 +222,71 @@ describe("renderAccountSheet", () => {
     expect(cancelSwitch).toHaveBeenCalledWith(waitingOut);
   });
 
+  it("shows when a sign-in ends within a week on working accounts, keeping switch targets clickable", () => {
+    const inThreeDays = Date.now() + 3 * 24 * 60 * 60 * 1000;
+    const inTenDays = Date.now() + 10 * 24 * 60 * 60 * 1000;
+    const expectedDate = new Intl.DateTimeFormat("en", { month: "long", day: "numeric" }).format(
+      new Date(inThreeDays),
+    );
+    const expectedLine = `Sign-in ends ${expectedDate}`;
+    const currentExpiring: SessionAccountChoice = {
+      account_id: "acct-work",
+      label: "Work",
+      current: true,
+      pending: false,
+      usage: { used_percent: 40, window: "weekly", resets_in: "2d 4h" },
+      login_expires_at_ms: inThreeDays,
+    };
+    const spareExpiring: SessionAccountChoice = {
+      account_id: "acct-spare",
+      label: "Spare",
+      current: false,
+      pending: false,
+      usage: { used_percent: 12, window: "five_hour", resets_in: "2h" },
+      login_expires_at_ms: inThreeDays,
+    };
+    const farAway: SessionAccountChoice = {
+      account_id: "acct-fresh",
+      label: "Fresh",
+      current: false,
+      pending: false,
+      usage: { used_percent: 5, window: "weekly" },
+      login_expires_at_ms: inTenDays,
+    };
+    const choose = vi.fn();
+    const host = renderAccountSheet(
+      {
+        session: "claude-2",
+        computer: "Laptop",
+        provider: "claude",
+        stage: { kind: "ready", accounts: [currentExpiring, spareExpiring, farAway] },
+      },
+      actions({ choose }),
+    );
+    document.body.append(host);
+
+    const workLines = [...host.querySelectorAll('[data-account="acct-work"] .account-sheet__detail')];
+    expect(workLines.map((line) => line.textContent)).toContain(expectedLine);
+    expect(
+      workLines.find((line) => line.textContent === expectedLine)?.classList.contains("account-sheet__detail--blocked"),
+    ).toBe(true);
+
+    const spareRow = host.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
+    expect(spareRow?.tagName).toBe("BUTTON");
+    const spareLines = [...(spareRow?.querySelectorAll(".account-sheet__detail") ?? [])];
+    expect(spareLines.map((line) => line.textContent)).toContain(expectedLine);
+    expect(
+      spareLines.find((line) => line.textContent === expectedLine)?.classList.contains("account-sheet__detail--blocked"),
+    ).toBe(false);
+    spareRow?.click();
+    expect(choose).toHaveBeenCalledWith(spareExpiring);
+
+    const freshLines = [...host.querySelectorAll('[data-account="acct-fresh"] .account-sheet__detail')].map(
+      (line) => line.textContent,
+    );
+    expect(freshLines.some((line) => line?.startsWith("Sign-in ends"))).toBe(false);
+  });
+
   /** A new session on an account no agent has run on may open on the
    * provider's one-time notice, which waits for a person. Only the
    * computer's "no" draws the line: an answer that does not say (an older
