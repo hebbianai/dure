@@ -181,6 +181,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "backend-login-denied": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 560 },
+    scenes: ["login-denied-en", "login-denied-ko"],
+    about: "Settings → Servers with a backend whose server accepted none of this computer's SSH keys",
+  },
   "chat-ended": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 460 },

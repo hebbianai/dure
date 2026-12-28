@@ -473,6 +473,7 @@ async function startAgentRun({
   const callerClient = validSpawnParentClient(parent);
   const linked = callerClient && request.parentClient;
   let missingRoute;
+  let recordedLocalParent;
   if (linked) {
     const { operationId, plan: { agentId } } = previewReport.receipt;
     const recorded = await recordRun({
@@ -482,8 +483,11 @@ async function startAgentRun({
     });
     if (recorded?.clientId !== parent.clientId || recorded.agentId !== parent.agentId) {
       missingRoute = "unrecorded";
-    } else if (backend.profile.transport.kind === "ssh" && await messagesFrom(backend.profile.id) === false) {
-      missingRoute = "messages_off";
+    } else {
+      recordedLocalParent = { agentId: recorded.agentId };
+      if (backend.profile.transport.kind === "ssh" && await messagesFrom(backend.profile.id) === false) {
+        missingRoute = "messages_off";
+      }
     }
   } else if (callerClient || parentSource === "unlinked_agent") {
     missingRoute = request.parentClient ? "unconfirmed" : "no_parent";
@@ -536,7 +540,12 @@ async function startAgentRun({
         dureCommandLine(["runs", "response", report.receipt.plan.agentId, "--backend", backend.profile.id]) + ".\n");
     }
   }
-  return { report, presentationProject: presentationProject ?? null, interactionFallback };
+  return {
+    report,
+    presentationProject: presentationProject ?? null,
+    interactionFallback,
+    ...(recordedLocalParent ? { recordedLocalParent } : {}),
+  };
 }
 
 /** `dure run` exits 4 when the start was made but waits, mostly for a person.
@@ -553,12 +562,18 @@ export function agentRunExitCode(report) {
  * (`presentation`) and a failed `registration` in the app's Agent list, when
  * there is one. */
 export function formatAgentRun(report, { presentation, registration } = {}) {
+  const profileId = report.source?.profileId;
+  const backendArgs = profileId && profileId !== "local" ? ["--backend", profileId] : [];
+  const agentId = report.receipt?.plan?.agentId;
   return [
     formatRunReceipt(report),
     report.namesakes && launchNamesakeLine(report.namesakes),
     runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
-    registration?.state === "failed" && `registration\tfailed (${registration.error.code}); inspect with ` +
-      dureCommandLine(["runs", "show", shortId(report.receipt.plan.agentId)]),
+    registration?.state === "failed" && agentId && `registration\tfailed (${registration.error.code}); inspect with ` +
+      dureCommandLine(["runs", "show", shortId(agentId), ...backendArgs]) +
+      (!presentation || presentation.state === "headless"
+        ? `, or open with ${dureCommandLine(["runs", "open", shortId(agentId), ...backendArgs])} --space <space-id>`
+        : ""),
   ].filter(Boolean).join("\n");
 }
