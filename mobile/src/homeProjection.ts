@@ -181,13 +181,8 @@ export type SentReadMarks = ReadonlyMap<string, number>;
 /** The agent a row's read mark is of: its own, or a chat-owned row's. */
 export function markedAgentId(view: HomeRow): string | undefined {
 	const source = view.row.source;
-	if (source.kind !== "hub") return undefined;
-	// A remembered hub session still identifies its conversation while offline.
-	return (
-		view.agentId ??
-		(!source.reachable ? source.session.presentation?.agentId : undefined) ??
-		(source.session.agent_chat ? source.session.session_id : undefined)
-	);
+	if (source.kind !== "hub") return source.holder ? view.agentId : undefined;
+	return view.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
 }
 
 /** One agent's mark in one turn count on one computer. */
@@ -487,12 +482,19 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 	// own account's rows, and while it answers with one only it speaks of it.
 	const hosts = hostListing(model);
 	const presentations = new Map<string, SessionPresentation & LiveTurn>();
+	const rememberedAgentIds = new Map<string, string>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	const listings = new Map<string, HubComputer>();
 	/** The rows an answering computer has on itself, on none of its servers. */
 	const own = new Set<string>();
 	const arranged = arrangementsOf(model, hosts);
 	for (const hub of model.hubs) {
+		for (const session of hub.sessions) {
+			if (hosts.hidden(hub, session)) continue;
+			const key = hubSessionKey(hosts, hub, session);
+			if (session.presentation?.agentId && !rememberedAgentIds.has(key))
+				rememberedAgentIds.set(key, session.presentation.agentId);
+		}
 		if (!hub.reachable) continue;
 		for (const session of hub.sessions) {
 			if (hosts.hidden(hub, session)) continue;
@@ -569,6 +571,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 					: source.session.provider_id === "local-shell"
 						? undefined
 						: source.session.provider_id,
+			...(rememberedAgentIds.has(row.key) ? { agentId: rememberedAgentIds.get(row.key) } : {}),
 			...presentation,
 			// A hub route must vouch for its own conversation, even if the
 			// first computer to describe this session used a different route.

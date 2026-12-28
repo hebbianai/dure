@@ -466,6 +466,26 @@ describe("the Work list's conversations", () => {
 		expect(agentWay(rows, "agent-worker", vi.fn(), "host").project).toBe("Atlas");
 	});
 
+	it("keeps a full Host conversation on one row when the Host hub goes offline and SSH lists the session", () => {
+		const account = { user: "dev", host_key_fingerprints: ["key"] };
+		const session = agent("worker", "working");
+		const host = { ...hub("host", "Build", [session], false), account };
+		const ssh = { ...session, presentation: undefined };
+		const held = heldAccounts(
+			[{ id: "host", account }],
+			[{ id: "srv-build", host: "build.local", user: "dev", host_key_fingerprint: "key" }],
+			[host],
+			(h) => h.id,
+		);
+		const { list } = projectWork({
+			...model([host], [{ ...said("host", "Build", [talk("worker", 1, "Ready?", { unread: 1 })]), reachable: false }]),
+			census: [{ serverId: "srv-build", serverLabel: "Build", reachable: true, session: ssh }],
+			held,
+		});
+		expect(workItems(list)).toHaveLength(1);
+		expect(list.top[0].talk?.source.id).toBe("host");
+	});
+
 	it("does not take another computer's conversation when a resting agent has the same ID", () => {
 		const resting = (id: string): HubSessions => ({
 			...hub(id, id, [agent(id, "exited", { patch: {

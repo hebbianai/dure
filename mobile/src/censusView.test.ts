@@ -1471,6 +1471,27 @@ describe("a row whose agent isn't running (#3407)", () => {
     expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ row: messages[0].rows[0] }));
   });
 
+  it("keeps an offline resting agent out of Finished and keeps its unconfirmed message waiting", () => {
+    const atMs = NOW - 5 * MINUTE;
+    const resting = agent("rests", "exited", 9, { ready: false, lifecycle: "exited", presentation: { restingSinceMs: atMs } });
+    const unconfirmed = agent("unsent", "exited", 9, { ready: false, lifecycle: "exited", presentation: { restingSinceMs: atMs } });
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([resting, unconfirmed], false),
+        said: inbox([
+          said("rests", "Done.", 5),
+          { ...mine("unsent", "Ship it?", 4), messagesUnconfirmed: true },
+        ]).map((source) => ({ ...source, reachable: false })),
+      }),
+      noActions,
+      NOW,
+    );
+    expect(names(screen)).toEqual(["unsent", "rests"]);
+    expect(screen.querySelector(".work-finished")).toBeNull();
+    expect(wordsNamed(screen, "rests")).toBe(t("work.row.unreachable"));
+    expect(rowOf(screen, "unsent")?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+  });
+
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {
     const screen = renderHomeScreen(
       model({

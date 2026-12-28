@@ -76,6 +76,15 @@ describe("readMarkTarget", () => {
 		])) {
 			expect(readMarkTarget(view), view.row.sessionId).toBeUndefined();
 		}
+		const offline = homeRows({
+			census: [],
+			hubs: [
+				{ hubId: "offline-hub", hubLabel: "Offline", reachable: false, sessions: [session("cross", { ready: false })] },
+				{ hubId: "live-hub", hubLabel: "Live", reachable: true, sessions: [session("cross", { ready: false, presentation: { agentId: undefined } }, read)] },
+			],
+			layout: { desktop_order: [], placements: {} },
+		} as unknown as CensusModel).rows;
+		expect(readMarkTarget(offline[0])).toBeUndefined();
 	});
 
 	it("finds the row a seen card key names", () => {

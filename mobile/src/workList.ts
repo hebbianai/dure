@@ -170,9 +170,10 @@ interface WorkAgent extends ListAgent {
  * whose computer lists it ended is, and so is one whose provider the Host
  * recorded exiting on its own: that terminal has no agent left in it. */
 function sessionOf(view: HomeRow): ListAgent["session"] {
+	if (!view.row.source.reachable) return "unreached";
 	const state = workRowState(view);
 	if (state === "exited") return "ended";
-	return !view.row.source.reachable || state === "unknown" ? "unreached" : "live";
+	return state === "unknown" ? "unreached" : "live";
 }
 
 /** A row key's own spelling, kept apart from the conversations'. */
