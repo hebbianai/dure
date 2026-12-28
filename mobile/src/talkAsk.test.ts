@@ -528,7 +528,7 @@ describe("a failed turn in the conversation (#4290)", () => {
 		agent("errs", "error", { agent_chat: true, session_class: "chat_owned", presentation: patch as never });
 	const rowOf = (session: HubProbeSession) => workItems(listOf([session], ["errs"]))[0]?.view?.row.key ?? "";
 	/** The card of the conversation with `session`, after `failure` was read. */
-	function draw(session: HubProbeSession, failure?: AgentChatLastFailure | null, chatAnswers = {}) {
+	function draw(session: HubProbeSession, failure?: AgentChatLastFailure | "running" | null, chatAnswers = {}) {
 		const list = listOf([session], ["errs"], undefined, failure === undefined ? undefined : { [rowOf(session)]: failure });
 		const card = talkAsk(list, talkKey("errs"));
 		const node = card && renderTalkAsk(card, {}, { open, openTerminal, retryTurn }, chatAnswers);
@@ -554,6 +554,23 @@ describe("a failed turn in the conversation (#4290)", () => {
 		]);
 		buttons.find((button) => button.textContent === t("account.action"))?.click();
 		expect(change).toHaveBeenCalledTimes(canSwitch ? 1 : 0);
+	});
+
+	it("shows no failure card while the timeline says a turn is running", () => {
+		const { card, node } = draw(chatAgent({ turnFailure: { reason: "authentication_failed" } }), "running");
+		expect(card).toBeUndefined();
+		expect(node).toBeUndefined();
+	});
+
+	it("lets a known limit reset lead over a terminal Host provider_error (#4724)", () => {
+		const resetsAt = Date.now() + 60 * 60_000;
+		const terminal = agent("errs", "error", {
+			presentation: { turnFailure: { reason: "provider_error" }, limitResetsAtMs: resetsAt } as never,
+		});
+		const { card, says } = draw(terminal);
+		expect(card).toBeDefined();
+		expect(says).toContain(t("agents.chat.turnFailure.usageLimit"));
+		expect(says).not.toContain(t("agents.chat.turnFailure.providerError"));
 	});
 
 	it("says why, and sends the message again where its chat offers that", () => {

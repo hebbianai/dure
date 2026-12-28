@@ -113,7 +113,7 @@ export const talkAgentRow = (listing: WorkListing, talkKey: string): WorkItem["v
 export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
 	const item = talkItem(list, talkKey);
 	if (!item) return undefined;
-	return asked(item) ?? (item.card?.status.kind === "error" ? item.card : undefined);
+	return asked(item) ?? (item.card?.status.kind === "error" && !item.card.turnRunning ? item.card : undefined);
 }
 
 /** The conversation with the agent of home's row `rowKey` while that agent

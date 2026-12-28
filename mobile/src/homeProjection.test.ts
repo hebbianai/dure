@@ -212,13 +212,22 @@ it.each([
 	expect(detail()).toBe("Turn failed · Work · Dure");
 });
 
-it("drops a cached reset on a non-limit failure without an intervening working state", () => {
+it("keeps a known limit reset ahead of a Host provider error until the agent works again (#4724)", () => {
 	const agent = session("one", now, "claude");
 	const { base, actions } = headerFixture(agent);
 	const page = renderSessionScreen({ ...base, now, limitResetsAtMs: now + 600_000 }, actions);
-	expect(page.querySelector(".session__detail")?.textContent).toContain("resets");
+	const limitDetail = `${recoveryText({ limitResetsAtMs: now + 600_000 }, now)} · Work · Dure`;
+	expect(page.querySelector(".session__detail")?.textContent).toBe(limitDetail);
 	paintSessionState(page, { session: agent, runtime: {
 		lifecycle: "running", activity: "waiting", attention: "error", revision: "2", turnCompletedCount: "1",
+		turnFailure: "provider_error",
+	} });
+	expect(page.querySelector(".session__detail")?.textContent).toBe(limitDetail);
+	paintSessionState(page, { session: agent, runtime: {
+		lifecycle: "running", activity: "working", attention: "none", revision: "3", turnCompletedCount: "1",
+	} });
+	paintSessionState(page, { session: agent, runtime: {
+		lifecycle: "running", activity: "waiting", attention: "error", revision: "4", turnCompletedCount: "2",
 		turnFailure: "provider_error",
 	} });
 	expect(page.querySelector(".session__detail")?.textContent).toBe("Turn failed · Work · Dure");

@@ -142,7 +142,8 @@ export function waitShown(
 		const answer = chatAnswers[key];
 		return !(answer?.requestId === card.chatRequest.pending.request_id && answer.state === "sent");
 	}
-	// Its message went again: the next turn is on its way.
+	// Its message went again or a new turn is already running.
+	if (card.turnRunning) return false;
 	return !(card.failure && chatAnswers[key]?.state === "sent");
 }
 
@@ -257,6 +258,9 @@ function failureSentences(
 			...(resets ? [resets] : []),
 			...(waits && until && then ? [`${t(until, { model: waits.name })} ${t(then)}`] : []),
 		];
+	}
+	if (resets && !failure?.atLimit) {
+		return [t(presentTurnFailure("usage_limit").copy), resets];
 	}
 	if (failure) {
 		const { detail } = failure;

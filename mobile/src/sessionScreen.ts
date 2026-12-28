@@ -267,7 +267,6 @@ function paintStop(stop: HTMLElement, { runtime, unavailable, failureText }: Ses
     return;
   }
   const reason = failed && runtime.turnFailure ? listedTurnFailure({ reason: runtime.turnFailure }) : undefined;
-  if (reason && !reason.atLimit) delete stop.dataset.reset;
   const words = stop.dataset.reset ?? (reason ? failureRowText(reason, false) : stop.dataset.failure)
     ?? (failed ? t("agents.chat.lifecycle.turn_failed") : undefined);
   stop.textContent = words ? `${words.replaceAll("-", "-\u2060")} · ` : "";

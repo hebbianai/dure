@@ -470,6 +470,8 @@ describe("what an agent in error stopped on (#4290)", () => {
 		requests.observe(cardsFor(failedSessions));
 		await flush();
 		expect(card().failure).toBeUndefined();
+		expect(card().turnRunning).toBe(true);
+		expect(waitShown(card(), {}, requests.answers())).toBe(false);
 		read.mockResolvedValue(failedTimeline(9));
 		requests.observe(cardsFor([session("chat-1", "error", { presentation: { activityAt: now + 1000 } })]));
 		await flush();

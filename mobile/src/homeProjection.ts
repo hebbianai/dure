@@ -162,6 +162,8 @@ export interface NeedsYouCard {
 	 * timeline (`homeChatRequests.ts`): null once that said none, and absent
 	 * until it was read. */
 	readonly failure?: AgentChatLastFailure | null;
+	/** The timeline read for an agent still listed in error shows a turn running now. */
+	readonly turnRunning?: true;
 	/**
 	 * The server the agent runs on, as the shared row facets name its machine:
 	 * where the person acts on it. Absent for an agent on the computer and for
@@ -277,7 +279,7 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
 export function openRequests(
 	rows: readonly HomeRow[],
 	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
-	chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>,
+	chatFailures?: Readonly<Record<string, AgentChatLastFailure | "running" | null>>,
 ): NeedsYouCard[] {
 	const cards: NeedsYouCard[] = [];
 	for (const view of rows) {
@@ -298,7 +300,8 @@ export function openRequests(
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
 				: undefined;
-		const failure = status.kind === "error" ? chatFailures?.[view.row.key] : undefined;
+		const rawFailure = status.kind === "error" ? chatFailures?.[view.row.key] : undefined;
+		const failure = rawFailure === "running" ? undefined : rawFailure;
 		const { environment, machine } = spacesRowFacets(view);
 		const server = environment === "ssh" ? machine.label : undefined;
 		cards.push({
@@ -308,6 +311,7 @@ export function openRequests(
 			...(question ? { question } : {}),
 			...(chatRequest ? { chatRequest } : {}),
 			...(failure === undefined ? {} : { failure }),
+			...(rawFailure === "running" ? { turnRunning: true as const } : {}),
 			...(server ? { server } : {}),
 		});
 	}
