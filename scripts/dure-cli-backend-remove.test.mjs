@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
+  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -129,25 +129,36 @@ describe("what dure backend remove reads on the server", () => {
   it("finds every folder a provider's launch adds to its home, in the home and in an account's", async () => {
     const { home } = serverHome();
     const account = join(home, ".dure/accounts/antigravity-work");
-    const cursorFolders = [];
+    const controlFolders = [];
+    const controls = [join(home, ".dure"), join(home, ".dure/managed-backend-hooks")];
+    for (const control of controls) {
+      mkdirSync(control, { recursive: true, mode: 0o700 });
+      chmodSync(control, 0o700);
+    }
     const installers = {
       "managed-antigravity-plugin.mjs": ({ prepareAntigravityPlugin }, control) => {
         prepareAntigravityPlugin(control, { HOME: home });
         prepareAntigravityPlugin(control, { HOME: home }, join(account, ".gemini"));
       },
       "managed-cursor-plugin.mjs": ({ prepareCursorPlugin }) => {
-        for (const control of [join(home, ".dure"), join(home, ".dure/managed-backend-hooks")]) {
-          mkdirSync(control, { recursive: true, mode: 0o700 });
-          chmodSync(control, 0o700);
+        for (const control of controls) {
           const plugin = prepareCursorPlugin(control, { HOME: home });
           expect(prepareCursorPlugin(control, { HOME: account })).toBe(plugin);
-          cursorFolders.push(`~${dirname(plugin).slice(home.length)}`);
+          controlFolders.push(`~${dirname(plugin).slice(home.length)}`);
         }
         expect(existsSync(join(home, ".cursor"))).toBe(false);
         expect(existsSync(join(account, ".cursor"))).toBe(false);
       },
-      "managed-gemini-extension.mjs": ({ prepareGeminiExtension }, control) =>
-        prepareGeminiExtension(control, { HOME: home }),
+      "managed-gemini-extension.mjs": ({ prepareGeminiExtension, prepareGeminiExtensionSource }, control) => {
+        prepareGeminiExtension(control, { HOME: home });
+        for (const directory of controls) {
+          const source = prepareGeminiExtensionSource(directory);
+          controlFolders.push(`~${dirname(source).slice(home.length)}`);
+        }
+        const installed = join(home, ".gemini/extensions/dure-lifecycle-v2");
+        cpSync(prepareGeminiExtensionSource(control), installed, { recursive: true });
+        writeFileSync(join(installed, ".gemini-extension-install.json"), "{}");
+      },
       "managed-qwen-extension.mjs": ({ prepareQwenExtension }, control) =>
         prepareQwenExtension(control, { HOME: home }),
     };
@@ -161,7 +172,7 @@ describe("what dure backend remove reads on the server", () => {
     const control = temporary("dure-remove-control-");
     for (const name of shipped) installers[name](await import(new URL(name, resources).href), control);
 
-    const written = [...cursorFolders, ...[home, account].flatMap((base) => [
+    const written = [...controlFolders, ...[home, account].flatMap((base) => [
       ".gemini/config/plugins", ".gemini/extensions", ".qwen/extensions",
     ].flatMap((parent) => (existsSync(join(base, parent)) ? readdirSync(join(base, parent)) : [])
       .map((name) => `~${join(base, parent, name).slice(home.length)}`)))];

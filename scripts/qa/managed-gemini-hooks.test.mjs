@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -101,6 +102,137 @@ test("preparation refuses conflicting, symlinked or nonprivate managed artifacts
   fs.writeFileSync(path.join(extension, "user-data"), "preserve");
   assert.throws(() => prepareGeminiExtension(root, environment));
   assert.equal(fs.readFileSync(path.join(extension, "user-data"), "utf8"), "preserve");
+});
+
+function launchFixture(t) {
+  const root = fixture(t);
+  const control = path.join(root, "control");
+  const extensions = path.join(root, ".gemini/extensions");
+  const provider = path.join(root, "Gemini 'CLI'");
+  fs.mkdirSync(control, { mode: 0o700 });
+  for (const file of ["managed-hook-extension.mjs", "managed-gemini-extension.mjs"]) {
+    fs.copyFileSync(new URL(`../../crates/dure-app/resources/${file}`, import.meta.url), path.join(control, file));
+  }
+  fs.writeFileSync(provider, `#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = --version ] || exit 2
+case "$VERSION" in
+  failed) echo 0.60.0; echo failed >&2; exit 1 ;;
+  timeout) exec sleep 20 ;;
+  *) echo "$VERSION" ;;
+esac
+`, { mode: 0o700 });
+  const launch = (version) => {
+    const result = spawnSync(process.execPath, [path.join(control, "managed-gemini-extension.mjs"), provider], {
+      env: { PATH: process.env.PATH, GEMINI_CLI_HOME: root, VERSION: version },
+      encoding: "utf8", timeout: 10000,
+    });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    assert.equal(result.stderr, "");
+    return result.stdout;
+  };
+  return { root, control, extensions, launch, first: path.join(extensions, "dure-lifecycle-v1"),
+    second: path.join(extensions, "dure-lifecycle-v2"), source: path.join(control, "gemini-extensions/dure-lifecycle-v2") };
+}
+
+test("only Gemini versions through 0.74.0 get the original copied extension", (t) => {
+  const { launch, first, root, control } = launchFixture(t);
+  for (const version of ["0.60.0", "0.74.0", "gemini v0.74.0-preview.1"]) {
+    assert.equal(launch(version), "v1");
+    const digest = (file) => createHash("sha256").update(fs.readFileSync(path.join(first, file))).digest("hex");
+    assert.equal(digest("gemini-extension.json"), "59cc3e2195710fa66bb38f5e6a4487622aecf8b2bbcdb97a37d39451de01b7e5");
+    assert.equal(digest("hooks/hooks.json"), "2d4fbf48f187f619c463e8d8ef24ec68343ab7781ea978c69e2206db95052a3e");
+  }
+  assert.equal(prepareGeminiExtension(control, { HOME: root }, "0.74.1"), undefined);
+  assert(!fs.existsSync(first));
+});
+
+test("Gemini 0.74.1 and later only get an installable source outside Gemini's home", (t) => {
+  const { launch, source, extensions } = launchFixture(t);
+  for (const version of ["0.74.1", "v0.74.1", "gemini 0.74.1", "0.74.1-preview.0", "0.75.0", "1.0.0"]) {
+    assert.equal(launch(version), "", version);
+    assert(!fs.existsSync(extensions));
+  }
+  assert.deepEqual(fs.readdirSync(source, { recursive: true }).sort(), ["gemini-extension.json", "hooks", "hooks/hooks.json"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(source, "gemini-extension.json"))),
+    { name: "dure-lifecycle-v2", version: "2.0.0" });
+});
+
+test("an unknown Gemini version neither publishes nor removes the legacy copy", (t) => {
+  const { launch, extensions, first } = launchFixture(t);
+  for (const version of ["", "unavailable", "0.60", "error 0.60.0", "0.60.0.1", "failed", "timeout"]) {
+    assert.equal(launch(version), "", version);
+    assert(!fs.existsSync(extensions));
+  }
+  assert.equal(launch("0.74.0"), "v1");
+  assert.equal(launch("failed"), "");
+  assert(fs.existsSync(first));
+});
+
+test("upgrading removes only a pristine v1 and leaves modified and registered folders in place", (t) => {
+  const { first, launch, extensions } = launchFixture(t);
+  const manifest = path.join(first, "gemini-extension.json");
+  const marker = path.join(first, ".gemini-extension-install.json");
+  assert.equal(launch("0.74.0"), "v1");
+  const settings = path.join(extensions, "../settings.json");
+  fs.writeFileSync(settings, "// user settings\n{}");
+  assert.equal(launch("0.74.1"), "");
+  assert.deepEqual(fs.readdirSync(extensions), []);
+  assert.equal(launch("0.74.0"), "v1");
+  const original = fs.readFileSync(manifest);
+  fs.writeFileSync(manifest, "mine");
+  const unchanged = (expected) => {
+    const before = fs.statSync(first, { bigint: true }).ctimeNs;
+    assert.equal(launch("0.74.1"), expected);
+    assert.equal(fs.statSync(first, { bigint: true }).ctimeNs, before);
+  };
+  unchanged("");
+  assert.equal(fs.readFileSync(manifest, "utf8"), "mine");
+  fs.writeFileSync(marker, "{}");
+  unchanged("");
+  fs.writeFileSync(manifest, original);
+  unchanged("v1");
+  assert.equal(fs.readFileSync(marker, "utf8"), "{}");
+  assert.equal(fs.readFileSync(settings, "utf8"), "// user settings\n{}");
+  fs.unlinkSync(marker);
+  fs.symlinkSync(settings, marker);
+  unchanged("");
+});
+
+test("cleanup does not follow a linked Gemini directory to a different home", (t) => {
+  const { root, launch, first } = launchFixture(t);
+  assert.equal(launch("0.74.0"), "v1");
+  fs.renameSync(path.join(root, ".gemini"), path.join(root, "other"));
+  fs.symlinkSync("other", path.join(root, ".gemini"));
+  assert.equal(launch("0.74.1"), "");
+  assert(fs.existsSync(first));
+});
+
+test("a Gemini-installed v2 and a legacy channel report each event only once", (t) => {
+  const { first, second, source, launch, root, control } = launchFixture(t);
+  assert.equal(launch("0.74.1"), "");
+  fs.cpSync(source, second, { recursive: true });
+  assert.equal(launch("0.74.1"), "", "a copy alone is not an installation");
+  fs.writeFileSync(path.join(second, ".gemini-extension-install.json"), "{}");
+  assert.equal(launch("0.74.1"), "v2");
+  const reporter = prepareGeminiExtension(control, { HOME: root });
+  assert.equal(launch("0.74.0"), "v1");
+  assert.equal(prepareGeminiExtension(control, { HOME: root }), reporter);
+  fs.writeFileSync(reporter, 'process.stdout.write("reported")');
+  const hooks = (folder) => JSON.parse(fs.readFileSync(path.join(folder, "hooks/hooks.json"))).hooks;
+  const versions = [hooks(first), hooks(second)];
+  assert.deepEqual(Object.keys(versions[1]), Object.keys(versions[0]));
+  for (const event of ["SessionStart", "BeforeAgent", "AfterAgent"]) {
+    const run = (env) => versions.map((version) => execFileSync("/bin/sh", ["-c", version[event][0].hooks[0].command],
+      { env: { PATH: process.env.PATH, ...env }, encoding: "utf8" }));
+    assert.deepEqual(run({ DURE_GEMINI_HOOK_V2_PATH: reporter }), ["{}", "reported"]);
+    assert.deepEqual(run({ DURE_GEMINI_HOOK_PATH: reporter }), ["reported", "{}"]);
+    assert.deepEqual(run({ DURE_GEMINI_HOOK_PATH: reporter, DURE_GEMINI_HOOK_V2_PATH: reporter }), ["reported", "{}"]);
+  }
+  assert.equal(launch("0.74.1"), "v2");
+  assert(!fs.existsSync(first));
+  fs.writeFileSync(path.join(second, "hooks/hooks.json"), "{}");
+  assert.equal(launch("0.74.1"), "");
+  assert.equal(fs.readFileSync(path.join(second, "hooks/hooks.json"), "utf8"), "{}");
 });
 
 test("Gemini events preserve the Host fence and separate approvals from completion", (t) => {

@@ -137,6 +137,12 @@ fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() 
         "provider_runtime_integration_unavailable"
     );
     assert!(launch("opencode").unwrap().is_some());
+    let gemini = launch("gemini").unwrap().unwrap();
+    assert_eq!(gemini.launch.executable, "gemini");
+    assert_eq!(
+        gemini.resume_arguments.unwrap(),
+        ["--resume", MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER]
+    );
 }
 
 struct ChangingIntegration(AtomicUsize);
@@ -241,19 +247,21 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
                 integrations: BTreeMap::new(),
             }),
         );
-        assert_eq!(
-            missing
-                .launch_plan(
-                    &provider,
-                    &ProviderPermissionModeV1::Default,
-                    None,
-                    None,
-                    None
-                )
-                .unwrap_err()
-                .as_str(),
-            "provider_runtime_integration_unavailable"
+        let launch = missing.launch_plan(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            None,
         );
+        if provider.as_str() == "gemini" {
+            assert_eq!(launch.unwrap().executable, executable);
+        } else {
+            assert_eq!(
+                launch.unwrap_err().as_str(),
+                "provider_runtime_integration_unavailable"
+            );
+        }
     }
 }
 
