@@ -7,7 +7,6 @@
  * and fails when it could not be opened. `ended` is always the last notice.
  */
 
-import type { AgentLoadNotice } from "./agentLoadWire";
 import { Channel } from "@tauri-apps/api/core";
 import { invoke } from "./invokeCommand";
 import { placeOf } from "./personalPlaces";
@@ -44,29 +43,22 @@ async function openWatch<N>(
   };
 }
 
-function chatNotices(onNotice: (notice: WatchNotice) => void, onLoad?: (notice: AgentLoadNotice) => void) {
-  return (notice: WatchNotice | AgentLoadNotice) => {
-    if (typeof notice === "string") onNotice(notice);
-    else onLoad?.(notice);
-  };
-}
-
 export const watchCommands = {
   /**
    * Be told when a chat-owned agent's conversation changes
    * (`AgentChatWatchV1`), while its chat is shown. Asked only where the row
    * carries `chat_watch`.
    */
-  hubAgentChatWatch: (hubId: string, target: AgentChatTarget, onNotice: (notice: WatchNotice) => void, onLoad?: (notice: AgentLoadNotice) => void) =>
-    openWatch("hub_agent_chat_watch", { id: hubId, input: target }, chatNotices(onNotice, onLoad)),
+  hubAgentChatWatch: (hubId: string, target: AgentChatTarget, onNotice: (notice: WatchNotice) => void) =>
+    openWatch("hub_agent_chat_watch", { id: hubId, input: target }, onNotice),
 
   /**
    * Be told when a terminal agent's transcript grows (`ConversationWatchV1`),
    * while its chat is shown and it works; each notice reads what was
    * appended. Asked only where the row carries `chat_watch`.
    */
-  hubConversationWatch: (hubId: string, session: ConversationSession, onNotice: (notice: WatchNotice) => void, onLoad?: (notice: AgentLoadNotice) => void) =>
-    openWatch("hub_conversation_watch", { id: hubId, input: session }, chatNotices(onNotice, onLoad)),
+  hubConversationWatch: (hubId: string, session: ConversationSession, onNotice: (notice: WatchNotice) => void) =>
+    openWatch("hub_conversation_watch", { id: hubId, input: session }, onNotice),
 
   /**
    * Be told when an agent says something to the person, or they read it on
