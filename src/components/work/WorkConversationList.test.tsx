@@ -1078,7 +1078,7 @@ describe("WorkConversationList heavy turn wait (#4860)", () => {
 				"Waits for 2 other heavy commands (3 min) · cargo",
 			);
 			expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe(
-				"working",
+				"live",
 			);
 		} finally {
 			useAgentAttention.setState({ heavyTurnWaits: {} });

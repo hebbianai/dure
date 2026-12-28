@@ -2147,4 +2147,19 @@ fn heavy_turn_wait_reaches_working_and_waiting_rows_but_never_hides_attention_or
         resting[0].presentation.as_ref().unwrap().heavy_turn_wait,
         None
     );
+
+    // An automatic recovery continuation on a waiting row must not be masked
+    // by a queued heavy turn.
+    let recovering = Recovery {
+        continues_at_ms: [("chat-a".to_owned(), T0 + 60_000)].into(),
+        ..recovery
+    };
+    rows.rows.chat_read(
+        "chat-a",
+        &chat_activity("waiting", "none"),
+        Some(T0 + 6_000),
+    );
+    let waiting = rows.chat_served("chat-a", true, &recovering).unwrap();
+    assert_eq!(waiting.continues_at_ms, Some(T0 + 60_000));
+    assert_eq!(waiting.heavy_turn_wait, None);
 }

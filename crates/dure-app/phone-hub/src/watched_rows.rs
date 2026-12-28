@@ -730,11 +730,6 @@ impl WatchedRows {
                     presentation.at_limit = shows.at_limit.then_some(true);
                 }
                 presentation.compacting_since_ms = chat.reading.compacting_since_unix_ms;
-                presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none() {
-                    recovery.heavy_turn_wait(&row.agent_id, shows.display_state)
-                } else {
-                    None
-                };
                 presentation.signed_out = None;
                 presentation.switching_account = None;
                 presentation.terminal_dialog = None;
@@ -750,6 +745,15 @@ impl WatchedRows {
                     None => recovery.continues_at_ms.get(&row.agent_id).copied(),
                 };
                 presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
+                presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none()
+                    && presentation.compacting_since_ms.is_none()
+                    && presentation.continues_at_ms.is_none()
+                    && presentation.recovery_fault.is_none()
+                {
+                    recovery.heavy_turn_wait(&row.agent_id, shows.display_state)
+                } else {
+                    None
+                };
                 if fault_wait.is_none()
                     && presentation.continues_at_ms.is_some()
                     && let Some((reason, account)) = recovery.held.get(&row.agent_id)
@@ -901,8 +905,6 @@ impl WatchedRows {
             );
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.compacting_since_ms = watched.reading.compacting_since_unix_ms;
-            presentation.heavy_turn_wait =
-                recovery.heavy_turn_wait(&watched.agent_id, shows.display_state);
             presentation.signed_out = shows.signed_out.then_some(true);
             presentation.at_limit = shows.at_limit.then_some(true);
             presentation.switching_account = shows.switching_account.then_some(true);
@@ -920,6 +922,15 @@ impl WatchedRows {
                 None => recovery.continues_at_ms.get(&watched.agent_id).copied(),
             };
             presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
+            presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none()
+                && presentation.compacting_since_ms.is_none()
+                && presentation.continues_at_ms.is_none()
+                && presentation.recovery_fault.is_none()
+            {
+                recovery.heavy_turn_wait(&watched.agent_id, shows.display_state)
+            } else {
+                None
+            };
             if fault_wait.is_none()
                 && presentation.continues_at_ms.is_some()
                 && let Some((reason, account)) = recovery.held.get(&watched.agent_id)

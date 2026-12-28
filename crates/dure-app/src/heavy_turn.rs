@@ -102,6 +102,32 @@ pub struct HeavyTurnWaitSummaryV1 {
     pub since_ms: u64,
 }
 
+/// Characters nobody sees or that reorder text — matches
+/// `dure_hub_protocol::notice::is_unseen_character`.
+fn is_unseen_character(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E00FF}'
+            | '\u{E01F0}'..='\u{E0FFF}'
+    )
+}
+
 /// Extracts only the executable's base name from a display command string so
 /// Work, notices, and the phone never display command arguments or secrets.
 #[must_use]
@@ -128,7 +154,9 @@ pub fn heavy_turn_program_name(command: &str) -> Option<String> {
             }
             out.push(ch);
         }
-        if !closed {
+        if !closed
+            || (!chars.as_str().is_empty() && !chars.as_str().starts_with(char::is_whitespace))
+        {
             return None;
         }
         out
@@ -137,9 +165,25 @@ pub fn heavy_turn_program_name(command: &str) -> Option<String> {
         let mut chars = rest.chars();
         let mut closed = false;
         while let Some(ch) = chars.next() {
-            if ch == '\\' && chars.as_str().starts_with('"') {
-                let _ = chars.next();
-                out.push('"');
+            if ch == '\\' {
+                let mut slashes = 1_usize;
+                while chars.as_str().starts_with('\\') {
+                    let _ = chars.next();
+                    slashes += 1;
+                }
+                if chars.as_str().starts_with('"') {
+                    for _ in 0..(slashes / 2) {
+                        out.push('\\');
+                    }
+                    if slashes % 2 == 1 {
+                        let _ = chars.next();
+                        out.push('"');
+                    }
+                } else {
+                    for _ in 0..slashes {
+                        out.push('\\');
+                    }
+                }
                 continue;
             }
             if ch == '"' {
@@ -148,7 +192,9 @@ pub fn heavy_turn_program_name(command: &str) -> Option<String> {
             }
             out.push(ch);
         }
-        if !closed {
+        if !closed
+            || (!chars.as_str().is_empty() && !chars.as_str().starts_with(char::is_whitespace))
+        {
             return None;
         }
         out
@@ -165,7 +211,9 @@ pub fn heavy_turn_program_name(command: &str) -> Option<String> {
         || base == ".."
         || base.len() > HEAVY_TURN_PROGRAM_MAX_BYTES
         || base.contains('=')
-        || base.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || base
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || is_unseen_character(ch))
     {
         return None;
     }
@@ -501,6 +549,13 @@ mod tests {
             heavy_turn_program_name(&"a".repeat(HEAVY_TURN_PROGRAM_MAX_BYTES + 1)),
             None
         );
+        // Reject bidi overrides, zero-width chars, trailing text after quotes,
+        // and escaped-backslash closing quotes.
+        assert_eq!(heavy_turn_program_name("cargo\u{202E}gpj.exe test"), None);
+        assert_eq!(heavy_turn_program_name("car\u{200B}go test"), None);
+        assert_eq!(heavy_turn_program_name("'API_TOKEN'=secret cargo"), None);
+        assert_eq!(heavy_turn_program_name(r#""C:\dir\\"SECRET"#), None);
+        assert_eq!(heavy_turn_program_name(r#""C:\dir\\" arg"#), None);
     }
 
     #[test]

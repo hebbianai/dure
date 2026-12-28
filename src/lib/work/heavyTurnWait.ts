@@ -1,6 +1,8 @@
 // Shared heavy-command turn wait helpers (#4860), free of React, store, or
 // i18n imports so both desktop Work and mobile Work share one rule.
 
+import { isUnsafeDisplayCharacter } from "../ui/visibleText";
+
 export const HEAVY_TURN_MIN_LIMIT = 1;
 export const HEAVY_TURN_MAX_LIMIT = 64;
 export const HEAVY_TURN_PROGRAM_MAX_BYTES = 64;
@@ -16,14 +18,6 @@ export interface HeavyTurnWait {
 	readonly sinceMs: number;
 }
 
-function hasUnsafeControlOrSpace(value: string): boolean {
-	for (let index = 0; index < value.length; index += 1) {
-		const code = value.charCodeAt(index);
-		if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
-	}
-	return /\s/u.test(value);
-}
-
 function validProgramName(value: string): string | undefined {
 	const trimmed = value.trim();
 	if (
@@ -33,7 +27,8 @@ function validProgramName(value: string): string | undefined {
 		trimmed.includes("=") ||
 		trimmed.includes("/") ||
 		trimmed.includes("\\") ||
-		hasUnsafeControlOrSpace(trimmed) ||
+		/\s/u.test(trimmed) ||
+		isUnsafeDisplayCharacter(trimmed) ||
 		encoder.encode(trimmed).byteLength > HEAVY_TURN_PROGRAM_MAX_BYTES
 	) {
 		return undefined;

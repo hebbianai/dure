@@ -25,6 +25,20 @@ describe("parseHeavyTurnWait", () => {
 				sinceMs: 1_700_000_000_000,
 			}),
 		).toEqual({ ahead: 1, sinceMs: 1_700_000_000_000 });
+		expect(
+			parseHeavyTurnWait({
+				program: "cargo\u202Egpj.exe",
+				ahead: 1,
+				sinceMs: 1_700_000_000_000,
+			}),
+		).toEqual({ ahead: 1, sinceMs: 1_700_000_000_000 });
+		expect(
+			parseHeavyTurnWait({
+				program: "car\u200Bgo",
+				ahead: 1,
+				sinceMs: 1_700_000_000_000,
+			}),
+		).toEqual({ ahead: 1, sinceMs: 1_700_000_000_000 });
 	});
 
 	it("drops malformed counts or timestamps without throwing", () => {

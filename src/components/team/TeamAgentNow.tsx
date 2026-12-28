@@ -291,7 +291,7 @@ export function TeamAgentNow({
 	};
 	if (now.kind === "away")
 		return <NowLine>{app ? <EndedLine agent={app} state={state} resume={resumeButton} /> : state}</NowLine>;
-	if (now.heavyTurnWait) {
+	if (now.compactingSinceMs === undefined && now.heavyTurnWait) {
 		return (
 			<NowLine>
 				<span data-slot="work-heavy-turn-wait" className="min-w-0 truncate tabular-nums">

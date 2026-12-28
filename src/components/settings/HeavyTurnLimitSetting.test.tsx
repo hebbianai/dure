@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { HeavyTurnStatus } from "@/lib/ipc/dureHeavyTurns";
 import { t } from "@/lib/i18n";
 import { HeavyTurnLimitSetting } from "./HeavyTurnLimitSetting";
@@ -91,5 +92,72 @@ describe("HeavyTurnLimitSetting", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 		expect(configure).toHaveBeenCalledTimes(2);
+	});
+
+	it("refreshes route authority automatically after a backend restart", async () => {
+		const freshStatus: HeavyTurnStatus = {
+			...baseStatus,
+			routeAuthority: {
+				...baseStatus.routeAuthority,
+				backend: { id: "backend-1", generation: "gen-2" },
+			},
+		};
+		const read = vi.fn().mockResolvedValueOnce(baseStatus).mockResolvedValueOnce(freshStatus);
+		const configure = vi
+			.fn()
+			.mockRejectedValueOnce(
+				new DureBackendRequestError("heavy_turn_backend_changed", "generation changed", {
+					kind: "authority_changed",
+				}),
+			)
+			.mockResolvedValueOnce({ ...freshStatus, configuredLimit: 3, limit: 3 });
+
+		render(<HeavyTurnLimitSetting read={read} configure={configure} />);
+		const limitRadio = await screen.findByRole("radio", {
+			name: t("settings.agents.heavyTurns.limit"),
+		});
+		fireEvent.click(limitRadio);
+
+		await waitFor(() => expect(configure).toHaveBeenLastCalledWith(3, freshStatus));
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("switches cleanly to Auto when clicking Auto while editing the number field and resets clamped drafts", async () => {
+		const limitedStatus: HeavyTurnStatus = {
+			...baseStatus,
+			limit: 64,
+			configuredLimit: 64,
+		};
+		const read = vi.fn().mockResolvedValue(limitedStatus);
+		const configure = vi.fn().mockImplementation(async (limit: number | null, prev: HeavyTurnStatus) => ({
+			...prev,
+			limit: limit ?? prev.defaultLimit,
+			configuredLimit: limit,
+		}));
+
+		render(<HeavyTurnLimitSetting read={read} configure={configure} />);
+		const input = (await screen.findByRole("spinbutton")) as HTMLInputElement;
+		const autoRadio = screen.getByRole("radio", {
+			name: t("settings.agents.heavyTurns.autoCount", { count: 3 }),
+		});
+
+		// Clamping to the already-saved value resets the visible draft instead of sticking on "99".
+		fireEvent.focus(input);
+		fireEvent.change(input, { target: { value: "99" } });
+		fireEvent.blur(input);
+		expect(configure).not.toHaveBeenCalled();
+		expect((screen.getByRole("spinbutton") as HTMLInputElement).value).toBe("64");
+
+		// Clicking Auto while editing skips the abandoned draft commit and switches straight to Auto.
+		const latestInput = screen.getByRole("spinbutton") as HTMLInputElement;
+		fireEvent.focus(latestInput);
+		fireEvent.change(latestInput, { target: { value: "12" } });
+		fireEvent.mouseDown(autoRadio);
+		fireEvent.blur(latestInput);
+		fireEvent.click(autoRadio);
+
+		await waitFor(() => expect(configure).toHaveBeenCalledTimes(1));
+		expect(configure).toHaveBeenCalledWith(null, limitedStatus);
+		await waitFor(() => expect(screen.queryByRole("spinbutton")).toBeNull());
 	});
 });

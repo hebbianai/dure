@@ -176,9 +176,6 @@ export function agentNow(
 	if (display === "waiting" && compactingSinceMs !== undefined) {
 		return { kind: "responding", display: "working", compactingSinceMs };
 	}
-	if (display === "waiting" && heavyTurnWait !== undefined) {
-		return { kind: "responding", display: "working", heavyTurnWait };
-	}
 	const recovery = agentRecoveryNote(facts.recovery ?? {}, display, false);
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
@@ -194,7 +191,9 @@ export function agentNow(
 			kind: "responding",
 			display,
 			...(display === "working" && compactingSinceMs !== undefined && { compactingSinceMs }),
-			...(display === "working" && heavyTurnWait !== undefined && { heavyTurnWait }),
+			...(display === "working" &&
+				compactingSinceMs === undefined &&
+				heavyTurnWait !== undefined && { heavyTurnWait }),
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
 			...(unconfirmed && compactingSinceMs === undefined && heavyTurnWait === undefined
@@ -221,6 +220,14 @@ export function agentNow(
 	// since is over.
 	if (display === "waiting" && error && recovery.continuesAtMs !== undefined) {
 		return { kind: "continues", atMs: recovery.continuesAtMs, ...(recovery.fault ? { fault: recovery.fault } : {}) };
+	}
+	if (
+		display === "waiting" &&
+		heavyTurnWait !== undefined &&
+		recovery.continuesAtMs === undefined &&
+		recovery.fault === undefined
+	) {
+		return { kind: "responding", display: "working", heavyTurnWait };
 	}
 	if (display === "exited" || display === "unknown") {
 		const { restingSinceMs, restsAfterFailure } = facts;

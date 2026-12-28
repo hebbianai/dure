@@ -256,7 +256,7 @@ describe("agentNow heavyTurnWait", () => {
 		});
 	});
 
-	it("never hides approval, error, or exit behind a heavyTurnWait", () => {
+	it("never hides approval, error, recovery continuation, compacting, or exit behind a heavyTurnWait", () => {
 		expect(agentNow("blocked", { heavyTurnWait: wait })).toEqual({
 			kind: "waits",
 			display: "blocked",
@@ -268,6 +268,26 @@ describe("agentNow heavyTurnWait", () => {
 		expect(agentNow("exited", { heavyTurnWait: wait })).toEqual({
 			kind: "away",
 			display: "exited",
+		});
+		expect(
+			agentNow("waiting", {
+				error: { sinceMs: 5, reason: "rate_limit" },
+				recovery: { continuesAtMs: 1_800_000_000_000 },
+				heavyTurnWait: wait,
+			}),
+		).toEqual({
+			kind: "continues",
+			atMs: 1_800_000_000_000,
+		});
+		expect(
+			agentNow("working", {
+				chatCompactingSinceMs: 1_700_000_000_000,
+				heavyTurnWait: wait,
+			}),
+		).toEqual({
+			kind: "responding",
+			display: "working",
+			compactingSinceMs: 1_700_000_000_000,
 		});
 	});
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { NumberField } from "@/components/settings/NumberField";
 import { SettingRow } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,7 @@ import { ErrorText } from "@/components/ui/error-text";
 import { Segmented } from "@/components/ui/segmented";
 import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { t } from "@/lib/i18n";
+import { dureBackendAuthorityChanged } from "@/lib/ipc/dureBackend";
 import {
 	configureHeavyTurnLimit,
 	type HeavyTurnStatus,
@@ -40,37 +41,63 @@ export function HeavyTurnLimitSetting({
 	const [status, setStatus] = useState<HeavyTurnStatus | null>(null);
 	const [saving, setSaving] = useState(false);
 	const [failedLimit, setFailedLimit] = useState<number | null | undefined>(undefined);
+	const [fieldKey, setFieldKey] = useState(0);
+	const mountedRef = useRef(true);
+	const skipBlurCommitRef = useRef(false);
 
 	useEffect(() => {
-		let current = true;
+		mountedRef.current = true;
 		void read()
 			.then((next) => {
-				if (current && next) setStatus(next);
+				if (mountedRef.current && next) setStatus(next);
 			})
 			.catch(() => {
 				// Leave the control hidden when the local backend is unavailable.
 			});
 		return () => {
-			current = false;
+			mountedRef.current = false;
 		};
 	}, [read]);
 
 	const applyLimit = useCallback(
-		async (limit: number | null) => {
+		async (limit: number | null, refreshFirst = false) => {
 			if (!status || saving) return;
 			setSaving(true);
 			setFailedLimit(undefined);
+			let target = status;
 			try {
-				const updated = await configure(limit, status);
+				if (refreshFirst) {
+					const latest = await read().catch(() => undefined);
+					if (!mountedRef.current) return;
+					if (latest) {
+						target = latest;
+						setStatus(latest);
+					}
+				}
+				let updated: HeavyTurnStatus;
+				try {
+					updated = await configure(limit, target);
+				} catch (error) {
+					if (!dureBackendAuthorityChanged(error)) throw error;
+					const latest = await read();
+					if (!mountedRef.current) return;
+					if (!latest) throw error;
+					target = latest;
+					setStatus(latest);
+					updated = await configure(limit, latest);
+				}
+				if (!mountedRef.current) return;
 				setStatus(updated);
 				refreshAgentRecovery(LOCAL_BACKEND_PROFILE);
 			} catch {
+				if (!mountedRef.current) return;
 				setFailedLimit(limit);
+				setFieldKey((value) => value + 1);
 			} finally {
-				setSaving(false);
+				if (mountedRef.current) setSaving(false);
 			}
 		},
-		[configure, saving, status],
+		[configure, read, saving, status],
 	);
 
 	if (!status) return null;
@@ -89,40 +116,68 @@ export function HeavyTurnLimitSetting({
 				align="center"
 			>
 				<div className="flex items-center gap-2">
-					<Segmented<"auto" | "limit">
-						variant="pills"
-						disabled={saving}
-						aria-label={title}
-						value={mode}
-						options={[
-							{
-								value: "auto",
-								label: t("settings.agents.heavyTurns.autoCount", {
-									count: status.defaultLimit,
-								}),
-							},
-							{
-								value: "limit",
-								label: t("settings.agents.heavyTurns.limit"),
-							},
-						]}
-						onChange={(nextMode) => {
-							if (nextMode === mode) return;
-							void applyLimit(nextMode === "auto" ? null : status.defaultLimit);
+					<div
+						onMouseDownCapture={(event) => {
+							// Clicking Auto while editing the number field blurs the field
+							// first; skip committing that abandoned draft so Auto wins.
+							const target = event.target as HTMLElement | null;
+							const radio = target?.closest('[role="radio"]');
+							if (mode === "limit" && radio?.getAttribute("aria-checked") === "false") {
+								skipBlurCommitRef.current = true;
+								window.addEventListener(
+									"mouseup",
+									() => {
+										skipBlurCommitRef.current = false;
+									},
+									{ once: true },
+								);
+							}
 						}}
-					/>
+					>
+						<Segmented<"auto" | "limit">
+							variant="pills"
+							disabled={saving}
+							aria-label={title}
+							value={mode}
+							options={[
+								{
+									value: "auto",
+									label: t("settings.agents.heavyTurns.autoCount", {
+										count: status.defaultLimit,
+									}),
+								},
+								{
+									value: "limit",
+									label: t("settings.agents.heavyTurns.limit"),
+								},
+							]}
+							onChange={(nextMode) => {
+								skipBlurCommitRef.current = false;
+								if (nextMode === mode) return;
+								void applyLimit(nextMode === "auto" ? null : status.defaultLimit);
+							}}
+						/>
+					</div>
 					{mode === "limit" && (
 						<NumberField
+							key={fieldKey}
 							min={HEAVY_TURN_MIN_LIMIT}
 							max={HEAVY_TURN_MAX_LIMIT}
 							step={1}
+							disabled={saving}
 							className="h-8 w-16 text-xs"
 							ariaLabel={title}
 							value={limitValue}
 							onCommit={(raw) => {
+								if (skipBlurCommitRef.current) {
+									skipBlurCommitRef.current = false;
+									return;
+								}
 								const normalized = normalizeHeavyTurnLimit(raw, limitValue);
 								if (normalized !== status.configuredLimit) {
 									void applyLimit(normalized);
+								} else if (raw.trim() !== String(limitValue)) {
+									setFieldKey((value) => value + 1);
 								}
 							}}
 						/>
@@ -142,7 +197,7 @@ export function HeavyTurnLimitSetting({
 						size="sm"
 						variant="outline"
 						disabled={saving}
-						onClick={() => void applyLimit(failedLimit)}
+						onClick={() => void applyLimit(failedLimit, true)}
 					>
 						{t("common.retry")}
 					</Button>

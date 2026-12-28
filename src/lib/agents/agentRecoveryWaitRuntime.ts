@@ -129,7 +129,10 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 			// A failed read fails both, so who rests is kept as long as the
 			// waits are, and no resting Agent reads as ended meanwhile.
 			readRestingAgents(backendProfileId),
-			readHeavyTurns(backendProfileId),
+			// Advisory turn waits stay isolated so a non-durable heavy_turn.list
+			// refusal (e.g. `recovering` during handoff) never clears recovery or
+			// resting state.
+			readHeavyTurns(backendProfileId).catch(() => undefined),
 		]);
 		return {
 			...lists,

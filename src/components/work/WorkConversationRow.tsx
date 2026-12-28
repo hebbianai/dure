@@ -163,7 +163,7 @@ function useAgentWords(
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
-	if (now.heavyTurnWait) {
+	if (now.compactingSinceMs === undefined && now.heavyTurnWait) {
 		return {
 			words: formatHeavyTurnWait(now.heavyTurnWait, heavyTurnTime, {
 				one: () => t("work.conversations.heavyTurnWaitOne"),
@@ -393,9 +393,11 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 										className={cn(
 											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
 											waits ? "text-foreground/90" : "text-muted-foreground",
-											// Why it stopped or didn't start, and that delivery was not
-											// confirmed, is read whole, though nothing waits.
-											waits || said.stopped || failedStart?.folderDeclined || unconfirmed ? "line-clamp-2" : "truncate",
+											// Why it stopped or didn't start, that delivery was not
+											// confirmed, and a heavy-command turn wait (so its duration
+											// and program stay legible) are read on up to two lines.
+											waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.heavyTurnWait ? "line-clamp-2" : "truncate",
+											said.heavyTurnWait && "tabular-nums",
 										)}
 									>
 										{words}
