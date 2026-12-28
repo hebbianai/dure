@@ -35,7 +35,7 @@ mod admission;
 mod at_rest;
 pub(crate) use at_rest::{
     AgentRuntimeAtRestProjectionV1, Look, Tried, ask as ask_at_rest, holding as at_rest_holding,
-    try_locked as try_at_rest_locked,
+    settle_restarts, try_locked as try_at_rest_locked,
 };
 mod inspection;
 pub(crate) mod left_work;

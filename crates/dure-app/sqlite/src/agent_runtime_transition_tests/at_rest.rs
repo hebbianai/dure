@@ -977,3 +977,69 @@ async fn an_agent_the_store_does_not_know_takes_no_change() {
         Err(DomainStoreErrorV1::NotFound { .. })
     ));
 }
+
+#[tokio::test]
+async fn restart_outcomes_survive_the_wait_without_changing_the_original_answer() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    let key = &first.change_id;
+    let original = store.agent_runtime_request_receipt(key).await.unwrap();
+    let outcomes = "SELECT restart_outcomes_json FROM agent_runtime_transition_requests WHERE idempotency_key = ?1";
+    let initial: Option<String> = sqlx::query_scalar(outcomes)
+        .bind(key)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(initial, None);
+    let operation = dure_app::OperationIdV1::new("drop").unwrap();
+    store
+        .record_restart_outcome(
+            &first.agent_id,
+            &operation,
+            first.asked_at_ms,
+            None,
+            Some(vec![crate::RestartProcess {
+                pid: 42,
+                start_time: 12,
+                stopped: Some("sleep".into()),
+            }]),
+        )
+        .await
+        .unwrap();
+    store
+        .record_restart_outcome(&first.agent_id, &operation, first.asked_at_ms, None, None)
+        .await
+        .unwrap();
+    assert!(store.settled_restart_changes().await.unwrap().is_empty());
+    store
+        .remove_agent_runtime_at_rest_change(&first.agent_id, key)
+        .await
+        .unwrap();
+    store.close().await;
+    let reopened = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    assert_eq!(
+        reopened.agent_runtime_request_receipt(key).await.unwrap(),
+        original
+    );
+    let kept: String = sqlx::query_scalar(outcomes)
+        .bind(key)
+        .fetch_one(&reopened.pool)
+        .await
+        .unwrap();
+    assert!(kept.contains("sleep"));
+    assert_eq!(
+        reopened.settled_restart_changes().await.unwrap(),
+        std::slice::from_ref(&first)
+    );
+    reopened.consume_restart_outcomes(key).await.unwrap();
+    assert!(
+        reopened
+            .restart_outcomes(key)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(reopened.settled_restart_changes().await.unwrap().is_empty());
+}

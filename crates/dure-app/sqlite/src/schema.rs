@@ -2167,6 +2167,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_RUNTIME_TRANSITIONS,
     CREATE_AGENT_RUNTIME_TRANSITIONS_ACTIVE_INDEX,
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
+    crate::agent_runtime_at_rest::ADD_RESTART_OUTCOMES,
+    crate::agent_runtime_at_rest::INDEX_RESTART_OUTCOMES,
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
     ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
@@ -4306,6 +4308,29 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     113,
                     &[crate::pull_request_events::CREATE_REVIEW_STARTS],
                     "migrate_v112_to_v113",
+                )
+                .await?;
+            }
+            113 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(
+                    pool,
+                    "agent_runtime_transition_requests",
+                    "restart_outcomes_json",
+                )
+                .await?
+                {
+                    statements.push(crate::agent_runtime_at_rest::ADD_RESTART_OUTCOMES);
+                }
+                statements.push(crate::agent_runtime_at_rest::INDEX_RESTART_OUTCOMES);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    113,
+                    114,
+                    &statements,
+                    "migrate_v113_to_v114",
                 )
                 .await?;
             }

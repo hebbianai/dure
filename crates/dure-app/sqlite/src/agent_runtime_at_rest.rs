@@ -21,7 +21,9 @@ use crate::SqliteDomainStore;
 use crate::agent_runtime_close::effective_close_for_agent_on;
 use crate::agent_runtime_removal::PRESENT_AGENT;
 use crate::agent_runtime_transition::{profile_name, request_replay};
-use crate::error::{corrupt_identifier, corrupt_row, identity_conflict, map_sqlx, storage};
+use crate::error::{
+    corrupt_identifier, corrupt_row, identity_conflict, map_sqlx, serialization, storage,
+};
 
 pub(crate) const CREATE_AT_REST_CHANGES: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_runtime_at_rest_changes (
@@ -51,6 +53,115 @@ pub(crate) const ADD_AT_REST_INTERACTION_PROFILE: &str =
 /// `NULL` tells it nothing.
 pub(crate) const ADD_AT_REST_GOES_ON_FROM: &str =
     "ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN goes_on_from TEXT";
+
+// Keep the original, strictly decoded request answer readable. Its row
+// outlives both the pending change and the session that dropped the work.
+pub(crate) const ADD_RESTART_OUTCOMES: &str =
+    "ALTER TABLE agent_runtime_transition_requests ADD COLUMN restart_outcomes_json TEXT";
+pub(crate) const INDEX_RESTART_OUTCOMES: &str = "CREATE INDEX IF NOT EXISTS agent_restart_outcomes ON agent_runtime_transition_requests(agent_id) \
+     WHERE restart_outcomes_json <> '{}'";
+
+/// An observation, never permission to signal a process. Only a confirmed
+/// stop needs its program name saved. Survivors are named when observed again.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct RestartProcess {
+    pub pid: u32,
+    pub start_time: u64,
+    pub stopped: Option<String>,
+}
+
+/// One entry per restart. None means the process list was unavailable.
+pub type RestartOutcomes =
+    std::collections::BTreeMap<dure_app::OperationIdV1, Option<Vec<RestartProcess>>>;
+
+impl SqliteDomainStore {
+    /// A discard starts the list. The switch's own stop can only extend
+    /// the same change. Replaying a stop cannot overwrite its observations.
+    pub async fn record_restart_outcome(
+        &self,
+        agent: &AgentIdV1,
+        operation: &dure_app::OperationIdV1,
+        requested_at_ms: i64,
+        switching: Option<&str>,
+        processes: Option<Vec<RestartProcess>>,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let json =
+            serde_json::to_string(&processes).map_err(|e| serialization("restart_outcomes", e))?;
+        sqlx::query(
+            "UPDATE agent_runtime_transition_requests \
+             SET restart_outcomes_json = json_insert(coalesce(restart_outcomes_json, '{}'), ?2, json(?3)) \
+             WHERE idempotency_key = (SELECT change_id FROM agent_runtime_at_rest_changes \
+                WHERE agent_id = ?1 AND changes_account = 1 AND cause IS NULL \
+                AND (?4 IS NOT NULL OR deadline_ms > ?5)) \
+             AND (?4 IS NULL OR (idempotency_key = ?4 AND restart_outcomes_json <> '{}'))",
+        )
+        .bind(agent.as_str())
+        .bind(format!(r#"$."{}""#, operation.as_str()))
+        .bind(json)
+        .bind(switching)
+        .bind(requested_at_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("record_restart_outcome", e))?;
+        Ok(())
+    }
+
+    pub async fn restart_outcomes(
+        &self,
+        change: &str,
+    ) -> Result<Option<RestartOutcomes>, DomainStoreErrorV1> {
+        let json: Option<String> = sqlx::query_scalar(
+            "SELECT restart_outcomes_json FROM agent_runtime_transition_requests WHERE idempotency_key = ?1",
+        )
+        .bind(change)
+        .fetch_optional(&self.pool)
+        .await
+            .map_err(|e| map_sqlx("read_restart_outcomes", e))?.flatten();
+        json.map(|json| {
+            serde_json::from_str(&json).map_err(|e| serialization("restart_outcomes", e))
+        })
+        .transpose()
+    }
+
+    /// Drain only after the existing notice was accepted. An empty list
+    /// stays distinct from a change that never had any discard restart.
+    pub async fn consume_restart_outcomes(&self, change: &str) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query(
+            "UPDATE agent_runtime_transition_requests SET restart_outcomes_json = '{}' \
+                     WHERE idempotency_key = ?1 AND restart_outcomes_json <> '{}'",
+        )
+        .bind(change)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("consume_restart_outcomes", e))?;
+        Ok(())
+    }
+
+    /// Applied and withdrawn changes no longer have a waiting row. Recover
+    /// their unconsumed observations after a backend restart.
+    pub async fn settled_restart_changes(
+        &self,
+    ) -> Result<Vec<AgentRuntimeAtRestChangeV1>, DomainStoreErrorV1> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT outcome_json FROM agent_runtime_transition_requests r \
+             WHERE restart_outcomes_json <> '{}' AND NOT EXISTS (\
+                 SELECT 1 FROM agent_runtime_at_rest_changes a WHERE a.agent_id = r.agent_id \
+                 AND a.change_id = r.idempotency_key AND a.changes_account = 1)",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("settled_restart_changes", e))?;
+        let mut changes = Vec::new();
+        for json in rows {
+            if let AgentRuntimeRequestOutcomeV1::AtRest { change, .. } = serde_json::from_str(&json)
+                .map_err(|e| serialization("agent_runtime_request", e))?
+            {
+                changes.push(*change);
+            }
+        }
+        Ok(changes)
+    }
+}
 
 /// One row as [`change_from_row`] reads it, followed by `$tail`.
 macro_rules! select_changes {
