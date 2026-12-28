@@ -333,6 +333,7 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		];
 	},
 	"reply-update": () => SCENES.reply(),
+	"reply-not-allowed": () => SCENES.reply(),
 	files: async () => [
 		me(52, "The sign-in button sits too low on small phones.", [await shot(0, "sign-in.png", 390, 844)]),
 		agent(31, "Fixed. Before and after, and the numbers for every size I checked:", {
@@ -448,7 +449,7 @@ const items = ITEMS[scene];
 const filesLost = scene === "attach-lost";
 const seqAt = (index: number) => (messages[index] as { seq?: number } | undefined)?.seq;
 const replyDraft =
-	scene === "reply" || scene === "reply-update"
+	scene === "reply" || scene === "reply-update" || scene === "reply-not-allowed"
 		? seqAt(1)
 		: scene === "reply-many"
 			? seqAt(4)
@@ -459,7 +460,7 @@ const left =
 		? "Ship that one first."
 		: scene === "reply-many"
 			? "Looks good — add the mobile screenshot note."
-			: scene === "reply-update"
+			: scene === "reply-update" || scene === "reply-not-allowed"
 				? "Ship that one first."
 				: (items || filesLost) && "B, please. This is how it should look.");
 const draft = (left || replyDraft !== undefined) && {
@@ -505,6 +506,7 @@ const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<Pe
 let halted = false;
 const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
 	if (scene === "attach-refused" || scene === "reply-update") return reached({ failed: "invalid_request" });
+	if (scene === "reply-not-allowed") return reached({ failed: "phone_not_allowed" });
 	if (asked.do === "post" && asked.answers) {
 		return reached(scene === "choice-refused" ? { failed: "invalid_request" } : { result: { reply: { reply: "posted", seq: 4 } } });
 	}
@@ -797,10 +799,10 @@ if (scene === "files-opening" || scene === "files-failed") {
 		}
 	document.documentElement.dataset.tapped = "all";
 }
-if (scene === "reply-update") {
+if (scene === "reply-update" || scene === "reply-not-allowed") {
 	while (!document.querySelector(".talk__reply-bar:not([hidden])")) await soon();
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
-	const refused = t("talk.refused.replyUpdate", { computer });
+	const refused = t(scene === "reply-update" ? "talk.refused.replyUpdate" : "talk.refused.replyNotAllowed", { computer });
 	while (!document.body.textContent?.includes(refused)) await soon();
 	document.documentElement.dataset.tapped = "all";
 }

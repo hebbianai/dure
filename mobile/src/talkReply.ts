@@ -45,11 +45,13 @@ export function talkQuoteLine(
 ): HTMLElement {
 	const text = talkQuoteText(quote, authorName);
 	if (quote.is === "words" && onGo) {
-		const button = element("button", "chat__quote talk__quote-link", text);
+		const button = element("button", "chat__quote talk__quote-link");
 		button.type = "button";
 		button.title = text;
+		const label = withMessageLang(element("span", "talk__quote-text", text), quote.words);
+		button.append(label);
 		button.addEventListener("click", onGo);
-		return withMessageLang(button, quote.words);
+		return button;
 	}
 	const block = element(
 		"blockquote",
@@ -59,13 +61,14 @@ export function talkQuoteLine(
 	return quote.is === "words" ? withMessageLang(block, quote.words) : block;
 }
 
-/** Quiet Reply action under a message. */
+/** Quiet Reply icon button under a message, with the word kept as its accessible name. */
 export function replyButton(seq: number, active: boolean, onClick: () => void): HTMLButtonElement {
 	const button = element("button", "talk__reply");
 	button.type = "button";
 	button.dataset.replySeq = String(seq);
+	button.setAttribute("aria-label", t("team.message.answer"));
 	button.setAttribute("aria-pressed", String(active));
-	button.append(glyph(iconReply, 12), element("span", undefined, t("team.message.answer")));
+	button.append(glyph(iconReply, 16));
 	button.addEventListener("click", onClick);
 	return button;
 }

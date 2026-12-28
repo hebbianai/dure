@@ -22,26 +22,31 @@
   max-width: 100%;
 }
 
-/* Quiet Reply action under a message (#4837): matches the meta line's height
-   and type, with its tap target reaching out to 44px. */
+/* Quiet 16 px Reply icon button on the time's line (#4837). Its tap area uses
+   only the free space around the line — exact 6 px ceiling up to the message
+   text (never covering it), down into the gap, and wider at the sides. */
 .talk__reply {
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
   min-height: 24px;
   padding: 0;
   border: 0;
   background: none;
   color: var(--muted-foreground);
-  font: 500 calc(12 * var(--type))/1.3334 var(--font-ui);
   -webkit-tap-highlight-color: transparent;
 }
 
 .talk__reply::after {
   content: "";
   position: absolute;
-  inset: -10px -8px;
+  inset: -6px -10px -10px;
+}
+
+/* On a grouped row, stop at the 6 px gap before the next message's text. */
+.talk .chat__row:has(+ .talk__row--grouped) > .chat__meta .talk__reply::after {
+  bottom: -6px;
 }
 
 .talk__reply:active,
@@ -50,8 +55,11 @@
 }
 
 /* A tappable quote at the top of a reply bubble: same rule and muted tone as
-   `.chat__quote`, truncated to one line so long targets stay compact. */
+   `.chat__quote`, with ellipsis on the inner span so the button's `::after`
+   can expand the tap target up and to the sides inside the bubble without
+   overlapping the message words below it. */
 .talk__quote-link {
+  position: relative;
   display: block;
   max-width: 100%;
   padding-top: 0;
@@ -63,10 +71,21 @@
   background: none;
   font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
   text-align: left;
+  overflow: visible;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.talk__quote-link::after {
+  content: "";
+  position: absolute;
+  inset: -8px -12px -6px -12px;
+}
+
+.talk__quote-text {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  -webkit-tap-highlight-color: transparent;
 }
 
 .talk__quote-link:active {
@@ -80,14 +99,16 @@
 }
 
 /* Removable quote bar above the composer input (#4837). Sits inside `.chat__field`
-   across the top row so tapping jump or dismiss never drops the keyboard. */
+   across the top row so tapping jump or dismiss never drops the keyboard;
+   cancels `.chat__field`'s 6 px right padding so its divider reaches both edges. */
 .talk__reply-bar {
   flex: 1 0 100%;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 8px 6px 8px 14px;
+  margin-right: -6px;
+  padding: 8px 12px 8px 14px;
   border-bottom: 1px solid var(--glass-hairline-soft);
   color: var(--muted-foreground);
 }

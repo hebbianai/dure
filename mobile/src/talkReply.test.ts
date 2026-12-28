@@ -78,12 +78,13 @@ describe("talkReply", () => {
 		expect(bar.root.hidden).toBe(true);
 	});
 
-	it("marks the Reply button with sequence and active state", () => {
+	it("marks the Reply button with sequence, accessible name, and active state", () => {
 		const onClick = vi.fn();
 		const button = replyButton(4, true, onClick);
 		expect(button.dataset.replySeq).toBe("4");
+		expect(button.getAttribute("aria-label")).toBe(t("team.message.answer"));
 		expect(button.getAttribute("aria-pressed")).toBe("true");
-		expect(button.textContent).toBe(t("team.message.answer"));
+		expect(button.textContent).toBe("");
 		button.click();
 		expect(onClick).toHaveBeenCalledTimes(1);
 	});
