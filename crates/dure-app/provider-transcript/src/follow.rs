@@ -626,6 +626,14 @@ impl Registry {
                     return;
                 }
             }
+            // Something else holds the file for a moment, as a virus scanner
+            // does after a write. The next check finds what was written.
+            Err(error) if self.check_writes && error.kind() != std::io::ErrorKind::NotFound => {
+                if let Some(check) = &mut followed.check {
+                    check.due = Instant::now() + CHECK_INTERVAL;
+                }
+                return;
+            }
             Err(_) => FollowMessage::Ended,
         };
         self.deliver(path, message);

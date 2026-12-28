@@ -387,6 +387,45 @@ fn a_phone_sees_an_append_before_the_folder_reports_it() {
     assert_eq!(next(&mut registry), Err(RecvTimeoutError::Disconnected));
 }
 
+/// A virus scanner may hold the file for a moment, right after a write too.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_opened_for_a_moment_is_still_followed() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (_directory, path) = transcript("held.jsonl");
+    let (sender, messages) = subscriber();
+    let mut registry = registry_under_test();
+    registry.check_writes = true;
+    registry
+        .follow(
+            path.clone(),
+            conversation("held"),
+            page(PHONE_PAGE),
+            Box::new(sender),
+        )
+        .unwrap();
+    let mut held = std::fs::OpenOptions::new()
+        .append(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    writeln!(held, "{{}}").unwrap();
+    let start = Instant::now();
+    registry.report(written(&path));
+    let next = registry.check_due(start + CHECK_INTERVAL * 2).unwrap();
+    assert!(
+        next >= start + CHECK_INTERVAL,
+        "it waits for the next check"
+    );
+    assert!(messages.try_recv().is_err());
+    drop(held);
+    registry.check_due(next);
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Changed));
+    std::fs::remove_file(&path).unwrap();
+    registry.report(written(&path));
+    assert_eq!(messages.try_recv(), Ok(FollowMessage::Ended));
+}
+
 /// Codex appends through a handle it keeps open and flushes; each write is
 /// reported before the handle closes, and a neighbour's never is.
 #[test]
