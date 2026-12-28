@@ -988,6 +988,25 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
     expect(requests[1].body).not.toHaveProperty("runTemplate");
   });
 
+  it("keeps the generated schedule ID when create is retried with the printed key", () => {
+    const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
+    const args = ["create", "--agent", "work-3", "--cron", "0 * * * *", "--backend", "remote", "How is it going?"];
+    const first = run(fixture, args);
+    expect(first.status, first.stderr).toBe(0);
+    const key = first.stderr.match(/Retry key: (\S+)/)?.[1];
+    expect(key).toBeTruthy();
+    const retry = run(fixture, [...args, "--idempotency-key", key]);
+    expect(retry.status, retry.stderr).toBe(0);
+    const fresh = run(fixture, args);
+    expect(fresh.status, fresh.stderr).toBe(0);
+
+    const puts = requested(fixture).filter(({ operation }) => operation === "schedule.put");
+    expect(puts).toHaveLength(3);
+    expect(puts[0].body.idempotencyKey).toBe(key);
+    expect(puts[1].body).toEqual(puts[0].body);
+    expect(puts[2].body.scheduleId).not.toBe(puts[0].body.scheduleId);
+  });
+
   it("saves nothing for an agent the backend doesn't have, and says so", () => {
     const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
     const result = run(fixture, ["create", "--agent", "nobody", ...checkIn, "How is it going?"]);

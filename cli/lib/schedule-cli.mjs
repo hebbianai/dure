@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./command-help.mjs";
 import { classifyMessageArgs, flagTakenAsMessage, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
@@ -92,11 +92,16 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     await runScheduleSet(opts, { backendProfileQueryContext, fail });
     return;
   }
+  const idempotencyKey = action === "inspect" ? opts.rest[1] : ["put", "delete", "run_once"].includes(action)
+    ? opts.idempotencyKey ||
+      `schedule-${action}-${randomUUID().replaceAll("-", "").slice(0, 12)}`
+    : undefined;
   const explicitScheduleId = action === "put" ? opts.id : opts.rest[1];
+  // Replaying a put requires the same schedule ID even when --id was omitted.
   const scheduleId =
     action === "put"
       ? explicitScheduleId ||
-        `schedule-${randomUUID().replaceAll("-", "").slice(0, 12)}`
+        `schedule-${createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 12)}`
       : action === "inspect" ? undefined : explicitScheduleId;
   // `--agent` sends the prompt to an agent that exists instead of starting one.
   const sendsToAgent = action === "put" && Boolean(opts.agentSpecified);
@@ -130,10 +135,6 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     (Boolean(opts.credentialReference) !== Boolean(opts.credentialGeneration));
   if (invalid) fail(subcommandUsage(sub));
 
-  const idempotencyKey = action === "inspect" ? opts.rest[1] : ["put", "delete", "run_once"].includes(action)
-    ? opts.idempotencyKey ||
-      `schedule-${action}-${randomUUID().replaceAll("-", "").slice(0, 12)}`
-    : undefined;
   if (action !== "inspect") announceRetryKey(idempotencyKey, opts);
   const { collectScheduleCommand, errorReport } = await import("./schedule-client.mjs");
   const { wholeProjectId } = await import("./project-selector.mjs");
