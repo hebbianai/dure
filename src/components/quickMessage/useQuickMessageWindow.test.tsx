@@ -28,6 +28,57 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 }));
 vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
 
+const dictationIpc = vi.hoisted(() => ({
+	recording: null as number | null,
+	calls: [] as string[],
+	startGate: null as { resolve(): void; reject(code: string): void } | null,
+	holdStart: false,
+	reset() {
+		dictationIpc.recording = null;
+		dictationIpc.calls.length = 0;
+		dictationIpc.startGate = null;
+		dictationIpc.holdStart = false;
+	},
+}));
+vi.mock("@/lib/ipc/dictation", () => ({
+	dictationStatus: async () => ({
+		model: "ready",
+		modelBytes: 1,
+		onGraphicsChip: true,
+		receivedBytes: 0,
+		downloadFailure: null,
+		recording: dictationIpc.recording,
+		level: 0.4,
+		ended: null,
+	}),
+	dictationModelDownload: async () => undefined,
+	dictationStart: (turn: number) => {
+		dictationIpc.calls.push("start");
+		if (!dictationIpc.holdStart) {
+			dictationIpc.recording = turn;
+			return Promise.resolve();
+		}
+		return new Promise<void>((resolve, reject) => {
+			dictationIpc.startGate = {
+				resolve: () => {
+					dictationIpc.recording = turn;
+					resolve();
+				},
+				reject,
+			};
+		});
+	},
+	dictationCancel: async () => {
+		dictationIpc.calls.push("cancel");
+		dictationIpc.recording = null;
+	},
+	dictationFinish: async () => {
+		dictationIpc.calls.push("finish");
+		dictationIpc.recording = null;
+		return { text: "hello from mic", language: "en" };
+	},
+}));
+
 import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
 import { useQuickMessageWindow } from "@/components/quickMessage/useQuickMessageWindow";
 
@@ -523,5 +574,40 @@ describe("off Linux, the box's window is left to the system (#3098)", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
 		fireEvent.change(picker, { target: { files: [] } });
 		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
+	});
+});
+
+describe("dictation opening in the quick message box (#4878)", () => {
+	const mic = () => document.querySelector<HTMLButtonElement>('[data-slot="chat-composer-dictation"]') as HTMLButtonElement;
+
+	beforeEach(() => {
+		setDesktopPlatform("macos");
+		dictationIpc.reset();
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+	});
+
+	afterEach(() => {
+		Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
+	});
+
+	it("stays open on macOS when the microphone permission prompt takes focus while opening, never calls setFocus, and hides on a later focus loss", async () => {
+		dictationIpc.holdStart = true;
+		await shownInFront();
+		fireEvent.click(mic());
+		await settleQuickWindow();
+		expect(dictationIpc.calls).toEqual(["start"]);
+		// The system permission prompt takes focus away from the panel.
+		await personInQuickBox(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// Allow resolves dictation_start; native panel::take_keys restores focus without setFocus().
+		await act(async () => dictationIpc.startGate?.resolve());
+		await settleQuickWindow();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
+		await personInQuickBox(true);
+		expect(mic().getAttribute("aria-pressed")).toBe("true");
+		// A later real focus loss hides the box normally.
+		await personInQuickBox(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
 	});
 });

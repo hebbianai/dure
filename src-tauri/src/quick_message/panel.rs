@@ -199,6 +199,27 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_returning_to_the_app_under_a_clicked_box_or_to_this_app_gives_the_box_its_keys_back()
+    {
+        // Clicked in the box over App 1 (Own came forward), then a permission
+        // prompt took the front and gave it back to App 1.
+        let mut front = over(Owner::App, 1);
+        front.box_shows();
+        assert_eq!(front.came(Owner::Own, 9), Came::Stays);
+        assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
+        assert_eq!(front.came(Owner::App, 1), Came::Back);
+        // Going from that helper to a third app still leaves the box.
+        assert_eq!(front.came(Owner::Own, 9), Came::Stays);
+        assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
+        assert_eq!(front.came(Owner::App, 2), Came::Left);
+        // Over App 1, a helper giving the front to this app still returns to the box.
+        let mut front = over(Owner::App, 1);
+        front.box_shows();
+        assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
+        assert_eq!(front.came(Owner::Own, 9), Came::Back);
+    }
+
+    #[test]
     fn going_from_a_helper_to_a_third_app_leaves_the_box() {
         let mut front = over(Owner::App, 1);
         assert_eq!(front.came(Owner::Helper, 5), Came::Stays);
