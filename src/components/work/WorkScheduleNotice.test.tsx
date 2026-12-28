@@ -16,7 +16,7 @@ vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({ sendNativeAgentPrompt: vi.fn(
 
 afterEach(() => {
 	cleanup();
-	useStore.setState({ sessionScheduleNotices: {}, sessionAgentRuntimeState: {} });
+	useStore.setState({ agents: [], sessionScheduleNotices: {}, sessionAgentRuntimeState: {} });
 	vi.resetAllMocks();
 });
 
@@ -67,6 +67,7 @@ it("says that the word to go on was missed only until the agent has worked (#462
 	// An interrupted turn leaves no trace on the Host: it stays told.
 	now({});
 	expect(shown()).toBeDefined();
+	useStore.setState({ agents: [agent] });
 	const unwatch = watchToldNotices();
 	now({ activity: "working" });
 	unwatch();
