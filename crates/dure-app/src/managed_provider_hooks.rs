@@ -323,8 +323,7 @@ pub fn managed_hook_integration_v1(
                 .chain(launch.retired_variables.iter().copied())
                 .chain(EXTENSION_LAUNCHES.iter().flat_map(|other| {
                     other.beside.iter().flat_map(|step| {
-                        std::iter::once(step.orchestration)
-                            .chain(step.legacy_orchestration.into_iter())
+                        std::iter::once(step.orchestration).chain(step.legacy_orchestration)
                     })
                 }))
                 .collect::<Vec<_>>()
@@ -387,10 +386,7 @@ pub fn managed_hook_integration_v1(
                     let (before, after) = if launch.plugin_argument.is_some() {
                         (select, String::new())
                     } else {
-                        (
-                            String::new(),
-                            format!("if {ok_status}; then\n{select}fi\n"),
-                        )
+                        (String::new(), format!("if {ok_status}; then\n{select}fi\n"))
                     };
                     let resume = step.resume_flag.map_or_else(
                         || "conversation=\n".to_owned(),
@@ -875,7 +871,10 @@ mod tests {
                 .env("DURE_CURSOR_HOOK_V2_PATH", "/inherited/reporter")
                 .env("DURE_CURSOR_HOOK_PATH", "/older/channel/reporter")
                 .env("DURE_CURSOR_ORCHESTRATION", "inherited-cursor")
-                .env("DURE_ANTIGRAVITY_ORCHESTRATION_V2", "inherited-antigravity-v2")
+                .env(
+                    "DURE_ANTIGRAVITY_ORCHESTRATION_V2",
+                    "inherited-antigravity-v2",
+                )
                 .env("DURE_ANTIGRAVITY_ORCHESTRATION", "inherited-antigravity")
                 .env("EXPECTED_INBOX", expected)
                 .output()

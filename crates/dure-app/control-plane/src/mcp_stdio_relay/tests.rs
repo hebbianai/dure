@@ -202,7 +202,14 @@ fn launch_env_options_validate_variable_names_and_reject_mixing_modes() {
             "--retired-env",
             "B",
         ],
-        vec!["--launch-env", "A", "--marker-env", "B", "--marker-env", "B"],
+        vec![
+            "--launch-env",
+            "A",
+            "--marker-env",
+            "B",
+            "--marker-env",
+            "B",
+        ],
         vec!["--launch-env", "A", "--node", "/bin/node"],
     ] {
         assert!(parse(&invalid).is_err(), "{invalid:?}");
@@ -267,7 +274,10 @@ fn launch_env_selection_stays_inert_outside_dure_and_for_older_versions() {
         "mcp": { "command": "/opt/dure/bin/dure-control-plane", "args": ["mcp-stdio-relay"] }
     }))
     .unwrap();
-    for retired in ["DURE_ANTIGRAVITY_ORCHESTRATION", "DURE_ANTIGRAVITY_HOOK_PATH"] {
+    for retired in [
+        "DURE_ANTIGRAVITY_ORCHESTRATION",
+        "DURE_ANTIGRAVITY_HOOK_PATH",
+    ] {
         let selection = pick(&[
             ("HMUX_SESSION_ID", secret),
             (retired, secret),

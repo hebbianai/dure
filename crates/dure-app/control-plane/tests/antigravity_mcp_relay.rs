@@ -1,8 +1,9 @@
 #![cfg(unix)]
-//! Verifies that Antigravity's installed `dure-inbox-v2` plugin invokes
-//! `dure-control-plane mcp-stdio-relay --launch-env ...` directly, starts no
-//! Node process outside or inside a dormant Dure session, replaces itself with
-//! the selected server via `exec`, and stays inert outside Dure.
+//! Integration tests (`antigravity_mcp_relay`) verifying that Antigravity's
+//! installed `dure-inbox-v2` plugin invokes `dure-control-plane mcp-stdio-relay
+//! --launch-env ...` directly, starts no Node process outside or inside a
+//! dormant Dure session, replaces itself with the selected server via `exec`,
+//! and stays inert outside Dure.
 
 use serde_json::{Value, json};
 use std::{
@@ -146,7 +147,12 @@ fn installed_antigravity_plugin_runs_native_relay_without_starting_node() {
     let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
     let list_tools = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string();
     let ping = json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}).to_string();
-    let conversation = [init.clone(), initialized.clone(), list_tools.clone(), ping.clone()];
+    let conversation = [
+        init.clone(),
+        initialized.clone(),
+        list_tools.clone(),
+        ping.clone(),
+    ];
 
     // 1. Outside Dure (no PATH, no Dure variables): offers no tools, writes nothing, starts no Node.
     let (code, answers, stderr) = talk(
@@ -160,7 +166,10 @@ fn installed_antigravity_plugin_runs_native_relay_without_starting_node() {
     );
     assert_eq!(code, Some(0), "stderr={stderr}");
     assert_eq!(stderr, "");
-    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "dure-orchestration");
+    assert_eq!(
+        answers[0]["result"]["serverInfo"]["name"],
+        "dure-orchestration"
+    );
     assert_eq!(answers[1]["result"], json!({ "tools": [] }));
     assert_eq!(answers[2]["result"], json!({}));
     assert_eq!(fs::read_dir(&dure_home).unwrap().count(), 0);
@@ -253,7 +262,10 @@ fn installed_antigravity_plugin_runs_native_relay_without_starting_node() {
     );
     assert_eq!(code, Some(0), "stderr={stderr}");
     assert_eq!(stderr, "");
-    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "dure-orchestration");
+    assert_eq!(
+        answers[0]["result"]["serverInfo"]["name"],
+        "dure-orchestration"
+    );
     let tool_names: Vec<&str> = answers[1]["result"]["tools"]
         .as_array()
         .unwrap()

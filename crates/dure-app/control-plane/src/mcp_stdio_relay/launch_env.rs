@@ -91,7 +91,8 @@ impl LaunchEnvOptions {
                 return Err(invalid("invalid or duplicate relay argument"));
             }
         }
-        let launch_env = launch_env.ok_or_else(|| invalid("missing launch environment variable"))?;
+        let launch_env =
+            launch_env.ok_or_else(|| invalid("missing launch environment variable"))?;
         if retired_env.contains(&launch_env) || marker_env.contains(&launch_env) {
             return Err(invalid("duplicate relay environment variable"));
         }
@@ -328,7 +329,7 @@ fn exec_selected(server: &SelectedServer) -> io::Result<()> {
 
 pub(super) fn run_from_arguments(arguments: impl Iterator<Item = String>) -> io::Result<()> {
     let options = LaunchEnvOptions::parse(arguments)?;
-    match select_server(&options, |name| std::env::var_os(name))? {
+    match select_server(&options, std::env::var_os)? {
         LaunchSelection::Selected(server) => exec_selected(&server),
         LaunchSelection::NoTools { note } => {
             if let Some(note) = note {
