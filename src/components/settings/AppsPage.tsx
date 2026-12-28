@@ -9,7 +9,7 @@ import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 
@@ -60,10 +60,14 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 	const granted = options.filter(option => option.granted);
 	const available = options.filter(option => !option.granted);
 	const grant = confirm?.grant;
-	const selected = granted.map(option => option.label).join(", ");
+	const selected = granted.map(option => option.label);
+	const expired = issues && needsSignIn;
+	const shown = selected.length > 2
+		? [...selected.slice(0, 2), t("settings.issues.more", { count: selected.length - 2 })]
+		: selected;
 	const disconnect = issues
 		? t("settings.issues.disconnect", { name })
-		: `${selected ? t("settings.mail.disconnectProjects", { projects: selected }) : t("settings.mail.disconnectEmpty")} ${t("settings.mail.revoke", { name })}`;
+		: `${selected.length ? t("settings.mail.disconnectProjects", { projects: listOf(selected) }) : t("settings.mail.disconnectEmpty")} ${t("settings.mail.revoke", { name })}`;
 	return (
 		<section aria-label={name} className="flex min-w-0 flex-col gap-3 border-t pt-5 text-xs [overflow-wrap:anywhere]">
 			<SettingRow title={name} desc={issues ? issuesHost : name !== address && address}>
@@ -100,7 +104,9 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 					)}
 					{needsSignIn && (
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<span className="text-status-warn">{t(issues ? "settings.issues.ended" : "settings.mail.ended")}</span>
+							<span className="text-status-warn">{issues && shown.length
+								? t("settings.issues.endedProjects", { projects: listOf(shown) })
+								: t(issues ? "settings.issues.ended" : "settings.mail.ended")}</span>
 							<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_reconnect", id })}>
 								{t("agents.signIn.again")}
 							</Button>
@@ -108,9 +114,9 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 					)}
 				</>
 			)}
-			{!confirm && (
+			{!confirm && !expired && (
 				<div className="flex flex-wrap items-center gap-2">
-					{!selected && <span className="text-muted-foreground">{t("settings.apps.none")}</span>}
+					{!selected.length && <span className="text-muted-foreground">{t("settings.apps.none")}</span>}
 					{granted.map(({ key, label, project }) => (
 						<span key={key} className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
 							<span className={recovering ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
@@ -122,7 +128,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 							)}
 						</span>
 					))}
-					{!recovering && !(issues && needsSignIn) && available.length > 0 && (
+					{!recovering && available.length > 0 && (
 						<DropdownMenu>
 							<DropdownMenuTrigger asChild>
 								<Button size="xs" variant="ghost" disabled={disabled}><Plus />{t("settings.mail.add")}</Button>

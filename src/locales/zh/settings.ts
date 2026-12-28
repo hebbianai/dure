@@ -9,6 +9,8 @@ export const settings: Record<string, string> = {
 	"settings.issues.grant": "{project} 中的智能体可以在这台电脑的私密终端会话中搜索和阅读 {address} 中的问题。问题内容可能误导智能体，智能体也可能将阅读的内容分享给其他项目。要添加 {project} 吗？",
 	"settings.issues.disconnect": "所有项目都将失去对 {name} 中问题的访问权限。要断开与 {name} 的连接吗？",
 	"settings.issues.ended": "登录已过期。请重新登录，然后重新选择可以阅读问题的项目。",
+	"settings.issues.endedProjects": "登录已过期，{projects} 无法阅读问题。请重新登录，然后重新选择项目。",
+	"settings.issues.more": "其他 {count} 个项目",
 	"settings.issues.renewal": "无法保存更新后的登录信息。请在退出 Dure 前解锁系统密钥库并重试。",
 	"settings.issues.missingSignIn": "找不到保存的登录信息，无法撤销对 {address} 的访问权限。请在问题跟踪器中撤销访问权限。",
 	"settings.apps.unsaved": "无法保存更改。重启后访问权限可能会恢复。请解锁系统密钥库并重试。",

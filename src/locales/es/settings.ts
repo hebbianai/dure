@@ -9,6 +9,8 @@ export const settings: Record<string, string> = {
 	"settings.issues.grant": "Los agentes de {project} podrán buscar y leer incidencias de {address} en sesiones privadas de terminal de este equipo. Las incidencias pueden engañar a los agentes y estos pueden compartir lo que lean con otros proyectos. ¿Añadir {project}?",
 	"settings.issues.disconnect": "Todos los proyectos perderán el acceso a las incidencias de {name}. ¿Desconectar {name}?",
 	"settings.issues.ended": "Tu sesión ha caducado. Cuando vuelvas a iniciar sesión, vuelve a elegir los proyectos que podrán leer incidencias.",
+	"settings.issues.endedProjects": "La sesión ha caducado y ya no se pueden leer incidencias desde {projects}. Cuando vuelvas a iniciar sesión, elige de nuevo los proyectos.",
+	"settings.issues.more": "{count} más",
 	"settings.issues.renewal": "No se pudo guardar la sesión renovada. Desbloquea el almacén de claves del sistema y vuelve a intentarlo antes de salir de Dure.",
 	"settings.issues.missingSignIn": "No se encontró el inicio de sesión guardado y no se pudo revocar el acceso a {address}. Revócalo en tu servicio de seguimiento de incidencias.",
 	"settings.apps.unsaved": "No se pudo guardar el cambio. El acceso podría restablecerse al reiniciar. Desbloquea el almacén de claves del sistema y vuelve a intentarlo.",

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppsPage } from "@/components/settings/AppsPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { mailProjectOptions, mailSupported } from "@/lib/ipc/mailConnections";
 
 const { invoke, open, listen } = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listen: vi.fn() }));
@@ -308,8 +308,9 @@ describe("Apps › Issue tracker", () => {
 	it("displays the new workspace without reusing grants when signing in again", async () => {
 		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, needsSignIn: true }] });
 		show();
-		await screen.findByText(t("settings.issues.ended"));
-		await screen.findByText("Garden");
+		await screen.findByText(t("settings.issues.endedProjects", { projects: "Garden" }));
+		expect(screen.queryByText("Garden")).toBeNull();
+		expect(screen.queryByRole("button", { name: t("settings.mail.remove", { project: "Garden" }) })).toBeNull();
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.another"))).toBeNull();
 		action.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, name: "Lake", address: "Lake", projects: [] }] });
@@ -318,6 +319,15 @@ describe("Apps › Issue tracker", () => {
 		expect(action).toHaveBeenCalledWith("mail_reconnect", { id: tracker.id });
 		expect(screen.queryByText("Garden")).toBeNull();
 		expect(screen.getByText(t("settings.apps.none"))).toBeTruthy();
+	});
+
+	it("summarizes previous projects only in the expired warning", async () => {
+		const projects = [garden, studio, { ...garden, id: "a" }, { ...garden, id: "b" }];
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, projects, needsSignIn: true }] });
+		show();
+		const names = listOf(["Garden", "Studio", t("settings.issues.more", { count: 2 })]);
+		await screen.findByText(t("settings.issues.endedProjects", { projects: names }));
+		expect(screen.queryByText("Garden")).toBeNull();
 	});
 
 	it("offers to save a renewed sign-in without blocking disconnect", async () => {

@@ -9,6 +9,8 @@ export const settings: Record<string, string> = {
 	"settings.issues.grant": "{project} のエージェントが、このコンピュータの非公開ターミナルセッションで {address} の課題を検索して読めます。課題の内容がエージェントを誤った行動に誘導したり、エージェントが読んだ内容を他のプロジェクトと共有したりする可能性があります。{project} を追加しますか？",
 	"settings.issues.disconnect": "すべてのプロジェクトが {name} の課題にアクセスできなくなります。{name} の接続を解除しますか？",
 	"settings.issues.ended": "ログインの有効期限が切れました。もう一度ログインした後、課題を読めるプロジェクトを選び直してください。",
+	"settings.issues.endedProjects": "ログインの有効期限が切れたため、{projects} で課題を読めません。もう一度ログインした後、プロジェクトを選び直してください。",
+	"settings.issues.more": "ほか {count} 件",
 	"settings.issues.renewal": "更新したログイン情報を保存できませんでした。Dure を終了する前に、システムのキーストアのロックを解除して再試行してください。",
 	"settings.issues.missingSignIn": "保存したログイン情報が見つからず、{address} へのアクセスを取り消せませんでした。課題トラッカーでアクセスを取り消してください。",
 	"settings.apps.unsaved": "変更を保存できませんでした。再起動時にアクセス権が戻る可能性があります。システムのキーストアのロックを解除して再試行してください。",

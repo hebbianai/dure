@@ -9,6 +9,8 @@ export const settings: Record<string, string> = {
 	"settings.issues.grant": "{project}의 에이전트가 이 컴퓨터의 비공개 터미널 세션에서 {address}의 이슈를 검색하고 읽을 수 있습니다. 이슈가 에이전트를 속일 수 있고, 에이전트가 읽은 내용을 다른 프로젝트에 전달할 수 있습니다. {project} 프로젝트를 추가할까요?",
 	"settings.issues.disconnect": "모든 프로젝트가 {name}의 이슈에 접근할 수 없게 됩니다. {name} 연결을 해제할까요?",
 	"settings.issues.ended": "로그인이 만료되었습니다. 다시 로그인한 뒤 이슈를 읽을 수 있는 프로젝트를 다시 선택하세요.",
+	"settings.issues.endedProjects": "로그인이 만료되어 {projects}에서 이슈를 읽을 수 없습니다. 다시 로그인한 뒤 프로젝트를 다시 선택하세요.",
+	"settings.issues.more": "그 외 {count}개",
 	"settings.issues.renewal": "갱신된 로그인 정보를 저장하지 못했습니다. Dure를 종료하기 전에 시스템 키 저장소의 잠금을 해제하고 다시 시도하세요.",
 	"settings.issues.missingSignIn": "저장된 로그인 정보가 없어 {address} 접근 권한을 해제하지 못했습니다. 이슈 트래커에서 권한을 해제하세요.",
 	"settings.apps.unsaved": "변경 사항을 저장하지 못해 재시작하면 접근 권한이 복원될 수 있습니다. 시스템 키 저장소의 잠금을 해제하고 다시 시도하세요.",

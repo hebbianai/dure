@@ -12,6 +12,8 @@ export const settingsEnglishTranslations = {
 	"settings.issues.grant": "Agents in {project} can search and read issues in {address} in private terminal sessions on this computer. Issues can mislead agents, and agents can share what they read with other projects. Add {project}?",
 	"settings.issues.disconnect": "All projects will lose access to issues in {name}. Disconnect {name}?",
 	"settings.issues.ended": "Your sign-in ended. After signing in again, choose which projects can read issues.",
+	"settings.issues.endedProjects": "Your sign-in ended, so {projects} can’t read issues. Choose projects again after signing in.",
+	"settings.issues.more": "{count} more",
 	"settings.issues.renewal": "Dure couldn't save the renewed sign-in. Unlock the system key store and retry before quitting.",
 	"settings.issues.missingSignIn": "Dure couldn’t revoke access to {address} because the saved sign-in was missing. Revoke access in your issue tracker.",
 	"settings.apps.unsaved": "Dure couldn’t save this change. Access may return on restart. Unlock the system key store and try again.",
