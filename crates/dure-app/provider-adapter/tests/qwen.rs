@@ -44,27 +44,84 @@ fn qwen_default_requires_approval_instead_of_inheriting_auto_mode() {
 }
 
 #[test]
+#[cfg(not(windows))]
 fn managed_briefs_wait_for_the_editor_on_fresh_and_resumed_launches() {
     use dure_provider_adapter::{
         NativeProviderLaunch, native_provider_command_with_initial_prompt,
     };
-    let provider = ProviderIdV1::new("qwen-code").unwrap();
-    for conversation in [None, Some("conversation-1")] {
-        assert_eq!(
-            NativeProviderLaunch::Managed.prompt_target(&provider, conversation),
-            Some(dure_app::AgentProviderPromptTargetV1::ProviderEvent)
-        );
-        let command = vec!["/fixture/launcher".into(), "/fixture/qwen".into()];
-        assert_eq!(
-            native_provider_command_with_initial_prompt(
+    for provider in ["qwen-code", "pi"] {
+        let provider = ProviderIdV1::new(provider).unwrap();
+        for conversation in [None, Some("conversation-1")] {
+            assert_eq!(
+                NativeProviderLaunch::Managed.prompt_target(&provider, conversation),
+                Some(dure_app::AgentProviderPromptTargetV1::ProviderEvent)
+            );
+            let command = vec!["/fixture/launcher".into(), "/fixture/program".into()];
+            assert_eq!(
+                native_provider_command_with_initial_prompt(
+                    &provider,
+                    conversation,
+                    command,
+                    "Review 'quoted'\n한글"
+                )
+                .unwrap_err()
+                .as_str(),
+                "initial_prompt_launch_unsupported"
+            );
+        }
+    }
+}
+
+/// Without the hook nobody says when the editor takes a brief, so the Host
+/// would hold it for good.
+#[test]
+#[cfg(windows)]
+fn a_managed_launch_without_the_hook_carries_the_brief() {
+    use dure_provider_adapter::{
+        NativeProviderLaunch, native_provider_command_with_initial_prompt,
+    };
+    let prompt = "Review 'quoted'\n한글";
+    for (provider, tail) in [
+        ("qwen-code", vec!["--prompt-interactive", prompt]),
+        ("pi", vec!["\nReview 'quoted'\n한글"]),
+    ] {
+        let provider = ProviderIdV1::new(provider).unwrap();
+        for conversation in [None, Some("conversation-1")] {
+            assert_eq!(
+                NativeProviderLaunch::Managed.prompt_target(&provider, conversation),
+                Some(dure_app::AgentProviderPromptTargetV1::LaunchArgument)
+            );
+            let command = vec!["program".to_string()];
+            let command = native_provider_command_with_initial_prompt(
                 &provider,
                 conversation,
                 command,
-                "Review 'quoted'\n한글"
+                prompt,
             )
-            .unwrap_err()
-            .as_str(),
-            "initial_prompt_launch_unsupported"
+            .unwrap();
+            assert_eq!(command[1..], tail);
+        }
+    }
+}
+
+/// Pi reads the first letter of an argument to tell an option, a file and a
+/// message apart, and a message that is one word could name a command.
+#[test]
+fn a_brief_on_pis_command_line_is_only_ever_a_message() {
+    for prompt in ["-v", "--help", "@README.md explain", "install", "say hello"] {
+        let plan = native_provider_launch_plan_with_initial_prompt(
+            &ProviderIdV1::new("pi").unwrap(),
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Exact("conversation-1"),
+            Some(prompt),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            plan.arguments,
+            ["--session", "conversation-1", &format!("\n{prompt}")]
         );
     }
 }

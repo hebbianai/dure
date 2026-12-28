@@ -259,20 +259,28 @@ describe("providerInstallCommand", () => {
 		}
 	});
 
-	it("offers no installer on Windows for a program Dure couldn't start afterwards", () => {
+	it("offers no installer on Windows for an agent that can't run there yet", () => {
 		const offered = missingProviderInstallCommands(
 			[...INSTALLABLE_PROVIDER_IDS],
 			[],
 			"windows",
 		).map(({ provider }) => provider);
-		expect(offered).toEqual(["claude", "kimi", "hermes", "antigravity"]);
+		expect(offered).toEqual([
+			"claude",
+			"kimi",
+			"gemini",
+			"pi",
+			"hermes",
+			"qwen-code",
+			"antigravity",
+		]);
 		expect(offeredProviderInstallCommand("codex", "windows")).toBeUndefined();
 		expect(offeredProviderInstallCommand("codex", "macos")).toBe(
 			providerInstallCommand("codex", "macos"),
 		);
 	});
 
-	it("offers Codex's installer on Windows when a start in its cloud misses the program", () => {
+	it("offers the installer on Windows when a start misses the program, Codex's for its cloud too", () => {
 		const missed = (provider: "codex" | "gemini") =>
 			providerInstallGuidanceForRun(
 				{
@@ -283,7 +291,7 @@ describe("providerInstallCommand", () => {
 				"windows",
 			)?.command;
 		expect(missed("codex")).toBe(providerInstallCommand("codex", "windows"));
-		expect(missed("gemini")).toBeUndefined();
+		expect(missed("gemini")).toBe(providerInstallCommand("gemini", "windows"));
 	});
 
 	it("offers Cursor's official POSIX installer and verifies its installed command", () => {

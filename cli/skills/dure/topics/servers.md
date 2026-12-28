@@ -195,8 +195,18 @@ dure runs response AGENT_ID --backend ID        # its whole last answer
 dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 ```
 
-`dure send` reaches it once the app lists it, and
-`dure send --backend ID AGENT_ID TEXT` reaches it before that. Either way the
+Before relying on two-way messages, check the receiving end in each direction.
+For a running terminal agent, `dure send --backend ID AGENT_ID TEXT` needs its
+inbox, even if you omit `--track`. For providers with an installable inbox
+integration, check the server with
+`dure integration status --global --provider PROVIDER --remote --backend ID`.
+If missing, a person can approve the global integration before starting a
+session. Signing in and turning on messages do not install it. An inbox can
+still be opening when the Run starts. For replies to the parent, check
+`dure profiles messages ID` on the computer that started the Run. A child
+result can arrive even if a separate message to the parent did not.
+
+Once the app lists the agent, you can also use `dure send` by name. Either way the
 message names the agent that sends it as `SENDER_ID on client COMPUTER_ID`
 there, and introduces that agent to that backend once it took the message. It
 ends with the send that answers it from there: `dure send SENDER_SHORT_ID TEXT`,

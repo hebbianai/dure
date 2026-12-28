@@ -92,6 +92,7 @@
       "agent_secret.send_first.v1",
       "agent_secret.until.v1",
       "agent_secret.send_first_until.v1",
+      "apps.read.v1",
       "agent_spawn.account_choice.v1",
       "agent_spawn.account_choice.v2",
       "agent_spawn.account_choice.v3",
