@@ -655,21 +655,25 @@ async fn a_notice_queued_after_a_message_of_it_was_deleted_waits_without_that_me
 }
 
 /// A provider that keeps ending writes rows while the notice waits, more
-/// than the store reads at once. The notice still goes on without a message
-/// deleted then: its turn is read from where it began, not from the
-/// conversation's newest rows (#5068).
+/// than the store reads at once, in a conversation that was as long before
+/// the turn. The notice still goes on without a message deleted then: its
+/// turn is read where it stands, not from either end of the conversation
+/// (#5068).
 #[tokio::test]
 async fn a_notice_whose_cut_lies_far_back_still_goes_on_without_a_message_deleted_since() {
     let session = session();
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("far-back-notice.sqlite")).await;
+    let said = |sequence: i64| AgentTimelineItemBodyV1::Error {
+        code: "provider_error".into(),
+        message: format!("the provider said so ({sequence})"),
+    };
+    for sequence in 1..=300 {
+        host_records(&store, 1, sequence, said(sequence)).await;
+    }
     let (whole, behind) = notice_of_a_cut_waits(&store, None, false, false).await;
     for sequence in 2..=300 {
-        let said = AgentTimelineItemBodyV1::Error {
-            code: "provider_error".into(),
-            message: format!("the provider ended again ({sequence})"),
-        };
-        host_records(&store, 2, sequence, said).await;
+        host_records(&store, 2, sequence, said(sequence)).await;
     }
     assert_eq!(waiting_words(&store).await, [words(&whole), words(&behind)]);
 
