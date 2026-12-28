@@ -69,6 +69,8 @@ that (runtime.projectionContext.lastStart in --json).
 For Claude and Codex it names the model and effort the agent's latest turn ran on, as
 the provider recorded them, and warns when that is not the model the agent is set to
 (turnModel in --json: latestTurn, selected, and differs for the warning).
+When the Host is gone and another agent runs the conversation, show names that
+agent instead of reporting its turn on the superseded Run (supersededBy in --json).
 It counts messages that wait behind a handover or may not have arrived (waitingMessages in --json).
 For a Run that did not launch, show names the launch state, the stage and the error, and says when it
 waits for the person to trust its folder (launch in --json). It prints the open, switch-account and

@@ -35,9 +35,9 @@ use event::{Count, Event, FileStep, Generation, LogField, OwnFile, SystemRefusal
 
 pub const LOG_FILE: &str = "backend.log";
 /// How long the same event again is only counted.
-const REPEAT_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub(crate) const REPEAT_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// The different events one window has lines for. More are only counted.
-const MAX_WINDOWS: usize = 64;
+pub(crate) const MAX_WINDOWS: usize = 64;
 /// The events that may wait for the writer.
 const QUEUE: usize = 256;
 /// The longest a backend that is ending waits for its last lines.
@@ -237,16 +237,16 @@ struct Window {
 }
 
 /// Turns events into lines of the log.
-struct Lines {
-    log: BoundedLog,
-    generation: Option<Generation>,
+pub(crate) struct Lines {
+    pub(crate) log: BoundedLog,
+    pub(crate) generation: Option<Generation>,
     /// Oldest first.
     windows: VecDeque<Window>,
     not_written: u64,
 }
 
 impl Lines {
-    fn new(log: BoundedLog) -> Self {
+    pub(crate) fn new(log: BoundedLog) -> Self {
         Self {
             log,
             generation: None,
@@ -255,7 +255,7 @@ impl Lines {
         }
     }
 
-    fn take(&mut self, event: Event, at: SystemTime, now: Instant) {
+    pub(crate) fn take(&mut self, event: Event, at: SystemTime, now: Instant) {
         self.settle(Some(now));
         if let Some(window) = self
             .windows
@@ -282,7 +282,7 @@ impl Lines {
 
     /// Writes the count of each event that came again in a window that ended
     /// by `now`, or in any window without one.
-    fn settle(&mut self, now: Option<Instant>) {
+    pub(crate) fn settle(&mut self, now: Option<Instant>) {
         while self
             .windows
             .front()
@@ -305,12 +305,12 @@ impl Lines {
 
     /// Whether a line can be written now: its file opens, and the count of
     /// what was lost before, if anything was, is written.
-    fn land(&mut self, at: SystemTime) -> bool {
+    pub(crate) fn land(&mut self, at: SystemTime) -> bool {
         self.write_lost(at);
         self.not_written == 0 && self.log.file().is_ok()
     }
 
-    fn write_lost(&mut self, at: SystemTime) {
+    pub(crate) fn write_lost(&mut self, at: SystemTime) {
         if self.not_written > 0 {
             let lost = event::events_not_written(Count(self.not_written));
             if self.append(&lost, at, 0) {
@@ -347,6 +347,3 @@ impl Lines {
         self.log.append(line.as_bytes()).is_ok()
     }
 }
-
-#[cfg(test)]
-mod tests;

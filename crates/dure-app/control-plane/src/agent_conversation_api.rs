@@ -23,6 +23,7 @@ use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationNotificationV1, AgentConversationService,
     AgentProviderCommandErrorV1, AgentProviderCommands,
 };
+use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::runtime_login_failures::{ReattachFailure, ReattachFailures, WaitsFor};
 use crate::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendDispatchError,
@@ -84,12 +85,14 @@ pub fn takes_input_origin(operation: &str, required_capabilities: &[String]) -> 
 pub struct ReadForm {
     version: u16,
     input_wait: bool,
+    pub(crate) selection: bool,
 }
 
 impl ReadForm {
     pub const V7: Self = Self {
         version: 7,
         input_wait: false,
+        selection: false,
     };
     pub const V8: Self = Self {
         version: 8,
@@ -120,6 +123,9 @@ impl ReadForm {
             Self::V7
         };
         Self {
+            selection: required_capabilities
+                .iter()
+                .any(|name| name == dure_phone_hub::agent_chat::SELECTION_CAPABILITY),
             input_wait: required_capabilities
                 .iter()
                 .any(|name| name == INPUT_WAIT_CAPABILITY),
@@ -1509,9 +1515,11 @@ async fn stream_subscription(
 // ([`AgentConversationApi::stops`]), and the login the latest failure is
 // about when moving to another account answers it. A client offers Stop
 // without the hint, and takes a failure for the login it first saw it on.
+// A selection lets the phone hub check a reading after a between-turn pick.
 pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
+    selection: bool,
 ) -> Result<(), AgentConversationApiErrorV1> {
     let Some(binding) = result
         .pointer("/read/page/binding")
@@ -1553,6 +1561,32 @@ pub(crate) async fn project_hints(
             }
         }
     }
+    if !selection {
+        return Ok(());
+    }
+    // A turn or a pick can hold the operation lock for minutes. Read the
+    // committed selection directly, including the next launch while at rest.
+    let selection = match agent_runtime_projection::read_from(&state.store, &binding.agent_id).await
+    {
+        Ok(AgentRuntimeObservedV1::Stable {
+            authority,
+            selection,
+        }) => Some((*authority, selection.model)),
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
+            let model = transition.intent.effective_launch_selection().model;
+            Some((transition.intent.source_authority, model))
+        }
+        _ => None,
+    };
+    // Only repeat the authority of this very page. Never expose a terminal
+    // binding or another conversation's selection.
+    if let Some((authority, model)) = selection
+        && let dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: current } =
+            &authority
+        && current.same_history_authority(&binding)
+    {
+        result["selection"] = json!({"authority": authority, "model": model});
+    }
     Ok(())
 }
 
@@ -1574,7 +1608,7 @@ pub(super) async fn handle_subscription(
                 .map_err(agent_conversation_api_error)?;
             subscription.initial = form.shape(subscription.initial);
             let mut result = json!({ "schemaVersion": 1, "read": subscription.initial });
-            project_hints(&state, &mut result)
+            project_hints(&state, &mut result, false)
                 .await
                 .map_err(agent_conversation_api_error)?;
             Ok((result, subscription))
