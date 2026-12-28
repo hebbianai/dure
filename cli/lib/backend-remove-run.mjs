@@ -59,11 +59,11 @@ export function removalToken(plan, now = Date.now()) {
 
 /** Throws unless `token` still holds, and spends it: a second use finds its
  * file there. The files of tokens that don't hold any more go. */
-function spend(token, environment, now) {
+function spend(token, { profileId, environment, now }) {
   const [, until, sum] = TOKEN.exec(token ?? "") ?? [];
-  if (until === undefined) throw new BackendRemoveError("backend_remove_token_invalid");
+  if (until === undefined) throw new BackendRemoveError("backend_remove_token_invalid", { profileId });
   const expires = Number.parseInt(until, 36);
-  if (!(expires > now && expires <= now + TOKEN_HOLDS_MS)) throw new BackendRemoveError("backend_remove_token_expired");
+  if (!(expires > now && expires <= now + TOKEN_HOLDS_MS)) throw new BackendRemoveError("backend_remove_token_expired", { profileId });
   const folder = join(appHome(environment), SPENT);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   for (const name of readdirSync(folder)) {
@@ -73,7 +73,7 @@ function spend(token, environment, now) {
   try {
     writeFileSync(join(folder, token), "", { flag: "wx", mode: 0o600 });
   } catch (error) {
-    if (error?.code === "EEXIST") throw new BackendRemoveError("backend_remove_token_spent");
+    if (error?.code === "EEXIST") throw new BackendRemoveError("backend_remove_token_spent", { profileId });
     throw error;
   }
   return { until, sum };
@@ -191,12 +191,12 @@ export async function removeBackend(
   { profileId, token },
   { environment = process.env, now = Date.now(), onStep = () => {}, ...given } = {},
 ) {
-  const { until, sum } = spend(token, environment, now);
+  const { until, sum } = spend(token, { profileId, environment, now });
   const plan = await planBackendRemoval({ profileId }, { environment, ...given });
   if (plan.refusal !== null) return plan;
   if (digest(plan, until) !== sum) throw new BackendRemoveError("backend_remove_plan_changed");
-  const report = await withPinnedProfileHost({ profileId }, { environment, ...given }, (host) =>
-    removeThere(host, plan, onStep));
+  const [report, destination] = await withPinnedProfileHost({ profileId }, { environment, ...given },
+    async (host) => [await removeThere(host, plan, onStep), host.profile.transport]);
   const release = ({ id, folder, uses }) => ({
     name: hostText(id), folder: hostText(folder),
     uses: records(uses).map(({ use, by }) => ({ use: hostText(use) ?? "", by: texts(by) })),
@@ -205,7 +205,7 @@ export async function removeBackend(
   // One that is gone here already is no failure: the report has what stays there.
   const profilesLeft = plan.here.profiles.filter((id) => {
     try {
-      removeSshProfile(id, { environment });
+      removeSshProfile(id, { environment }, destination);
       return false;
     } catch (error) {
       return error?.code !== "backend_profiles_selection_not_found";
@@ -248,7 +248,7 @@ export function formatBackendRemoved({ destination, removed, profilesLeft, keeps
       removed.profiles.length > 0
         ? `, and backend ${removed.profiles.length === 1 ? "profile" : "profiles"} ${removed.profiles.join(", ")} from this computer`
         : ""}.`,
-    ...profilesLeft.map((id) => `Backend profile ${id} couldn't be removed here. To remove it: dure profiles remove ${id}`),
+    ...profilesLeft.map((id) => `Backend profile ${id} couldn't be removed here. Check its destination with dure profiles show ${id} --json before removing it.`),
     ...(phones.length > 0 ? [`These phones can't reach it any more: ${phones.join(", ")}.`] : []),
     ...(untoldPhones.length > 0
       ? [`Not told yet, so they show it as unreachable until it's removed there: ${untoldPhones.join(", ")}.`]

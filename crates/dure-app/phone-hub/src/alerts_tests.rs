@@ -58,6 +58,10 @@ fn the_screens_event_is_sent_as_it_came() {
             "kind": "approval", "eventId": "hmux:s:7:attention:attention-3", "sessionId": "managed_1",
             "approval": { "attentionId": "attention-3", "terminalEpoch": "7" },
         }),
+        serde_json::json!({
+            "kind": "approval", "eventId": "event-1", "sessionId": "agent",
+            "chatApproval": {"interactionSessionId":"chat-1","requestId":"ask-2"},
+        }),
         serde_json::json!({ "kind": "failure", "eventId": "hmux:s:7:attention:f-1", "sessionId": "managed_1" }),
         serde_json::json!({ "kind": "input", "eventId": "hmux:s:7:attention:attention-4", "sessionId": "managed_1" }),
         serde_json::json!({
