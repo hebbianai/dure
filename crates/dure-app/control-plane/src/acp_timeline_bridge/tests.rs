@@ -95,6 +95,12 @@ impl Agent {
                 self.prompt = Some(id);
                 return Vec::new();
             }
+            "_dure/steer" if !self.open.is_empty() => {
+                return vec![
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "Answer it first"}}),
+                ];
+            }
+            "_dure/steer" => json!({}),
             other => panic!("unexpected ACP request {other}"),
         };
         vec![json!({"jsonrpc": "2.0", "id": id, "result": result})]
@@ -774,7 +780,7 @@ fn a_prompt_repeated_after_a_compaction_is_no_turn_of_its_own() {
             .iter()
             .map(|shown| update(shown)["params"].clone())
             .collect();
-        history::newest_turn(SESSION, replay.iter(), &HydratedTimeline::default())
+        history::newest_turn(SESSION, replay.iter(), &HydratedTimeline::default(), None)
     };
     assert_eq!(start(&replay), Some(0));
     replay.push(reply("d", "Gone"));
@@ -1754,6 +1760,206 @@ async fn a_reattach_takes_up_the_turn_the_agent_ran_while_nobody_listened() {
             "Assistant: Hello there",
         ]
     );
+}
+
+/// Sends message `number` into turn 1: its state, or the agent's refusal.
+async fn steer(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+    attached: &AttachedProviderConnection,
+    number: usize,
+) -> Result<AgentTurnEffectStateV1, String> {
+    let intent = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(format!("client-{number}")).unwrap(),
+        input: format!("Prompt {number}"),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    match service
+        .steer_turn(attached.commands.as_ref(), &intent, None)
+        .await
+    {
+        Ok(receipt) => Ok(receipt.state),
+        Err(crate::agent_conversation::AgentConversationErrorV1::Provider(refused)) => {
+            Err(refused.detail)
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Stops turn 1: the messages in it that the agent never read.
+async fn dropped_by_stop(
+    binding: &AgentInteractionBindingV1,
+    attached: &AttachedProviderConnection,
+) -> Value {
+    let stop = AgentInterruptTurnRequestV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("client-1").unwrap(),
+        interrupt_request_id: "stop-1".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    let stopped = attached.commands.interrupt_turn(binding, &stop).await;
+    stopped.unwrap()["cancelledClientMessageIds"].clone()
+}
+
+/// A Stop names a message the agent hadn't read. Where agy kept it all the
+/// same, its replay adds no second turn for it, though what the agent said
+/// before it was finished only after it was sent.
+#[tokio::test]
+async fn a_message_a_stop_dropped_is_named_and_shown_once() {
+    let (temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    acp.update(reply("m1", "Look"));
+    until(&service, &binding, |page| {
+        page.live_text.iter().any(|text| text.text == "Look")
+    })
+    .await;
+    let taken = steer(&service, &binding, &attached, 2).await;
+    assert_eq!(taken, Ok(AgentTurnEffectStateV1::Accepted));
+    acp.update(reply("m1", "ing"));
+    until(&service, &binding, |page| {
+        page.live_text.iter().any(|text| text.text == "Looking")
+    })
+    .await;
+    assert_eq!(
+        dropped_by_stop(&binding, &attached).await,
+        json!(["client-2"])
+    );
+    acp.end_prompt(json!({"result": {"stopReason": "cancelled"}}))
+        .await;
+    let page = until(&service, &binding, |page| !turn_ends(page).is_empty()).await;
+    let before = said(&page);
+    drop(acp);
+    drop(attached);
+
+    let binding = service
+        .binding(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = Agent {
+        replay: vec![
+            prompted("Prompt 1"),
+            reply("m1", "Looking"),
+            prompted("Prompt 2"),
+        ],
+        ..Agent::in_mode("default")
+    };
+    let (_acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "second.sock",
+        agent,
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let _attached = attached.unwrap();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(turn_ends(&page), ["TurnCanceled"]);
+    assert_eq!(said(&page), before);
+}
+
+/// The agent has read a message once it writes the next one.
+#[tokio::test]
+async fn a_stop_names_no_message_the_agent_read() {
+    let (_temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    let taken = steer(&service, &binding, &attached, 2).await;
+    assert_eq!(taken, Ok(AgentTurnEffectStateV1::Accepted));
+    acp.update(reply("m2", "Both"));
+    until(&service, &binding, |page| {
+        page.live_text.iter().any(|text| text.text == "Both")
+    })
+    .await;
+    assert_eq!(dropped_by_stop(&binding, &attached).await, json!([]));
+}
+
+/// A message sent while the agent works joins the turn, which its prompt's
+/// answer still ends. One the agent refuses waits for the next turn. After a
+/// reattach the replay tells the message as a prompt of its own, and what the
+/// agent said before it is not lost.
+#[tokio::test]
+async fn a_message_joins_the_running_turn() {
+    let (temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(reply("m1", "Look"));
+    until(&service, &binding, |page| {
+        page.live_text.iter().any(|text| text.text == "Look")
+    })
+    .await;
+    let steer = async |number: usize| steer(&service, &binding, &attached, number).await;
+    assert_eq!(steer(2).await, Ok(AgentTurnEffectStateV1::Accepted));
+    {
+        let agent = acp.agent();
+        let sent = agent.sent.iter().find(|m| m["method"] == "_dure/steer");
+        assert_eq!(
+            sent.unwrap()["params"],
+            json!({
+                "sessionId": SESSION,
+                "prompt": [{"type": "text", "text": "Prompt 2"}],
+                "joinsClientMessageId": "client-1",
+            })
+        );
+    }
+    acp.agent().open.push(permission(7));
+    assert_eq!(steer(3).await, Err("Answer it first".into()));
+    drop(acp);
+    drop(attached);
+
+    let binding = service
+        .binding(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = Agent {
+        replay: vec![
+            prompted("Prompt 1"),
+            reply("m1", "Looking"),
+            prompted("Prompt 2"),
+            reply("m2", "Both done"),
+        ],
+        receipts: BTreeMap::from([(
+            "client-1".into(),
+            json!({"status": "answered", "answer": {"result": {"stopReason": "end_turn"}}}),
+        )]),
+        ..Agent::in_mode("default")
+    };
+    let (_acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "second.sock",
+        agent,
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let _attached = attached.unwrap();
+    let page = until(&service, &binding, |page| !turn_ends(page).is_empty()).await;
+    assert_eq!(turn_ends(&page), ["TurnCompleted"]);
+    let said = said(&page);
+    for words in [
+        "User: Prompt 1",
+        "User: Prompt 2",
+        "Assistant: Looking",
+        "Assistant: Both done",
+    ] {
+        let times = said.iter().filter(|row| *row == words).count();
+        assert_eq!(times, 1, "{words}: {said:?}");
+    }
 }
 
 /// A conversation whose first runtime showed an approval in turn 1, and the
