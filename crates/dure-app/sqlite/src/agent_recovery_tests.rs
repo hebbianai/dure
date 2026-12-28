@@ -1007,6 +1007,7 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
     // Cross-provider automatic launch also avoids a provider whose login is in its last hour.
     let provider_rooms = [
         dure_app::ProviderLaunchRoomV1 {
+            superseded_sign_out_at_ms: None,
             provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
             account: Some(c.clone()),
             reading: Some((10.0, now)),
@@ -1017,6 +1018,7 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
             login_expires_at_ms: Some(now + 30 * 60 * 1000),
         },
         dure_app::ProviderLaunchRoomV1 {
+            superseded_sign_out_at_ms: None,
             provider_id: dure_app::ProviderIdV1::new("codex").unwrap(),
             account: None,
             reading: Some((50.0, now)),

@@ -65,7 +65,8 @@ describe("dure notify --replaces", () => {
       schemaVersion: 1, text: "The legend moved", sender: { agentId: "agent-1" }, attachments: ["file-1"], replaces: 3,
     });
     expect(sent.output.stdout).toBe("Kept for the person from Builder, with no notification: "
-      + "desktop not shown and phone not alerted (it replaces a message the person has not written after).\n"
+      + "desktop not shown and phone not alerted (it replaces a message the person has not written after)."
+      + " The person reads it in your conversation: don't send it again.\n"
       + "This is message 7; it replaces message 5, which is folded under it.\n");
   });
 
