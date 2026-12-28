@@ -152,6 +152,17 @@ pub fn existing_kinds() -> Vec<HubRequest> {
                 shown: None,
             },
         },
+        HubRequest::AgentChatAlertAnswerV1 {
+            box_id: id(),
+            agent_id: id(),
+            action_id: id(),
+            interaction_session_id: id(),
+            request_id: id(),
+            answer: AgentChatAnswer::Permission {
+                allow: false,
+                shown: None,
+            },
+        },
         HubRequest::AgentChatWatchV1 {
             box_id: id(),
             agent_id: id(),
@@ -177,11 +188,6 @@ pub fn existing_kinds() -> Vec<HubRequest> {
         HubRequest::SetAgentSettingV1 {
             agent_id: id(),
             setting: AgentSetting::NotificationsMuted { muted: true },
-        },
-        HubRequest::AgentContextV1 {
-            box_id: id(),
-            agent_id: id(),
-            request: dure_hub_protocol::agent_context::ContextRequest::Handover { action_id: id() },
         },
         HubRequest::RemoveAgentV1 {
             agent_id: id(),
@@ -334,7 +340,7 @@ mod tests {
             HubRequest::SecretV1 => 48,
             HubRequest::ResumeSessionV1 { .. } => 49,
             HubRequest::SettleFaultV1 { .. } => 50,
-            HubRequest::AgentContextV1 { .. } => 51,
+            HubRequest::AgentChatAlertAnswerV1 { .. } => 51,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

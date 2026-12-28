@@ -31,10 +31,16 @@ export interface NewInput {
 	permissionOverride?: "require_approvals" | "auto_edit" | "bypass_approvals";
 	/** Identity only. The hub constructs the backend's Run parent claim. */
 	parentClaim?: { agentId: string };
+	/** The phone named the cloud, so the computer may send the task there. */
+	cloudIfChosen?: true;
+	/** The key of the start that the cloud refused, whose task this one takes. */
+	insteadOf?: string;
 }
-export type NewDraft = Omit<NewInput, "schemaVersion" | "idempotencyKey"> & {
+export type NewDraft = Omit<NewInput, "schemaVersion" | "idempotencyKey" | "cloudIfChosen"> & {
 	hubId: string;
 	placeLabel?: string;
+	/** The person keeps this one task on the computer. */
+	here?: true;
 };
 export interface NewResult {
 	schemaVersion: 1;
@@ -63,6 +69,20 @@ export interface NewResult {
 	conversation: null | { conversation: string; seq: number };
 	/** Why Dure weighed the account; absent from an older computer. */
 	accountNotice?: LaunchNotice;
+	/** Where Dure sent the task; only a start that named the cloud gets it. */
+	placeNotice?: PlaceNotice;
+	/** Why the cloud surely has nothing of the task. */
+	cloudRefused?: string;
+}
+/** The place the computer chose at Send, with the account's own name. */
+export interface PlaceNotice {
+	kind: string;
+	why?: { reason: string; code?: string; files?: number; commits?: number; name?: string };
+	account?: string;
+	leftPercent?: number;
+	resetsAtMs?: number;
+	/** `owner/name` that the person chose the cloud for. */
+	setFor?: string;
 }
 /** An account Dure chose has its `name`; other reasons than `first` say no numbers. */
 export interface LaunchNotice {
@@ -84,6 +104,8 @@ export type NewAnswer<T> = { hub_agent_spawn_version: 1 } & (
 export interface NewOffer {
 	schemaVersion: 1;
 	projects: { projectId: string; name: string; pathHint: string }[];
+	/** The projects whose tasks use this provider's cloud when possible. */
+	cloudProjects?: string[];
 	agents: {
 		agentId: string;
 		name: string;
@@ -185,11 +207,11 @@ export function readNew(
 	return kept;
 }
 
-export function freezeNew(draft: NewDraft, key: string): NewAttempt {
-	const { hubId, placeLabel: _placeLabel, ...values } = draft;
+export function freezeNew(draft: NewDraft, key: string, cloudIfChosen?: true): NewAttempt {
+	const { hubId, placeLabel: _placeLabel, here: _here, ...values } = draft;
 	// Snapshot by value: later edits can never change what this key means.
 	const input: NewInput = JSON.parse(
-		JSON.stringify({ schemaVersion: 1, idempotencyKey: key, ...values }),
+		JSON.stringify({ schemaVersion: 1, idempotencyKey: key, ...values, cloudIfChosen }),
 	);
 	if (
 		new TextEncoder().encode(JSON.stringify(input)).byteLength >

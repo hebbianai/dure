@@ -724,7 +724,7 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
     before.started_hosts().started(generation.clone(), host);
     before.started_hosts().give(LEAD, &generation);
     let (root, mut state) = backend().await;
-    let socket = root.path().join("before-the-update.sock");
+    let socket = crate::fixture_stream::endpoint(root.path(), "before-the-update.sock");
     let stopping = json!({
         "schemaVersion": 1,
         "status": "stopping",
@@ -1045,7 +1045,6 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
     use crate::replacement::handover::{self, test_support};
     use crate::workflow_launch::HmuxWorkflowSessionLauncher;
     use crate::workflow_launch::started_hosts::Generation;
-    use std::os::unix::fs::PermissionsExt as _;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let (root, mut state) = backend().await;
     let launcher = HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
@@ -1055,7 +1054,10 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
     launcher.started_hosts().give(LEAD, &generation);
     state.credential_aware_workflow_launcher = Arc::new(launcher);
     // What the one replacing it was started for.
-    let identity = test_support::served_here(root.path(), &root.path().join("unused.sock"));
+    let identity = test_support::served_here(
+        root.path(),
+        &crate::fixture_stream::endpoint(root.path(), "unused.sock"),
+    );
     let target = BackendShutdownTarget {
         generation: "local-v1-22222222222222222222222222222222".into(),
         build_id: control_plane_build_id().into(),
@@ -1075,13 +1077,11 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
     };
     let durable = state.canonical_descriptor_path.parent().unwrap();
     let intents = durable.join("replacement-intents");
-    std::fs::create_dir_all(&intents).unwrap();
-    std::fs::set_permissions(&intents, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&intents).unwrap();
     let path = intents.join(format!("{}.json", state.descriptor.generation));
-    std::fs::write(&path, serde_json::to_vec(&intent).unwrap()).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&path, serde_json::to_vec(&intent).unwrap());
     let state = Arc::new(state);
-    let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+    let (mut client, server) = crate::fixture_stream::pair().await;
     let handled = tokio::spawn(handle_connection(Arc::clone(&state), server.into()));
     let body = json!({ "schemaVersion": 2, "mode": "replace", "target": target });
     let line = crate::replacement::request_line(

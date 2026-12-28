@@ -27,7 +27,7 @@ use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::permission::{Asks, PhonePermission};
-use super::server::ConnectionRegistration;
+use super::server::{self, ConnectionRegistration};
 use super::shown_text::{shown_provider_words, shown_token};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
@@ -205,6 +205,7 @@ pub enum ChatAction<'a> {
         turn_id: &'a str,
     },
     Answer {
+        expected_interaction_session_id: Option<&'a str>,
         request_id: &'a str,
         answer: &'a AgentChatAnswer,
         shows_chat_diffs: bool,
@@ -255,6 +256,14 @@ fn admitted(
     }
 }
 
+/// What the phone's greeting says it can take. A phone from before a field
+/// says nothing of it and gets the timeline it knows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PhoneTakes {
+    pub chat_diffs: bool,
+    pub chat_alerts: bool,
+}
+
 /// Answer one chat request as its frame, or `None` for any other request.
 ///
 /// Only this desktop's own box serves chat, and only with a sink. `route`
@@ -264,9 +273,9 @@ pub fn answer_request(
     route: impl Fn(&str) -> BoxRoute,
     request: &HubRequest,
     permission: &PhonePermission,
-    shows_chat_diffs: bool,
+    takes: PhoneTakes,
 ) -> Option<Result<Vec<u8>, FrameError>> {
-    answer_request_for_device(sink, route, request, permission, shows_chat_diffs, "", None)
+    answer_request_for_device(sink, route, request, permission, takes, "", None)
 }
 
 pub(crate) fn answer_request_for_device(
@@ -274,10 +283,11 @@ pub(crate) fn answer_request_for_device(
     route: impl Fn(&str) -> BoxRoute,
     request: &HubRequest,
     permission: &PhonePermission,
-    shows_chat_diffs: bool,
+    takes: PhoneTakes,
     device_id: &str,
     notices: Option<&crate::notice::NoticeStore>,
 ) -> Option<Result<Vec<u8>, FrameError>> {
+    let shows_chat_diffs = takes.chat_diffs;
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
         let is_send = matches!(action, ChatAction::Send { .. });
@@ -308,10 +318,15 @@ pub(crate) fn answer_request_for_device(
             before,
             limit,
         } => {
-            let result = match admit(box_id) {
+            let mut result = match admit(box_id) {
                 Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
+            if !takes.chat_alerts
+                && let Some(timeline) = &mut result.timeline
+            {
+                timeline.interaction_session_id = None;
+            }
             if before.is_none()
                 && result.outcome
                     == dure_hub_protocol::agent_chat::AgentChatTimelineOutcome::Timeline
@@ -362,6 +377,25 @@ pub(crate) fn answer_request_for_device(
             agent_id,
             action_id,
             ChatAction::Answer {
+                expected_interaction_session_id: None,
+                request_id,
+                answer,
+                shows_chat_diffs,
+            },
+        ),
+        HubRequest::AgentChatAlertAnswerV1 {
+            box_id,
+            agent_id,
+            action_id,
+            interaction_session_id,
+            request_id,
+            answer,
+        } => act(
+            box_id,
+            agent_id,
+            action_id,
+            ChatAction::Answer {
+                expected_interaction_session_id: Some(interaction_session_id),
                 request_id,
                 answer,
                 shows_chat_diffs,
@@ -387,25 +421,14 @@ pub(crate) fn serve_watch(
     route: BoxRoute,
     agent_id: &str,
     pace: WatchPace,
-    contexts: Option<&dyn crate::agent_context::AgentContexts>,
 ) {
     match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => crate::agent_context::serve(
-            connection,
-            Box::new(changes),
-            pace,
-            contexts,
-            crate::agent_context::Target::Chat(agent_id),
-            |signal, agent_load| {
-                watch::tell(
-                    out,
-                    encode_watch_event(&HubAgentChatWatchEvent {
-                        agent_load,
-                        ..HubAgentChatWatchEvent::signal(signal)
-                    }),
-                )
-            },
-        ),
+        Ok(changes) => server::serve_watch(connection, &changes, pace, |signal| {
+            watch::tell(
+                out,
+                encode_watch_event(&HubAgentChatWatchEvent::signal(signal)),
+            )
+        }),
         Err((code, detail)) => {
             let _ = watch::tell(
                 out,
@@ -905,12 +928,21 @@ impl AgentChatSink for BackendAgentChats {
                     asked.interrupt_turn(&bound, &page, action_id, turn_id)
                 }),
             ChatAction::Answer {
+                expected_interaction_session_id,
                 request_id,
                 answer,
                 shows_chat_diffs,
             } => asked
                 .current(agent_id)
                 .map_or_else(refused, |(bound, page)| {
+                    if expected_interaction_session_id
+                        .is_some_and(|id| id != bound.binding.interaction_session_id.as_str())
+                    {
+                        return HubAgentChatActionResult::refused(
+                            AgentChatRefusal::RequestNotFound,
+                            "The conversation changed",
+                        );
+                    }
                     asked.answer_pending(
                         &bound,
                         &page,
@@ -1293,6 +1325,7 @@ fn project(
             .map(|head| head.text.clone())
     });
     AgentChatTimeline {
+        interaction_session_id: Some(binding.interaction_session_id.as_str().to_owned()),
         provider_id: binding.provider_id.as_str().to_string(),
         items,
         older,

@@ -125,8 +125,8 @@ pub(crate) async fn turn_on(hub: &PhoneHubService, relay: &str) -> Value {
 pub(crate) struct Socket(pub(crate) PathBuf);
 
 impl screen::Dial for Socket {
-    fn dial(&self) -> std::io::Result<std::os::unix::net::UnixStream> {
-        std::os::unix::net::UnixStream::connect(&self.0)
+    fn dial(&self) -> std::io::Result<dure_phone_hub::screen_link::LinkStream> {
+        dure_phone_hub::screen_link::LinkStream::connect(&self.0)
     }
 }
 

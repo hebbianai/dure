@@ -1,13 +1,10 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test]
 async fn failed_attach_keeps_the_conversation_allocated_before_its_failure() {
     for provider in [ManagedProviderKind::Codex, ManagedProviderKind::OpenCode] {
-        let root = tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .unwrap();
+        let root = crate::fixture_files::private_root();
+        let executable = std::env::current_exe().unwrap();
         let store = Arc::new(
             SqliteDomainStore::open(root.path().join("domain.sqlite"))
                 .await
@@ -53,8 +50,8 @@ async fn failed_attach_keeps_the_conversation_allocated_before_its_failure() {
             ManagedStructuredRuntimeConfiguration::new(
                 "generation-fixture",
                 ManagedProviderExecutable::missing(provider),
-                "/bin/sh",
-                "/bin/sh",
+                &executable,
+                &executable,
                 root.path(),
                 root.path(),
                 root.path(),

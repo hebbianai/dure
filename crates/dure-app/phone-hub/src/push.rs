@@ -30,7 +30,7 @@ use super::identity;
 use super::trouble::HubTrouble;
 use address::{Address, Api, Resolved, Route};
 use dure_hub_protocol::push::{
-    PushApproval, PushGrant, PushId, PushKind, PushReply, PushSubscription,
+    PushApproval, PushChatApproval, PushGrant, PushId, PushKind, PushReply, PushSubscription,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -77,6 +77,14 @@ pub struct PushEvent {
         skip_serializing_if = "Option::is_none"
     )]
     approval: Option<PushApproval>,
+    /// A Chat permission in place of a terminal approval. Earlier push
+    /// services ignore this field and deliver the same alert without buttons.
+    #[serde(
+        default,
+        deserialize_with = "opaque",
+        skip_serializing_if = "Option::is_none"
+    )]
+    chat_approval: Option<PushChatApproval>,
     /// The process a text reply on a finished turn's alert reaches. Only
     /// beside a `done` event of an agent whose prompts this desktop serves.
     #[serde(
@@ -100,15 +108,21 @@ impl PushEvent {
         kind: PushKind,
         event_id: String,
         session_id: Option<PushId>,
-        approval: Option<PushApproval>,
+        answer: Option<crate::alerts::Approval>,
         reply: Option<PushReply>,
         notice: Option<PushId>,
     ) -> Self {
+        let (approval, chat_approval) = match answer {
+            Some(crate::alerts::Approval::Terminal(host)) => (Some(host), None),
+            Some(crate::alerts::Approval::Chat(chat)) => (None, Some(chat)),
+            None => (None, None),
+        };
         Self {
             kind,
             event_id,
             session_id,
             approval,
+            chat_approval,
             reply,
             notice,
         }
@@ -143,6 +157,11 @@ impl PushEvent {
     }
 
     #[must_use]
+    pub fn chat_approval(&self) -> Option<&PushChatApproval> {
+        self.chat_approval.as_ref()
+    }
+
+    #[must_use]
     pub fn reply(&self) -> Option<&PushReply> {
         self.reply.as_ref()
     }
@@ -156,8 +175,12 @@ impl PushEvent {
     /// an approval on an approval event, a reply on a finished turn of an
     /// Hmux-managed agent whose prompts this desktop serves (`provider`).
     fn offer_only_answerable(&mut self, provider: Option<&str>) {
-        if self.session_id.is_none() || self.kind != PushKind::Approval {
+        if self.session_id.is_none()
+            || self.kind != PushKind::Approval
+            || (self.approval.is_some() && self.chat_approval.is_some())
+        {
             self.approval = None;
+            self.chat_approval = None;
         }
         let serves = provider.is_some_and(|provider| {
             dure_hub_conversation::serves_conversation(
@@ -838,6 +861,7 @@ mod tests {
             kind: PushKind::Approval,
             event_id: "host:session:approval:1".into(),
             session_id: Some("managed_0123456789abcdef".to_string().try_into().unwrap()),
+            chat_approval: None,
             approval: Some(PushApproval {
                 attention_id: "attention-3".to_string().try_into().unwrap(),
                 terminal_epoch: "7".to_string().try_into().unwrap(),
@@ -910,10 +934,10 @@ mod tests {
             PushKind::Approval,
             "host:session:approval:1".into(),
             Some("managed_0123456789abcdef".to_string().try_into().unwrap()),
-            Some(PushApproval {
+            Some(crate::alerts::Approval::Terminal(PushApproval {
                 attention_id: "attention-3".to_string().try_into().unwrap(),
                 terminal_epoch: "7".to_string().try_into().unwrap(),
-            }),
+            })),
             None,
             None,
         );
@@ -1512,6 +1536,16 @@ mod tests {
         };
         assert_eq!(http.take().len(), 1, "registered once");
         (home, registry, push, wish)
+    }
+
+    #[test]
+    fn invalid_chat_approval_leaves_an_ordinary_event() {
+        let plain = serde_json::json!({"kind":"approval","eventId":"e1","sessionId":"agent"});
+        let mut named = plain.clone();
+        named["chatApproval"] =
+            serde_json::json!({"interactionSessionId":"chat-1","requestId":"/tmp"});
+        let event: PushEvent = serde_json::from_value(named).unwrap();
+        assert_eq!(serde_json::to_value(event).unwrap(), plain);
     }
 
     /// Only a 403 for a message that names a notice and no agent is sent

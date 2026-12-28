@@ -284,14 +284,8 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         provider: &str,
         folder: &str,
     ) -> (AgentExecutionProfileV1, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let accounts = self.home.join("accounts");
-        for directory in [accounts.clone(), accounts.join(folder)] {
-            if !directory.exists() {
-                std::fs::create_dir(&directory).unwrap();
-            }
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        dure_private_files::create_private_folders(&accounts.join(folder)).unwrap();
         let profile = self
             .register(super::RegisterProviderCredentialProfileBodyV1 {
                 schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,

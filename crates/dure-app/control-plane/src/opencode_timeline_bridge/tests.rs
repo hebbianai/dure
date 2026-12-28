@@ -226,10 +226,11 @@ async fn a_running_opencode_gets_longer_to_answer() {
             password: "fixture-only".into(),
         })
         .unwrap();
-        let endpoint = temporary.path().join(format!("silent-{running}.sock"));
-        let driver = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        let endpoint =
+            crate::fixture_stream::endpoint(temporary.path(), format!("silent-{running}.sock"));
+        let driver = dure_backend_client::local_stream::LocalListener::bind(&endpoint).unwrap();
         let opencode = tokio::spawn(async move {
-            let (mut stream, _) = driver.accept().await.unwrap();
+            let mut stream = crate::fixture_stream::accepted(&driver).await;
             stream.write_all(&receipt).await.unwrap();
             drop(stream);
             let (mut socket, _) = server.accept().await.unwrap();

@@ -1402,6 +1402,7 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
 /// take one (`steer_unsupported`).
 #[derive(Default)]
 pub(super) struct RecordingCommands {
+    pub(super) answers: StdMutex<Option<Vec<serde_json::Value>>>,
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
     /// The client message IDs of the steers it took, in order.
@@ -1473,10 +1474,16 @@ impl AgentProviderCommands for RecordingCommands {
     fn answer_pending<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
-        _: &'a dure_app::AgentPendingAnswerIntentV1,
+        intent: &'a dure_app::AgentPendingAnswerIntentV1,
         _: &'a dure_app::AgentPendingRequestV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async { unreachable!("the coordinator answers no request here") })
+        self.answers
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("the coordinator answers no request here")
+            .push(intent.answer.clone());
+        Box::pin(async { Ok(json!({})) })
     }
 
     fn interrupt_turn<'a>(
@@ -3753,7 +3760,7 @@ async fn subscribe_over_test_connection(
         "body": body,
         "connection": { "mode": "persistent_v1" }
     });
-    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let (client, server) = crate::fixture_stream::pair().await;
     let handled = tokio::spawn(handle_connection(state, server.into()));
     let mut client = BufReader::new(client);
     let mut source = serde_json::to_vec(&request).unwrap();

@@ -1,5 +1,6 @@
 import {
 	CHOOSE_PLACE,
+	UNSAID,
 	type ChosenPlace,
 	type StartPlaceWhy,
 } from "../../../cli/lib/contracts/start-place.mjs";
@@ -65,9 +66,6 @@ async function choosePlace(
 		});
 	}
 }
-
-/** What New didn't show is no news: the start is an ordinary one. */
-const UNSAID = new Set(["not_chosen", "files", "picked", "backend", "unchecked"]);
 
 /** The start on the place Dure chose, with the login that was checked for it. */
 export async function placeStart(
