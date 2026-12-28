@@ -28,7 +28,7 @@ use hmux_client::recovery_journal::managed_create_ledger::{
 };
 
 mod checkout_tests;
-mod schedule_prune;
+pub(super) mod schedule_prune;
 mod shell_checkout_tests;
 
 #[derive(Clone, Copy)]
@@ -40,6 +40,7 @@ enum SpawnWorkspaceOwnership {
 
 enum SpawnRuntime {
     Structured,
+    ExistingChat(Box<AgentInteractionBindingV1>),
     Native {
         spawn_session: WorkflowSessionGenerationV1,
         current_authority: Box<AgentCheckpointBindingAuthorityV1>,
@@ -235,6 +236,7 @@ async fn seed_dispatch_stop_with_runtime(
     let agent_id = AgentIdV1::new("dispatch-agent").unwrap();
     let provider_id = match &runtime {
         SpawnRuntime::Structured => ProviderIdV1::new("provider.codex").unwrap(),
+        SpawnRuntime::ExistingChat(binding) => binding.provider_id.clone(),
         SpawnRuntime::Native {
             current_authority, ..
         } => {
@@ -286,20 +288,27 @@ async fn seed_dispatch_stop_with_runtime(
         })
         .await
         .unwrap();
-    state
-        .store
-        .upsert_agent(&AgentRecordV1 {
-            agent_id: agent_id.clone(),
-            workspace_id: workspace_id.clone(),
-            provider_id: provider_id.clone(),
-            display_name: "Dispatch agent".into(),
-            created_at_ms: 3,
-            updated_at_ms: 3,
-        })
-        .await
-        .unwrap();
+    if !matches!(runtime, SpawnRuntime::ExistingChat(_)) {
+        state
+            .store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: workspace_id.clone(),
+                provider_id: provider_id.clone(),
+                display_name: "Dispatch agent".into(),
+                created_at_ms: 3,
+                updated_at_ms: 3,
+            })
+            .await
+            .unwrap();
+    }
 
     let (interaction_profile, structured_binding, current_session) = match &runtime {
+        SpawnRuntime::ExistingChat(binding) => (
+            AgentInteractionProfileV1::StructuredProtocol,
+            Some(binding.as_ref().clone()),
+            None,
+        ),
         SpawnRuntime::Structured => {
             let binding = AgentInteractionBindingV1 {
                 schema_version: 1,
@@ -386,12 +395,25 @@ async fn seed_dispatch_stop_with_runtime(
         selected_by_operation_id: None,
         updated_at_ms: 90,
     };
-    state
-        .store
-        .initialize_agent_runtime_selection(&selection)
-        .await
-        .unwrap();
+    let (agent_id, workspace_id, execution_profile) = match &runtime {
+        SpawnRuntime::ExistingChat(binding) => {
+            let agent = state.store.agent(&binding.agent_id).await.unwrap().unwrap();
+            (
+                agent.agent_id,
+                agent.workspace_id,
+                binding.execution_profile.clone(),
+            )
+        }
+        _ => {
+            state
+                .store
+                .initialize_agent_runtime_selection(&selection)
+                .await
+                .unwrap();
 
+            (agent_id, workspace_id, selection.execution_profile)
+        }
+    };
     let spawn_operation_id = OperationIdV1::new("dispatch-spawn").unwrap();
     let worktree = match ownership {
         SpawnWorkspaceOwnership::DureOwned | SpawnWorkspaceOwnership::RegisteredDureOwned => {
@@ -421,7 +443,7 @@ async fn seed_dispatch_stop_with_runtime(
             idempotency_key: "dispatch-spawn-request".into(),
             project_id: ProjectIdV1::new("dispatch-project").unwrap(),
             provider_id: provider_id.clone(),
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            execution_profile: execution_profile.clone(),
             agent_name: "dispatch-agent".into(),
             worktree: worktree.clone(),
             provider_conversation_ref: Default::default(),
@@ -440,7 +462,9 @@ async fn seed_dispatch_stop_with_runtime(
         agent_id: agent_id.clone(),
         workspace_id: workspace_id.clone(),
         launch: match &runtime {
-            SpawnRuntime::Structured => AgentSpawnLaunchPlanV1::StructuredProtocol,
+            SpawnRuntime::Structured | SpawnRuntime::ExistingChat(_) => {
+                AgentSpawnLaunchPlanV1::StructuredProtocol
+            }
             SpawnRuntime::Native { spawn_session, .. } => AgentSpawnLaunchPlanV1::NativeCli {
                 session_id: spawn_session.session_id.clone(),
                 runtime: AgentSpawnRuntimePlanV1 {
@@ -462,12 +486,12 @@ async fn seed_dispatch_stop_with_runtime(
         }
     };
     let (launch_inputs, launch_evidence) = match (&runtime, structured_binding) {
-        (SpawnRuntime::Structured, Some(binding)) => (
+        (SpawnRuntime::Structured | SpawnRuntime::ExistingChat(_), Some(binding)) => (
             AgentSpawnStageInputsV1::StructuredLaunch {
                 agent_id: agent_id.clone(),
                 workspace_id: workspace_id.clone(),
                 provider_id: provider_id.clone(),
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                execution_profile,
                 provider_conversation_ref: Default::default(),
             },
             AgentSpawnStageEvidenceV1::StructuredLaunch { binding },
@@ -618,7 +642,7 @@ async fn seed_dispatch_stop_with_runtime(
         repository,
         checkout,
         spawn_session: match runtime {
-            SpawnRuntime::Structured => None,
+            SpawnRuntime::Structured | SpawnRuntime::ExistingChat(_) => None,
             SpawnRuntime::Native { spawn_session, .. } => Some(spawn_session),
         },
         current_session,

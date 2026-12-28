@@ -944,6 +944,33 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
     assert_eq!(receipt.continuation.unwrap().intent.input, record.input);
 }
 
+#[tokio::test]
+async fn schedule_prune_leaves_a_turn_held_by_recovery_and_a_chat_moved_to_another_account() {
+    use dispatch_stop_tests::schedule_prune::{cleanup, register_chat};
+    for by_recovery in [true, false] {
+        let (root, state, _, agent) = recovery_fixture(false).await;
+        register_chat(&root, &state, &agent).await;
+        let reason = if by_recovery {
+            state
+                .store
+                .prepare_agent_recovery(&agent, now_ms().unwrap(), None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                crate::agent_recovery::holds_turn(&state, &agent)
+                    .await
+                    .unwrap()
+            );
+            "working"
+        } else {
+            switch_to_first_account(&state, &agent, "switch").await;
+            "history"
+        };
+        assert_eq!(cleanup(&state).await["reason"], reason);
+    }
+}
+
 /// The failed turn stays a conversation's last one when its agent moves to
 /// another account, where the old account's limit does not hold (#2672). A
 /// move recovery makes still ends in the turn sent again; after anyone

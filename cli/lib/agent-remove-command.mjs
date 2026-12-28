@@ -262,8 +262,15 @@ async function removeSelectedAgent(request) {
   const { receipt, httpOk } = appServer
     ? await requestAppStop(appServer, { ...request, caller: caller ?? undefined, callerClient }, requestApp)
     : { receipt: appServerMissingReceipt(), httpOk: false };
-  if (!removesRunRecord(receipt, request)) return agentStopReport(receipt, httpOk);
-  if (guarded) return agentStopReport(guarded, true);
+  const unlisted = removesRunRecord(receipt, request);
+  if (guarded) {
+    const report = agentStopReport(guarded, true);
+    if (!unlisted && !agentStopReport(receipt, httpOk).ok) {
+      report.note = "The app could not confirm closing the agent's panes.";
+    }
+    return report;
+  }
+  if (!unlisted) return agentStopReport(receipt, httpOk);
   return agentStopReport(await collectRunRecordRemoval({ selector, agentId, appReceipt: receipt, resolveBackend,
     requestBackend, command, registry, strict, scopedBackend, environment, identify }), true);
 }
@@ -426,7 +433,7 @@ export async function collectRunRecordRemoval({
         // A saved plan that was never authorized admitted no effects. When the
         // Agent's runtime has moved on since it was planned, a fresh preview
         // supersedes it; a refused fresh plan or an authorized stop is reported.
-        if (cleanup || !savedPlan || !refusedAsStalePlan(error)) throw error;
+        if (!savedPlan || !refusedAsStalePlan(error)) throw error;
         receipt = await preview();
         if (appliesPreservingWorkspace(receipt)) receipt = await apply(receipt);
       }
@@ -466,7 +473,10 @@ export function formatAgentRemovalReport(report, name) {
       ...formatRunCandidates(report.error?.candidates, { short: true, besides: [name] })].join("\n");
   }
   const label = report.agent?.name ?? name;
-  if (report.dispatchStop) return `${label} stopped and removed (${report.dispatchStop.status})${report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : ""}`;
+  if (report.dispatchStop) {
+    const kept = report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : "";
+    return `${label} stopped and removed (${report.dispatchStop.status})${kept}${report.note ? " — " + report.note : ""}`;
+  }
   if (report.discarded) return `${label} removed; it never started. Its worktree and branch are kept.`;
   if (report.cleanup) return `${label} exited registration cleaned (${report.cleanup.sourceState || report.cleanup.reason}, ${report.cleanup.sessionId}, ${report.cleanup.workspaceId})`;
   return `${label} provider stopped (${report.stop.outcome}, ${report.stop.sessionId}, ${report.stop.workspaceId})`;

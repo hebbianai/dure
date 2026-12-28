@@ -126,8 +126,12 @@ Project, provider, permissions, credentials and workspace policy are kept as rec
     },
     {
       about: ["prune"],
-      text: `Prune lists idle agents from timed runs, including stuck runs and, on current backends,
-finished Chat runs. Add --yes to remove them as dure remove does and keep their workspaces.`,
+      text: `Prune previews stuck runs and finished Chat runs. It leaves agents alone if they are
+working, written to since launch, managing others, started by hand or holding unsaved work.
+Check terminal warnings. --yes reads again and removes only agents unused then, keeping
+workspaces as dure remove does. Exit 0 means no removal failed.
+Disable the schedule first if it should launch no more. Older backends with runtime
+observation handle only stuck runs, without these protections.`,
     },
     {
       about: ["runs", "inspect"],

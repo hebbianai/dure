@@ -58,9 +58,18 @@ pub(super) async fn occurrences(
             if !watched {
                 return value;
             }
-            let observed = tokio::time::timeout_at(deadline, runtime(state, &occurrence))
+            let observe = async {
+                let observed = runtime(state, &occurrence).await;
+                let fact = if cleanup {
+                    super::cleanup::inspect(state, &occurrence).await
+                } else {
+                    None
+                };
+                (observed, fact)
+            };
+            let (observed, fact) = tokio::time::timeout_at(deadline, observe)
                 .await
-                .unwrap_or(Err("schedule_runtime_observation_timeout"));
+                .unwrap_or((Err("schedule_runtime_observation_timeout"), None));
             let (mut runtime, turn) = observed
                 .unwrap_or_else(|code| (json!({"state": "unavailable", "errorCode": code}), None));
             // Paused schedules are no longer polled. A requested live read
@@ -72,7 +81,7 @@ pub(super) async fn occurrences(
             }
             runtime["observedAtMs"] = json!(now_ms().unwrap_or(0));
             value["runtime"] = runtime;
-            if cleanup && let Some(fact) = super::cleanup::inspect(state, &occurrence).await {
+            if let Some(fact) = fact {
                 value["cleanup"] = fact;
             }
             value

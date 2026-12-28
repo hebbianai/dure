@@ -24,23 +24,22 @@ const reasons = {
   working: "still working",
   input: "written to after launch",
   manager: "manages other agents",
+  goal: "has an open goal",
+  messages: "has unread messages",
+  decision: "waiting for a decision",
+  renamed: "renamed",
   history: "complete input history unavailable",
   worktree: "worktree has uncommitted or untracked changes, commits outside the default branch, or could not be verified",
-  unreadable: "agent state unreadable",
+  unreadable: "agent state unreadable, run again to include it",
   asleep: "asleep without a report",
 };
 
-function protection({ agentId, trigger, launchState, cleanup, runtime, run }, status) {
+function protection({ agentId, launchState, cleanup }, status) {
   if (agentId) return "prompt";
-  if (trigger.kind !== "scheduled") return "manual";
   if (launchState !== "started") return launchState;
   if (cleanup?.reason) return Object.hasOwn(reasons, cleanup.reason) ? cleanup.reason : "unreadable";
-  if (!cleanup?.revision) return "unreadable";
-  if (run?.completed && runtime?.state === "observed") return "history";
-  if (status === "providerWorking") return "working";
-  if (status === "asleep") return run?.completed ? null : "asleep";
-  if (status === "stopped") return "removed";
-  return isScheduleRuntimeIdle(runtime) ? null : "unreadable";
+  if (!cleanup?.revision || !status || status === "runtimeUnavailable") return "unreadable";
+  return null;
 }
 
 export async function collectSchedulePrune({
@@ -55,12 +54,10 @@ export async function collectSchedulePrune({
   // Older backends only observe unreported Runs and resolve the Agent ID on apply.
   const guarded = profile?.expected?.capabilities?.includes(SCHEDULE_CLEANUP_CAPABILITY);
   const options = { scheduleId, backend, deadlineMs: deadlineMs ?? (guarded ? 10_000 : undefined), requestBackend };
-  const shown = guarded && await collectScheduleCommand({ ...options, action: "show" });
-  if (shown?.error) return { ...shown, action: "prune" };
-  const messages = Boolean(shown?.schedule?.agentPrompt);
-  const read = messages ? shown : await collectScheduleCommand({ ...options, action: "occurrences", cleanup: guarded });
+  const read = await collectScheduleCommand({ ...options, action: "occurrences", cleanup: guarded });
   if (read.error) return { ...read, action: "prune" };
-  const { occurrences = [], schedule, ...base } = read;
+  const { occurrences, ...base } = read;
+  const messages = occurrences.length > 0 && occurrences.every(item => item.agentId !== undefined);
   const runs = [];
   const skipped = {};
   const leftAlone = [];
@@ -69,12 +66,16 @@ export async function collectSchedulePrune({
     const started = item.launchState === "started" && runtime && item.agentId === undefined;
     if (!guarded && !started) continue;
     const runtimeStatus = scheduleRuntimeStatus(runtime);
-    const row = { idempotencyKey, operationId, runtimeStatus, status: item.run?.completed ? "Finished" : occurrenceStatus(item) };
+    const finished = item.run?.completed || (guarded && runtimeStatus === "asleep" && cleanup?.revision);
+    const row = { idempotencyKey, operationId, runtimeStatus, status: finished ? "Finished" : occurrenceStatus(item) };
     if (guarded) Object.assign(row, { agentId: cleanup?.agentId ?? item.agentId, name: cleanup?.name,
       scheduledForMs: item.trigger.scheduledForMs, blockedReason: item.blockedReason });
-    const reason = guarded ? protection(item, runtimeStatus) : !isScheduleRuntimeIdle(runtime);
+    const idle = isScheduleRuntimeIdle(runtime);
+    const reason = guarded ? protection(item, runtimeStatus) : !idle;
     if (reason) {
-      if (started && runtimeStatus !== "stopped") skipped[runtimeStatus] = (skipped[runtimeStatus] ?? 0) + 1;
+      if (started && !item.run?.completed && !idle && runtimeStatus !== "stopped") {
+        skipped[runtimeStatus] = (skipped[runtimeStatus] ?? 0) + 1;
+      }
       if (guarded) leftAlone.push({ ...row, reason, message: reasons[reason] });
       continue;
     }
@@ -137,9 +138,14 @@ export function formatSchedulePrune(report) {
   const skipped = Object.entries(report.skipped).map(([status, count]) => SKIPPED_LABELS[status]?.(count) ??
     `${count} ${status}`);
   if (report.leftAlone) {
-    for (const [reason, group] of Map.groupBy(report.leftAlone, row => row.reason)) {
-      const names = group.map(row => row.name ?? row.agentId ?? row.idempotencyKey);
-      lines.push(`Left alone: ${group.length} ${reasons[reason]} (${names.join(", ")})`);
+    const groups = new Map();
+    for (const row of report.leftAlone) {
+      if (!groups.has(row.reason)) groups.set(row.reason, []);
+      groups.get(row.reason).push(row.name ?? row.agentId ?? row.idempotencyKey);
+    }
+    for (const [reason, names] of groups) {
+      const detail = reason === "removed" || reason === "failed" ? "" : ` (${names.join(", ")})`;
+      lines.push(`Left alone: ${names.length} ${reasons[reason]}${detail}`);
     }
   } else if (skipped.length > 0) lines.push(`Left alone: ${skipped.join(", ")}.`);
   if (!report.complete) lines.push(OCCURRENCE_LIMIT_NOTICE);

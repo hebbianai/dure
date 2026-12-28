@@ -73,13 +73,25 @@ async fn read(state: &ServiceState, capabilities: &[String]) -> Value {
         .clone()
 }
 
-async fn cleanup(state: &ServiceState) -> Value {
+pub(in crate::workflow_tests) async fn cleanup(state: &ServiceState) -> Value {
     read(state, &["schedule.cleanup_v1".into()]).await["cleanup"].clone()
 }
 
 async fn terminal() -> (TempDir, ServiceState, DispatchStopSeed, PathBuf, Value) {
+    terminal_with_conversation(Some("dispatch-conversation-current")).await
+}
+
+async fn terminal_with_conversation(
+    conversation: Option<&str>,
+) -> (TempDir, ServiceState, DispatchStopSeed, PathBuf, Value) {
     let (root, state, _, _) = fixture(Vec::new()).await;
-    let seed = seed_native_dispatch_stop(&state, &root).await;
+    let seed = seed_native_dispatch_stop_with_outcome(
+        &state,
+        &root,
+        SpawnOutcome::Succeeded,
+        conversation,
+    )
+    .await;
     register_run(&state, &seed, false).await;
     let path = state
         .hmux_identity
@@ -314,4 +326,259 @@ async fn the_same_checkout_check_protects_untracked_files_and_unmerged_commits()
     assert_eq!(cleanup(&state).await["reason"], "worktree");
     run_git(&seed.checkout, &["commit", "-m", "Only here"]);
     assert_eq!(cleanup(&state).await["reason"], "worktree");
+}
+
+async fn prune(state: &ServiceState, seed: &DispatchStopSeed) {
+    let proof = cleanup(state).await;
+    assert!(proof["revision"].is_string(), "{proof}");
+    let preview = preview_stop_with_workspace_disposition(
+        state,
+        "plan",
+        &seed.spawn_operation_id,
+        "preserve",
+    )
+    .await
+    .unwrap();
+    let mut body = apply_body(&preview);
+    body["cleanup"] = proof["revision"].clone();
+    let result = call_dispatch_stop(state, "confirm", "dispatch.stop.apply", body)
+        .await
+        .unwrap();
+    assert_eq!(result["receipt"]["state"]["status"], "workspace_preserved");
+    assert_eq!(cleanup(state).await["reason"], "removed");
+}
+
+#[tokio::test]
+async fn recording_the_host_conversation_in_preview_does_not_change_the_terminal() {
+    let (_root, state, seed, _, _) = terminal_with_conversation(None).await;
+    retire_native_runtime(&state, seed.current_session.as_ref().unwrap());
+    prune(&state, &seed).await;
+}
+
+#[tokio::test]
+async fn a_terminal_whose_last_turn_came_from_a_person_stays() {
+    let (_root, state, _, path, mut host) = terminal().await;
+    host["agentRuntimeState"]["turn_completed_count"] = json!("1");
+    host["agentRuntimeState"]["last_turn_by_person"] = json!(true);
+    fs::write(path, host.to_string()).unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "input");
+}
+
+#[tokio::test]
+async fn a_deleted_schedule_still_owns_its_retained_timed_runs() {
+    let (_root, state, seed, _) = scheduled().await;
+    state
+        .store
+        .delete_schedule(
+            &dure_app::ScheduleDeleteRequestV1 {
+                schema_version: 1,
+                schedule_id: dure_app::ScheduleIdV1::new("daily").unwrap(),
+                expected_revision: 1,
+                idempotency_key: "delete".into(),
+            },
+            120_000,
+        )
+        .await
+        .unwrap();
+    prune(&state, &seed).await;
+    assert!(seed.checkout.is_dir());
+}
+
+#[tokio::test]
+async fn a_renamed_agent_stays_even_when_seen_under_its_new_name() {
+    let (_root, state, seed, _) = scheduled().await;
+    let renamed = dure_app::AgentNameInputV1::new("Keep this agent").unwrap();
+    state
+        .store
+        .rename_agent(
+            &seed.agent_id,
+            Some(&renamed),
+            dure_app::AgentNamedByV1::Person,
+            false,
+        )
+        .await
+        .unwrap();
+    let fact = cleanup(&state).await;
+    assert_eq!(fact["name"], "Keep this agent");
+    assert_eq!(fact["reason"], "renamed");
+    assert!(fact.get("revision").is_none());
+}
+
+#[tokio::test]
+async fn an_open_goal_stays_even_while_paused() {
+    use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter};
+    let (_root, state, seed, _) = scheduled().await;
+    for (revision, status) in [
+        (0, AgentGoalStatusV1::Active),
+        (1, AgentGoalStatusV1::Paused),
+        (2, AgentGoalStatusV1::Complete),
+    ] {
+        state
+            .store
+            .put_agent_goal(
+                &AgentGoalPutRequestV1 {
+                    schema_version: 1,
+                    agent_id: seed.agent_id.clone(),
+                    expected_revision: revision,
+                    idempotency_key: format!("prune-goal-{revision}"),
+                    objective: "Finish the review".into(),
+                    status,
+                    detail: None,
+                },
+                AgentGoalWriter::Person,
+                120,
+            )
+            .await
+            .unwrap();
+        let fact = cleanup(&state).await;
+        if status == AgentGoalStatusV1::Complete {
+            assert!(fact["revision"].is_string(), "{fact}");
+        } else {
+            assert_eq!(fact["reason"], "goal");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_with_an_unread_message_stays() {
+    let (_root, state, seed, _, _) = terminal().await;
+    let run = create_native_run(&state, &seed, "enroll", "enroll")
+        .await
+        .unwrap();
+    let context = &run["receipt"]["context"];
+    invoke_orchestration(&state, "message", "interaction.message.open.exact-session", json!({
+        "schemaVersion":1, "session":seed.current_session, "expectedEndpointRef":context["endpointFence"]["endpointRef"],
+        "idempotencyKey":"message", "interactionId":"message", "title":"Please review",
+        "descriptionMarkdown":"One more change", "openedAtMs":1100
+    })).await;
+    assert_eq!(cleanup(&state).await["reason"], "messages");
+}
+
+#[tokio::test]
+async fn a_runs_open_decision_keeps_its_terminal() {
+    let (_root, state, seed, _, _) = terminal().await;
+    let run = create_native_run(&state, &seed, "enroll", "enroll")
+        .await
+        .unwrap();
+    let context = &run["receipt"]["context"];
+    invoke_orchestration(&state, "ask", "interaction.open", json!({
+        "schemaVersion":1, "idempotencyKey":"ask", "writeCapability":context["interactionCapability"],
+        "expectedDispatchRevision":context["dispatchRevision"], "openedAtMs":1200,
+        "interaction":{"kind":"decision", "common":{
+            "id":"choose", "target":context["target"], "author":context["participant"],
+            "audience":{"grants":[context["coordinatorGrant"].clone()]},
+            "title":"Choose a scope", "descriptionMarkdown":"Select one."
+        }, "response":{"kind":"select","minSelections":1,"maxSelections":1,
+            "options":[{"id":"local","label":"Local"},{"id":"remote","label":"Remote"}]},
+            "replyCapability":context["coordinatorReplyCapability"]}
+    })).await;
+    let row = read(&state, &["schedule.cleanup_v1".into()]).await;
+    assert_eq!(row["run"]["blockedBy"], "choose", "{row}");
+    assert_eq!(row["cleanup"]["reason"], "decision");
+}
+
+#[tokio::test]
+async fn a_chat_with_provider_background_work_stays() {
+    let (_root, mut state, _, chat) = scheduled().await;
+    child_result_delivery_tests::run_chat_provider(
+        &mut state,
+        &chat.binding,
+        ProviderActivity::background_work(Some(true)),
+    );
+    assert_eq!(cleanup(&state).await["reason"], "working");
+}
+
+#[tokio::test]
+async fn a_hung_provider_cannot_extend_the_observation_deadline() {
+    let (_root, mut state, _, chat) = scheduled().await;
+    child_result_delivery_tests::run_chat_provider(
+        &mut state,
+        &chat.binding,
+        ProviderActivity::Hangs,
+    );
+    let row = tokio::time::timeout(
+        Duration::from_secs(10),
+        read(&state, &["schedule.cleanup_v1".into()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        row["runtime"]["errorCode"],
+        "schedule_runtime_observation_timeout"
+    );
+    assert!(row.get("cleanup").is_none());
+}
+
+#[tokio::test]
+async fn a_sleeping_chat_needs_a_completed_turn_and_can_lose_its_checkout_before_prune() {
+    use dure_app::AgentTimelineLifecycleStateV1::{TurnCompleted, TurnStarted};
+    for finished in [false, true] {
+        let (_root, mut state, seed, mut chat) = scheduled().await;
+        make_fixture_mutation_authority(&mut state);
+        if finished {
+            chat.commit(
+                &state,
+                vec![
+                    chat.lifecycle("start", TurnStarted),
+                    chat.lifecycle("end", TurnCompleted),
+                ],
+            )
+            .await;
+        }
+        put_to_rest(&state, &seed.agent_id, "sleep").await;
+        assert!(
+            schedule_runtime::lifecycle::remove_checkout_if_disposable(
+                &state,
+                &seed.spawn_operation_id,
+                seed.checkout.clone(),
+                "agent/dispatch-stop".into()
+            )
+            .await
+        );
+        assert!(!seed.checkout.exists());
+        let row = read(&state, &["schedule.cleanup_v1".into()]).await;
+        assert_eq!(row["runtime"]["errorCode"], "schedule_runtime_sleeping");
+        if finished {
+            prune(&state, &seed).await;
+            assert!(!seed.checkout.exists());
+        } else {
+            assert_eq!(row["cleanup"]["reason"], "asleep");
+        }
+    }
+}
+
+pub(in crate::workflow_tests) async fn register_chat(
+    root: &TempDir,
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) {
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let seed = seed_dispatch_stop_with_runtime(
+        state,
+        root,
+        SpawnWorkspaceOwnership::AdoptedProjectRoot,
+        SpawnRuntime::ExistingChat(Box::new(binding)),
+        SpawnOutcome::Succeeded,
+    )
+    .await;
+    register_run(state, &seed, false).await;
+}
+
+#[tokio::test]
+async fn a_chat_with_its_own_recurring_prompt_stays() {
+    let (root, state, agent, _) =
+        schedule_runtime_tests::conversation::claude_chat_with_its_own_cron_job().await;
+    register_chat(&root, &state, &agent).await;
+    assert_eq!(cleanup(&state).await["reason"], "working");
+    fs::rename(
+        root.path().join("accounts/claude-test/projects"),
+        root.path().join("unavailable"),
+    )
+    .unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "unreadable");
 }

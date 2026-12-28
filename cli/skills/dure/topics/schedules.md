@@ -126,10 +126,16 @@ folder trust. Never answer a trust or other startup prompt yourself. While the
 app is open there, Dure asks at the next run: use a new run-once key or wait for
 the next scheduled occurrence.
 
-`schedule prune` previews idle agents from timed runs, including agents stuck at
-a prompt, sign-in or usage limit and, on current backends, finished Chat agents.
-Check the terminal warnings before adding `--yes` to remove the listed agents
-as `dure remove` does and keep their workspaces.
+`schedule prune` previews agents from timed runs stuck at a question, sign-in
+or usage limit and finished Chat runs, even after you delete the schedule.
+It leaves agents alone if they are working, have been written to since launch,
+manage others, were started by hand or have unsaved work.
+
+Check the terminal warnings because the Host cannot detect all typing.
+`--yes` reads again and removes only agents unused then, keeping workspaces as
+`dure remove` does. Exit 0 means no removal failed. Disable the schedule first
+if it should launch no more. Older backends with `schedule.runtime_observation_v1`
+but no `schedule.cleanup_v1` handle only stuck runs, without these protections.
 
 `schedule runs` and `schedule inspect` include current runtime attention and exact
 session/workspace IDs when the backend supports `schedule.runtime_observation_v1`.

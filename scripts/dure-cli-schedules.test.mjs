@@ -1013,6 +1013,9 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
     expect(help.stdout).toContain("dure schedule prune");
     expect(help.stdout).not.toContain("dure schedule clean");
     expect(help.stdout).toMatch(/finished/i);
+    const prune = help.stdout.replace(/\s+/g, " ");
+    for (const words of ["working", "written to", "managing", "by hand", "unsaved", "again", "disable the schedule first",
+      "exit 0", "older backends", "without these protections"]) expect(prune.toLowerCase()).toContain(words);
     expect(run(fixture, ["clean", "nightly", "--yes"]).status).not.toBe(0);
     expect(requested(fixture)).toEqual([]);
   });
@@ -1023,7 +1026,7 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ kind: "dure.schedules.prune", applied: false, scheduleId: "nightly",
       runs: [{ agentId: "agent-fixture", name: "Review", status: expect.stringContaining("sign-in required") }] });
-    expect(requested(fixture).map(r => r.operation)).toEqual(["schedule.show", "schedule.occurrences"]);
+    expect(requested(fixture).map(r => r.operation)).toEqual(["schedule.occurrences"]);
   });
 
   it.each([[], ["first", "second"], ["--all"], ["nightly", "--all"], ["nightly", "--all-backends"]])("requires exactly one schedule (%s)", (...args) => {

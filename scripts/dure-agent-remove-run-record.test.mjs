@@ -55,9 +55,41 @@ describe("removing a Run the app has not opened", () => {
     expect(f.operations()).toHaveLength(4);
   });
 
-  it("never refreshes a stale schedule cleanup or asks the app to bypass it", async () => {
+  it("reports a successful guarded removal with a note if the app cannot close the pane", async () => {
     const f = stopWith({
       "dispatch.stop.status": stopResult({ status: "planned" }, 1),
+      "dispatch.stop.apply": stopResult({ status: "workspace_preserved", runtime: {} }, 3),
+    });
+    const report = await collectAgentRemoval({ agentId: run.agentId, backendId: "local", resolveBackend: async () => backend,
+      appServer: { port: 1, token: "t" }, requestApp: async () => { throw new Error("connection lost"); },
+      requestBackend: f.requestBackend, environment: {}, cleanup: { operationId: run.operationId, revision: "b".repeat(64) } });
+    expect(report).toMatchObject({ ok: true, dispatchStop: { status: "workspace_preserved" }, note: expect.stringMatching(/app/i) });
+    expect(formatAgentRemovalReport(report, run.name)).toContain(report.note);
+    expect(f.operations()).toEqual(["agent_spawn.list", "dispatch.stop.status", "dispatch.stop.apply"]);
+  });
+
+  it("refreshes a stale stop plan once without changing the schedule revision", async () => {
+    const cleanup = { operationId: run.operationId, revision: "b".repeat(64) };
+    const fresh = stopResult({ status: "planned" }, 1);
+    fresh.receipt.plan.operationId = "new-plan";
+    const f = stopWith({
+      "dispatch.stop.status": stopResult({ status: "planned" }, 1),
+      "dispatch.stop.preview": fresh,
+      "dispatch.stop.apply": body => {
+        if (body.operationId !== "new-plan") throw staleStopConflict();
+        return stopResult({ status: "workspace_preserved", runtime: {} }, 3);
+      },
+    });
+    const result = await collectRunRecordRemoval({ agentId: run.agentId, cleanup, appReceipt,
+      resolveBackend: async () => backend, requestBackend: f.requestBackend, environment: {} });
+    expect(result.ok).toBe(true);
+    expect(f.bodies().filter(body => body.planToken).map(body => body.cleanup)).toEqual([cleanup.revision, cleanup.revision]);
+  });
+
+  it("never refreshes the schedule revision or asks the app to bypass a second refusal", async () => {
+    const f = stopWith({
+      "dispatch.stop.status": stopResult({ status: "planned" }, 1),
+      "dispatch.stop.preview": stopResult({ status: "planned" }, 1),
       "dispatch.stop.apply": () => { throw staleStopConflict(); },
     });
     const requestApp = vi.fn();
@@ -67,7 +99,8 @@ describe("removing a Run the app has not opened", () => {
     expect(report.ok).toBe(false);
     expect(report.error.message).toMatch(/changed|in use/i);
     expect(report.error.message).toContain("schedule prune");
-    expect(f.operations()).toEqual(["agent_spawn.list", "dispatch.stop.status", "dispatch.stop.apply"]);
+    expect(f.operations()).toEqual(["agent_spawn.list", "dispatch.stop.status", "dispatch.stop.apply",
+      "dispatch.stop.preview", "dispatch.stop.apply"]);
     expect(f.bodies().at(-1)).toMatchObject({ expectedJournalRevision: 1, planToken: `sha256:${"a".repeat(64)}`, cleanup: "a".repeat(64) });
     expect(f.requestBackend.mock.calls.at(-1)[1].requiredCapabilities).toContain("schedule.cleanup_v1");
     expect(requestApp).not.toHaveBeenCalled();
