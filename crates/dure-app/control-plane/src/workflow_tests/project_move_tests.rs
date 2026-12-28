@@ -988,6 +988,7 @@ async fn setup_sleeping_claude_subfolder_agent(
         "lifecycle": "exited", "health": "exited"});
     write_session_inspections(&state, &Value::Null, &ended);
     repin(&mut state);
+    make_fixture_mutation_authority(&mut state);
 
     let agent_id = AgentIdV1::new("coordinator-1").unwrap();
     agent_runtime_transition_apply::deferred::hibernate(
@@ -1036,7 +1037,7 @@ async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
     let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
         setup_sleeping_claude_subfolder_agent(vec![LaunchOutcome::Succeed]).await;
     fs::remove_dir(&subfolder).unwrap();
-    let _awake = agent_runtime_transition_apply::deferred::wake(
+    let awake = agent_runtime_transition_apply::deferred::wake(
         &state,
         "wake-after-subfolder-gone",
         agent_runtime_transition_apply::deferred::WakeBodyV1 {
@@ -1055,10 +1056,11 @@ async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
             .agent_runtime_transition_start_folder(&sleeping.intent.operation_id)
             .await
             .unwrap(),
-        None
+        None,
+        "{awake:?}"
     );
     let launches = launcher.requests();
-    assert_eq!(launches.len(), 2);
+    assert_eq!(launches.len(), 2, "{awake:?}");
     assert_eq!(Path::new(&launches[1].working_directory), parent);
 }
 
@@ -1110,13 +1112,17 @@ async fn a_sleeping_agent_wake_retry_stays_at_the_root_when_the_subfolder_return
         .await
         .unwrap()
         .unwrap();
-    let _retried = agent_runtime_transition_apply::drive_locked(&state, woken, None).await;
+    let retried = agent_runtime_transition_apply::drive_locked(&state, woken, None).await;
     let launches = launcher.requests();
-    assert_eq!(launches.len(), 3);
+    assert_eq!(launches.len(), 3, "{retried:?}");
     assert_eq!(Path::new(&launches[1].working_directory), parent);
     assert_eq!(
         launches[2].working_directory, launches[1].working_directory,
         "wake retry must stay at the root even after the subfolder returns"
+    );
+    assert_eq!(
+        launches[2].launch_idempotency_key,
+        launches[1].launch_idempotency_key
     );
     assert_eq!(
         launches[2].launch_idempotency_key,
