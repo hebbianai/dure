@@ -1,7 +1,7 @@
 //! Cline 3.0.77, Continue 1.5.47 and Command Code 1.100.3 in a Linux PTY.
 //! Restore the cursor and private modes omitted from the plain screen excerpts.
 use super::line_steps::draws;
-use super::paste_submit::ready;
+use super::paste_submit::{ready, ready_in_pane, tall_text};
 use super::*;
 
 const SETTLE: Duration = Duration::from_millis(150);
@@ -124,6 +124,10 @@ fn only_the_writer_submits_a_complete_stable_paste_once() {
                 assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
                 draws(&mut replay, &empty);
                 assert!(!replay.sent_message_untaken(now + SETTLE));
+                assert!(
+                    !replay.input_reserved_within(DraftGuardScope::Whole),
+                    "{provider} must accept another sender when the editor clears"
+                );
                 assert!(!replay.claim_resubmit(now + Duration::from_secs(4)));
             }
         }
@@ -1132,4 +1136,129 @@ fn a_long_word_needs_every_glyph_even_when_ink_loses_the_cursor() {
         replay.deferred_enter(id, Instant::now() + SETTLE),
         Some(true)
     );
+}
+
+// Cline 3.0.77 keeps the chevron and both rules around the last five
+// rows. At the pane edge the last column of a hard wrap is off screen.
+#[test]
+fn cline_needs_the_whole_five_row_tail_and_its_end_cursor() {
+    for (width, height, size, margin, wrap) in [(80, 24, 1600, 6, 67), (40, 15, 700, 0, 39)] {
+        let rule = format!("{}{}", " ".repeat(margin), "─".repeat(wrap + 1));
+        let marker = format!("{}❯ ", " ".repeat(margin));
+        let empty = frame(
+            "cline",
+            &format!("{rule}\n{marker}\n{rule}"),
+            (2, margin + 3),
+        );
+        for text in [tall_text(size), "x".repeat(size)] {
+            let rows = text
+                .as_bytes()
+                .chunks(wrap)
+                .map(|bytes| {
+                    let visible = bytes.len().min(width as usize - margin - 2);
+                    std::str::from_utf8(&bytes[..visible]).unwrap()
+                })
+                .collect::<Vec<_>>();
+            let col = margin + 3 + rows.last().unwrap().len();
+            let draw = |rows: &[&str], col| {
+                let body = rows.join(&format!("\n{}", " ".repeat(margin + 2)));
+                frame(
+                    "cline",
+                    &format!("{rule}\n{marker}{body}\n{rule}"),
+                    (rows.len() + 1, col),
+                )
+            };
+            let tail = &rows[rows.len() - 5..];
+            let mut replay = ready_in_pane("cline", width, height, false);
+            draws(&mut replay, &empty);
+            let id = reserve(&mut replay, &text);
+            for wrong in [
+                draw(&tail[1..], col),
+                draw(tail, col - 1),
+                draw(&tail[..4], col),
+                draw(&rows[..5], col),
+            ] {
+                draws(&mut replay, &wrong);
+                assert_ne!(
+                    replay.deferred_enter(id, Instant::now() + SETTLE),
+                    Some(true)
+                );
+            }
+            if col < usize::from(width) {
+                draws(&mut replay, &draw(tail, col + 1));
+                assert_ne!(
+                    replay.deferred_enter(id, Instant::now() + SETTLE),
+                    Some(true)
+                );
+            }
+            let mut wrong = tail.to_vec();
+            let changed = format!("!{}", &tail[2][1..]);
+            wrong[2] = &changed;
+            draws(&mut replay, &draw(&wrong, col));
+            assert_eq!(
+                replay.deferred_enter(id, Instant::now() + SETTLE),
+                Some(false)
+            );
+            assert_settles_after_redraw(&mut replay, id, &draw(tail, col));
+            replay.record_controller_key_input();
+            assert_eq!(replay.deferred_enter(id, Instant::now() + SETTLE), None);
+        }
+    }
+}
+
+// Continue 1.5.47: the top border and the bullet have scrolled away.
+// 700 characters occupy 20 rows of 35 cells. The cursor is on row 21.
+#[test]
+fn continue_needs_bordered_rows_to_the_pane_edge_even_with_a_blank_cursor_row() {
+    let text = tall_text(700);
+    let mut replay = ready_in_pane("continue", 40, 15, false);
+    let empty = interrupted("continue");
+    draws(&mut replay, &empty);
+    let id = reserve(&mut replay, &text);
+    let visible = text.as_bytes()[700 - 11 * 35..]
+        .chunks(35)
+        .map(|row| format!("│   {}│", std::str::from_utf8(row).unwrap()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rows = format!(
+        "{visible}\n│   {CARET}{}│\n╰{}╯\n                        ◉ Continue CLI",
+        " ".repeat(34),
+        "─".repeat(38)
+    );
+    let draw = |body: &str| frame("continue", body, (15, 1));
+    for wrong in [
+        rows.replacen('│', " ", 1),
+        rows.replacen("abc", "ab!", 1),
+        rows.replace(CARET, " "),
+        rows.replace('╰', " "),
+        rows.replace("◉ Continue CLI", "❯ Allow"),
+        rows.replace(&format!("{CARET} "), &format!(" {CARET}")),
+    ] {
+        draws(&mut replay, &draw(&wrong));
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true)
+        );
+    }
+    let draft = draw(&rows);
+    draws(&mut replay, &draft);
+    assert!(!replay.at_empty_paste_editor());
+    draws(&mut replay, DIALOG.as_bytes());
+    assert_ne!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+    assert_settles_after_redraw(&mut replay, id, &draft);
+    replay
+        .record_written_submit(
+            SubmitWrite::Admitted,
+            ProgramStatusRead::Settled,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(replay.deferred_enter(id, Instant::now() + SETTLE), None);
+    draws(&mut replay, &empty);
+    assert!(!replay.sent_message_untaken(Instant::now()));
+    assert!(replay.deferred_paste_ready());
 }

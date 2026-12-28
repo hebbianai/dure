@@ -13,7 +13,12 @@ pub(super) fn ready(provider: &str, width: u16, working: bool) -> TerminalReplay
     ready_in_pane(provider, width, 40, working)
 }
 
-fn ready_in_pane(provider: &str, width: u16, height: u16, working: bool) -> TerminalReplay {
+pub(super) fn ready_in_pane(
+    provider: &str,
+    width: u16,
+    height: u16,
+    working: bool,
+) -> TerminalReplay {
     let mut replay =
         TerminalReplay::new(fence(), height, width, TerminalReplayLimits::default()).unwrap();
     replay
@@ -1572,7 +1577,7 @@ fn hermes_compares_visible_spaces_at_hard_breaks_wraps_and_tab_stops() {
 }
 
 // Use distinct rows so the beginning of a paste cannot stand in for its end.
-fn tall_text(length: usize) -> String {
+pub(super) fn tall_text(length: usize) -> String {
     (0..length)
         .map(|i| char::from(b'a' + (i % 23) as u8))
         .collect()
