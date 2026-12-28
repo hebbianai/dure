@@ -12,6 +12,11 @@ const CODE = "account_server_sign_in_needed";
 const CODE_NOTHING_TO_COPY = "account_server_sign_in_only";
 const WORDED = new RegExp(`\\b(${CODE}|${CODE_NOTHING_TO_COPY}): (.+)$`, "s");
 
+export function serverSignInRefusalKey(code: string | undefined) {
+	if (code === CODE) return "agents.serverSignIn.refused";
+	if (code === CODE_NOTHING_TO_COPY) return "agents.serverSignIn.refusedNothingToCopy";
+}
+
 export class ServerSignInNeededError extends Error {
 	readonly code: string;
 

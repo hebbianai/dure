@@ -2,6 +2,9 @@
 //! terminal (#2359): handed to the hook that waits for them as the person
 //! gave them, or, where none waits, one option typed by its key as before.
 
+#[cfg(target_os = "linux")]
+mod ssh;
+
 use super::*;
 use phone_hub_native_tests::asking_provider;
 use std::time::{Duration, Instant};
@@ -15,7 +18,7 @@ struct Asking {
 }
 
 /// An agent whose terminal shows the dialog of its question.
-async fn asking() -> Asking {
+async fn asking(more: &[Value]) -> Asking {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let typed = root.path().join("typed-into-claude");
     write_fixture_executable(root.path().join("claude-fixture"), asking_provider(&typed));
@@ -30,7 +33,7 @@ async fn asking() -> Asking {
         false,
         Some(CONVERSATION),
     );
-    let asked = json!({
+    let mut asked = json!({
         "hook_event_name": "PermissionRequest", "session_id": CONVERSATION,
         "tool_name": "AskUserQuestion", "tool_input": { "questions": [{
             "question": "Which database?", "header": "Database", "multiSelect": false,
@@ -40,6 +43,10 @@ async fn asking() -> Asking {
             ],
         }] },
     });
+    asked["tool_input"]["questions"]
+        .as_array_mut()
+        .unwrap()
+        .extend_from_slice(more);
     let request = dure_provider_hooks::claude::claude_hook_report(&asked, None)
         .unwrap()
         .and_then(|claude| claude.report.question_request)
@@ -112,10 +119,11 @@ impl Asking {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires isolated real Hmux; run scripts/qa/hmux-control-plane-smoke.mjs"]
-async fn native_question_answers_reach_the_hook_that_waits_as_they_were_given() {
-    let asking = asking().await;
+fn waiting_hook(
+    asking: &Asking,
+) -> std::thread::JoinHandle<
+    Result<hmux_session_protocol::AgentQuestionWaitOutcome, hmux_client::ClientError>,
+> {
     // As the broker of Claude's hook waits: with a grant of its own.
     let grant = hmux_client::prepare_managed_attach_receipt(
         &hmux_client::LocalSessionCatalog::new(&asking.hmux.discovery),
@@ -136,6 +144,15 @@ async fn native_question_answers_reach_the_hook_that_waits_as_they_were_given() 
             .as_ref()
             .is_some_and(|question| question.takes_answers)
     });
+
+    hook
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; run scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn native_question_answers_reach_the_hook_that_waits_as_they_were_given() {
+    let asking = asking(&[]).await;
+    let hook = waiting_hook(&asking);
 
     let given =
         json!([{ "question": "Which database?", "labels": [], "ownWords": " Redis, or none " }]);
@@ -172,7 +189,7 @@ async fn native_question_answers_reach_the_hook_that_waits_as_they_were_given() 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires isolated real Hmux; run scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn native_question_answers_without_a_waiting_hook_leave_the_key_as_before() {
-    let asking = asking().await;
+    let asking = asking(&[]).await;
     assert_eq!(
         asking
             .answers(json!([{ "question": "Which database?", "labels": ["SQLite"] }]))

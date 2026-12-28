@@ -360,11 +360,30 @@ fn ended_within(ended: i64, now: i64, within: Duration) -> bool {
         .is_some_and(|age| age < within.as_millis())
 }
 
+/// How the schedule checks after agents' errors
+/// ([`ProviderAccounts::check_after_error`]).
+#[derive(Clone, Copy)]
+struct ErrorPace {
+    /// Agents that stop within this share one check.
+    together: Duration,
+    /// Such a check starts at least this long after the last one ended.
+    apart: Duration,
+}
+
+const ERROR_PACE: ErrorPace = ErrorPace {
+    together: Duration::from_secs(5),
+    apart: Duration::from_secs(60),
+};
+
 /// One provider's accounts and readings inside the shared owner.
 pub struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
     refresh: AsyncMutex<LastRound>,
     signals: ScheduleSignals,
+    /// An agent stopped on an unexplained error since the last round began.
+    error_unread: AtomicBool,
+    error_noted: tokio::sync::Notify,
+    error_pace: ErrorPace,
     /// The service could not be reached at the latest check that found out:
     /// a reading clears it, a check that could not reach the service sets
     /// it, and other failures leave it as it was.
@@ -392,6 +411,9 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                 ended: None,
             }),
             signals: ScheduleSignals::default(),
+            error_unread: AtomicBool::new(false),
+            error_noted: tokio::sync::Notify::new(),
+            error_pace: ERROR_PACE,
             unreachable: AtomicBool::new(false),
             checks_here: watch::Sender::new(true),
             dure_home,
@@ -643,6 +665,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// stopped during the round: the other host reads the rest, and the
     /// round stands for no check.
     pub async fn refresh_unless_within(&self, within: Duration) -> Option<Round> {
+        let deferred = self.checks_here.subscribe();
         if !self.checks_here() {
             return None;
         }
@@ -659,7 +682,14 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         {
             return Some(last.round);
         }
+        // An error from here on asks for a check of its own.
+        let asked = self.error_unread.swap(false, Ordering::Relaxed);
         let round = self.collect().await;
+        // A round this host stopped checking in may lack accounts, also when
+        // it checks here again by now: its error still asks.
+        if deferred.has_changed().unwrap_or(false) {
+            self.error_unread.fetch_or(asked, Ordering::Relaxed);
+        }
         if !self.checks_here() {
             // Not failing here either: the other host checks it.
             self.signals.failing.store(false, Ordering::Relaxed);
@@ -673,6 +703,29 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .failing
             .store(round != Round::Read, Ordering::Relaxed);
         Some(round)
+    }
+
+    /// An agent stopped on an error its provider gave no reason for: a check
+    /// that starts from now on may say it was a limit. The schedule runs one
+    /// soon ([`ERROR_PACE`]), or once this host checks here.
+    pub fn check_after_error(&self) {
+        self.error_unread.store(true, Ordering::Relaxed);
+        self.error_noted.notify_one();
+    }
+
+    /// Returns once an agent's error is due a check.
+    async fn error_due(&self) {
+        loop {
+            while !self.error_unread.load(Ordering::Relaxed) {
+                self.error_noted.notified().await;
+            }
+            tokio::time::sleep(self.error_pace.together).await;
+            let ended = self.refresh.lock().await.ended;
+            let apart = self.error_pace.apart;
+            if !ended.is_some_and(|ended| ended_within(ended, now_millis(), apart)) {
+                return;
+            }
+        }
     }
 
     /// Returns once a login renewal under way, if any, has ended. A host that
@@ -695,6 +748,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         // As it starts, and each time it checks here again, it goes on from
         // the readings in the file.
         let mut from_file = true;
+        let mut for_error = false;
         loop {
             // A host that defers waits, taking in the wakes meant for its
             // rounds: none is left to start a second round right after the
@@ -717,6 +771,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                     _ = tokio::time::sleep(hold) => {}
                     // A changed catalog checks now.
                     _ = self.signals.wake.notified() => {}
+                    () = self.error_due() => for_error = true,
                     _ = checks_here.changed() => {
                         from_file = true;
                         continue;
@@ -734,10 +789,16 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             }
             read = round == Round::Read;
             let some_provider_reads = providers.iter().any(|provider| !provider.failing());
+            // A round an agent's error asked for comes on top of the
+            // schedule, so its failure doesn't back the schedule off further.
+            if std::mem::take(&mut for_error) && round == Round::Failed {
+                schedule.failure_streak = schedule.failure_streak.saturating_sub(1);
+            }
             let delay = schedule.after(round, some_provider_reads, now_secs());
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = self.signals.wake.notified() => {}
+                () = self.error_due() => for_error = true,
                 // It stopped checking, or stopped and checks again: it goes
                 // on from the file's readings either way.
                 _ = checks_here.changed() => from_file = true,
