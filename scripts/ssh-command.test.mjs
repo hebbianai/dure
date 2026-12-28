@@ -39,6 +39,19 @@ describe("plain interactive ssh classifier", () => {
     });
   });
 
+  it("keeps the first login and port when a shell alias supplies defaults", () => {
+    for (const argv of [
+      ["-l", "runner", "-p2222", "dev@build.example.test", "-p", "2200"],
+      ["-lrunner", "-p", "2222", "-l", "dev", "-p2200", "build.example.test"],
+      ["runner@build.example.test", "-ldev", "-p2222"],
+    ]) {
+      expect(parsePlainInteractiveSsh(argv)).toEqual({
+        kind: "handoff",
+        destination: { host: "build.example.test", user: "runner", port: 2222 },
+      });
+    }
+  });
+
   it.each([
     ["-L", "8080:localhost:80", "server"],
     ["-R", "8080:localhost:80", "server"],

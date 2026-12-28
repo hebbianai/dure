@@ -9,7 +9,7 @@ function port(value) {
 function destination(value, loginUser, explicitPort) {
   if (!value || value.startsWith("-") || value.includes("\0")) return undefined;
   const separator = value.lastIndexOf("@");
-  const user = separator > 0 ? value.slice(0, separator) : loginUser;
+  const user = loginUser ?? (separator > 0 ? value.slice(0, separator) : undefined);
   let host = separator > 0 ? value.slice(separator + 1) : value;
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   if (!host || host.includes("/") || /\s/.test(host)) return undefined;
@@ -28,6 +28,7 @@ function destination(value, loginUser, explicitPort) {
  */
 export function parsePlainInteractiveSsh(argv) {
   let index = 0;
+  // OpenSSH keeps the first login (including user@host) and the first port.
   let loginUser;
   let explicitPort;
   let destinationToken;
@@ -46,22 +47,22 @@ export function parsePlainInteractiveSsh(argv) {
       const value = argv[index + 1];
       if (!value) return { kind: "fallback", reason: "missing_option_value" };
       if (token === "-p") {
-        explicitPort = port(value);
+        explicitPort ??= port(value);
         if (!explicitPort) return { kind: "fallback", reason: "invalid_port" };
-      } else {
-        loginUser = value;
+      } else if (!destinationToken?.includes("@")) {
+        loginUser ??= value;
       }
       index += 2;
       continue;
     }
     if (!optionsEnded && token.startsWith("-p") && token.length > 2) {
-      explicitPort = port(token.slice(2));
+      explicitPort ??= port(token.slice(2));
       if (!explicitPort) return { kind: "fallback", reason: "invalid_port" };
       index += 1;
       continue;
     }
     if (!optionsEnded && token.startsWith("-l") && token.length > 2) {
-      loginUser = token.slice(2);
+      if (!destinationToken?.includes("@")) loginUser ??= token.slice(2);
       index += 1;
       continue;
     }
