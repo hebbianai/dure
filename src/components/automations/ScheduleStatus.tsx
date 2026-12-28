@@ -55,7 +55,7 @@ export function ScheduleStatus({
 			<span className="wrap-anywhere whitespace-normal">
 				{note.kind === "automatic" && (
 					<>
-						{automaticPauseText(note.reason)} ·{" "}
+						{automaticPauseText(note.reason)}{" "}
 						<span className="whitespace-nowrap">
 							{t("automations.autoPause.when", { time: formatRelativeAge(note.atMs) })}
 						</span>
