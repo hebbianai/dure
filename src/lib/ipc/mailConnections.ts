@@ -1,11 +1,11 @@
 // Only account labels and project grants cross this boundary. The native
 // client picks and reads the setup file and handles the browser callback.
 import { invoke } from "@tauri-apps/api/core";
-import { createDureBackendRequester, resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
-import { readDureProjects } from "@/lib/ipc/dureProjects";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { listen } from "@tauri-apps/api/event";
 import { asRecord } from "@/lib/payloadGuards";
-import { isDureSlugV1 } from "../../../cli/lib/contracts/protocol-identity.mjs";
+
+export const onMailConnectionsChanged = (callback: () => void) =>
+	listen("mail-connections-changed", () => callback());
 
 export async function mailSupported(): Promise<boolean> {
 	try {
@@ -15,65 +15,89 @@ export async function mailSupported(): Promise<boolean> {
 	}
 }
 
+export interface MailProject {
+	readonly id: string;
+	readonly scopeId: string;
+	readonly rootId: string;
+	readonly repositoryId: string;
+}
+
 export interface MailConnection {
 	readonly id: string;
 	readonly name: string;
 	readonly address: string;
-	readonly projectIds: readonly string[];
+	readonly projects: readonly MailProject[];
 	readonly needsSignIn: boolean;
 	readonly temporary: boolean;
 	readonly removing: boolean;
+	readonly unsaved: boolean;
 }
 
 function invalid(): never {
 	throw new TypeError("Invalid mail settings response");
 }
 
+function readProject(value: unknown): MailProject {
+	const { id, scopeId, rootId, repositoryId } = asRecord(value) ?? {};
+	if (typeof id !== "string" || !id || typeof scopeId !== "string" || !scopeId ||
+		typeof rootId !== "string" || !rootId || typeof repositoryId !== "string" || !repositoryId) invalid();
+	return { id, scopeId, rootId, repositoryId };
+}
+
 function readConnection(value: unknown): MailConnection {
-	const { id, name, address, projectIds, needsSignIn, temporary, removing } = asRecord(value) ?? {};
+	const { id, name, address, projects, needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
 	if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
 		typeof name !== "string" || !name || typeof address !== "string" || !address ||
-		!Array.isArray(projectIds) || !projectIds.every(isDureSlugV1) ||
-		typeof needsSignIn !== "boolean" || typeof temporary !== "boolean" || typeof removing !== "boolean") invalid();
-	return { id, name, address, projectIds, needsSignIn, temporary, removing };
+		!Array.isArray(projects) ||
+		typeof needsSignIn !== "boolean" || typeof temporary !== "boolean" || typeof removing !== "boolean" || typeof unsaved !== "boolean") invalid();
+	return { id, name, address, projects: projects.map(readProject), needsSignIn, temporary, removing, unsaved };
 }
 
 export type MailAction =
 	| { command: "mail_connections" }
 	| { command: "mail_connect"; name: string | null }
-	| { command: "mail_reconnect" | "mail_disconnect"; id: string }
-	| { command: "mail_project"; id: string; projectId: string; allow: boolean };
+	| { command: "mail_reconnect" | "mail_disconnect" | "mail_retry"; id: string }
+	| { command: "mail_project"; id: string; project: MailProject; allow: boolean };
 
 export async function mailConnections({ command, ...args }: MailAction) {
 	const response = await invoke<unknown>(command, args);
 	if (response === null && (command === "mail_connect" || command === "mail_reconnect")) return null;
-	const connections = asRecord(response)?.connections;
-	if (!Array.isArray(connections)) invalid();
-	return connections.map(readConnection);
+	const { connections, missingSignIn = false } = asRecord(response) ?? {};
+	if (!Array.isArray(connections) || typeof missingSignIn !== "boolean") invalid();
+	return { connections: connections.map(readConnection), missingSignIn };
 }
 
-// A desktop folder ID need not be the project ID that the agent runs under.
 export async function localMailProjects() {
-	const profileId = LOCAL_BACKEND_PROFILE;
-	const authority = await resolveSelectedDureBackendRouteAuthority(profileId);
-	if (authority.target.source !== "local") invalid();
-	const request = createDureBackendRequester({
-		profileId,
-		invalidResponseCode: "contract",
-		invalidResponseMessage: "settings.mail.projectsFailed",
-		backendChangedCode: "authority_changed",
-		backendChangedMessage: "ipc.dureBackend.generationChanged",
-		requestFailedCode: "unavailable",
-		requestFailedMessage: "settings.mail.projectsFailed",
+	const { projects, complete } = asRecord(await invoke<unknown>("mail_projects")) ?? {};
+	if (!Array.isArray(projects) || complete !== true) invalid();
+	return projects.map(entry => {
+		const { project, name } = asRecord(entry) ?? {};
+		if (typeof name !== "string") invalid();
+		return { project: readProject(project), name };
 	});
-	const { projects, complete } = await readDureProjects(request, authority, invalid);
-	const names = new Map<string, string>();
-	for (const { id, displayName } of projects) {
-		if (!isDureSlugV1(id)) continue;
-		const duplicate = projects.some((other) => other.id !== id && other.displayName === displayName);
-		names.set(id, duplicate ? `${displayName} (${id})` : displayName || id);
-	}
-	return { names, complete };
+}
+
+// A project can be recreated with its old ID. Keep the original grant
+// removable without borrowing the new project's name or identity.
+const projectKey = ({ id, scopeId, rootId, repositoryId }: MailProject) =>
+	JSON.stringify([id, scopeId, rootId, repositoryId]);
+
+export function mailProjectOptions(grants: readonly MailProject[], local: Awaited<ReturnType<typeof localMailProjects>> = []) {
+	const names = new Map(local.map(({ project, name }) => [projectKey(project), name]));
+	const granted = new Set(grants.map(projectKey));
+	const choices = new Map(grants.map(project => [projectKey(project), project]));
+	for (const { project } of local) choices.set(projectKey(project), project);
+	const entries = [...choices].map(([key, project]) => ({ key, project, label: names.get(key) || project.id }));
+	return entries.map(entry => {
+		const { key, project, label } = entry;
+		const others = entries.filter(other => other.key !== key && other.label === label);
+		const fields = ["id", "scopeId", "rootId", "repositoryId"] as const;
+		const detail = fields.filter(field => others.some(other => other.project[field] !== project[field]));
+		return {
+			key, project, granted: granted.has(key),
+			label: detail.length ? `${label} (${detail.map(field => project[field]).join(" · ")})` : label,
+		};
+	});
 }
 
 // Never display native diagnostics, which could include sign-in data.

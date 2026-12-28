@@ -2,29 +2,29 @@ import { createRoot } from "react-dom/client";
 import { AppsPage } from "@/components/settings/AppsPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
-import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import "@/index.css";
 
-const scene = new URLSearchParams(location.search).get("scene") ?? "setup";
-const lang = scene.endsWith("-ko") ? "ko" : "en";
+const view = new URLSearchParams(location.search).get("scene") ?? "setup";
+const lang = view.endsWith("-ko") ? "ko" : "en";
+const scene = view.replace(/-ko$/, "");
 await ensureLangLoaded(lang);
 setLang(lang);
 document.documentElement.lang = lang;
 
-const route = testDureBackendRouteAuthority("qa-backend", "qa-generation");
+const studio = { id: "studio", scopeId: "personal", rootId: "desk", repositoryId: "art" };
+const garden = { id: "garden", scopeId: "personal", rootId: "home", repositoryId: "trees" };
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const invoke = bridge.invoke.bind(bridge);
 bridge.invoke = async (command, args = {}) => {
 	if (command === "mail_connections") return {
-		connections: scene.startsWith("setup") ? [] : [
-			{ id: "a".repeat(32), name: "Work", address: "work@example.org", projectIds: ["studio"], needsSignIn: false, temporary: false, removing: false },
-			{ id: "b".repeat(32), name: "Private", address: "private@example.org", projectIds: ["garden"], needsSignIn: true, temporary: false, removing: false },
+		missingSignIn: scene === "recovery",
+		connections: scene === "setup" ? [] : [
+			{ id: "a".repeat(32), name: "Work", address: "work@example.org", projects: scene === "empty" ? [] : [studio], needsSignIn: false, temporary: false, removing: false, unsaved: scene === "recovery" },
+			{ id: "b".repeat(32), name: "Private", address: "private@example.org", projects: scene === "empty" ? [] : [garden], needsSignIn: true, temporary: false, removing: scene === "empty" },
 		],
 	};
-	if (command === "dure_backend_route_assert") return route;
-	if (command === "dure_backend_request" && args.operation === "projects.list") return {
-		schemaVersion: 1, backendId: route.backend.id, backendGeneration: route.backend.generation, routeAuthority: route,
-		result: { schemaVersion: 1, complete: true, projects: [{ id: "studio", displayName: "Studio" }, { id: "garden", displayName: "Garden" }] },
+	if (command === "mail_projects") return {
+		complete: true, projects: scene === "empty" ? [] : [{ project: studio, name: "Studio" }, { project: garden, name: "Garden" }],
 	};
 	return invoke(command, args);
 };

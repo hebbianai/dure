@@ -1,18 +1,22 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppsPage } from "@/components/settings/AppsPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
-import { mailSupported } from "@/lib/ipc/mailConnections";
-import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { mailProjectOptions, mailSupported } from "@/lib/ipc/mailConnections";
 
-const { invoke, open } = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn() }));
+const { invoke, open, listen } = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen }));
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke }));
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: open }));
 
-const mail = { id: "a".repeat(32), name: "Work", address: "work@example.org", projectIds: ["studio"], needsSignIn: false, temporary: false, removing: false };
-const route = testDureBackendRouteAuthority("qa-backend", "qa-generation");
+const studio = { id: "studio", scopeId: "personal", rootId: "desk", repositoryId: "art" };
+const garden = { id: "garden", scopeId: "personal", rootId: "home", repositoryId: "trees" };
+const local = { complete: true, projects: [{ project: studio, name: "Studio" }, { project: garden, name: "Garden" }] };
+const mail = { id: "a".repeat(32), name: "Work", address: "work@example.org", projects: [studio], needsSignIn: false, temporary: false, removing: false, unsaved: false };
+const unlisten = vi.fn();
+const projects = vi.fn();
 const action = vi.fn();
 let connections: typeof mail[];
 function show() {
@@ -22,16 +26,11 @@ const press = (key: string) => fireEvent.click(screen.getByRole("button", { name
 
 beforeEach(() => {
 	connections = [mail];
+	listen.mockResolvedValue(unlisten);
+	projects.mockResolvedValue(local);
 	invoke.mockImplementation(async (command, args) => {
 		if (command === "mail_connections") return { connections };
-		if (command === "dure_backend_route_assert") return route;
-		if (command === "dure_backend_request") return {
-			schemaVersion: 1, backendId: route.backend.id, backendGeneration: route.backend.generation, routeAuthority: route,
-			result: { schemaVersion: 1, complete: true, projects: [
-				{ id: "studio", displayName: "Studio" }, { id: "garden", displayName: "Garden" },
-				{ id: "bad project", displayName: "Invalid" },
-			] },
-		};
+		if (command === "mail_projects") return projects();
 		return action(command, args);
 	});
 });
@@ -46,6 +45,16 @@ describe("Apps › Mail", () => {
 		expect(invoke).toHaveBeenCalledWith("mail_supported");
 	});
 
+	it("keeps existing connections distinct from a locked store and retries the read", async () => {
+		invoke.mockRejectedValueOnce("storage");
+		show();
+		await screen.findByText(t("settings.mail.storage"));
+		expect(screen.queryByText(t("settings.mail.setup"))).toBeNull();
+		press("common.retry");
+		await screen.findByText("Studio");
+		expect(action).not.toHaveBeenCalled();
+	});
+
 	it("opens desktop setup and leaves project access empty after the file picker and browser sign-in", async () => {
 		connections = [];
 		show();
@@ -58,7 +67,7 @@ describe("Apps › Mail", () => {
 		await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 		expect(action).toHaveBeenCalledWith("mail_connect", { name: null });
 		fireEvent.change(screen.getByRole("textbox"), { target: { value: " Work " } });
-		action.mockResolvedValueOnce({ connections: [{ ...mail, projectIds: [] }] });
+		action.mockResolvedValueOnce({ connections: [{ ...mail, projects: [] }] });
 		press("settings.mail.chooseFile");
 		await screen.findByText(t("settings.mail.none"));
 		expect(action).toHaveBeenLastCalledWith("mail_connect", { name: "Work" });
@@ -69,24 +78,23 @@ describe("Apps › Mail", () => {
 	it("requires consent for the named local project and mailbox before changing the grant", async () => {
 		show();
 		await screen.findByText("Studio");
-		expect(invoke).toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({
-			operation: "projects.list", route: { kind: "exact", authority: route },
-		}));
+		expect(invoke).toHaveBeenCalledWith("mail_projects");
 		fireEvent.keyDown(screen.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
 		const item = await screen.findByRole("menuitem", { name: "Garden" });
 		expect(screen.getAllByRole("menuitem")).toHaveLength(1);
 		fireEvent.click(item);
 		const confirm = await screen.findByRole("alertdialog");
+		expect(screen.getByText(mail.address)).toBeTruthy();
 		expect(confirm.textContent).toContain(t("settings.mail.grant", { project: "Garden", address: mail.address }));
 		expect(action).not.toHaveBeenCalled();
-		action.mockResolvedValueOnce({ connections: [{ ...mail, projectIds: ["studio", "garden"] }] });
+		action.mockResolvedValueOnce({ connections: [{ ...mail, projects: [studio, garden] }] });
 		fireEvent.click(within(confirm).getByRole("button", { name: t("settings.mail.add") }));
 		await screen.findByText("Garden");
-		expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, projectId: "garden", allow: true });
+		expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: garden, allow: true });
 		action.mockResolvedValueOnce({ connections: [mail] });
 		fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: "Garden" }) }));
 		await waitFor(() => expect(screen.queryByText("Garden")).toBeNull());
-		expect(action).toHaveBeenLastCalledWith("mail_project", { id: mail.id, projectId: "garden", allow: false });
+		expect(action).toHaveBeenLastCalledWith("mail_project", { id: mail.id, project: garden, allow: false });
 	});
 
 	it("keeps projects visible when sign-in lapses and drops raw errors", async () => {
@@ -106,8 +114,9 @@ describe("Apps › Mail", () => {
 		show();
 		await screen.findByText("Studio");
 		press("settings.mail.disconnect");
+		expect(screen.getByText(mail.address)).toBeTruthy();
 		expect(screen.getByRole("alertdialog").textContent).toContain("Studio");
-		expect(screen.getByRole("alertdialog").textContent).toContain(t("settings.mail.revoke"));
+		expect(screen.getByRole("alertdialog").textContent).toContain(t("settings.mail.revoke", { name: mail.name }));
 		press("common.cancel");
 		expect(action).not.toHaveBeenCalled();
 		press("settings.mail.disconnect");
@@ -124,20 +133,121 @@ describe("Apps › Mail", () => {
 		expect(screen.queryByText(t("agents.signIn.again"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
 		action.mockResolvedValueOnce({ connections: [] });
-		press("common.retry");
+		press("settings.mail.finish");
 		await screen.findByText(t("settings.mail.setup"));
 		expect(action).toHaveBeenCalledWith("mail_disconnect", { id: mail.id });
 	});
 
-	it("never offers projects from a remote route, even when the profile is called local", async () => {
-		const { target } = testDureBackendRouteAuthority("other", "other-generation", "server");
-		invoke.mockResolvedValueOnce({ connections }).mockResolvedValueOnce({ ...route, target });
+	it.each([true, false])("retries unsaved access changes before any other action (disconnect %s)", async removing => {
+		connections = [{ ...mail, removing, unsaved: true, needsSignIn: true }];
+		show();
+		await screen.findByText(t("settings.mail.unsaved"));
+		expect(screen.queryByText(t("settings.mail.finish"))).toBeNull();
+		expect(screen.queryByText(t("settings.mail.disconnect"))).toBeNull();
+		expect(screen.queryByText(t("agents.signIn.again"))).toBeNull();
+		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
+		action.mockResolvedValueOnce({ connections: [] });
+		press("common.retry");
+		await screen.findByText(t("settings.mail.setup"));
+		expect(action).toHaveBeenCalledWith("mail_retry", { id: mail.id });
+	});
+
+	it("keeps account-side revocation advice visible after the mailbox disappears", async () => {
+		show();
+		await screen.findByText("Studio");
+		press("settings.mail.disconnect");
+		connections = [];
+		action.mockImplementationOnce(async () => {
+			listen.mock.calls[0][1]();
+			return { connections, missingSignIn: true };
+		});
+		press("settings.mail.disconnect");
+		await screen.findByText(t("settings.mail.setup"));
+		expect(screen.getByRole("status").textContent).toBe(t("settings.mail.missingSignIn"));
+		expect(screen.queryByText(mail.address)).toBeNull();
+	});
+
+	it("points to Work when there are no projects", async () => {
+		connections = [{ ...mail, projects: [] }];
+		projects.mockResolvedValue({ complete: true, projects: [] });
+		show();
+		await screen.findByText(t("settings.mail.noLocal", { page: t("work.title") }));
+		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
+	});
+
+	it("leaves grants removable by their original identity when projects cannot load", async () => {
+		projects.mockRejectedValueOnce("offline");
 		show();
 		await screen.findByText(t("settings.mail.projectsFailed"));
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
-		expect(invoke).not.toHaveBeenCalledWith("dure_backend_request", expect.anything());
+		action.mockResolvedValueOnce({ connections: [{ ...mail, projects: [] }] });
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: "studio" }) }));
+		await screen.findByText(t("settings.mail.none"));
+		expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: studio, allow: false });
 		press("common.retry");
-		await screen.findByText("Studio");
+		await screen.findByText(t("settings.mail.add"));
 		expect(invoke.mock.calls.filter(([name]) => name === "mail_connections")).toHaveLength(1);
+	});
+
+	it.each(["id", "scopeId", "rootId", "repositoryId"])("matches %s even when a project is recreated", field => {
+		const replaced = { ...studio, [field]: "old" };
+		const choices = mailProjectOptions([replaced], local.projects);
+		expect(choices[0]).toMatchObject({ project: replaced, label: replaced.id, granted: true });
+		expect(choices[1]).toMatchObject({ project: studio, label: "Studio", granted: false });
+	});
+
+	it("disambiguates reused IDs and never sends the replacement identity when removing the old grant", async () => {
+		const old = { ...studio, rootId: "old" };
+		connections = [{ ...mail, projects: [old] }];
+		projects.mockResolvedValue({ complete: true, projects: [{ project: studio, name: "studio" }] });
+		show();
+		await screen.findByText("studio (old)");
+		fireEvent.keyDown(screen.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+		const replacement = await screen.findByRole("menuitem", { name: "studio (desk)" });
+		fireEvent.click(replacement);
+		await screen.findByRole("alertdialog");
+		press("common.cancel");
+		action.mockResolvedValueOnce({ connections: [{ ...mail, projects: [] }] });
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: "studio (old)" }) }));
+		await screen.findByText(t("settings.mail.none"));
+		expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: old, allow: false });
+	});
+
+	it("cancels stale confirmation before the next render and refreshes on native changes", async () => {
+		show();
+		await screen.findByText("Studio");
+		expect(listen).toHaveBeenCalledWith("mail-connections-changed", expect.any(Function));
+		fireEvent.keyDown(screen.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+		fireEvent.click(await screen.findByRole("menuitem", { name: "Garden" }));
+		const dialog = await screen.findByRole("alertdialog");
+		const confirm = within(dialog).getByRole("button", { name: t("settings.mail.add") });
+		connections = [{ ...mail, needsSignIn: true }];
+		projects.mockResolvedValue({ complete: true, projects: [{ project: studio, name: "Renamed" }] });
+		act(() => {
+			listen.mock.calls[0][1]();
+			fireEvent.click(confirm);
+		});
+		await screen.findByText("Renamed");
+		expect(screen.getByText(t("settings.mail.ended"))).toBeTruthy();
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(action).not.toHaveBeenCalled();
+		cleanup();
+		await waitFor(() => expect(unlisten).toHaveBeenCalledTimes(1));
+	});
+
+	it("ignores an older response after a native change arrives during sign-in", async () => {
+		connections = [{ ...mail, needsSignIn: true }];
+		show();
+		await screen.findByText("Studio");
+		let finish!: (value: unknown) => void;
+		action.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+		press("agents.signIn.again");
+		connections = [];
+		await act(async () => {
+			listen.mock.calls[0][1]();
+			finish({ connections: [mail] });
+		});
+		await screen.findByText(t("settings.mail.setup"));
+		expect(screen.queryByText("Studio")).toBeNull();
 	});
 });
