@@ -2545,3 +2545,9 @@ CREATE TABLE IF NOT EXISTS agent_context_actions (
     active INTEGER NOT NULL,
     record_json TEXT NOT NULL
 );
+
+-- step 111 -> 112 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS child_result_terminal_deliveries (
+    outcome_id TEXT PRIMARY KEY NOT NULL,
+    message_id TEXT NOT NULL
+);

@@ -17,13 +17,14 @@ import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
-import { offerModel } from "@/lib/hub/modelOffers";
+import { forgetToldAgents, offerModel } from "@/lib/hub/modelOffers";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** Only the main window answers a phone. */
 export function HubModelOffers() {
 	const limited = useAgentsAtGroupLimit();
+	useEffect(() => useAgentAttention.subscribe(({ displayStates }) => forgetToldAgents(displayStates)), []);
 	if (!isMainWindow()) return null;
 	return limited.map(({ agent, target }) =>
 		target.kind === "chat" ? (

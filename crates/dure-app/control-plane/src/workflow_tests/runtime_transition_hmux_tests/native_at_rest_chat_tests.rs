@@ -10,11 +10,14 @@ use super::native_at_rest_tests::{
 };
 use super::*;
 use crate::agent_runtime_transition_apply::Tried;
+use dure_app::AgentRuntimeAtRestStore;
 
 /// A conversation the app-server protocol fixture has saved (its
 /// `SAVED_THREAD`), so a Chat that resumes it starts. The fixture has
 /// nothing saved of any other, `CONVERSATION` included.
 const SAVED: &str = "019f0000-0000-7000-8000-000000003902";
+/// One it has nothing saved of, which no other test records.
+const UNSAVED: &str = "019f0000-0000-7000-8000-000000003903";
 
 /// A terminal Agent in the middle of a turn of `conversation`, whose
 /// provider can run it as a Chat. An Agent that works has a conversation,
@@ -52,6 +55,21 @@ fn into_chat(
     let mut body = change(agent_id, Some(model(MODEL)));
     body.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
     body
+}
+
+/// Records a turn of `conversation` that ran on `MODEL` at low effort, picked
+/// inside the terminal. Its time keeps it from tests that relaunch the
+/// conversation themselves.
+fn record_turn(conversation: &str) -> std::path::PathBuf {
+    let day = disposable_home().join(".codex/sessions/2026/10/31");
+    fs::create_dir_all(&day).unwrap();
+    let rollout = day.join(format!("rollout-2026-10-31T00-00-00-{conversation}.jsonl"));
+    let meta = json!({"timestamp": "2026-10-31T00:00:00.000Z", "type": "session_meta",
+        "payload": {"id": conversation}});
+    let turn = json!({"timestamp": "2026-10-31T00:00:00.000Z", "type": "turn_context",
+        "payload": {"model": MODEL, "effort": "low", "collaboration_mode": {"mode": "default"}}});
+    fs::write(&rollout, format!("{meta}\n{turn}\n")).unwrap();
+    rollout
 }
 
 /// The move into Chat waits in the same row as the model its person picked
@@ -112,8 +130,117 @@ async fn a_busy_terminal_agent_moves_into_chat_once_at_rest() {
     stop(&state, &agent_id, "chat-close").await;
 }
 
+/// The model and effort picked inside the terminal, which Dure was never told,
+/// go into Chat with the conversation, also in a move that waited (#1925).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux, control-plane driver and app-server protocol fixture; run pnpm test:hmux-on-demand"]
+async fn a_move_into_chat_keeps_the_model_picked_inside_the_terminal() {
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal_that_can_chat("at-rest-chat-recorded", SAVED).await;
+    let mut body = change(&agent_id, None);
+    body.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+    let waits = ask(&state, "chat-recorded", &body, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"interactionProfile": "structured_protocol"})
+    );
+    let rollout = record_turn(SAVED);
+
+    rests(&hmux, &source);
+    let tried = look(&state, &agent_id).await;
+    fs::remove_file(&rollout).unwrap();
+    assert_eq!(tried, Tried::Applied);
+    let moved = selection(&state, &agent_id).await;
+    assert_eq!(
+        (
+            moved.interaction_profile,
+            moved.model,
+            moved.effort.as_ref().map(|effort| effort.as_str())
+        ),
+        (
+            AgentInteractionProfileV1::StructuredProtocol,
+            model(MODEL).model,
+            Some("low")
+        )
+    );
+    stop(&state, &agent_id, "chat-recorded-close").await;
+}
+
+/// A stop that finds the Agent at work after all leaves the move waiting. Its
+/// row holds the move alone: the model its journal read from the conversation
+/// was nobody's choice (#1925).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux, control-plane driver and app-server protocol fixture; run pnpm test:hmux-on-demand"]
+async fn a_move_whose_stop_finds_work_waits_without_a_model_nobody_chose() {
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal_that_can_chat("at-rest-chat-raced", SAVED).await;
+    let original = hmux.session(&source);
+    // Admitted while the Agent seemed at rest.
+    let (operation_id, idempotency_key) =
+        dure_app::agent_runtime_transition_identity("chat-raced").unwrap();
+    let selected = selection(&state, &agent_id).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut body = change(&agent_id, None);
+    body.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+    state
+        .store
+        .admit_agent_runtime_transition_ending_at_rest(
+            &AgentRuntimeTransitionIntentV1 {
+                schema_version: 1,
+                operation_id,
+                idempotency_key,
+                target_execution_profile: selected.execution_profile.clone(),
+                source: selected,
+                source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+                source_stop_policy: body.source_stop_policy,
+                provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(
+                    Some(SAVED.into()),
+                )
+                .unwrap(),
+                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                target_launch_selection: Some(model(MODEL)),
+                workspace_move: None,
+                requested_at_ms: 20,
+                pending_scheduled_prompts: None,
+                continues_turn_stopped_by: None,
+                target_provider_id: None,
+            },
+            &dure_app::AgentRuntimeAtRestEndV1 {
+                change_id: None,
+                kind: dure_app::AgentRuntimeAtRestEndKindV1::Asked,
+            },
+        )
+        .await
+        .unwrap();
+
+    let waits = ask(&state, "chat-raced", &body, json!({})).await.unwrap();
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"interactionProfile": "structured_protocol"}),
+        "{waits}"
+    );
+    assert!(hmux.session(&source).same_generation(&original));
+    stop(&state, &agent_id, "chat-raced-close").await;
+}
+
 /// A Chat that does not start leaves no Agent stopped: it runs in a terminal
-/// again, on what it ran on, and the change says why it ended.
+/// again, on what it ran on, a model picked inside it included, and the change
+/// says why it ended.
 #[tokio::test]
 #[ignore = "requires isolated real Hmux, control-plane driver and app-server protocol fixture; run pnpm test:hmux-on-demand"]
 async fn a_chat_that_does_not_start_sends_the_agent_back_to_its_terminal() {
@@ -122,14 +249,25 @@ async fn a_chat_that_does_not_start_sends_the_agent_back_to_its_terminal() {
         state,
         agent_id,
         source,
-    } = working_terminal_that_can_chat("at-rest-chat-back", CONVERSATION).await;
+    } = working_terminal_that_can_chat("at-rest-chat-back", UNSAVED).await;
     let original = hmux.session(&source);
     ask(&state, "chat-back", &into_chat(&agent_id), json!({}))
         .await
         .unwrap();
 
+    let launched = hmux.root.join("back-arguments");
+    write_fixture_executable(
+        hmux.root.join("codex-fixture"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexec sleep 300\n",
+            launched.display()
+        ),
+    );
+    let rollout = record_turn(UNSAVED);
     rests(&hmux, &source);
-    assert_eq!(look(&state, &agent_id).await, Tried::Ended);
+    let tried = look(&state, &agent_id).await;
+    fs::remove_file(&rollout).unwrap();
+    assert_eq!(tried, Tried::Ended);
     RealHmux::assert_exited(&original).await;
     let current = projection(&state, &agent_id).await;
     assert_eq!(current["state"], "stable", "{current}");
@@ -150,6 +288,14 @@ async fn a_chat_that_does_not_start_sends_the_agent_back_to_its_terminal() {
         .unwrap()
         .unwrap();
     assert_ne!(authority.binding.session_id, source.session_id);
+    let written = async || fs::read_to_string(&launched).is_ok_and(|text| text.contains("resume"));
+    eventually(written).await.unwrap();
+    let arguments = fs::read_to_string(&launched).unwrap();
+    let arguments: Vec<&str> = arguments.lines().collect();
+    assert!(
+        arguments.windows(2).any(|pair| pair == ["--model", MODEL]),
+        "{arguments:?}"
+    );
     // The ended move is not tried again.
     assert_eq!(look(&state, &agent_id).await, Tried::Nothing);
     let launches = hmux.requests().len();

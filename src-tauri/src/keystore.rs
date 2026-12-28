@@ -347,29 +347,13 @@ fn is_elsewhere(root: &Path, account: &Path) -> bool {
     }
 }
 
-/// Keys as files in a disposable root. On Unix only this account can read
-/// them; on Windows they are as private as the root's folder.
+/// Keys as files that only this account can open.
 mod file {
     use std::fs::OpenOptions;
     use std::io::{ErrorKind, Read, Write};
     use std::path::Path;
 
     use super::KeystoreError;
-
-    #[cfg(unix)]
-    fn options() -> OpenOptions {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut options = OpenOptions::new();
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        options
-    }
-
-    #[cfg(not(unix))]
-    fn options() -> OpenOptions {
-        OpenOptions::new()
-    }
 
     fn refusal(error: std::io::Error) -> KeystoreError {
         match error.kind() {
@@ -380,16 +364,9 @@ mod file {
     }
 
     pub(super) fn add(directory: &Path, name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(directory).map_err(refusal)?;
-        let mut file = options()
-            .write(true)
-            .create_new(true)
-            .open(directory.join(name))
-            .map_err(refusal)?;
+        dure_private_files::create_private_folders(directory).map_err(refusal)?;
+        let mut file =
+            dure_private_files::create_private_file(&directory.join(name)).map_err(refusal)?;
         file.write_all(secret)
             .and_then(|()| file.sync_all())
             .map_err(refusal)
@@ -399,10 +376,11 @@ mod file {
     /// at most what a person may give an agent.
     pub(super) fn read(directory: &Path, name: &str) -> Result<Vec<u8>, KeystoreError> {
         const MAX_SECRET_BYTES: u64 = dure_hub_protocol::secret::MAX_VALUE_BYTES as u64;
-        let file = options()
-            .read(true)
-            .open(directory.join(name))
-            .map_err(refusal)?;
+        let file = dure_private_files::open_without_following(
+            &directory.join(name),
+            OpenOptions::new().read(true),
+        )
+        .map_err(refusal)?;
         let metadata = file.metadata().map_err(refusal)?;
         if !metadata.is_file() || metadata.len() > MAX_SECRET_BYTES {
             return Err(KeystoreError::Unavailable);
@@ -977,6 +955,24 @@ mod tests {
             Err(KeystoreError::Exists)
         );
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"planted");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_app_s_own_key_opens_for_this_account_only_also_in_a_wider_folder() {
+        use crate::managed_hooks::windows_tests::{
+            folder_open_to_all, opens_for_this_account_only,
+        };
+
+        let (home, _) = folder_open_to_all("other");
+        let store = Keystore::of_the_app(home.path()).unwrap();
+        store.add(Item::Key(&key(2)), b"seed").unwrap();
+        let directory = home.path().join("app-keys");
+        assert!(opens_for_this_account_only(&directory));
+        assert!(opens_for_this_account_only(
+            &directory.join(store.name(Item::Key(&key(2))))
+        ));
+        assert_eq!(store.read(Item::Key(&key(2))).unwrap().as_slice(), b"seed");
     }
 
     #[test]

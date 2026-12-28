@@ -12,7 +12,7 @@ export const RUN_HELP = `dure run — backend-owned Run + optional connected-cli
 Usage:
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --worktree NAME [--base-commit SHA] [--branch REF]]
+           [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --here | --worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
@@ -74,6 +74,9 @@ the task, so leave the option out when the work needs this computer's apps, devi
 logins or system. Dure decides once, before the start, and a retry with the same key keeps the place.
 Only when the cloud then refuses the task, and surely has nothing of it, does the task go on here, as
 a new agent in place of the refused one. When Dure can't tell, it says so and starts nothing here.
+A person can choose "Use the cloud when possible" for a GitHub repository in the app. A start that
+names no place and no option that needs a computer then does the same without --cloud-if-possible.
+Only the person can turn that on or off. --here keeps one task on this computer.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
 --name NAME names the agent, in plain words if you like: "Phone messages" gets the handle

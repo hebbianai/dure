@@ -432,3 +432,76 @@ fn joined_inputs_keep_each_wake_but_only_new_input_reveals_the_resumed_queue() {
     ));
     assert_eq!(after.recorded("resume", 0), Some(false));
 }
+
+/// `/model` and `/effort` in agy (1.6.4) show in the next reply's model ID.
+#[test]
+fn a_conversation_goes_on_with_the_model_and_level_of_its_latest_reply() {
+    use crate::{
+        ProviderSessionSettings, ProviderTurnRun, SessionModel, read_latest_turn_run,
+        read_session_model_roots, read_session_settings_roots,
+    };
+    let state = tempfile::tempdir().unwrap();
+    let roots = TranscriptRoots::in_state_directory(state.path());
+    let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let prompt = |at: &str| {
+        json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "created_at": at, "content": "<USER_REQUEST>\ngo\n</USER_REQUEST>"})
+    };
+    let reply = |at: &str, model: &str| {
+        json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": at, "model": model, "content": "hello there"})
+    };
+    let settings = |since| read_session_settings_roots(&roots, "antigravity", id, since).unwrap();
+    let ran = |model: &str, effort: &str| ProviderSessionSettings {
+        model: Some(model.into()),
+        effort: Some(effort.into()),
+    };
+    let mut records = vec![
+        prompt("2026-12-28T02:00:00Z"),
+        reply("2026-12-28T02:00:01Z", "gemini-4-neon-medium"),
+        prompt("2026-12-28T02:01:00Z"),
+        reply("2026-12-28T02:01:01Z", "gemini-4-carbon-xhigh"),
+        prompt("2026-12-28T02:02:00Z"),
+    ];
+    let path = write_log(&roots.antigravity_brain, id, &records);
+    assert_eq!(settings(None), ran("gemini-4-carbon", "xhigh"));
+    // A reply from before Dure relaunched the conversation says nothing.
+    let replied = crate::unix_ms("2026-12-28T02:01:01Z").unwrap();
+    assert_eq!(settings(Some(replied)), ran("gemini-4-carbon", "xhigh"));
+    assert_eq!(settings(Some(replied + 1)), Default::default());
+    assert_eq!(
+        read_session_model_roots(&roots, "antigravity", id, None),
+        Ok(SessionModel::Recorded("gemini-4-carbon".into()))
+    );
+    let run = |model: &str, effort: Option<&str>, at: &str, asked: &str| {
+        Ok(Some(ProviderTurnRun {
+            model: Some(model.into()),
+            effort: effort.map(Into::into),
+            recorded_at: Some(at.into()),
+            asked_at: Some(asked.into()),
+        }))
+    };
+    let latest = || read_latest_turn_run(&path, "antigravity", |_| true);
+    assert_eq!(
+        latest(),
+        run(
+            "gemini-4-carbon",
+            Some("xhigh"),
+            "2026-12-28T02:01:01Z",
+            "2026-12-28T02:01:00Z"
+        )
+    );
+    // A model without a level can't be started with the level from before.
+    records.push(reply("2026-12-28T02:02:01Z", "gemini-pro-orchestrator"));
+    write_log(&roots.antigravity_brain, id, &records);
+    assert_eq!(settings(None), Default::default());
+    assert_eq!(
+        latest(),
+        run(
+            "gemini-pro-orchestrator",
+            None,
+            "2026-12-28T02:02:01Z",
+            "2026-12-28T02:02:00Z"
+        )
+    );
+}

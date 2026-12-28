@@ -2,7 +2,7 @@
 name = "dure-dictation"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
 description = "Speech to text on this computer: an engine, an audio source and a model store, each behind its own trait"
@@ -40,7 +40,7 @@ path = "src/bin/microphone-helper.rs"
 required-features = ["helper-program"]
 
 [dependencies]
-sha2 = "0.10"
+sha2 = "0.11"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"], optional = true }
 getrandom = { version = "0.4", optional = true }
 cpal = { version = "0.18", optional = true }
