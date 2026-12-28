@@ -11,7 +11,7 @@ export function createAgentSwitchClient<T>(
 		set: DureBackendOperation;
 		field: string;
 		code: string;
-		answer(value: boolean, authority: DureBackendRouteAuthorityV1): T;
+		answer(value: boolean, authority: DureBackendRouteAuthorityV1, result: Record<string, unknown>): T;
 	},
 ) {
 	const request = createDureBackendRequester({
@@ -39,7 +39,7 @@ export function createAgentSwitchClient<T>(
 		) {
 			throw new DureBackendRequestError("agent_runtime_transition_response_invalid", "ipc.dureRun.invalidResponse", { kind: "contract" });
 		}
-		return choice.answer(value, routeAuthority);
+		return choice.answer(value, routeAuthority, result);
 	}
 	return {
 		get: (agentId: string) => ask(agentId),

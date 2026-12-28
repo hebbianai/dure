@@ -90,12 +90,14 @@ export function useAgentAccountChoices(
 	});
 	// An Agent on this computer: its backend says which of this computer's
 	// logins the provider refused (#2658). Only that: their numbers stay this
-	// computer's collector's. An Agent on an SSH Host reads nothing here, since
-	// the Host's copy of a login may differ.
+	// computer's collector's. An Agent on an SSH Host without a backend of its
+	// own still reads this computer's recovery groups and profiles without
+	// observing local logins or applying local signed-out state to the Host's
+	// copy of a login (#4643).
 	const here = !backendProfileId && project?.kind !== "ssh";
-	const own = useBackendLogins(here ? "local" : undefined, provider, {
+	const own = useBackendLogins(!backendProfileId ? "local" : undefined, provider, {
 		open,
-		observe: true,
+		observe: here,
 	});
 	return useMemo(() => {
 		const pool = !backendProfileId
@@ -116,11 +118,7 @@ export function useAgentAccountChoices(
 		// checks no row, so every pick is a real switch (#3901).
 		const current = (id: string | null | undefined) =>
 			choiceOf(id) ?? (id ? registeredLoginChoice(provider, id) : undefined);
-		const activeRegistry = !backendProfileId
-			? here
-				? own.registry
-				: undefined
-			: remote.registry;
+		const activeRegistry = !backendProfileId ? own.registry : remote.registry;
 		const groups = activeRegistry?.policy?.groups;
 		const profiles = activeRegistry?.profiles;
 		const allowsGroup = (

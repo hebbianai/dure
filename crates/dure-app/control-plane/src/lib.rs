@@ -204,6 +204,7 @@ mod caller_agent_claim;
 mod capability_wire;
 mod client_link;
 mod client_outbox;
+mod conversation_storage;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -2782,6 +2783,7 @@ async fn apply_agent_spawn_once(
                 .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
         }
     }
+    let launching = agent_spawn_preview::lookup::launching(state, &receipt).await;
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await;
     // The Agent may be registered now, under the name its start kept.
     state
@@ -2798,6 +2800,9 @@ async fn apply_agent_spawn_once(
     }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        if let Some(launch) = launching {
+            launch.succeeded(applied.updated_at_ms);
+        }
         if applied.plan.request.provider_id.as_str() == "claude" {
             state.compactions.runtime_changed(&applied.plan.agent_id);
         }
@@ -4647,7 +4652,9 @@ async fn dispatch_authorized(
         heavy_turn::LIST_OPERATION | heavy_turn::CONFIGURE_OPERATION => {
             boxed_operation(|| heavy_turn::invoke(state, &request.operation, &request.body)).await
         }
-        storage_api::INSPECT_OPERATION | storage_api::RECLAIM_OPERATION => {
+        storage_api::INSPECT_OPERATION
+        | storage_api::RECLAIM_OPERATION
+        | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {

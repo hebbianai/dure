@@ -857,6 +857,7 @@ mod tests {
                 "provider_credential_profile.clear_name",
                 "provider_credential_profile.forget",
                 "provider_credential_profile.rename",
+                "storage.conversations.inspect",
             ]
         );
         for operation in &local {
@@ -898,6 +899,7 @@ mod tests {
             "provider_credential_profile.clear_name.v1",
             "provider_credential_profile.forget.v1",
             "provider_credential_profile.rename.v1",
+            "storage.conversations.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
         }

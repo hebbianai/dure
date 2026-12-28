@@ -43,6 +43,7 @@ export function groupSpacePanes<
 		desktopId: string;
 		key: string;
 		pinned?: boolean;
+		focused?: boolean;
 		needsPerson?: NeedsPersonReason;
 		programStatusKind?: string;
 	},
@@ -58,9 +59,24 @@ export function groupSpacePanes<
 		if (bucket) bucket.push(row);
 		else buckets.set(row.desktopId, [row]);
 	}
+	const sshFolders = new Map<string, { hostId: string; path: string }>();
 	const selectionOrder: string[] = [];
 	const groups = orderDesktopsWithPopouts(desktops).flatMap((desktop) => {
 		const all = buckets.get(desktop.id) ?? [];
+		// A Space has no host of its own. Use its focused pane, or a
+		// single unambiguous folder in a saved layout, before filtering.
+		const focused = all.find((row) => row.focused);
+		const folder = focused ?? all[0];
+		if (
+			folder?.hostId &&
+			folder.cwd &&
+			(focused ||
+				all.every(
+					(row) => row.hostId === folder.hostId && row.cwd === folder.cwd,
+				))
+		) {
+			sshFolders.set(desktop.id, { hostId: folder.hostId, path: folder.cwd });
+		}
 		const matches = matchesSpacesQuery(query, [desktop.name]);
 		const visible = matches
 			? all
@@ -83,5 +99,5 @@ export function groupSpacePanes<
 			},
 		];
 	});
-	return { groups, selectionOrder };
+	return { groups, selectionOrder, sshFolders };
 }
