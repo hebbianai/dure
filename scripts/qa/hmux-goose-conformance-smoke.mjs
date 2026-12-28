@@ -9,7 +9,7 @@ import path from "node:path";
 import { checkChatCompletions } from "./fixtures/chat-completions.mjs";
 
 await checkChatCompletions({
-  providerId: "goose", version: "1.64.0", args: ["run", "--interactive", "--text="],
+  providerId: "goose", version: "1.64.0", args: ["session"],
   waitsForEditor: true,
   configure(env) {
     Object.assign(env, {

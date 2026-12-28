@@ -96,7 +96,10 @@ export async function checkChatCompletions({ providerId, version, configure, arg
   const server = chatCompletionServer(providerId, ({ messages }) => {
     const user = messages.findLast((message) => message.role === "user");
     const prompt = user && content(user).split("\n<turn-context>")[0];
-    // Goose starts with --text= and both programs can ask for titles.
+    if (providerId === "goose") {
+      assert(!prompt?.startsWith("<turn-context>"), "Goose sent a turn without a message");
+    }
+    // Both programs can ask for titles independently of a submitted turn.
     if (!prompt || prompt.startsWith("<turn-context>") || /Generate a short title|You name chat sessions/u.test(content(messages[0]))) {
       return { content: "Title" };
     }

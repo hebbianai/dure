@@ -383,7 +383,7 @@ fn amp_initial_input_uses_finite_stdin_without_interpreting_text_or_arguments() 
 }
 
 #[test]
-fn goose_replaces_required_empty_input_without_a_duplicate_flag() {
+fn goose_only_runs_a_turn_when_given_input() {
     let provider = ProviderIdV1::new("goose").unwrap();
     for prompt in [None, Some("inspect this image")] {
         let plan = native_provider_launch_plan_with_initial_prompt(
@@ -396,14 +396,13 @@ fn goose_replaces_required_empty_input_without_a_duplicate_flag() {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            plan.arguments,
-            [
-                "run".to_owned(),
-                "--interactive".to_owned(),
-                format!("--text={}", prompt.unwrap_or(""))
-            ]
-        );
+        match prompt {
+            None => assert_eq!(plan.arguments, ["session"]),
+            Some(text) => assert_eq!(
+                plan.arguments,
+                ["run", "--interactive", &format!("--text={text}")]
+            ),
+        }
     }
 }
 
@@ -697,4 +696,45 @@ fn oh_my_pi_only_frames_the_two_help_switches() {
             ["--approval-mode=always-ask", "--", argument]
         );
     }
+}
+
+#[test]
+fn goose_opens_saved_history_without_sending_an_empty_turn() {
+    use dure_app::AgentSpawnModelSelectionV1;
+    use dure_provider_adapter::native_provider_command_with_initial_prompt;
+
+    let provider = ProviderIdV1::new("goose").unwrap();
+    let plan = native_provider_launch_plan_with_initial_prompt(
+        &provider,
+        &ProviderPermissionModeV1::Default,
+        Some(&AgentSpawnModelSelectionV1::parse("gpt-4o").unwrap()),
+        None,
+        NativeProviderConversationReference::Exact("20261228_1"),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let options = [
+        "--model",
+        "gpt-4o",
+        "--resume",
+        "--session-id",
+        "20261228_1",
+    ];
+    assert_eq!(plan.arguments[0], "session");
+    assert_eq!(plan.arguments[1..], options);
+    let mut command = vec!["/opt/goose".to_owned()];
+    command.extend(plan.arguments);
+    let with_message = native_provider_command_with_initial_prompt(
+        &provider,
+        Some("20261228_1"),
+        command,
+        "--help",
+    )
+    .unwrap();
+    assert_eq!(
+        with_message[..4],
+        ["/opt/goose", "run", "--interactive", "--text=--help"]
+    );
+    assert_eq!(with_message[4..], options);
 }

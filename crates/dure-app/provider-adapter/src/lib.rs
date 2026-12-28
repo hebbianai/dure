@@ -627,7 +627,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "goose",
         executable: "goose",
-        startup_arguments: &["run", "--interactive", "--text="],
+        startup_arguments: &["session"],
         prompt_delivery: PromptDelivery::InstructionsOrText,
         default_arguments: &[],
         auto_edit_arguments: None,
@@ -776,7 +776,9 @@ fn command_with_initial_prompt(
         return Ok(wrapped);
     }
     if matches!(delivery, PromptDelivery::InstructionsOrText) {
-        managed_input::empty_text_slot(&mut command[1..])?.push_str(prompt);
+        let mut arguments = command.split_off(1);
+        managed_input::prepare_run(&mut arguments, [format!("--text={prompt}")])?;
+        command.extend(arguments);
     } else {
         command.extend(delivery.arguments(conversation, prompt)?);
     }
