@@ -711,8 +711,10 @@
     pointer-events: none;
   }
 
+  /* The grip rides the page's edge. */
   .workspace--sliding > .workspace__peek {
     pointer-events: none;
+    transform: translateX(calc((var(--work-progress) - 1) * (100vw - var(--work-peek))));
   }
 
   /* The session header explicitly accepts pointer events. Catch the next
@@ -729,13 +731,12 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .workspace--settling > .workspace__detail {
-      transition: transform var(--motion-base) var(--ease-decelerate);
-    }
-
+    .workspace--settling > .workspace__detail,
     .workspace--settling > .workspace__detail::after,
     .workspace--settling > .workspace__peek {
-      transition: opacity var(--motion-base) var(--ease-decelerate);
+      transition-property: transform, opacity;
+      transition-duration: var(--motion-base);
+      transition-timing-function: var(--ease-decelerate);
     }
   }
 
