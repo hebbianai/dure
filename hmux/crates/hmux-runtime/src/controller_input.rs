@@ -336,6 +336,19 @@ impl<'a> WrittenPrefix<'a> {
         ((allow_plain || bytes.starts_with(PASTE_START)) && !text.contains('\x1b')).then_some(text)
     }
 
+    /// Called only for a validated submitted_paste. Keep the separator
+    /// inside the paste so the CLI processes it with the last word.
+    pub(crate) fn append_paste_space(bytes: &mut Vec<u8>) {
+        let end = bytes.len()
+            - 1
+            - if bytes.starts_with(PASTE_START) {
+                PASTE_END.len()
+            } else {
+                0
+            };
+        bytes.insert(end, b' ');
+    }
+
     /// Only a single complete text-and-Enter write can be compared with a
     /// whole editor. Never identify a message by a partial write or by the
     /// scanner's bounded draft preview.

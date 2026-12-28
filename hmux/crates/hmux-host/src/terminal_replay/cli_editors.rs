@@ -1,9 +1,9 @@
 //! Editors that always need the original writer to finish the submit.
 //! Read from the live cursor and the adjacent rules, never a transcript search.
 use super::approval_dialog::text_of;
+use super::left_message::{DeferredPaste, ExpectedPaste};
 use super::line_reading::{Editor, RowCell};
 use super::{AgentProvider, TerminalReplay};
-use std::borrow::Cow;
 use terminal_state_protocol::ColorKind;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -35,11 +35,16 @@ impl CliEditor {
 
     // Match the paste maps before the Enter. In particular, the final CR
     // is not a second line in Continue's label. JS string limits count UTF-16.
-    pub(super) fn expected(self, text: &str) -> Box<str> {
+    pub(super) fn deferred(self, text: &str, columns: u16) -> Option<DeferredPaste> {
+        // Each CLI can execute a leading slash command even with a final
+        // space. Decline the literal message before writing any bytes.
+        if text.trim_start().starts_with('/') {
+            return None;
+        }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let count = text.lines().count();
         let units = text.encode_utf16().count();
-        match self {
+        let label = match self {
             // Cline 3.0.77, formatPastedTextSnippetMarker.
             Self::Cline if count >= 5 => {
                 let normalized = text
@@ -71,49 +76,47 @@ impl CliEditor {
                 };
                 format!("[{head}{ellipsis} +{count}L]")
             }
-            _ => text,
-        }
-        .into_boxed_str()
-    }
-
-    // Only the comparison changes. Keep the encoded paste and label
-    // thresholds intact. Padding hides spaces before a hard line break,
-    // but the cursor tells us exactly where the last line ends.
-    pub(super) fn drawn_text<'a>(
-        self,
-        text: &'a str,
-        lines: &[Vec<RowCell>],
-    ) -> Option<Cow<'a, str>> {
-        if !text.contains('\t') && !text.contains(" \n") {
-            return Some(Cow::Borrowed(text));
-        }
-        let mut result = String::with_capacity(text.len());
-        let mut parts = text.split('\n').enumerate().peekable();
-        while let Some((i, part)) = parts.next() {
-            let part = if parts.peek().is_some() {
-                part.trim_end_matches([' ', '\t'])
-            } else {
-                part
-            };
-            if i != 0 {
-                result.push('\n');
-            }
-            if !part.contains('\t') {
-                result.push_str(part);
-            } else if self == Self::Cline {
-                // OpenTUI draws two spaces per tab irrespective of column.
-                result.push_str(&part.replace('\t', "  "));
-            } else {
-                let offset = match self {
-                    Self::Continue => 4,
-                    _ if i == 0 => 2,
-                    _ => 0,
+            _ => {
+                // Cline's picker can appear above or below the rules. Continue
+                // searches from the last space/newline and buffers long pastes.
+                // Both trim the separator before sending the user's text.
+                let end = text.trim_end_matches(' ');
+                let close_picker = match self {
+                    Self::Cline => end
+                        .split_whitespace()
+                        .next_back()
+                        .is_some_and(|word| word.starts_with(['/', '@'])),
+                    Self::Continue => {
+                        end.encode_utf16().count() < 50
+                            && end
+                                .rsplit([' ', '\n'])
+                                .next()
+                                .is_some_and(|word| word.starts_with('@'))
+                    }
+                    Self::CommandCode => false,
                 };
-                let row = lines.iter().rev().nth(i)?;
-                expand_tabs(&mut result, part, row, offset)?;
+                let compact = text
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>();
+                // Command Code can lose the inverse cursor when Ink breaks
+                // a long word. Leave a cell for it without crossing the
+                // 300-unit label threshold: expanded labels retain the space.
+                let show_cursor =
+                    self == Self::CommandCode && units >= usize::from(columns) && units < 300;
+                return (!compact.is_empty()).then(|| DeferredPaste {
+                    expected: ExpectedPaste::CliText {
+                        compact: compact.into_boxed_str(),
+                        close_picker,
+                    },
+                    add_space: (show_cursor || close_picker) && !text.ends_with(' '),
+                });
             }
-        }
-        Some(Cow::Owned(result))
+        };
+        Some(DeferredPaste {
+            expected: ExpectedPaste::Exact(label.into_boxed_str()),
+            add_space: false,
+        })
     }
 
     pub(super) fn read(self, replay: &TerminalReplay) -> Option<Editor> {
@@ -151,33 +154,24 @@ fn rule(row: &[RowCell]) -> bool {
             .all(|cell| matches!(cell, RowCell::Text { text, .. } if text == "─"))
 }
 
-// Ink sends literal HTs. Count the actual cells before each stop, including
-// wide tails, without guessing the width of a grapheme from its UTF-8 bytes.
-fn expand_tabs(result: &mut String, line: &str, row: &[RowCell], offset: usize) -> Option<()> {
-    let mut column = 0;
-    for part in line.split_inclusive('\t') {
-        let Some(mut prefix) = part.strip_suffix('\t') else {
-            result.push_str(part);
-            break;
-        };
-        result.push_str(prefix);
-        while !prefix.is_empty() {
-            let shown = match row.get(column)? {
-                RowCell::Blank => " ",
-                RowCell::Text { text, .. } => text.as_str(),
-                RowCell::WideTail => return None,
-            };
-            prefix = prefix.strip_prefix(shown)?;
-            column += 1;
-            if row.get(column) == Some(&RowCell::WideTail) {
-                column += 1;
-            }
-        }
-        let spaces = 8 - (offset + column) % 8;
-        result.extend(std::iter::repeat_n(' ', spaces));
-        column += spaces;
+// Compare only the glyphs the Host wrote. Indentation, wraps, tabs and
+// padding belong to the renderer. When closing a picker we also need proof
+// that the cursor passed the separator, even if the words already match.
+pub(super) fn matches_text(lines: &[Vec<RowCell>], compact: &str, close_picker: bool) -> bool {
+    if close_picker && lines.first().and_then(|row| row.last()) != Some(&RowCell::Blank) {
+        return false;
     }
-    Some(())
+    lines
+        .iter()
+        .rev()
+        .flatten()
+        .filter_map(|cell| match cell {
+            RowCell::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .flat_map(str::chars)
+        .filter(|c| !c.is_whitespace())
+        .eq(compact.chars())
 }
 
 // The cursor in Ink is a single inverse cell, often a space. Retain it
@@ -243,20 +237,13 @@ fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
     let bottom = cells(replay, cursor.checked_add(1)?)?;
     let margin = bottom.iter().position(|cell| *cell != RowCell::Blank)?;
     let bar = bottom.get(margin..)?;
-    if !rule(bar) || bottom.len() + margin != usize::from(replay.terminal.size().1) {
-        return None;
-    }
-    let mut footer = row_text(replay, cursor.checked_add(2)?)?;
-    if footer.is_empty() {
-        footer = row_text(replay, cursor.checked_add(3)?)?;
-    }
-    if !footer.contains('○') || !footer.contains('●') {
+    if !rule(bar) || (bottom.len() + margin).abs_diff(usize::from(replay.terminal.size().1)) > 1 {
         return None;
     }
     let start = margin + 2;
     let end = usize::from(column).checked_sub(start)?;
     let mut lines = Vec::new();
-    for row in (cursor.saturating_sub(4)..=cursor).rev() {
+    for row in (1..=cursor).rev() {
         let (mut line, inverse) = painted(replay, row)?;
         let first = matches!(line.get(margin), Some(RowCell::Text { text, .. }) if text == "❯");
         if inverse.is_some()
@@ -293,15 +280,35 @@ fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
     None
 }
 
-// Ink parks the cursor one row below the Continue footer. Only the local
-// chat bullet qualifies. The shell and remote modes have different markers.
-fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
-    if !row_text(replay, cursor.checked_sub(1)?)?.contains('◉') {
-        return None;
+// Ink parks the terminal cursor below a variable amount of status text.
+// Take the nearest frame only. A second cursor, selection or partial box
+// below it makes an older frame unsafe to use.
+fn ink_bottom(replay: &TerminalReplay, cursor: u16) -> Option<(u16, Vec<RowCell>)> {
+    for row in (1..cursor).rev() {
+        let (line, inverse) = painted(replay, row)?;
+        if inverse.is_some() {
+            return None;
+        }
+        if rule(&line) || matches!(line.first(), Some(RowCell::Text { text, .. }) if text == "╰")
+        {
+            return Some((row, line));
+        }
+        if text_of(&line)
+            .trim_start()
+            .starts_with(['❯', '│', '╭', '▋'])
+        {
+            return None;
+        }
     }
-    let bottom = cursor.checked_sub(2)?;
+    None
+}
+
+// Only the local chat bullet qualifies. Shell and remote modes have
+// different markers.
+fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
+    let (bottom, edge) = ink_bottom(replay, cursor)?;
     let border = "─".repeat(width.checked_sub(2)?);
-    if row_text(replay, bottom)? != format!("╰{border}╯") {
+    if text_of(&edge) != format!("╰{border}╯") {
         return None;
     }
     let mut lines: Vec<Vec<RowCell>> = Vec::new();
@@ -349,9 +356,11 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
             Vec::new()
         };
         if let Some(col) = inverse {
-            if !lines.is_empty() {
+            // A full row can leave a spare blank line inside the box.
+            if draft_cursor || lines.iter().any(|row| !row.is_empty()) {
                 return None;
             }
+            lines.clear();
             end_at(&mut body, col.checked_sub(offset)?)?;
             draft_cursor = true;
         }
@@ -367,6 +376,9 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
             {
                 return Some(Editor::Empty);
             }
+            if !draft_cursor {
+                return None;
+            }
             lines.push(body);
             return Some(Editor::Draft {
                 width: width.checked_sub(5)?,
@@ -378,19 +390,10 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
     None
 }
 
-// Command Code reserves four footer rows even when the shortcuts vanish.
-// Its subsequent input lines start in column zero, without a hanging indent.
 fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
-    let bottom = cursor.checked_sub(5)?;
-    let bar = cells(replay, bottom)?;
+    let (bottom, bar) = ink_bottom(replay, cursor)?;
     if !rule(&bar) || bar.len() != width {
         return None;
-    }
-    let footer = cells(replay, bottom + 1)?;
-    for row in bottom + 2..=cursor {
-        if !cells(replay, row)?.is_empty() {
-            return None;
-        }
     }
     let mut lines = Vec::new();
     for row in (1..bottom).rev() {
@@ -398,7 +401,8 @@ fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Ed
         let first = matches!(line.first(), Some(RowCell::Text { text, .. }) if text == "❯")
             && line.get(1).is_none_or(|cell| *cell == RowCell::Blank);
         if first {
-            if cells(replay, row - 1)? != bar {
+            let top = cells(replay, row - 1)?;
+            if top.len() != width || !rule(&top) {
                 return None;
             }
             line.drain(..2.min(line.len()));
@@ -410,17 +414,13 @@ fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Ed
             {
                 return Some(Editor::Empty);
             }
-            if !footer.is_empty() {
-                return None;
-            }
         } else if rule(&line) && line.len() == width {
             return None;
         }
-        if let Some(col) = inverse {
-            if !lines.is_empty() {
-                return None;
-            }
-            end_at(&mut line, col.checked_sub(if first { 2 } else { 0 })?)?;
+        if lines.is_empty() {
+            end_at(&mut line, inverse?.checked_sub(if first { 2 } else { 0 })?)?;
+        } else if inverse.is_some() {
+            return None;
         }
         lines.push(line);
         if first {

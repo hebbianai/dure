@@ -12,6 +12,9 @@ pub(crate) fn direct_launch_agent(
 ) -> Option<AgentProvider> {
     let provider = AgentProvider::from_id(provider_id)?;
     let stem = provider_program.file_stem()?.to_str()?;
+    // Hmux has no dependency on Dure's provider-adapter. The sampler is
+    // a Unix-only dependency here and its classifier is crate-private.
+    // Direct launch also has to distinguish Windows shell names.
     let entrypoint = match provider {
         AgentProvider::Continue => stem.eq_ignore_ascii_case("cn"),
         // Windows' cmd.exe is a shell. Only an explicit npm shim names

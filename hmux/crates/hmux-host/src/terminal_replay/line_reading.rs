@@ -807,21 +807,16 @@ pub(super) enum Editor {
 }
 
 impl Editor {
-    pub(super) fn line(
-        &self,
-        provider: PasteEditor,
-        expected: Option<&ExpectedPaste>,
-    ) -> MessageLine {
+    pub(super) fn line(&self, expected: Option<&ExpectedPaste>) -> MessageLine {
         let Self::Draft { width, lines } = self else {
             return MessageLine::Empty;
         };
         let matches = match expected {
-            Some(ExpectedPaste::Exact(text)) => match provider {
-                PasteEditor::Cli(editor) => editor
-                    .drawn_text(text, lines)
-                    .is_some_and(|drawn| editor_rows_match(&drawn, *width, lines)),
-                _ => editor_rows_match(text, *width, lines),
-            },
+            Some(ExpectedPaste::Exact(text)) => editor_rows_match(text, *width, lines),
+            Some(ExpectedPaste::CliText {
+                compact,
+                close_picker,
+            }) => super::cli_editors::matches_text(lines, compact, *close_picker),
             Some(ExpectedPaste::OpenClaudeLabel { breaks }) if lines.len() == 1 => {
                 let row = super::approval_dialog::text_of(&lines[0]);
                 let suffix = if *breaks == 0 {

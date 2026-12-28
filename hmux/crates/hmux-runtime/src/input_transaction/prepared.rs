@@ -211,6 +211,12 @@ impl<'a> PreparedInput<'a> {
                 admitted_agent_runtime_revision: None,
             }));
         };
+        if paste
+            .as_ref()
+            .is_some_and(|paste| paste.needs_trailing_space())
+        {
+            WrittenPrefix::append_paste_space(self.encoded.to_mut());
+        }
         let enter = self.awaiting_editor();
         if enter && let SubmitTiming::Deferred(id) = self.submit {
             match id.and_then(|id| host.deferred_enter(fence, id, Instant::now())) {

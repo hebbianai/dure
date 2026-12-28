@@ -156,11 +156,28 @@ pub(super) enum PasteEditor {
 
 pub(super) enum ExpectedPaste {
     Exact(Box<str>),
-    OpenClaudeLabel { breaks: usize },
+    CliText {
+        compact: Box<str>,
+        close_picker: bool,
+    },
+    OpenClaudeLabel {
+        breaks: usize,
+    },
 }
 
 /// The expected editor text or paste label, retained until the Enter is spent.
-pub struct DeferredPaste(Box<str>);
+pub struct DeferredPaste {
+    pub(super) expected: ExpectedPaste,
+    pub(super) add_space: bool,
+}
+
+impl DeferredPaste {
+    /// End the last word inside the paste so the cursor can settle
+    /// before Enter. The CLI trims this space on submission.
+    pub fn needs_trailing_space(&self) -> bool {
+        self.add_space
+    }
+}
 
 impl PasteEditor {
     fn settle(self) -> Duration {
@@ -203,9 +220,9 @@ impl PasteEditor {
         Some(ExpectedPaste::Exact(expected.into_boxed_str()))
     }
 
-    fn deferred(self, text: &str) -> Option<DeferredPaste> {
+    fn deferred(self, text: &str, columns: u16) -> Option<DeferredPaste> {
         if let Self::Cli(editor) = self {
-            return Some(DeferredPaste(editor.expected(text)));
+            return editor.deferred(text, columns);
         }
         if self != Self::Qwen {
             return None;
@@ -213,8 +230,12 @@ impl PasteEditor {
         // Qwen Code 0.24.0 and 0.33.1 use [...content].length and
         // content.split("\n").length. The label always counts code points.
         let chars = text.chars().count();
-        (chars > 1000 || text.split('\n').count() > 10)
-            .then(|| DeferredPaste(format!("[Pasted Content {chars} chars]").into_boxed_str()))
+        (chars > 1000 || text.split('\n').count() > 10).then(|| DeferredPaste {
+            expected: ExpectedPaste::Exact(
+                format!("[Pasted Content {chars} chars]").into_boxed_str(),
+            ),
+            add_space: false,
+        })
     }
 
     /// Only Gemini needs the launch editor's separate startup grace.
@@ -263,7 +284,7 @@ impl TerminalReplay {
     }
 
     pub(crate) fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
-        self.paste_editor()?.deferred(text)
+        self.paste_editor()?.deferred(text, self.terminal.size().1)
     }
 
     /// Reserve the empty line at the first byte. No submit, turn or
@@ -282,7 +303,7 @@ impl TerminalReplay {
                 .filter(|state| state.attention == AgentRuntimeAttention::Error)
                 .map(|state| state.revision),
         };
-        sent.expected = Some(ExpectedPaste::Exact(paste.0));
+        sent.expected = Some(paste.expected);
         sent.sent_at
     }
 
@@ -410,7 +431,7 @@ impl TerminalReplay {
         let mut label = None;
         let line = if let Some(provider) = provider {
             provider.read(self).map(|editor| {
-                let line = editor.line(provider, sent.expected.as_ref());
+                let line = editor.line(sent.expected.as_ref());
                 if matches!(line, MessageLine::Text { .. })
                     && matches!(sent.expected, Some(ExpectedPaste::OpenClaudeLabel { .. }))
                 {
@@ -636,7 +657,7 @@ impl TerminalReplay {
             && if let Some(provider) = self.paste_editor() {
                 provider
                     .read(self)
-                    .map(|editor| editor.line(provider, sent.expected.as_ref()))
+                    .map(|editor| editor.line(sent.expected.as_ref()))
                     == message
             } else {
                 sent.expected.is_none() && self.program_speaks_status()
