@@ -24,7 +24,7 @@ function editor(input, environment) {
 }
 
 // The backend may be gone between these two hook invocations. Keep only
-// the accepted end beside the private reporter, scoped to the whole fence.
+// an end that wasn't refused beside the private reporter, scoped to the whole fence.
 // The broker still checks the process and supplies the exact predecessor.
 const endFile = (fence) => fileURLToPath(import.meta.url) + "." + digest(fence) + ".ended";
 
@@ -96,22 +96,25 @@ export function normalizeQwenReport(input, environment) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  const accepted = await reportManagedHook(runtime, normalizeQwenReport, "Qwen");
-  if (accepted) {
-    const { event, request } = accepted;
+  const sent = await reportManagedHook(runtime, normalizeQwenReport, "Qwen");
+  if (sent) {
+    const { event, request, unanswered } = sent;
     const file = endFile(request.expectedFence);
     try {
-      if (request.announcedByProcess !== undefined) {
-        fs.unlinkSync(file);
-      }
       // The first delivered report may itself end the replacement session.
+      // Only the registered editor gets here, so a replayed end of an older
+      // session cannot replace a newer one.
       if (event.hook_event_name === "SessionEnd" && event.reason === "prompt_input_exit"
         && editor(event, process.env)) {
         fs.writeFileSync(file, JSON.stringify({ id: event.session_id, at: Date.parse(event.timestamp) }),
-          { mode: 0o600, flag: "wx" });
+          { mode: 0o600 });
+      } else if (request.announcedByProcess !== undefined && !unanswered
+        // This session's own end may have been noted meanwhile.
+        && JSON.parse(fs.readFileSync(file, "utf8")).id !== event.session_id) {
+        fs.unlinkSync(file);
       }
     } catch {
-      // Replayed ends cannot replace an earlier one. Never interrupt Qwen.
+      // Another report was first. Never interrupt Qwen.
     }
   }
 }

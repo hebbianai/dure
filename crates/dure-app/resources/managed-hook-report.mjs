@@ -100,7 +100,8 @@ function failureName(error) {
 
 /** Reports the hook event on stdin through `normalize`, and hands it to
  * `observe` too when one is given. Return the event and request only after the
- * broker accepted the report. The provider always gets the same empty answer. */
+ * broker accepted the report, or with `unanswered` when it didn't answer in
+ * time and may have. The provider always gets the same empty answer. */
 export async function reportManagedHook(runtime, normalize, label, observe = undefined) {
   try {
     process.stdin.setEncoding("utf8");
@@ -119,7 +120,13 @@ export async function reportManagedHook(runtime, normalize, label, observe = und
     try {
       const request = normalize(event, process.env);
       if (request && isAbsolute(runtime)) {
-        await sendManagedReport(runtime, request);
+        try {
+          await sendManagedReport(runtime, request);
+        } catch (error) {
+          if (!error.killed) throw error;
+          process.stderr.write(`Dure ${label} lifecycle: no answer to the report in time\n`);
+          return { event, request, unanswered: true };
+        }
         return { event, request };
       }
     } finally {

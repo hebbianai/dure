@@ -118,6 +118,7 @@ function restartFixture(t) {
     "#!/usr/bin/env node",
     "const fs = require('node:fs');",
     "fs.writeFileSync(process.env.RECEIPT, fs.readFileSync(0).subarray(4));",
+    "if (process.env.NOTE) fs.writeFileSync(process.env.NOTE, process.env.NOTED);",
     "if (process.env.RESULT === 'timeout') setTimeout(() => {}, 10000);",
     "else process.stdout.write('XXXX' + JSON.stringify({ state: process.env.RESULT || 'completed' }));",
   ].join("\n"), { mode: 0o700 });
@@ -221,6 +222,29 @@ test("an accepted Qwen end can finish one restart and authorize the next", (t) =
   const ended = report({ ...end, session_id: next.session_id, timestamp: "2026-09-17T10:00:03Z" });
   assert.equal(ended.announcedByProcess, process.pid);
   const third = { ...next, session_id: "dcbed437-6481-43ec-9c83-b3a10debd0ae", timestamp: "2026-09-17T10:00:04Z" };
+  register(third.session_id);
+  assert.equal(report(third).announcedByProcess, process.pid);
+});
+
+test("an end whose answer is late still lets the restarted Qwen announce itself", (t) => {
+  const { env, first, end, next, register, report } = restartFixture(t);
+  register(first.session_id);
+  report(first);
+  report(end, { ...env, RESULT: "timeout" });
+  register(next.session_id);
+  assert.equal(report(next).announcedByProcess, process.pid);
+});
+
+test("a report that ends after its session's own end leaves that end for the next restart", (t) => {
+  const { env, next, register, report, work } = failedStartup(t);
+  const file = env.DURE_QWEN_HOOK_PATH;
+  const note = path.join(path.dirname(file), fs.readdirSync(path.dirname(file)).find((name) => name.endsWith(".ended")));
+  // The runtime answers the prompt's report only once the end was noted.
+  const at = Date.parse("2026-09-17T10:00:04Z");
+  assert.equal(report(work, { ...env, NOTE: note, NOTED: JSON.stringify({ id: next.session_id, at }) })
+    .announcedByProcess, process.pid);
+  assert.equal(JSON.parse(fs.readFileSync(note)).id, next.session_id);
+  const third = { ...next, session_id: "dcbed437-6481-43ec-9c83-b3a10debd0ae", timestamp: "2026-09-17T10:00:05Z" };
   register(third.session_id);
   assert.equal(report(third).announcedByProcess, process.pid);
 });
