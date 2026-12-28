@@ -367,30 +367,12 @@ impl CursorRow {
     /// where the terminal is wide enough.
     fn at_framed_prompt_start(&self) -> bool {
         let indent = self.cells.iter().take_while(|cell| cell.is_blank()).count();
-        matches!(indent, 0 | 2) && self.after_marker(indent) && self.stands_between_rules(indent)
-    }
-
-    /// Gemini CLI's editor stands one column in, between half blocks from the
-    /// edge. It draws its own cursor and leaves the terminal's hidden there.
-    fn at_half_block_prompt_start(&self) -> bool {
-        let is_edge = |row: Option<&Vec<RowCell>>, block: &str| {
-            let row = drawn(row);
-            row.len() >= 4
-                && matches!(drawn_rule(row), Some(RowCell::Text { text, .. }) if text == block)
-        };
-        self.cells.first().is_some_and(RowCell::is_blank)
-            && self.after_marker(1)
-            && is_edge(self.above.as_ref(), "▄")
-            && is_edge(self.below.as_ref(), "▀")
-    }
-
-    /// Whether the cursor stands behind a prompt marker `indent` columns in,
-    /// with nothing typed.
-    fn after_marker(&self, indent: usize) -> bool {
-        usize::from(self.column) == indent + 2
+        matches!(indent, 0 | 2)
+            && usize::from(self.column) == indent + 2
             && matches!(self.cells.get(indent..),
                 Some([RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..])
                     if matches!(text.as_str(), ">" | "*"))
+            && self.stands_between_rules(indent)
     }
 
     /// Whether a rule starts `indent` columns in, right above the cursor's row
@@ -418,7 +400,8 @@ impl CursorRow {
 
         match agent {
             QwenCode => self.at_framed_prompt_start(),
-            Gemini => self.at_half_block_prompt_start(),
+            // It keeps a message whose Enter comes in the same write, unsent.
+            Gemini => false,
             // Pi has no marker and allows up to three columns of padding.
             Pi => {
                 self.column <= 3

@@ -2021,7 +2021,6 @@ fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
     let rule = "─".repeat(20);
     for (agent, line, column) in [
         (QwenCode, ">   Message", 3),
-        (Gemini, " *   Message", 4),
         (Pi, "", 1),
         (Pi, "", 2),
         (Opencode, "┃  Ask anything", 4),
@@ -2051,27 +2050,15 @@ fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
                     .unwrap();
             }
             let target = process_observed_fresh_agent_prompt_target(agent.as_str());
-            let (above, below) = match agent {
-                Opencode => ("┃".to_owned(), "┃".to_owned()),
-                Gemini => ("▄".repeat(20), "▀".repeat(20)),
-                _ => (rule.clone(), rule.clone()),
-            };
-            let screen = format!("\x1b[?25l\x1b[H{above}\r\n{line}\r\n{below}\x1b[2;{column}H");
+            let edge = if agent == Opencode { "┃" } else { &rule };
+            let screen = format!("\x1b[?25l\x1b[H{edge}\r\n{line}\r\n{edge}\x1b[2;{column}H");
             replay.ingest_output(screen.as_bytes()).unwrap();
-            // Gemini CLI draws its own cursor and leaves this one hidden.
             assert_eq!(
                 replay.agent_prompt_admission(&target),
-                if agent == Gemini {
-                    AgentPromptAdmission::Eligible
-                } else {
-                    AgentPromptAdmission::Pending
-                },
+                AgentPromptAdmission::Pending,
                 "{agent:?}"
             );
-            let shown = if agent == Gemini { "" } else { "\x1b[?25h" };
-            replay
-                .ingest_output(format!("\x1b[?2026h{shown}").as_bytes())
-                .unwrap();
+            replay.ingest_output(b"\x1b[?2026h\x1b[?25h").unwrap();
             assert_eq!(replay.prepare_agent_prompt(&target), None);
             replay.ingest_output(b"\x1b[?2026l").unwrap();
             assert_eq!(
@@ -2087,49 +2074,31 @@ fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
     }
 }
 
-/// Gemini CLI 0.74.1 draws a sent message between the same half blocks, and
-/// its cursor is hidden everywhere.
+/// Gemini CLI 0.74.1 keeps a message unsent whose Enter comes in the same
+/// write, so nothing is typed into its editor yet.
 #[test]
-fn only_geminis_empty_editor_takes_the_first_message() {
-    let (above, below) = ("▄".repeat(60), "▀".repeat(60));
-    let rule = "─".repeat(60);
-    for (above, line, below, column, takes_it) in [
-        (&above, " >   Type your message", &below, 4, true),
-        (&above, " *   Type your message", &below, 4, true),
-        (&above, " > hello", &below, 9, false),
-        (&above, " > hello", &below, 4, false),
-        (&above, " >   Type your message", &below, 1, false),
-        (&above, " !   Type your command", &below, 4, false),
-        (&rule, " >   Type your message", &rule, 4, false),
-        (&above, " >   Type your message", &rule, 4, false),
-        (&above, ">   Type your message", &below, 3, false),
-    ] {
-        let mut replay =
-            TerminalReplay::new(fence(), 4, 60, TerminalReplayLimits::default()).unwrap();
-        replay.observe_direct_agent_launch();
-        replay
-            .observe_agent_identity(AgentIdentityObservation::managed_launch(
-                AgentProvider::Gemini,
-            ))
-            .unwrap();
-        replay
-            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
-                AgentRuntimeStateSource::ProcessLifecycle,
-            ))
-            .unwrap();
-        let screen =
-            format!("\x1b[?25l\x1b[H{above}\x1b[2;1H{line}\x1b[3;1H{below}\x1b[2;{column}H");
-        replay.ingest_output(screen.as_bytes()).unwrap();
-        assert_eq!(
-            replay.agent_prompt_admission(&process_observed_fresh_agent_prompt_target("gemini")),
-            if takes_it {
-                AgentPromptAdmission::Eligible
-            } else {
-                AgentPromptAdmission::Pending
-            },
-            "{above} / {line} / {below} at {column}"
-        );
-    }
+fn nothing_is_typed_into_geminis_editor() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(
+            AgentProvider::Gemini,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    let target = process_observed_fresh_agent_prompt_target("gemini");
+    let (above, below) = ("▄".repeat(20), "▀".repeat(20));
+    let screen = format!("\x1b[H{above}\r\n >   Message\r\n{below}\x1b[2;4H");
+    replay.ingest_output(screen.as_bytes()).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
 }
 
 #[test]

@@ -1880,10 +1880,9 @@ impl TerminalReplay {
 
     /// A launcher starts before its child can take input. Check the editor
     /// both while waiting and immediately before writing the first byte.
-    /// Gemini CLI never shows the terminal's cursor.
     pub(super) fn shows_startup_editor(&self, agent: AgentProvider) -> bool {
         !self.synchronized_update.is_open()
-            && (agent == AgentProvider::Gemini || self.terminal.cursor_visible())
+            && self.terminal.cursor_visible()
             && self
                 .cursor_row()
                 .is_ok_and(|row| row.at_launch_prompt(agent))
