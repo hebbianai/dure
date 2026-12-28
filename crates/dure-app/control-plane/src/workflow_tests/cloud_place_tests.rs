@@ -279,6 +279,31 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
         json!({ "kind": "here", "why": unpushed })
     );
     git(folder, &["reset", "-q", "--soft", "HEAD~1"]);
+    // An agent's own worktree in the project is another checkout: what is only
+    // there keeps its task here, while the project's folder is clean.
+    fs::write(folder.join(".git/info/exclude"), ".worktrees/\n").unwrap();
+    let own = folder.join(".worktrees/own");
+    let own = own.to_str().unwrap();
+    git(folder, &["worktree", "add", "-q", "-b", "own", own]);
+    let from = async |path: &str| {
+        let place = json!({ "kind": "current_directory", "path": path });
+        let more = json!({ "onlyIfChosen": true, "place": place });
+        ask_place(&state, "a", "codex", &login, more).await
+    };
+    assert_eq!(from(own).await["kind"], "cloud");
+    git(
+        Path::new(own),
+        &["commit", "-q", "--allow-empty", "-m", "own"],
+    );
+    let here = |files: usize, commits: usize| {
+        let why = json!({ "reason": "unpublished", "files": files, "commits": commits });
+        json!({ "kind": "here", "why": why })
+    };
+    assert_eq!(from(own).await, here(0, 1));
+    fs::write(Path::new(own).join("changed"), "changed").unwrap();
+    assert_eq!(from(own).await, here(1, 1));
+    assert_eq!(unnamed(&state, "a", &login).await["kind"], "cloud");
+    git(folder, &["worktree", "remove", "--force", own]);
     dure_provider_profile::take_back_cloud_use(&home, "owner/name").unwrap();
     assert_eq!(unnamed(&state, "a", &login).await, why("not_chosen"));
     // A start that went there keeps its place, also once that is turned off.

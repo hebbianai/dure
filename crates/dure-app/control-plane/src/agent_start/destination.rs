@@ -11,6 +11,7 @@ use dure_app::{
 };
 use dure_source_control::{Budget, GitReader};
 use serde::Serialize;
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) const CHOOSE_PLACE: &str = "agent_spawn.choose_place";
@@ -192,9 +193,17 @@ async fn choose(
     let root = resolved.project.root().to_path_buf();
     // Claude's own check compares the checkout with GitHub itself.
     let starts_from_default = provider.as_str() == "codex";
+    // Nobody named the cloud, so what the caller has only here must not be
+    // missed: an agent often works in a worktree of its own in the project.
+    let asked_from = (request.only_if_chosen)
+        .then(|| request.place.path().map(PathBuf::from))
+        .flatten();
     let seen = tokio::task::spawn_blocking({
         let root = root.clone();
-        move || published(&root, starts_from_default)
+        move || {
+            published(&root, starts_from_default)?;
+            asked_from.map_or(Ok(()), |folder| published_beside(&root, &folder))
+        }
     })
     .await
     .unwrap_or(Err(Why::Unreadable));
@@ -414,20 +423,19 @@ fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
     })
 }
 
-/// Whether the cloud would see the project as it is here.
-fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
-    let git = GitReader::new(root, Budget::new(Duration::from_secs(10), 1024 * 1024));
-    let read = |arguments: &[&str]| git.read(arguments).map(|out| out.trim().to_owned());
-    let count = |arguments: &[&str]| -> Result<usize, Why> {
-        read(arguments)
-            .ok()
-            .and_then(|out| out.parse().ok())
-            .ok_or(Why::Unreadable)
-    };
-    let origin = read(&["remote", "get-url", "--all", "origin"]).unwrap_or_default();
-    if cloud::github_repository(&origin).is_none() {
-        return Err(Why::Repository);
-    }
+fn reader(folder: &Path) -> GitReader {
+    GitReader::new(folder, Budget::new(Duration::from_secs(10), 1024 * 1024))
+}
+
+fn count(git: &GitReader, arguments: &[&str]) -> Result<usize, Why> {
+    git.read(arguments)
+        .ok()
+        .and_then(|out| out.trim().parse().ok())
+        .ok_or(Why::Unreadable)
+}
+
+/// Nothing in this checkout is only here.
+fn pushed(git: &GitReader) -> Result<(), Why> {
     let files = git
         .read(&[
             "status",
@@ -438,10 +446,41 @@ fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
         .map_err(|_| Why::Unreadable)?
         .lines()
         .count();
-    let commits = count(&["rev-list", "--count", "HEAD", "--not", "--remotes=origin"])?;
+    let commits = count(
+        git,
+        &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"],
+    )?;
     if files > 0 || commits > 0 {
         return Err(Why::Unpublished { files, commits });
     }
+    Ok(())
+}
+
+/// The same for the folder a start was asked from, where that is another
+/// checkout than the project's.
+fn published_beside(root: &Path, folder: &Path) -> Result<(), Why> {
+    let checkout = |git: &GitReader| {
+        git.read(&["rev-parse", "--show-toplevel"])
+            .ok()
+            .and_then(|top| dunce::canonicalize(top.trim_end_matches(['\r', '\n'])).ok())
+            .ok_or(Why::Unreadable)
+    };
+    let git = reader(folder);
+    if checkout(&git)? == checkout(&reader(root))? {
+        return Ok(());
+    }
+    pushed(&git)
+}
+
+/// Whether the cloud would see the project as it is here.
+fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
+    let git = reader(root);
+    let read = |arguments: &[&str]| git.read(arguments).map(|out| out.trim().to_owned());
+    let origin = read(&["remote", "get-url", "--all", "origin"]).unwrap_or_default();
+    if cloud::github_repository(&origin).is_none() {
+        return Err(Why::Repository);
+    }
+    pushed(&git)?;
     if !starts_from_default {
         return Ok(());
     }
@@ -450,8 +489,8 @@ fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
         .ok()
         .filter(|name| read(&["rev-parse", "--verify", "--quiet", name]).is_ok())
         .ok_or(Why::DefaultBranch)?;
-    let ahead = count(&["rev-list", "--count", &format!("{branch}..HEAD")])?;
-    let behind = count(&["rev-list", "--count", &format!("HEAD..{branch}")])?;
+    let ahead = count(&git, &["rev-list", "--count", &format!("{branch}..HEAD")])?;
+    let behind = count(&git, &["rev-list", "--count", &format!("HEAD..{branch}")])?;
     if ahead == 0 && behind == 0 {
         return Ok(());
     }
