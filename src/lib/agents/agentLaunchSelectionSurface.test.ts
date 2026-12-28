@@ -255,6 +255,9 @@ describe("launch selection presentation", () => {
 		expect(
 			nextTurnPresentation(launchView({ loaded: false }), observed),
 		).toEqual({ modelWaiting: false, effortWaiting: false, state: "next_turn" });
+		expect(
+			nextTurnPresentation(launchView({ restartWaiting: true }), observed),
+		).toBeUndefined();
 	});
 
 	it("tells a pick the running turn carries, one it didn't take, and one that waits", () => {
