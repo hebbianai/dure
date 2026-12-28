@@ -67,6 +67,8 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.removeFailed": "Error al eliminar el proyecto",
 	"spaces.locations.add": "Añadir proyecto",
 	"spaces.locations.removeKeepsDisk": "Las carpetas del proyecto y los worktrees no se eliminan del disco.",
+	"spaces.locations.removeForgetsKept": "Al quitar de Dure la última copia local, también se olvidan sus contraseñas y claves guardadas.",
+	"spaces.locations.removeKeptLeft": "El proyecto se eliminó, pero algunas de sus contraseñas y claves podrían seguir guardadas en este ordenador.",
 	"spaces.locations.removeKillFailed": "No se pudieron finalizar algunas sesiones, así que se conservó el proyecto.\n{error}",
 	"spaces.locations.noMatches": "No hay proyectos coincidentes",
 	"spaces.empty.addFolder": "Añadir una carpeta",

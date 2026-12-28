@@ -76,6 +76,7 @@ mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod webview_recovery;
 mod conversation_account;
+mod keystore;
 mod launch_answers;
 mod launch_features;
 #[cfg(all(test, unix))]
@@ -2357,6 +2358,8 @@ pub fn run() {
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
+            hub::kept_values::kept_values,
+            hub::kept_values::kept_value_give,
             hub::team_commands::hub_team_create,
             hub::team_commands::hub_team_delete,
             hub::team_commands::hub_team_list,
