@@ -1,7 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TeamMessage } from "@/lib/team/teamModel";
+import { COPY_FEEDBACK_MS } from "@/lib/ui/copyFeedback";
+import iconCheck from "./assets/icon-check.svg";
+import iconCopy from "./assets/icon-copy.svg";
 import { t } from "./i18n";
-import { createReplyBar, replyButton, settledReplyTarget, talkQuote, talkQuoteLine, talkQuoteText } from "./talkReply";
+import {
+	createReplyBar,
+	createTalkCopy,
+	replyButton,
+	settledReplyTarget,
+	talkMetaNodes,
+	talkQuote,
+	talkQuoteLine,
+	talkQuoteText,
+} from "./talkReply";
 
 const AGENT = "prn-agent";
 const ME = "prn-me";
@@ -95,5 +107,81 @@ describe("talkReply", () => {
 		expect(settledReplyTarget(2, 1, false)).toBe(2);
 		expect(settledReplyTarget(2, 1, true)).toBe(2);
 		expect(settledReplyTarget(undefined, 1, true)).toBeUndefined();
+	});
+
+	it("does not schedule a revert timer when copyText resolves after dispose", async () => {
+		vi.useFakeTimers();
+		try {
+			let resolveCopy: (ok: boolean) => void = () => {};
+			const copyText = vi.fn(() => new Promise<boolean>((resolve) => (resolveCopy = resolve)));
+			const copy = createTalkCopy(copyText, () => Date.now());
+			const btn = copy.button("m-late", "Late text");
+
+			btn.click();
+			copy.dispose();
+			resolveCopy(true);
+			await Promise.resolve();
+			await Promise.resolve();
+
+			expect(btn.dataset.copied).toBeUndefined();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("copies whole message text with in-place check feedback that survives redraws and reverts", async () => {
+		vi.useFakeTimers();
+		try {
+			const copyText = vi.fn(async () => true);
+			const copy = createTalkCopy(copyText, () => Date.now());
+			const first = copy.button("m-1", "Line one\n\nLine two");
+			expect(first.getAttribute("aria-label")).toBe(t("common.copy"));
+			expect(first.innerHTML).toContain(iconCopy);
+			expect(first.dataset.copied).toBeUndefined();
+
+			first.click();
+			await vi.waitFor(() => expect(copyText).toHaveBeenCalledExactlyOnceWith("Line one\n\nLine two"));
+			expect(first.dataset.copied).toBe("true");
+			expect(first.innerHTML).toContain(iconCheck);
+
+			// Redrawing within COPY_FEEDBACK_MS preserves the check icon.
+			vi.advanceTimersByTime(COPY_FEEDBACK_MS - 100);
+			const redrawn = copy.button("m-1", "Line one\n\nLine two");
+			expect(redrawn.dataset.copied).toBe("true");
+			expect(redrawn.innerHTML).toContain(iconCheck);
+
+			// After COPY_FEEDBACK_MS elapses, the icon reverts to Copy.
+			vi.advanceTimersByTime(100);
+			expect(redrawn.dataset.copied).toBeUndefined();
+			expect(redrawn.innerHTML).toContain(iconCopy);
+
+			// A refused clipboard write does not show the check icon.
+			copyText.mockResolvedValueOnce(false);
+			redrawn.click();
+			await vi.waitFor(() => expect(copyText).toHaveBeenCalledTimes(2));
+			expect(redrawn.dataset.copied).toBeUndefined();
+			expect(redrawn.innerHTML).toContain(iconCopy);
+
+			copy.dispose();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("orders Copy before Reply in .talk__actions beside the caption for agent and user rows", () => {
+		const caption = document.createElement("div");
+		const copyBtn = createTalkCopy(async () => true).button("m-1", "Hi");
+		const replyBtn = replyButton(1, false, () => {});
+
+		const agentNodes = talkMetaNodes("agent", caption, copyBtn, replyBtn);
+		expect(agentNodes[0]).toBe(caption);
+		expect((agentNodes[1] as HTMLElement).className).toBe("talk__actions");
+		expect([...(agentNodes[1] as HTMLElement).children]).toEqual([copyBtn, replyBtn]);
+
+		const userNodes = talkMetaNodes("user", caption, copyBtn, replyBtn);
+		expect((userNodes[0] as HTMLElement).className).toBe("talk__actions");
+		expect([...(userNodes[0] as HTMLElement).children]).toEqual([copyBtn, replyBtn]);
+		expect(userNodes[1]).toBe(caption);
 	});
 });
