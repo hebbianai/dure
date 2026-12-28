@@ -542,7 +542,7 @@ async fn capability_is_required_and_dispatch_routes_queue_operations() {
 
 #[tokio::test]
 async fn enqueue_rejects_missing_attachment_file_and_incomplete_host_pass_does_not_leak() {
-    let (_root, state, project_id, _) = queue_backend(vec![]).await;
+    let (_root, state, _, _) = queue_backend(vec![]).await;
     let missing_file = call(
         &state,
         ENQUEUE_OPERATION,
@@ -554,7 +554,7 @@ async fn enqueue_rejects_missing_attachment_file_and_incomplete_host_pass_does_n
                 "idempotencyKey": "queue-missing-attachment",
                 "note": "Check attached spec",
                 "attachments": ["/nonexistent/dure-queue-missing-attachment.txt"],
-                "place": { "kind": "project", "projectId": project_id },
+                "place": { "kind": "no_project" },
                 "providerId": "codex",
                 "permissionOverride": "require_approvals"
             }

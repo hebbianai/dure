@@ -271,7 +271,14 @@ export async function collectRunsQueueCommand({
     }
     if (sub === "start") {
       const { result } = await queueRequest(backend, "agent_spawn.queue.start_now", { queueId: arg }, { requestBackend });
-      return { ...base, ...chosenBackend, ok: true, queueId: result.queueId, started: result.started };
+      return {
+        ...base,
+        ...chosenBackend,
+        ok: true,
+        queueId: result.queueId,
+        ...(result.alreadyStarted ? { alreadyStarted: true, agentId: result.agentId, operationId: result.operationId } : {}),
+        ...(result.started === undefined ? {} : { started: result.started }),
+      };
     }
     if (sub === "up") {
       const { result } = await queueRequest(
@@ -330,7 +337,7 @@ export function formatRunsQueueCommand(report) {
       return lines.join("\n");
     }
     case "start": {
-      const agentId = report.started?.receipt?.plan?.agentId ?? "started";
+      const agentId = report.agentId ?? report.started?.receipt?.plan?.agentId ?? "started";
       return `started ${report.queueId} -> ${agentId}`;
     }
     case "up":

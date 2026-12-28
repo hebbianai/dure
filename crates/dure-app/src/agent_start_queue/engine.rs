@@ -851,10 +851,14 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     let queue_id = queue_id_for_key(host.config().backend_id, &incoming.idempotency_key)
         .map_err(|_| host.map_error(QueueError::Invalid(None)))?;
 
-    if let Some(existing) =
-        find_terminal_or_active_receipt(host.store(), &incoming.idempotency_key, true)
-            .await
-            .map_err(|err| host.map_error(QueueError::from_store(err)))?
+    if let Some(existing) = find_terminal_or_active_receipt(
+        host.store(),
+        &incoming.idempotency_key,
+        true,
+        host.config().folder_waiting_code,
+    )
+    .await
+    .map_err(|err| host.map_error(QueueError::from_store(err)))?
     {
         let same_provider = prepared.provider_id.as_str() == "auto"
             || existing.plan.request.provider_id == prepared.provider_id;
@@ -1145,12 +1149,27 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
     let mut room_full: Option<QueuedStartWaitReasonV1> = None;
     for listed in items {
         let dynamic = listed.request.is_dynamic_account_or_provider();
-        if let Ok(Some(existing)) =
-            find_terminal_or_active_receipt(host.store(), &listed.idempotency_key, dynamic).await
+        if let Ok(Some(existing)) = find_terminal_or_active_receipt(
+            host.store(),
+            &listed.idempotency_key,
+            dynamic,
+            host.config().folder_waiting_code,
+        )
+        .await
         {
             match existing.state {
                 AgentSpawnJournalStateV1::Succeeded
                 | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
+                    let _ = host
+                        .store()
+                        .remove_queued_agent_start(&listed.queue_id)
+                        .await;
+                    continue;
+                }
+                AgentSpawnJournalStateV1::RetryRequired
+                    if queued_receipt_failure_code(&existing)
+                        == host.config().folder_waiting_code =>
+                {
                     let _ = host
                         .store()
                         .remove_queued_agent_start(&listed.queue_id)
@@ -1295,6 +1314,7 @@ async fn find_terminal_or_active_receipt<S: AgentSpawnJournalStore>(
     store: &S,
     base_key: &str,
     scan_dynamic_retries: bool,
+    folder_waiting_code: &str,
 ) -> Result<Option<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
     let max = if scan_dynamic_retries {
         MAX_DYNAMIC_RETRY_ATTEMPTS
@@ -1310,7 +1330,9 @@ async fn find_terminal_or_active_receipt<S: AgentSpawnJournalStore>(
         if matches!(
             receipt.state,
             AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
-        ) {
+        ) || (receipt.state == AgentSpawnJournalStateV1::RetryRequired
+            && queued_receipt_failure_code(&receipt) == folder_waiting_code)
+        {
             return Ok(Some(receipt));
         }
         latest = Some(receipt);
@@ -1327,6 +1349,7 @@ enum AttemptKeyResolution {
 async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
     store: &S,
     item: &QueuedStartRecordV1,
+    folder_waiting_code: &str,
 ) -> Result<AttemptKeyResolution, DomainStoreErrorV1> {
     let dynamic = item.request.is_dynamic_account_or_provider();
     let max = if dynamic {
@@ -1342,6 +1365,14 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
         match receipt.state {
             AgentSpawnJournalStateV1::Succeeded
             | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
+                return Ok(AttemptKeyResolution::AlreadyLaunched(
+                    receipt.plan.agent_id,
+                    receipt.operation_id,
+                ));
+            }
+            AgentSpawnJournalStateV1::RetryRequired
+                if queued_receipt_failure_code(&receipt) == folder_waiting_code =>
+            {
                 return Ok(AttemptKeyResolution::AlreadyLaunched(
                     receipt.plan.agent_id,
                     receipt.operation_id,
@@ -1366,21 +1397,22 @@ async fn execute_queued_start<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
 ) -> Result<QueuedStartOutcome, (String, Option<Value>)> {
-    let attempt_key = match resolve_attempt_key(host.store(), item)
-        .await
-        .map_err(|_| ("agent_start_queue_store_failed".into(), None))?
-    {
-        AttemptKeyResolution::UseKey(key) => key,
-        AttemptKeyResolution::AlreadyLaunched(agent_id, operation_id) => {
-            return Ok(QueuedStartOutcome::AlreadyLaunched {
-                agent_id,
-                operation_id,
-            });
-        }
-        AttemptKeyResolution::TerminalFailed(code) => {
-            return Ok(QueuedStartOutcome::StageFailed { code });
-        }
-    };
+    let attempt_key =
+        match resolve_attempt_key(host.store(), item, host.config().folder_waiting_code)
+            .await
+            .map_err(|_| ("agent_start_queue_store_failed".into(), None))?
+        {
+            AttemptKeyResolution::UseKey(key) => key,
+            AttemptKeyResolution::AlreadyLaunched(agent_id, operation_id) => {
+                return Ok(QueuedStartOutcome::AlreadyLaunched {
+                    agent_id,
+                    operation_id,
+                });
+            }
+            AttemptKeyResolution::TerminalFailed(code) => {
+                return Ok(QueuedStartOutcome::StageFailed { code });
+            }
+        };
     let prepared = host
         .start_agent(
             item.request.source,
