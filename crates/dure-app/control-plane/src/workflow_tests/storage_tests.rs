@@ -1609,6 +1609,218 @@ async fn conversation_storage_remove_reports_unverified_terminals_without_deleti
 }
 
 #[tokio::test]
+async fn conversation_storage_remove_stops_without_deleting_when_discovery_hits_time_limit() {
+    use std::fs::FileTimes;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let (root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    state.storage_inspection.set_test_allow_desktop_caller(true);
+    let disposable_home = root.path().join("person-home");
+    fs::create_dir_all(disposable_home.join(".claude/projects")).unwrap();
+    state
+        .account_usage
+        .set_person_home(Some(disposable_home.clone()));
+
+    let alpha_dir = root.path().join("proj-alpha");
+    fs::create_dir_all(&alpha_dir).unwrap();
+    let alpha_canonical = dunce::canonicalize(&alpha_dir).unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "alpha".into(),
+        "Alpha".into(),
+        alpha_canonical.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    seed_recorded_conversation(
+        &state,
+        "alpha",
+        &alpha_canonical,
+        "ag-1",
+        "claude",
+        "conv-1",
+        false,
+    )
+    .await;
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let key =
+        dure_provider_profile::transcript::claude_project_key(alpha_canonical.to_str().unwrap());
+    let old_file = disposable_home.join(format!(".claude/projects/{key}/conv-1.jsonl"));
+    fs::create_dir_all(old_file.parent().unwrap()).unwrap();
+    fs::write(&old_file, vec![b'a'; 8_192]).unwrap();
+    let mtime = UNIX_EPOCH + Duration::from_secs(now_secs.saturating_sub(20 * 86_400));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&old_file)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(mtime))
+        .unwrap();
+
+    let state = Arc::new(state);
+    let measured = request_over_test_connection(
+        Arc::clone(&state),
+        "storage.conversations.inspect",
+        "storage.conversations.v1",
+        json!({ "schemaVersion": 1, "mode": "measure", "timeLimitMs": 30_000 }),
+    )
+    .await;
+    let measured_at = measured["result"]["snapshot"]["measuredAtMs"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(measured["result"]["snapshot"]["oldConversationCount"], 1);
+
+    // Exhaust the shared removal time budget during the initial discovery walk:
+    // nothing is deleted, cached snapshot stays, and response reports remaining.
+    let timed_out = request_over_test_connection(
+        Arc::clone(&state),
+        "storage.conversations.remove",
+        "storage.conversations.remove.v1",
+        json!({
+            "schemaVersion": 1,
+            "projectId": "alpha",
+            "measuredAtMs": measured_at,
+            "expectedConversations": 1,
+            "providers": ["claude"],
+            "removeTimeLimitMs": 0,
+            "timeLimitMs": 30_000
+        }),
+    )
+    .await;
+    assert_eq!(timed_out["kind"], BACKEND_RESPONSE_KIND, "{timed_out}");
+    assert_eq!(timed_out["result"]["removedConversations"], 0);
+    assert_eq!(timed_out["result"]["remainingConversations"], 1);
+    assert_eq!(timed_out["result"]["failedConversations"], 0);
+    assert!(old_file.exists());
+    assert!(
+        crate::conversation_storage::load_snapshot(&state).is_some(),
+        "cached snapshot stays when discovery stops before any file is unlinked"
+    );
+}
+
+#[tokio::test]
+async fn conversation_storage_remove_reports_partial_progress_and_error_when_mid_removal_protection_fails()
+ {
+    use std::fs::FileTimes;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let (root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    state.storage_inspection.set_test_allow_desktop_caller(true);
+    state.storage_inspection.set_test_recheck_bundles(1);
+    let disposable_home = root.path().join("person-home");
+    fs::create_dir_all(disposable_home.join(".claude/projects")).unwrap();
+    state
+        .account_usage
+        .set_person_home(Some(disposable_home.clone()));
+
+    let alpha_dir = root.path().join("proj-alpha");
+    fs::create_dir_all(&alpha_dir).unwrap();
+    let alpha_canonical = dunce::canonicalize(&alpha_dir).unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "alpha".into(),
+        "Alpha".into(),
+        alpha_canonical.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    seed_recorded_conversation(
+        &state,
+        "alpha",
+        &alpha_canonical,
+        "ag-1",
+        "claude",
+        "conv-1",
+        false,
+    )
+    .await;
+    seed_recorded_conversation(
+        &state,
+        "alpha",
+        &alpha_canonical,
+        "ag-2",
+        "claude",
+        "conv-2",
+        false,
+    )
+    .await;
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let key =
+        dure_provider_profile::transcript::claude_project_key(alpha_canonical.to_str().unwrap());
+    let first = disposable_home.join(format!(".claude/projects/{key}/conv-1.jsonl"));
+    let second = disposable_home.join(format!(".claude/projects/{key}/conv-2.jsonl"));
+    for path in [&first, &second] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![b'a'; 8_192]).unwrap();
+        let mtime = UNIX_EPOCH + Duration::from_secs(now_secs.saturating_sub(20 * 86_400));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(mtime))
+            .unwrap();
+    }
+
+    let state = Arc::new(state);
+    let measured = request_over_test_connection(
+        Arc::clone(&state),
+        "storage.conversations.inspect",
+        "storage.conversations.v1",
+        json!({ "schemaVersion": 1, "mode": "measure", "timeLimitMs": 30_000 }),
+    )
+    .await;
+    let measured_at = measured["result"]["snapshot"]["measuredAtMs"]
+        .as_i64()
+        .unwrap();
+
+    // Pause after batch #1 removes `conv-1`, then corrupt the Hmux discovery
+    // root into a regular file so batch #2's protection read fails.
+    let (reached_rx, release_tx) = state
+        .storage_inspection
+        .install_test_between_batches_barrier();
+    let remove_task = tokio::spawn(request_over_test_connection(
+        Arc::clone(&state),
+        "storage.conversations.remove",
+        "storage.conversations.remove.v1",
+        json!({
+            "schemaVersion": 1,
+            "projectId": "alpha",
+            "measuredAtMs": measured_at,
+            "expectedConversations": 2,
+            "providers": ["claude"],
+            "timeLimitMs": 30_000
+        }),
+    ));
+    reached_rx.await.unwrap();
+    let discovery_root = &state.hmux_identity.discovery_root;
+    let _ = fs::remove_dir_all(discovery_root);
+    fs::write(discovery_root, b"not-a-directory").unwrap();
+    release_tx.send(()).unwrap();
+
+    let result = remove_task.await.unwrap();
+    assert_eq!(result["kind"], BACKEND_RESPONSE_KIND, "{result}");
+    assert_eq!(result["result"]["removedConversations"], 1);
+    assert_eq!(result["result"]["remainingConversations"], 1);
+    let errors = result["result"]["errors"].as_array().unwrap();
+    assert!(
+        !errors.is_empty(),
+        "mid-removal protection failure must be reported beside partial progress"
+    );
+    assert!(!first.exists(), "conv-1 was already removed in batch 1");
+    assert!(
+        second.exists(),
+        "conv-2 must stay untouched once batch 2 protection read failed"
+    );
+}
+
+#[tokio::test]
 async fn storage_reclaim_keeps_ignored_files_unless_include_ignored_is_requested() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);

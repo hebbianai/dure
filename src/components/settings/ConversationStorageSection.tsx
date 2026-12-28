@@ -130,7 +130,8 @@ function RemovalResultNotice({
 		result.removedConversations === 0 &&
 		result.keptConversations === 0 &&
 		result.failedConversations === 0 &&
-		result.remainingConversations === 0;
+		result.remainingConversations === 0 &&
+		result.errors.length === 0;
 	const removedLine =
 		result.removedConversations > 0
 			? result.removedConversations === 1
@@ -181,7 +182,11 @@ function RemovalResultNotice({
 						count: countFmt.format(result.failedConversations),
 						message: failedMessage,
 					})
-			: null;
+			: result.errors.length > 0
+				? t("settings.storage.conversations.removeFailed", {
+						message: failedMessage,
+					})
+				: null;
 	if (
 		!removedLine &&
 		!unverifiedLine &&

@@ -796,11 +796,13 @@ pub(crate) async fn remove_conversations(
         }));
     };
 
-    let mut walk = state
-        .storage_inspection
-        .turn()
-        .await
-        .ok_or("storage_busy: another storage scan is running")?;
+    let mut walk = Some(
+        state
+            .storage_inspection
+            .turn()
+            .await
+            .ok_or("storage_busy: another storage scan is running")?,
+    );
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     let all_projects = conversation_projects(&catalog);
@@ -809,11 +811,26 @@ pub(crate) async fn remove_conversations(
     // are never included.
     let bound_now_ms = request.measured_at_ms.min(started_ms);
     let bound_cutoff_secs = old_conversation_cutoff_secs(bound_now_ms);
+    // Single shared wall-clock budget covering both Phase 1 discovery and
+    // Phase 2 unlinking so a slow initial walk never pushes the whole request
+    // past the desktop's 45s transport deadline (#4898).
+    let remove_limit_ms = request
+        .remove_time_limit_ms
+        .unwrap_or(DEFAULT_REMOVAL_TIME_LIMIT_MS)
+        .min(MAX_REMOVAL_TIME_LIMIT_MS);
+    let remove_ends = Instant::now().checked_add(Duration::from_millis(remove_limit_ms));
+    let fallback_snapshot =
+        |cached: Option<crate::conversation_storage::ConversationStorageSnapshotV1>| {
+            cached.unwrap_or(crate::conversation_storage::ConversationStorageSnapshotV1 {
+                schema_version: SCHEMA_VERSION,
+                measured_at_ms: started_ms,
+                ..Default::default()
+            })
+        };
 
     // Phase 1: discover candidate old bundles belonging to the requested
-    // project within the person's bound providers and measurement cutoff.
-    // The walk permit moves into each blocking phase so a cancelled future
-    // never releases the lock while a worker thread is still finishing its turn.
+    // project within the person's bound providers, measurement cutoff, and
+    // shared removal budget.
     let mut initial_inventory = load_inventory(state, "storage_reclaim_failed").await?;
     let discover_discovery_root = state.hmux_identity.discovery_root.clone();
     let discover_roots = roots.clone();
@@ -821,8 +838,9 @@ pub(crate) async fn remove_conversations(
     let discover_project_id = request.project_id.clone();
     let discover_providers = allowed_providers.clone();
     let discover_cancel = Arc::clone(&cancel);
-    let (mut candidates, returned_walk) = tokio::task::spawn_blocking(move || {
-        let candidates = dure_git_checkout::in_background(move || {
+    let discover_walk = walk.take();
+    let (collected, returned_walk) = tokio::task::spawn_blocking(move || {
+        let collected = dure_git_checkout::in_background(move || {
             initial_inventory
                 .protected_conversations
                 .extend(live_hmux_conversations(&discover_discovery_root));
@@ -839,15 +857,37 @@ pub(crate) async fn remove_conversations(
                 &discover_project_id,
                 &discover_providers,
                 bound_now_ms,
-                || discover_cancel.load(Ordering::Relaxed),
+                || {
+                    discover_cancel.load(Ordering::Relaxed)
+                        || remove_ends.is_some_and(|ends| Instant::now() >= ends)
+                },
             )
         });
-        (candidates, walk)
+        (collected, discover_walk)
     })
     .await
     .map_err(|_| "storage_reclaim_failed")?;
     walk = returned_walk;
 
+    if collected.stopped_early {
+        return Ok(json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "projectId": request.project_id,
+            "removedConversations": 0,
+            "removedFiles": 0,
+            "freedBytes": 0,
+            "keptConversations": 0,
+            "remainingConversations": request.expected_conversations,
+            "unverifiedTerminals": false,
+            "failedConversations": 0,
+            "errors": [],
+            "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+            "retention": retention,
+            "snapshot": fallback_snapshot(cached_snapshot),
+        }));
+    }
+
+    let mut candidates = collected.bundles;
     // Never remove more conversations than the person agreed to.
     if u64::try_from(candidates.len()).unwrap_or(u64::MAX) > request.expected_conversations {
         return Err(request_invalid(
@@ -861,17 +901,14 @@ pub(crate) async fn remove_conversations(
     });
     let candidates = Arc::new(candidates);
 
-    // Phase 2: remove candidates in bounded batches inside a dedicated removal
-    // time limit so a large removal stops cleanly between two conversations
-    // instead of hitting the 180s request deadline. Re-read fresh SQLite,
-    // strict live Hmux, and live Claude `sessions/*.json` protection between
-    // batches, and drop the cached snapshot BEFORE the first file is unlinked.
+    // Phase 2: remove candidates in bounded batches inside the remaining
+    // removal time budget so a large removal stops cleanly between two
+    // conversations. Re-read fresh SQLite, strict live Hmux, and live Claude
+    // `sessions/*.json` protection between batches, and drop the cached
+    // snapshot BEFORE the first file is unlinked. Once the first file has
+    // gone, any mid-removal error stops cleanly and reports what went, how
+    // many are left, and the error beside it.
     let recheck_bundles = state.storage_inspection.removal_recheck_bundles();
-    let remove_limit_ms = request
-        .remove_time_limit_ms
-        .unwrap_or(DEFAULT_REMOVAL_TIME_LIMIT_MS)
-        .min(MAX_REMOVAL_TIME_LIMIT_MS);
-    let remove_ends = Instant::now().checked_add(Duration::from_millis(remove_limit_ms));
     let mut session = RemovalSession::default();
     let mut summary = ConversationRemovalSummaryV1::default();
     let mut index = 0usize;
@@ -888,16 +925,19 @@ pub(crate) async fn remove_conversations(
         let fresh_inventory =
             match load_removal_inventory(state, &remaining_keys, "storage_reclaim_failed").await {
                 Ok(inventory) => inventory,
-                Err(_) => {
+                Err(error) => {
                     if cleared_cache {
                         clear_snapshot(state);
+                        summary.push_error(error.message);
+                        break;
                     }
-                    return Err(BackendDispatchError::from("storage_reclaim_failed"));
+                    return Err(error);
                 }
             };
         let discovery_root = state.hmux_identity.discovery_root.clone();
         let claude_roots = roots.clone();
-        let (protection_result, returned_walk) = tokio::task::spawn_blocking(move || {
+        let protection_walk = walk.take();
+        let protection_join = tokio::task::spawn_blocking(move || {
             let result = dure_git_checkout::in_background(move || {
                 let mut protection = live_hmux_protection(&discovery_root).map_err(|detail| {
                     BackendDispatchError::from(format!("storage_reclaim_failed: {detail}"))
@@ -913,12 +953,33 @@ pub(crate) async fn remove_conversations(
                 }
                 Ok::<_, BackendDispatchError>(protection)
             });
-            (result, walk)
+            (result, protection_walk)
         })
-        .await
-        .map_err(|_| BackendDispatchError::from("storage_reclaim_failed"))?;
-        walk = returned_walk;
-        let protection = protection_result?;
+        .await;
+        let protection = match protection_join {
+            Ok((Ok(protection), returned_walk)) => {
+                walk = returned_walk;
+                protection
+            }
+            Ok((Err(error), returned_walk)) => {
+                walk = returned_walk;
+                if cleared_cache {
+                    clear_snapshot(state);
+                    summary.push_error(error.message);
+                    break;
+                }
+                return Err(error);
+            }
+            Err(_) => {
+                let error = BackendDispatchError::from("storage_reclaim_failed");
+                if cleared_cache {
+                    clear_snapshot(state);
+                    summary.push_error(error.message);
+                    break;
+                }
+                return Err(error);
+            }
+        };
 
         // Point 11: if unverified terminals block every remaining candidate
         // before anything has been deleted, answer truthfully without dropping
@@ -930,14 +991,6 @@ pub(crate) async fn remove_conversations(
                         && !protection.is_in_use(bundle.provider, &bundle.conversation_id)
                 }))
         {
-            let fallback_snapshot = match cached_snapshot {
-                Some(snapshot) => snapshot,
-                None => crate::conversation_storage::ConversationStorageSnapshotV1 {
-                    schema_version: SCHEMA_VERSION,
-                    measured_at_ms: started_ms,
-                    ..Default::default()
-                },
-            };
             return Ok(json!({
                 "schemaVersion": SCHEMA_VERSION,
                 "projectId": request.project_id,
@@ -951,7 +1004,7 @@ pub(crate) async fn remove_conversations(
                 "errors": [],
                 "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
                 "retention": retention,
-                "snapshot": fallback_snapshot,
+                "snapshot": fallback_snapshot(cached_snapshot),
             }));
         }
         if protection.protect_all {
@@ -970,30 +1023,36 @@ pub(crate) async fn remove_conversations(
         let batch_candidates = Arc::clone(&candidates);
         let batch_providers = allowed_providers.clone();
         let batch_cancel = Arc::clone(&cancel);
-        let (batch_summary, processed, returned_session, returned_walk) =
-            tokio::task::spawn_blocking(move || {
-                let (batch_summary, processed, session) =
-                    dure_git_checkout::in_background(move || {
-                        let mut session = session;
-                        let (batch_summary, processed) = remove_conversation_batch(
-                            &batch_candidates[index..],
-                            &protection,
-                            &batch_providers,
-                            bound_cutoff_secs,
-                            recheck_bundles,
-                            REMOVAL_RECHECK_INTERVAL,
-                            &mut session,
-                            || {
-                                batch_cancel.load(Ordering::Relaxed)
-                                    || remove_ends.is_some_and(|ends| Instant::now() >= ends)
-                            },
-                        );
-                        (batch_summary, processed, session)
-                    });
-                (batch_summary, processed, session, walk)
-            })
-            .await
-            .map_err(|_| BackendDispatchError::from("storage_reclaim_failed"))?;
+        let batch_walk = walk.take();
+        let batch_join = tokio::task::spawn_blocking(move || {
+            let (batch_summary, processed, session) = dure_git_checkout::in_background(move || {
+                let mut session = session;
+                let (batch_summary, processed) = remove_conversation_batch(
+                    &batch_candidates[index..],
+                    &protection,
+                    &batch_providers,
+                    bound_cutoff_secs,
+                    recheck_bundles,
+                    REMOVAL_RECHECK_INTERVAL,
+                    &mut session,
+                    || {
+                        batch_cancel.load(Ordering::Relaxed)
+                            || remove_ends.is_some_and(|ends| Instant::now() >= ends)
+                    },
+                );
+                (batch_summary, processed, session)
+            });
+            (batch_summary, processed, session, batch_walk)
+        })
+        .await;
+        let (batch_summary, processed, returned_session, returned_walk) = match batch_join {
+            Ok(done) => done,
+            Err(_) => {
+                clear_snapshot(state);
+                summary.push_error("storage_reclaim_failed".to_owned());
+                break;
+            }
+        };
         walk = returned_walk;
         session = returned_session;
         summary.merge(batch_summary);
@@ -1013,50 +1072,95 @@ pub(crate) async fn remove_conversations(
     summary.remaining_conversations =
         u64::try_from(candidates.len().saturating_sub(index)).unwrap_or(0);
 
+    // If the time limit expired right after discovery before anything was
+    // touched, keep the cached snapshot and avoid an unnecessary re-measure.
+    if !cleared_cache
+        && summary.remaining_conversations > 0
+        && summary.removed_conversations == 0
+        && summary.removed_files == 0
+        && summary.kept_conversations == 0
+        && summary.failed_conversations == 0
+        && summary.errors.is_empty()
+    {
+        return Ok(json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "projectId": request.project_id,
+            "removedConversations": 0,
+            "removedFiles": 0,
+            "freedBytes": 0,
+            "keptConversations": 0,
+            "remainingConversations": summary.remaining_conversations,
+            "unverifiedTerminals": summary.unverified_terminals,
+            "failedConversations": 0,
+            "errors": [],
+            "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
+            "retention": retention,
+            "snapshot": fallback_snapshot(cached_snapshot),
+        }));
+    }
+
     // Phase 3: immediately re-measure with fresh SQLite + live Hmux + live
     // Claude session protection so the persisted snapshot reflects what
     // remains. Start `timeLimitMs` here so deletions never starve re-measure.
-    let mut post_inventory = load_inventory(state, "storage_reclaim_failed").await?;
-    let measured_at_ms = current_wall_ms()?;
-    let discovery_root = state.hmux_identity.discovery_root.clone();
-    let retention_for_walk = retention.clone();
-    let measure_time_limit_ms = request
-        .time_limit_ms
-        .or(Some(DEFAULT_POST_REMOVE_MEASURE_TIME_LIMIT_MS));
-    let snapshot = tokio::task::spawn_blocking(move || {
-        let _walk = walk;
-        dure_git_checkout::in_background(move || {
-            let live = live_hmux_conversations(&discovery_root);
-            post_inventory.protected_conversations.extend(live);
-            let measure_ends = measure_time_limit_ms
-                .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
-            let view = ConversationInventory {
-                project_roots: &post_inventory.project_roots,
-                conversation_projects: &post_inventory.conversation_projects,
-                conversation_ended_at_ms: &post_inventory.conversation_ended_at_ms,
-                protected_conversations: &post_inventory.protected_conversations,
-            };
-            measure_conversations(
-                &roots,
-                &retention_for_walk,
-                &all_projects,
-                &view,
-                measured_at_ms,
-                || {
-                    cancel.load(Ordering::Relaxed)
-                        || measure_ends.is_some_and(|ends| Instant::now() >= ends)
-                },
-            )
+    // Once files have been unlinked, any re-measure failure must still return
+    // what went and how many remain alongside the error (never hide progress).
+    let removed_anything =
+        cleared_cache || summary.removed_conversations > 0 || summary.removed_files > 0;
+    let remeasure_result: Result<
+        crate::conversation_storage::ConversationStorageSnapshotV1,
+        BackendDispatchError,
+    > = async {
+        let mut post_inventory = load_inventory(state, "storage_reclaim_failed").await?;
+        let measured_at_ms = current_wall_ms()?;
+        let discovery_root = state.hmux_identity.discovery_root.clone();
+        let retention_for_walk = retention.clone();
+        let measure_time_limit_ms = request
+            .time_limit_ms
+            .or(Some(DEFAULT_POST_REMOVE_MEASURE_TIME_LIMIT_MS));
+        let measure_walk = walk.take();
+        tokio::task::spawn_blocking(move || {
+            let _walk = measure_walk;
+            dure_git_checkout::in_background(move || {
+                let live = live_hmux_conversations(&discovery_root);
+                post_inventory.protected_conversations.extend(live);
+                let measure_ends = measure_time_limit_ms
+                    .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
+                let view = ConversationInventory {
+                    project_roots: &post_inventory.project_roots,
+                    conversation_projects: &post_inventory.conversation_projects,
+                    conversation_ended_at_ms: &post_inventory.conversation_ended_at_ms,
+                    protected_conversations: &post_inventory.protected_conversations,
+                };
+                measure_conversations(
+                    &roots,
+                    &retention_for_walk,
+                    &all_projects,
+                    &view,
+                    measured_at_ms,
+                    || {
+                        cancel.load(Ordering::Relaxed)
+                            || measure_ends.is_some_and(|ends| Instant::now() >= ends)
+                    },
+                )
+            })
         })
-    })
-    .await
-    .map_err(|_| BackendDispatchError::from("storage_reclaim_failed"))?;
+        .await
+        .map_err(|_| BackendDispatchError::from("storage_reclaim_failed"))
+    }
+    .await;
 
-    let _ = save_snapshot_after_removal(
-        state,
-        &snapshot,
-        cleared_cache || summary.removed_conversations > 0 || summary.removed_files > 0,
-    );
+    let snapshot_value = match remeasure_result {
+        Ok(snapshot) => {
+            let _ = save_snapshot_after_removal(state, &snapshot, removed_anything);
+            json!(snapshot)
+        }
+        Err(error) if removed_anything => {
+            clear_snapshot(state);
+            summary.push_error(error.message);
+            Value::Null
+        }
+        Err(error) => return Err(error),
+    };
 
     Ok(json!({
         "schemaVersion": SCHEMA_VERSION,
@@ -1071,7 +1175,7 @@ pub(crate) async fn remove_conversations(
         "errors": summary.errors,
         "oldCutoffDays": OLD_CONVERSATION_CUTOFF_DAYS,
         "retention": retention,
-        "snapshot": snapshot,
+        "snapshot": snapshot_value,
     }))
 }
 

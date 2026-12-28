@@ -319,6 +319,7 @@ impl SqliteDomainStore {
         let unread_agents = self.agents_with_unread_messages().await?;
         protected_agent_ids.extend(unread_agents);
         let potential_managers = self.potential_manager_agents().await?;
+        let mut ambiguous_conversations: BTreeSet<(String, String)> = BTreeSet::new();
 
         for row in conversation_rows {
             let agent_id: String = row.get(0);
@@ -331,11 +332,19 @@ impl SqliteDomainStore {
             {
                 continue;
             }
-            if only_conversations.is_none() {
-                inventory
-                    .conversation_projects
-                    .entry(key.clone())
-                    .or_insert(project_id);
+            if only_conversations.is_none() && !ambiguous_conversations.contains(&key) {
+                match inventory.conversation_projects.entry(key.clone()) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(project_id);
+                    }
+                    std::collections::btree_map::Entry::Occupied(existing)
+                        if existing.get() != &project_id =>
+                    {
+                        existing.remove();
+                        ambiguous_conversations.insert(key.clone());
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {}
+                }
             }
             if let Some(&ended_ms) = agent_ended_at_ms.get(&agent_id) {
                 inventory
@@ -975,6 +984,85 @@ mod tests {
             scoped
                 .unprotected_agent_conversations
                 .contains_key("agent-complete-goal")
+        );
+    }
+
+    #[tokio::test]
+    async fn conversation_recorded_in_two_projects_is_omitted_as_other_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(&dir.path().join("store.sqlite"))
+            .await
+            .unwrap();
+
+        for (project, root) in [("alpha", "/work/alpha"), ("beta", "/work/beta")] {
+            store
+                .upsert_project(&ProjectRecordV1 {
+                    project_id: ProjectIdV1::new(project).unwrap(),
+                    root_path: root.into(),
+                    display_name: project.into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+            store
+                .upsert_workspace(&WorkspaceRecordV1 {
+                    workspace_id: WorkspaceIdV1::new(format!("ws-{project}")).unwrap(),
+                    project_id: ProjectIdV1::new(project).unwrap(),
+                    root_path: root.into(),
+                    base_commit_sha: None,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+        }
+
+        for (agent_id, ws, conv_id) in [
+            ("ag-a1", "ws-alpha", "conv-shared"),
+            ("ag-b1", "ws-beta", "conv-shared"),
+            ("ag-a2", "ws-alpha", "conv-alpha-only"),
+            ("ag-a3", "ws-alpha", "conv-alpha-only"),
+        ] {
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: AgentIdV1::new(agent_id).unwrap(),
+                    workspace_id: WorkspaceIdV1::new(ws).unwrap(),
+                    provider_id: ProviderIdV1::new("claude").unwrap(),
+                    display_name: agent_id.into(),
+                    created_at_ms: 10,
+                    updated_at_ms: 10,
+                })
+                .await
+                .unwrap();
+            store
+                .upsert_session_binding(&SessionBindingRecordV1 {
+                    agent_id: AgentIdV1::new(agent_id).unwrap(),
+                    runtime_kind_id: dure_app::RuntimeKindIdV1::new("hmux").unwrap(),
+                    session_id: format!("sess-{agent_id}"),
+                    provider_conversation_id: Some(conv_id.into()),
+                    credential_reference_id: None,
+                    binding_generation: 1,
+                    bound_at_ms: 10,
+                })
+                .await
+                .unwrap();
+        }
+
+        let inventory = store.conversation_storage_inventory().await.unwrap();
+        assert!(
+            !inventory
+                .conversation_projects
+                .contains_key(&("claude".into(), "conv-shared".into())),
+            "a conversation named in two projects must stay unattributed (Other folders)"
+        );
+        assert_eq!(
+            inventory
+                .conversation_projects
+                .get(&("claude".into(), "conv-alpha-only".into()))
+                .map(String::as_str),
+            Some("alpha"),
+            "multiple records in the same project stay attributed to that project"
         );
     }
 }

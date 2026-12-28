@@ -232,16 +232,18 @@ fn walk_parents_with<E>(
     connected: impl Fn() -> Option<ProcessDescriptor>,
     parent_of: impl FnMut(&ProcessDescriptor) -> Result<Option<ProcessDescriptor>, E>,
 ) -> Result<bool, &'static str> {
-    Ok(match exact_ancestor_with(
-        peer,
-        |at| roots.contains(at).then_some(()),
-        connected,
-        parent_of,
-    )? {
-        AncestorWalk::Found(()) => true,
-        AncestorWalk::ReachedTop => false,
-        AncestorWalk::Uncertain => fail_closed_on_uncertain,
-    })
+    Ok(
+        match exact_ancestor_with(
+            peer,
+            |at| roots.contains(at).then_some(()),
+            connected,
+            parent_of,
+        )? {
+            AncestorWalk::Found(()) => true,
+            AncestorWalk::ReachedTop => false,
+            AncestorWalk::Uncertain => fail_closed_on_uncertain,
+        },
+    )
 }
 
 /// Whether `peer` runs in `agent`'s own session: it is still the

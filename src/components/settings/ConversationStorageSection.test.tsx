@@ -532,6 +532,46 @@ describe("ConversationStorageSection", () => {
 		).toBeTruthy();
 	});
 
+	it("shows partial removal progress, remaining count, and the error when removal stops after a mid-removal failure", async () => {
+		const initial = report();
+		mocks.inspect.mockResolvedValueOnce(initial);
+		mocks.remove.mockResolvedValueOnce({
+			schemaVersion: 1,
+			projectId: "dure",
+			removedConversations: 1,
+			removedFiles: 4,
+			freedBytes: 2 * GIB,
+			keptConversations: 0,
+			remainingConversations: 15,
+			unverifiedTerminals: false,
+			failedConversations: 0,
+			errors: ["live Hmux sessions could not be read"],
+			report: { ...initial, snapshot: null },
+		});
+
+		render(<ConversationStorageSection />);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Remove old · 30 GB" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+		expect(
+			await screen.findByText(
+				"Removed 1 old conversation from dure and freed 2 GB.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Stopped before the end, with 15 old conversations left. Remove old again to go on.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Couldn't remove old conversations: live Hmux sessions could not be read",
+			),
+		).toBeTruthy();
+	});
+
 	it("states truthfully that Dure couldn't check every running terminal when nothing was removed", async () => {
 		const initial = report();
 		mocks.inspect.mockResolvedValueOnce(initial);

@@ -125,6 +125,13 @@ pub struct RemovableConversationBundle {
     pub artifacts: Vec<BundleArtifact>,
 }
 
+/// Result of discovering removable old conversation bundles for one project.
+#[derive(Clone, Debug, Default)]
+pub struct CollectedProjectConversations {
+    pub bundles: Vec<RemovableConversationBundle>,
+    pub stopped_early: bool,
+}
+
 /// Result of removing one registered project's old conversations.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,6 +150,12 @@ pub struct ConversationRemovalSummaryV1 {
 }
 
 impl ConversationRemovalSummaryV1 {
+    pub fn push_error(&mut self, error: String) {
+        if self.errors.len() < MAX_REMOVAL_ERRORS && !error.is_empty() {
+            self.errors.push(error);
+        }
+    }
+
     pub fn merge(&mut self, other: Self) {
         self.removed_conversations = self
             .removed_conversations
@@ -157,10 +170,7 @@ impl ConversationRemovalSummaryV1 {
             .failed_conversations
             .saturating_add(other.failed_conversations);
         for error in other.errors {
-            if self.errors.len() >= MAX_REMOVAL_ERRORS {
-                break;
-            }
-            self.errors.push(error);
+            self.push_error(error);
         }
     }
 }
@@ -1418,7 +1428,7 @@ pub fn collect_project_old_conversations(
     allowed_providers: &BTreeSet<String>,
     bound_now_ms: i64,
     stopped: impl Fn() -> bool + Sync,
-) -> Vec<RemovableConversationBundle> {
+) -> CollectedProjectConversations {
     let cutoff_secs = old_conversation_cutoff_secs(bound_now_ms);
     let index = ProjectIndex::build(projects, inventory);
     let live_claude = live_claude_session_protection(roots);
@@ -1451,9 +1461,15 @@ pub fn collect_project_old_conversations(
     // Never return partially scanned bundles for deletion if the walk stopped
     // early (sibling directories or newer files in a bundle might be unread).
     if guard.halted {
-        return Vec::new();
+        return CollectedProjectConversations {
+            bundles: Vec::new(),
+            stopped_early: true,
+        };
     }
-    out
+    CollectedProjectConversations {
+        bundles: out,
+        stopped_early: false,
+    }
 }
 
 enum VerifyBundle {
@@ -3035,7 +3051,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         assert_eq!(candidates.len(), 5);
 
         let protection = RemovalProtection {
@@ -3144,7 +3161,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         assert_eq!(candidates.len(), 4);
 
         // Simulate races happening AFTER discovery and BEFORE deletion:
@@ -3232,7 +3250,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         assert_eq!(candidates.len(), 1);
 
         // Plant a symlink inside the bundle directory after discovery.
@@ -3308,7 +3327,8 @@ mod tests {
             now_ms,
             || true,
         );
-        assert!(halted.is_empty());
+        assert!(halted.stopped_early);
+        assert!(halted.bundles.is_empty());
     }
 
     #[test]
@@ -3370,7 +3390,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         assert!(candidates.is_empty());
         assert!(chat.exists());
     }
@@ -3472,6 +3493,7 @@ mod tests {
                 now_ms,
                 || false,
             )
+            .bundles
             .is_empty()
         );
         assert!(
@@ -3484,6 +3506,7 @@ mod tests {
                 now_ms,
                 || false,
             )
+            .bundles
             .is_empty()
         );
 
@@ -3497,7 +3520,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         assert_eq!(candidates.len(), 2);
         let summary = remove_conversation_bundles(
             &candidates,
@@ -3621,7 +3645,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         candidates.sort_by(|left, right| left.conversation_id.cmp(&right.conversation_id));
         assert_eq!(candidates.len(), 3);
 
@@ -3727,6 +3752,7 @@ mod tests {
                 now_ms,
                 || false,
             )
+            .bundles
             .is_empty()
         );
 
@@ -3813,7 +3839,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].conversation_id, "conv-stopped-20d");
     }
@@ -3984,7 +4011,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         assert_eq!(candidates.len(), 1);
 
         let protection = RemovalProtection {
@@ -4079,7 +4107,8 @@ mod tests {
             &allowed,
             now_ms,
             || false,
-        );
+        )
+        .bundles;
         let discover_ms = discover_start.elapsed().as_millis();
         assert_eq!(candidates.len(), 5_000);
 
