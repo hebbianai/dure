@@ -1375,6 +1375,20 @@ mod tests {
         let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO projects (project_id, root_path, display_name, created_at_ms, updated_at_ms) \
+             VALUES ('project-1', '/work/app', 'App', 100, 100)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspaces (workspace_id, project_id, root_path, created_at_ms, updated_at_ms) \
+             VALUES ('workspace-1', 'project-1', '/work/app', 100, 100)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
         for id in [
             "agent-branch",
             "agent-root",
@@ -1382,8 +1396,8 @@ mod tests {
             "agent-removed",
         ] {
             sqlx::query(
-                "INSERT INTO agents (agent_id, provider_id, display_name, created_at_ms) \
-                 VALUES (?1, 'claude', ?1, 100)",
+                "INSERT INTO agents (agent_id, workspace_id, provider_id, display_name, created_at_ms, updated_at_ms) \
+                 VALUES (?1, 'workspace-1', 'claude', ?1, 100, 100)",
             )
             .bind(id)
             .execute(&store.pool)
@@ -1443,8 +1457,9 @@ mod tests {
                 .unwrap();
         }
         sqlx::query(
-            "INSERT INTO agent_runtime_closes (operation_id, agent_id, state, created_at_ms, updated_at_ms, intent_json, record_json, removal_json) \
-             VALUES ('close-1', 'agent-removed', 'succeeded', 100, 200, '{}', '{}', '{\"completedAtMs\":200}')",
+            "INSERT INTO agent_runtime_closes \
+             (operation_id, idempotency_key, agent_id, state, journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+             VALUES ('close-1', 'close-1', 'agent-removed', 'stopped', 2, '{}', '{\"completedAtMs\":200}', 100, 200)",
         )
         .execute(&store.pool)
         .await
