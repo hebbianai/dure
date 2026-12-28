@@ -19,7 +19,7 @@ const launchOptions = {
 };
 export const RUN_OPTIONS = {
   ...launchOptions,
-  "--issue": 1,
+  "--issue": 1, "--hand-off": 0, "--reporter": 1,
   "--cloud": 0, "--cloud-if-possible": 0, "--here": 0, "--push": 0, "--no-push": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
 };
 export const SPAWN_OPTIONS = {
@@ -34,6 +34,17 @@ export const SPAWN_ACTION_OPTIONS = {
   },
   status: { ...outputOptions, "--operation-id": 1, "--idempotency-key": 1 },
 };
+
+/** The parent flags `dure run` and `dure spawn preview` share:
+ * --parent AGENT, --parent SESSION_ID --parent-workspace ID, or --no-parent. */
+export function invalidRunParentOptions(opts) {
+  return (
+    (opts.parent !== undefined && !opts.parent) ||
+    (opts.parentWorkspace !== undefined &&
+      (!opts.parentWorkspace || opts.parent === undefined)) ||
+    (opts.noParent === true && opts.parent !== undefined)
+  );
+}
 
 export function parseLaunchArgs(command, args) {
   const opts = parseOpts(args, { run: true });
@@ -52,6 +63,14 @@ export function parseLaunchArgs(command, args) {
       return { error: `${token} is an option of dure run, not of dure spawn.` };
     }
     return { error: unknownMessageFlag(token, Object.keys(options), plannedSpawn ? null : "prompt") };
+  }
+  if (opts.reporters && (!opts.handOff || opts.reporters.some((id) => !id || id.startsWith("-")) || opts.reporters.length > 32)) {
+    return { error: "Use --reporter AGENT with --hand-off for each agent reporting on this work (up to 32)." };
+  }
+  if (opts.handOff && (opts.noParent || opts.parent !== undefined || opts.parentWorkspace !== undefined ||
+      opts.skipPermissions || opts.permissionOverride !== undefined || opts.lead || opts.cloud || opts.cloudIfPossible ||
+      opts.listEnvironments || opts.setupCommand !== undefined || opts.mergePolicy !== undefined || opts.projectSpecified)) {
+    return { error: "Hand off from your agent in the checkout or use --path. The worker reports to you and asks for its own approvals." };
   }
   if (opts.issue !== undefined && (!/^[1-9]\d*$/.test(opts.issue) || !Number.isSafeInteger(Number(opts.issue)))) {
     return { error: "--issue needs one positive issue number." };
@@ -103,6 +122,8 @@ export function parseOpts(args, { run = false } = {}) {
       opts.lines = parseInt(take(), 10) || 0;
     }
     else if (a === "--no-enter") opts.enter = false;
+    else if (run && a === "--hand-off") opts.handOff = true;
+    else if (run && a === "--reporter") (opts.reporters ??= []).push(take(""));
     else if (run && a === "--issue") {
       const value = take("");
       opts.issue = opts.issue === undefined ? value : "";

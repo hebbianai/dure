@@ -21,12 +21,12 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { checkedIdempotencyKey, invalidRunParentOptions, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
 import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
-import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
+import { runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { checkHome } from "./lib/home-check.mjs";
@@ -1738,17 +1738,6 @@ function hasRunParentOptions(opts) {
   return opts.parent !== undefined || opts.parentWorkspace !== undefined || opts.noParent === true;
 }
 
-/** The parent flags `dure run` and `dure spawn preview` share:
- * --parent AGENT, --parent SESSION_ID --parent-workspace ID, or --no-parent. */
-function invalidRunParentOptions(opts) {
-  return (
-    (opts.parent !== undefined && !opts.parent) ||
-    (opts.parentWorkspace !== undefined &&
-      (!opts.parentWorkspace || opts.parent === undefined)) ||
-    (opts.noParent === true && opts.parent !== undefined)
-  );
-}
-
 /** The parent a new Run records (run-parent.mjs), or null after writing why
  * it can't be resolved. `registry`, the app's Agent list, resolves
  * --parent AGENT. */
@@ -1872,43 +1861,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     opts.lead === true || opts.mergePolicy !== undefined
       ? await import("./lib/lead-run-prompt.mjs")
       : null;
-  const { AGENT_SPAWN_SEND_DELIVERIES } = await import("./lib/agent-spawn-query.mjs");
-  if (
-    (opts.account !== undefined && !opts.account) ||
-    (opts.listEnvironments ? Boolean(prompt || opts.environmentId !== undefined || opts.lead) : !legacySpawn && !prompt) ||
-    (opts.mergePolicy !== undefined &&
-      (opts.lead !== true ||
-        !leadRun.LEAD_MERGE_POLICIES.includes(opts.mergePolicy))) ||
-    (legacySpawn && Boolean(opts.prompt) && Boolean(positionalPrompt)) ||
-    (legacySpawn &&
-      Boolean(opts.agent) &&
-      Boolean(opts.provider) &&
-      opts.agent !== opts.provider) ||
-    (opts.projectSpecified && !opts.project) ||
-    (opts.pathSpecified && !opts.path) ||
-    (opts.projectSpecified && opts.pathSpecified) ||
-    (opts.spaceSpecified && !opts.space) ||
-    (opts.worktreeSpecified && opts.worktree !== false && !opts.worktree) ||
-    (typeof opts.worktree === "string" && !isDureSlugV1(opts.worktree)) ||
-    ((opts.baseCommit !== undefined || opts.branch !== undefined) &&
-      typeof opts.worktree !== "string") ||
-    (opts.setupCommand !== undefined &&
-      (!opts.setupCommand || typeof opts.worktree !== "string")) ||
-    (opts.runtime !== undefined && !["chat", "terminal"].includes(opts.runtime)) ||
-    (opts.runtime === "chat" && opts.setupCommand !== undefined) ||
-    (opts.sendDelivery !== undefined &&
-      (!AGENT_SPAWN_SEND_DELIVERIES.includes(opts.sendDelivery) || opts.runtime === "chat")) ||
-    (opts.baseCommit !== undefined && !opts.baseCommit) ||
-    (opts.branch !== undefined && !opts.branch) ||
-    opts.windowLabel !== undefined ||
-    invalidRunParentOptions(opts) || invalidLaunchSelection(opts) ||
-    (opts.notify !== undefined && !CHILD_RESULT_NOTIFY_MODES.includes(opts.notify)) ||
-    (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
-    (opts.permissionOverride !== undefined &&
-      !["require_approvals", "auto_edit", "bypass_approvals"].includes(
-        opts.permissionOverride,
-      ))
-  ) {
+  const { invalidRunOptions } = await import("./lib/run-options.mjs");
+  if (invalidRunOptions(opts, { legacySpawn, prompt, positionalPrompt, leadRun })) {
     fail(RUN_HELP);
   }
   if (opts.listEnvironments) {
@@ -1948,10 +1902,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     writeCliActionError(error, opts, "dure.run-presentation/v1", "dure.run.error", "client_presentation_failed");
     return;
   }
-  const idempotencyKey =
+  let idempotencyKey =
     opts.idempotencyKey ||
     `run-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  if (!opts.idempotencyKey) {
+  if (!opts.idempotencyKey && !opts.handOff) {
     process.stderr.write(`Retry key: ${idempotencyKey}\n`);
   }
   const {
@@ -1978,10 +1932,27 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     : backendProjectPathSelector(opts, backend, true);
   const deadlineMs =
     opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
+  let handOff;
+  if (opts.handOff) {
+    try {
+      const { planHandOff } = await import("./lib/run-hand-off.mjs");
+      handOff = await planHandOff({ opts, backend, registry: clientRegistry, caller: runParent.parent,
+        brief: runPrompt, retryKey: idempotencyKey, projectPath });
+      if (!handOff.key) {
+        process.stdout.write((opts.json ? JSON.stringify({ ok: handOff.ok, handOff: handOff.result }) : handOff.message) + "\n");
+        process.exitCode = handOff.ok ? 0 : 1;
+        return;
+      }
+      idempotencyKey = handOff.key;
+    } catch (error) {
+      writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
+      return;
+    }
+  }
   let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
-    if (!legacySpawn && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
+    if (!legacySpawn && !handOff && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -2012,7 +1983,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
     worktree, placeChoice: place,
-    permissionOverride: opts.skipPermissions
+    permissionOverride: handOff ? "require_approvals" : opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
     setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
@@ -2042,6 +2013,16 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
+  if (handOff && report.receipt?.state === "succeeded") {
+    try {
+      const done = await handOff.finish();
+      report.handOff = done.result;
+      if (!opts.json) process.stderr.write(done.message + "\n");
+    } catch {
+      report.handOff = { state: "unconfirmed" };
+      process.stderr.write("The Run started. Repeat the same handoff command to confirm the link. Do not start another Run.\n");
+    }
+  }
   const noProject = report.place?.kind === "no_project";
   const registration = noProject ? undefined : await registerAgentRunInBackground({ report, profile: backend.profile,
     projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
@@ -2061,7 +2042,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   process.stdout.write(await runAnswer(report, {
     presentation, registration, json: opts.json, backend, hmuxCommand: hmuxCommand(),
   }));
-  process.exitCode = runCommandExitCode(runExitCode, presentation);
+  process.exitCode = report.handOff && report.handOff.state !== "handed" ? 1 : runCommandExitCode(runExitCode, presentation);
 }
 
 const WORKFLOW_DELEGATE_FIELDS = Object.freeze([

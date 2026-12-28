@@ -32,6 +32,7 @@ export const agents: Record<string, string> = {
 	"agents.compaction.often": "此智能体在过去 3 小时内压缩了 {n} 次。",
 	"agents.compaction.oftenLong": "此智能体在过去 3 小时内压缩了 {n} 次，共耗时 {duration}。",
 	"agents.compaction.messages": "此智能体在过去 3 小时内收到了 {count} 条消息。",
+	"agents.compaction.handed": "已交给 {name}：{work}",
 	"agents.compaction.told": "Dure 建议它将部分工作交给其他智能体。",
 	"agents.compaction.received": "期间共收到 {count} 条消息：{sources}。",
 	"agents.compaction.receivedOnce": "期间收到 1 条消息：{sources}。",

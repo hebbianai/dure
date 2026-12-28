@@ -4899,6 +4899,7 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_compaction::hand_off::OPERATION
         | agent_compaction::OPERATION
         | agent_compaction::handover::OPERATION
         | agent_turn_model::OPERATION

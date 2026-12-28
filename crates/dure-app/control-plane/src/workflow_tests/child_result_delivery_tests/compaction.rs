@@ -533,3 +533,72 @@ async fn a_terminal_inbox_remembers_the_notice_after_the_first_crossing_expires(
         state.compactions = Default::default();
     }
 }
+
+#[tokio::test]
+async fn hand_off_survives_a_five_hour_restart_without_a_notice_and_shows_only_confirmed_work() {
+    let (_root, mut state, _launcher, _deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed],
+    )
+    .await;
+    let busy = BusyCoordinator::start(&state).await;
+    let body = deliver_load_batch(&state, &busy, 0).await;
+    let agent = &busy.coordinator.binding.agent_id;
+    let mut request = json!({"schemaVersion":1,"caller":{"agentId":agent},"retryKey":"key1",
+        "reporters":[],"brief":"Review the tests\nPrivate details"});
+    let prepare = crate::agent_compaction::hand_off::apply;
+    let first = prepare(&state, &request).await.unwrap();
+    assert_eq!(first["state"], "start", "{first}");
+    assert!(read(&state, &body).await.unwrap()["load"]["handOff"].is_null());
+    request["retryKey"] = json!("key2");
+    assert_eq!(prepare(&state, &request).await.unwrap(), first);
+    request["brief"] = json!("Different");
+    assert_eq!(prepare(&state, &request).await.unwrap()["state"], "pending");
+    let brief = "Review the tests\nPrivate details";
+    let child = apply_registered_child(
+        &state,
+        json!({
+            "parentAgent":{"agentId":agent},"agentName":"review-tests",
+            "idempotencyKey":first["key"],"permissionOverride":"require_approvals"
+        }),
+        Some(brief),
+    )
+    .await;
+    assert_eq!(child.state, dure_app::AgentSpawnJournalStateV1::Succeeded);
+    // The first CLI disappeared before finish. Preparing the original brief
+    // again must discover the completed Run without a second start.
+    request["brief"] = json!(brief);
+    let recovered = prepare(&state, &request).await.unwrap();
+    assert_eq!(recovered["state"], "handed", "{recovered}");
+    request["brief"] = json!("Different");
+    let result = prepare(&state, &request).await.unwrap();
+    assert_eq!(result["state"], "already");
+    assert_eq!(result["agentId"], child.plan.agent_id.as_str());
+    let load = read(&state, &body).await.unwrap();
+    assert_eq!(load["load"]["handOff"]["work"], "Review the tests");
+    assert_eq!(load["load"]["toldAgent"], false);
+
+    // This crossing stays active, but its first inputs fall out of the
+    // three-hour reader. The handoff is the only record of its original key.
+    let db = database(&state).await;
+    for batch in 1..=3 {
+        let elapsed = 100 * 60_000;
+        age_inputs(&db, elapsed).await;
+        sqlx::query("UPDATE agent_hand_offs SET completed_at_ms=completed_at_ms-?1, reserved_at_ms=reserved_at_ms-?1")
+            .bind(elapsed).execute(&db).await.unwrap();
+        deliver_load_batch(&state, &busy, batch).await;
+    }
+    state.compactions = Default::default();
+    let replay = prepare(&state, &request).await.unwrap();
+    assert_eq!(replay["state"], "already", "{replay}");
+    assert_eq!(replay["agentId"], child.plan.agent_id.as_str());
+    let restored = facts(&state, &body).await;
+    assert_eq!(restored["episode"], load["load"]["episode"]);
+    assert_eq!(restored["toldAgent"], false);
+    assert!(restored["handOff"].is_null());
+    request["reporters"] = json!([agent]);
+    assert_eq!(
+        prepare(&state, &request).await.unwrap()["state"],
+        "unrelated"
+    );
+}
