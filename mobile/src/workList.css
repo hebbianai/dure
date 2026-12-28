@@ -147,6 +147,17 @@
   margin: 4px 8px;
 }
 
+/* iOS can start selecting a label before the row's hold reaches its menu.
+   Work and Search share the button. Keep vertical scrolling available. */
+.work-row__open,
+.work-fold {
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* A group's heading, which folds its rows: the Pinned label's type, its
    chevron on the rows' mark column and its words on their title column
    (8 + 30 + 10). The words stand close over the first row they name, and
@@ -164,7 +175,6 @@
   background: none;
   color: var(--muted-foreground);
   text-align: start;
-  -webkit-tap-highlight-color: transparent;
 }
 
 .work-fold .group-heading {
@@ -224,7 +234,6 @@
   color: inherit;
   font-family: var(--font-ui);
   text-align: start;
-  -webkit-tap-highlight-color: transparent;
 }
 
 /* A worker under its lead, the row before it: in by half a mark. */

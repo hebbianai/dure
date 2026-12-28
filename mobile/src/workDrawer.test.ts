@@ -177,16 +177,17 @@ describe("sliding the Work drawer", () => {
 		const { node, sidebar, showList, swipe } = createWorkspace();
 		sidebar.append(document.createElement("pre"));
 		Object.defineProperty(sidebar, "offsetWidth", { value: 350 });
-		showList({ title: "login-fix", machine: "Alpha Mac", open: close }, document.createElement("section"));
+		const redraw = () => showList({ title: "login-fix", machine: "Alpha Mac", open: close }, document.createElement("section"));
+		redraw();
 		swipe({ close });
 		document.body.replaceChildren(node);
-		return { workspace: node, peek: node.querySelector<HTMLButtonElement>(".workspace__peek")! };
+		return { redraw, workspace: node, peek: node.querySelector<HTMLButtonElement>(".workspace__peek")! };
 	}
 
 	function drawer() {
 		const close = vi.fn();
-		const { workspace, peek } = stand(close);
-		return { workspace, peek, close, code: workspace.querySelector("pre")! };
+		const { workspace, peek, redraw } = stand(close);
+		return { workspace, peek, redraw, close, code: workspace.querySelector("pre")! };
 	}
 
 	function move(node: Element, type: string, x: number, at: number) {
@@ -214,6 +215,19 @@ describe("sliding the Work drawer", () => {
 		move(peek, "touchstart", 370, 0);
 		move(peek, "touchmove", 330, 40);
 		move(peek, "touchend", 330, 50);
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("follows the next touch after the row under the last one was drawn again", () => {
+		const { workspace, code, peek, close, redraw } = drawer();
+		move(code, "touchstart", 300, 0);
+		move(code, "touchmove", 170, 200);
+		// Its row is gone, so nothing says that this touch ended.
+		redraw();
+		expect(workspace.className).toBe("workspace workspace--drawer");
+		move(peek, "touchstart", 370, 1000);
+		expect(move(peek, "touchmove", 200, 1200)).toBe(true);
+		move(peek, "touchend", 200, 1210);
 		expect(close).toHaveBeenCalledOnce();
 	});
 

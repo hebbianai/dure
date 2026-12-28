@@ -19,6 +19,22 @@ const rowsOf = (page: HTMLElement) => page.querySelector<HTMLElement>(".session_
 export function createTerminalPicture() {
 	let live: { readonly key: string; readonly page: HTMLElement } | undefined;
 	let picture: Picture | undefined;
+	/** The rows that lie over a terminal which has drawn none yet. */
+	let laid: { readonly rows: HTMLElement; readonly scroll: Picture["scroll"]; readonly drawn: MutationObserver } | undefined;
+
+	function lift(): void {
+		laid?.drawn.disconnect();
+		laid?.rows.remove();
+		laid = undefined;
+	}
+
+	function lay(stage: HTMLElement): void {
+		if (!laid) return;
+		const { rows, scroll } = laid;
+		stage.append(rows);
+		queueMicrotask(() => Object.assign(rows, scroll));
+	}
+
 	return {
 		/** The screen of the terminal `key` was drawn. */
 		drawn(key: string, page: HTMLElement): void {
@@ -27,6 +43,7 @@ export function createTerminalPicture() {
 		},
 		/** The terminal is let go of: its picture is `kept`, or nothing is. */
 		left(kept: boolean): void {
+			lift();
 			const header = kept && live ? headerOf(live.page) : undefined;
 			const { scrollTop = 0, scrollLeft = 0 } = (live && rowsOf(live.page)) ?? {};
 			picture = live && header ? { ...live, header, scroll: { scrollTop, scrollLeft } } : undefined;
@@ -47,17 +64,17 @@ export function createTerminalPicture() {
 		cover(key: string, stage: HTMLElement, host: HTMLElement): void {
 			const rows = picture?.key === key ? rowsOf(picture.page) : undefined;
 			if (!picture || !rows) return;
-			const { scroll } = picture;
+			lift();
 			rows.classList.add("session__terminal--picture");
 			rows.inert = true;
-			stage.append(rows);
-			queueMicrotask(() => Object.assign(rows, scroll));
 			const drawn = new MutationObserver(() => {
-				if (!host.querySelector(".terminal-viewport-row")) return;
-				drawn.disconnect();
-				rows.remove();
+				if (host.querySelector(".terminal-viewport-row")) lift();
 			});
+			laid = { rows, scroll: picture.scroll, drawn };
+			lay(stage);
 			drawn.observe(host, { childList: true, subtree: true });
 		},
+		/** The screen was drawn again before that: the picture lies in its new `stage`. */
+		stay: lay,
 	};
 }

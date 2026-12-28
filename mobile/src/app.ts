@@ -141,7 +141,7 @@ import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
 import { createTerminalPicture } from "./terminalPicture";
-import { behindKey, conversationBehind, createDrawerSlide, createWorkspace, mountComposer, waitingElsewhere, wideWorkspace } from "./workDrawer";
+import { behindKey, conversationBehind, createDrawerSlide, createListingRedraw, createWorkspace, mountComposer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -209,7 +209,7 @@ type ScmSheet =
 
 /** One open row menu. See `State.rowMenu`. */
 interface RowMenu {
-  readonly sessionId: string;
+  readonly rowKey: string;
   readonly anchor: MenuAnchor;
 }
 
@@ -506,8 +506,8 @@ interface State {
    *
    * Identity and geometry, never a node: `render()` replaces the whole tree and
    * a census does that several times a minute, so the element the finger landed
-   * on is gone long before the menu is next drawn. The same reason `opening`
-   * carries a session id rather than a row.
+   * on is gone long before the menu is next drawn. The key distinguishes
+   * rows on different Hosts that share a session id.
    */
   rowMenu?: RowMenu;
   /**
@@ -862,8 +862,8 @@ export function startApp(root: HTMLElement): () => void {
   let drawnBehind: string | undefined;
   const workspace = createWorkspace();
   const terminalPicture = createTerminalPicture();
-  /** A slide is on and the list was drawn for it, with nothing new to show since. */
-  let listStands = false;
+  const listingRedraw = createListingRedraw(workspace.sliding,
+    (scope) => { if (disposed) return; if (scope === "screen") setState({}); else publishHome({}, true, true); });
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -876,10 +876,11 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!listingRedraw.defer("screen")) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
   const homeListing = home.current;
+  const currentItems = () => workItems(projectWork(homeListing()).list);
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
-  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
+  const incoming = createIncomingBanner({ root: view, items: currentItems,
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
@@ -893,7 +894,10 @@ export function startApp(root: HTMLElement): () => void {
    */
   function writeState(next: Partial<State>): void {
     const prior = state.screen;
-    if (Object.keys(next).some((key) => !OFF_THE_LIST.has(key) && next[key as keyof State] !== state[key as keyof State])) listStands = false;
+    // An empty change says something the list shows changed outside the state.
+    const changed = Object.keys(next);
+    if (workspace.sliding() && (!changed.length || changed.some((key) => !OFF_THE_LIST.has(key) && next[key as keyof State] !== state[key as keyof State])))
+      listingRedraw.defer("list");
     if (next.screen && next.screen !== prior && pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
     const nextStage = prior.kind === "pair" && next.screen?.kind === "pair" && next.screen.stage.kind !== prior.stage.kind;
     if (next.screen && (next.screen.kind !== prior.kind || nextStage)) {
@@ -1070,24 +1074,22 @@ export function startApp(root: HTMLElement): () => void {
    * background update redraws the list only, keeping its scroll.
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
-    if ((!background || state.failedStartKey) && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
-      setState(patch);
-      return;
-    }
+    const home = toList(state.screen);
+    const full = home && (!background || !!state.failedStartKey);
+    // A replaced row cannot deliver the rest of its touch sequence, and a list
+    // in sight behind a sliding page would change under it.
+    if ((full || visible || workspace.sliding()) && listingRedraw.defer(full ? "screen" : "list")) { writeState(patch); return; }
+    if (full) { setState(patch); return; }
     writeState(patch);
-    const backWaiting = toList(state.screen)
+    const backWaiting = home
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
-    // A replaced row cannot deliver the rest of its touch sequence, and a list
-    // in sight behind a sliding page would change under it: drawn as that ends.
-    if (workspace.sliding()) { listStands = false; return; }
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
     // Home whose conversation behind came or went with this listing (they arrive
     // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
-    const home = state.screen.kind === "home" || state.screen.kind === "sessions";
     if (sidebar && !(home && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
       preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
       bindHomeRefresh();
@@ -1147,6 +1149,9 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function render(): void {
+    // Drawn as the slide began, with nothing new to show since.
+    const listStands = workspace.sliding() && !listingRedraw.pending();
+    listingRedraw.drawn();
     nativeBack.begin();
     // Disposed only when the screen being drawn no longer holds the attach the
     // surface belongs to. A re-render of the same session keeps it.
@@ -1185,6 +1190,7 @@ export function startApp(root: HTMLElement): () => void {
     // geometry, so fold/rotation/resize never replaces the terminal or its IME.
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
+    if (!hasWorkspace && !keeping) terminalPicture.left(false);
     for (const child of [...view.children]) if (!hasWorkspace || child !== workspace.node) child.remove();
 
     // The camera only shows through a webview with nothing painted on it, so
@@ -1253,7 +1259,6 @@ export function startApp(root: HTMLElement): () => void {
         page.classList.toggle("session--connecting", connecting);
       }
       if (!listStands) workspace.sidebar.replaceChildren(renderCensus());
-      if (!held) listStands = false;
       if (connecting && page) { showScreen(page); opens = cancel; }
       else if (home) workspace.showList(under, page);
       workspace.sidebar.inert = state.screen.kind === "source-control" && (state.screen.sheet !== undefined || state.screen.busy === true);
@@ -1515,15 +1520,15 @@ export function startApp(root: HTMLElement): () => void {
       available: home ? () => !state.opening || opens !== undefined : swipe.available,
       lock: () => {
         // Drawn while it is still out of sight, so nothing in it changes as the page lands.
-        if (opens) preserveHomeScroll(workspace.sidebar, () => workspace.sidebar.replaceChildren(renderCensus()));
-        listStands = true;
+        if (opens) {
+          preserveHomeScroll(workspace.sidebar, () => workspace.sidebar.replaceChildren(renderCensus()));
+          listingRedraw.drawn();
+        }
         swipe.lock?.();
       },
       restore: () => {
-        const stands = listStands;
-        listStands = false;
         swipe.restore?.();
-        if (!stands) publishHome({}, true, home || listBeside());
+        listingRedraw.restore();
       },
     });
     // Asks for the conversation only while somebody can see it; a prompt it
@@ -1552,7 +1557,7 @@ export function startApp(root: HTMLElement): () => void {
     }
     if (state.removeConfirm || state.failedStartKey) {
       showRemoval(view, state, setState, nativeBack.bind, remover,
-        () => workItems(projectWork(homeListing()).list).find((row) => row.key === state.failedStartKey)?.failedStart);
+        () => currentItems().find((row) => row.key === state.failedStartKey)?.failedStart);
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2082,7 +2087,7 @@ export function startApp(root: HTMLElement): () => void {
    * with nothing behind it.
    */
   function rowMenu(open: RowMenu): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.sessionId === open.sessionId);
+    const row = listedRows().find((candidate) => candidate.key === open.rowKey);
     if (!row) {
       queueMicrotask(() => setState({ rowMenu: undefined }));
       return undefined;
@@ -2433,7 +2438,9 @@ export function startApp(root: HTMLElement): () => void {
         },
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
-        hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
+        pressing: listingRedraw.pressing,
+        currentItem: (item) => listingRedraw.pending() ? currentItems().find((row) => row.key === item.key) : item,
+        hold: (row, anchor) => setState({ rowMenu: { rowKey: row.key, anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
@@ -4147,6 +4154,7 @@ export function startApp(root: HTMLElement): () => void {
     const id = attached.terminal.attachment_id;
     const existing = transcriptNode;
     if (existing && transcriptAttachment === id) {
+      terminalPicture.stay(stage);
       if (surface) stage.append(surface.scrollToBottomButton);
       return existing;
     }

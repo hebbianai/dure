@@ -5979,6 +5979,23 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter(({ command }) => command === "detach_session").length).toBeGreaterThan(detachesBefore);
   });
 
+  it("puts the reason in sight, and no terminal's picture, when a swiped reattach fails", async () => {
+    const { ipc } = await import("./ipc");
+    const root = await openConversation();
+    pick(root, '.session__view[data-view="terminal"]').click();
+    const swipe = sessionSwipe(root);
+    swipe(".session__stage", 20, 190, true);
+    await settle();
+    expect(root.querySelector(".workspace__behind .session__terminal")).not.toBeNull();
+    vi.spyOn(ipc, "attachHubSession").mockRejectedValue(new Error("this session is gone"));
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(root.querySelector(".session__terminal--picture")).toBeNull();
+    expect(root.querySelector(".session--connecting")).toBeNull();
+    expect(root.querySelector(".workspace--sliding")).toBeNull();
+    expect(pick(root, ".view").textContent).toContain("this session is gone");
+  });
+
   it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {
     const root = await openConversation();
     const field = root.querySelector<HTMLTextAreaElement>(".chat__input")!;

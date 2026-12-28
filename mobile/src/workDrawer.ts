@@ -109,6 +109,36 @@ export function wideWorkspace(): boolean {
 	return window.innerWidth >= WIDE_WORKSPACE_PX;
 }
 
+/** A swipe or a press needs its original row. The listing itself stays current,
+ * so a menu or navigation that redraws the list also consumes the update. */
+export function createListingRedraw(sliding: () => boolean, redraw: (scope: "list" | "screen") => void) {
+	let pressing = false;
+	let deferred: "list" | "screen" | undefined;
+	const busy = () => pressing || sliding();
+	const restore = () => {
+		if (!deferred || busy()) return;
+		const scope = deferred;
+		deferred = undefined;
+		redraw(scope);
+	};
+	return {
+		pressing(active: boolean) {
+			pressing = active;
+			// Let a tap's click or the hold's menu run before replacing the row.
+			if (!active && deferred) setTimeout(restore, 0);
+		},
+		defer(scope: "list" | "screen") {
+			if (!busy()) return false;
+			// A background poll cannot replace a manual refresh or its notices.
+			if (deferred !== "screen") deferred = scope;
+			return true;
+		},
+		pending: () => deferred !== undefined,
+		drawn() { deferred = undefined; },
+		restore,
+	};
+}
+
 /** Token-fenced drawer slide tracker so stale async navigations cannot clear a newer swipe. */
 export function createDrawerSlide<S>() {
 	let current: { readonly screen: S; readonly id: number } | undefined;
@@ -248,6 +278,9 @@ export function createWorkspace() {
 
 	/** A conversation under the list is drawn but inert. */
 	function cover(page: HTMLElement, covered: boolean): void {
+		const focused = document.activeElement;
+		// The keyboard goes down with the page it types into.
+		if (covered && focused instanceof HTMLElement && page.contains(focused)) focused.blur();
 		page.classList.toggle("workspace__behind", covered);
 		page.inert = covered;
 		if (covered) page.setAttribute("aria-hidden", "true");
