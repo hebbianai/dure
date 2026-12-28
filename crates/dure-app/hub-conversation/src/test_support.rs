@@ -55,6 +55,7 @@ pub fn runtime(
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: "3".into(),
+        last_turn_by_person: false,
         program_status: None,
         background_work: false,
         scheduled_only: false,

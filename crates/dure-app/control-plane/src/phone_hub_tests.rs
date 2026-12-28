@@ -2185,6 +2185,7 @@ fn to_phones_but(
         sender: key.map(|_| &sender),
         told_by_host,
         unless_read: None,
+        answer_finished_at_ms: None,
     })
 }
 
@@ -2233,6 +2234,7 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
             sender: Some(&sender),
             told_by_host: &[],
             unless_read: Some(at),
+            answer_finished_at_ms: None,
         })
     };
     let began = std::time::Instant::now();
@@ -2370,6 +2372,7 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
         sender: None,
         told_by_host: &[],
         unless_read: None,
+        answer_finished_at_ms: None,
     });
     assert_eq!(relayed, Queued);
     let command = tokio::time::timeout(Duration::from_secs(10), async {

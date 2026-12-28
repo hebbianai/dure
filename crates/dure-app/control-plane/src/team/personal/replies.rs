@@ -237,6 +237,40 @@ impl Opened {
         .await
     }
 
+    /// Whether the agent itself wrote to the person between two times, both
+    /// included. An automatic reply is Dure's, not its own word. A page that
+    /// may leave some of its messages out says it did.
+    pub(crate) async fn agent_wrote_between(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        from_ms: i64,
+        until_ms: i64,
+    ) -> Result<bool, PersonalError> {
+        const PAGE: usize = 200;
+        let person = self.person.clone();
+        self.look(move |facts| {
+            let Some(principal) = facts.agent_principal(&home, &agent) else {
+                return false;
+            };
+            let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
+                return false;
+            };
+            let page = facts.messages(&conversation, Among::All, Range::Latest, PAGE);
+            let partial = page.len() >= PAGE
+                && page
+                    .first()
+                    .is_some_and(|oldest| oldest.created_at_ms > from_ms);
+            partial
+                || page.iter().any(|message| {
+                    message.author == principal
+                        && (from_ms..=until_ms).contains(&message.created_at_ms)
+                        && automatic_reply_to(&message.client_id).is_none()
+                })
+        })
+        .await
+    }
+
     /// Whether [`Self::answer_turn`] would keep an answer now: read before
     /// its files are, so that one already answered reads none again.
     pub(crate) async fn turn_waits(&self, turn: EndedTurn) -> Result<bool, PersonalError> {
