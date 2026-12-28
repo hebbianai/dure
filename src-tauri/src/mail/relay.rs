@@ -241,13 +241,20 @@ async fn serve(
         {
             return None;
         }
-        let mut frame = WipedBytes::encode(&reply, MAX_RESPONSE_BYTES - 1).ok()?;
-        frame.0.push(b'\n');
-        timeout(IO, stream.get_mut().write_all(&frame.0))
-            .await
-            .ok()?
-            .ok()?;
+        send_reply(stream.get_mut(), reply).await?;
     }
+}
+
+// A sign-in that just ended changes the grants. Deliver the reason first,
+// then leave serve so the next registration uses a fresh snapshot.
+async fn send_reply(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    reply: Answer,
+) -> Option<()> {
+    let mut frame = WipedBytes::encode(&reply, MAX_RESPONSE_BYTES - 1).ok()?;
+    frame.0.push(b'\n');
+    timeout(IO, writer.write_all(&frame.0)).await.ok()?.ok()?;
+    (!matches!(reply, Answer::Unavailable)).then_some(())
 }
 
 fn answer(app: &AppHandle, query: Query) -> Answer {
@@ -279,6 +286,16 @@ mod tests {
             connection_id: ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap(),
             projects: [chosen()].into(),
         }]
+    }
+
+    #[tokio::test]
+    async fn expiration_replies_before_withdrawing_the_snapshot() {
+        let mut wire = Vec::new();
+        assert!(send_reply(&mut wire, Answer::Unavailable).await.is_none());
+        assert_eq!(wire, b"\"unavailable\"\n");
+        wire.clear();
+        assert!(send_reply(&mut wire, Answer::Retry).await.is_some());
+        assert_eq!(wire, b"\"retry\"\n");
     }
 
     #[tokio::test]

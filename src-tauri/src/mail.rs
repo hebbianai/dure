@@ -31,6 +31,14 @@ fn with_accounts<T>(
     app: &AppHandle,
     f: impl FnOnce(&mut Accounts<SystemSignIns>) -> Result<T>,
 ) -> Result<T> {
+    access(app, relay::changed, f)
+}
+
+fn access<T>(
+    app: &AppHandle,
+    notify: impl FnOnce(),
+    f: impl FnOnce(&mut Accounts<SystemSignIns>) -> Result<T>,
+) -> Result<T> {
     let state = app.state::<Mail>();
     let mut guard = state.0.lock().map_err(|_| STORAGE)?;
     if guard.is_none() {
@@ -52,7 +60,7 @@ fn with_accounts<T>(
     let before = accounts.revision;
     let result = f(accounts);
     if accounts.revision != before {
-        relay::changed();
+        notify();
         let _ = app.emit("mail-connections-changed", ());
     }
     result
@@ -81,33 +89,44 @@ fn read(
     project: &relay::Project,
     call: impl FnOnce(&[u8]) -> std::result::Result<Answer, oauth::Error>,
 ) -> Answer {
-    let loaded = with_accounts(app, |book| {
-        let row = book.find(id)?;
-        if !row.active() || !row.projects.contains(project) {
-            return Err("unavailable");
-        }
-        Ok((book.revision, book.token(id)?))
-    });
+    // The relay itself writes an expiration refusal before dropping its
+    // registration. Waking it here would cancel that reply. Settings
+    // changes still interrupt a read immediately.
+    let loaded = access(
+        app,
+        || {},
+        |book| {
+            let row = book.find(id)?;
+            if !row.active() || !row.projects.contains(project) {
+                return Err("unavailable");
+            }
+            Ok((book.revision, book.token(id)?))
+        },
+    );
     let (revision, token) = match loaded {
         Ok(pair) => pair,
         Err("unavailable") => return Answer::Unavailable,
         Err(_) => return Answer::Retry,
     };
     let answer = call(&token);
-    with_accounts(app, |book| {
-        if revision != book.revision {
-            return Err("unavailable");
-        }
-        Ok(match answer {
-            Ok(response) => response,
-            Err(oauth::Error::Reconnect | oauth::Error::WrongAccount) => {
-                book.edit(id, |a| a.needs_sign_in = true)?;
-                Answer::Unavailable
+    access(
+        app,
+        || {},
+        |book| {
+            if revision != book.revision {
+                return Err("unavailable");
             }
-            Err(oauth::Error::TooLong) => Answer::TooLong,
-            Err(_) => Answer::Retry,
-        })
-    })
+            Ok(match answer {
+                Ok(response) => response,
+                Err(oauth::Error::Reconnect | oauth::Error::WrongAccount) => {
+                    book.edit(id, |a| a.needs_sign_in = true)?;
+                    Answer::Unavailable
+                }
+                Err(oauth::Error::TooLong) => Answer::TooLong,
+                Err(_) => Answer::Retry,
+            })
+        },
+    )
     .unwrap_or(Answer::Retry)
 }
 

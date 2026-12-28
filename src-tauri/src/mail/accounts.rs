@@ -85,10 +85,27 @@ impl Account {
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Index {
+    // Private to these two slots. A generation number alone cannot
+    // distinguish our interrupted cleanup from an unrelated item.
+    lineage: [u8; 16],
     generation: u64,
     accounts: Vec<Account>,
     // Previous credentials awaiting cleanup after a successful reconnect.
     retired: Vec<Credential>,
+}
+
+impl Index {
+    fn clear_previous(&self, store: &impl Vault) -> Result<()> {
+        let slot = self.generation.is_multiple_of(2);
+        if let Some(old) = store.index(slot)? {
+            if old.lineage != self.lineage || old.generation.checked_add(1) != Some(self.generation)
+            {
+                return Err(STORAGE);
+            }
+            store.clear_index(slot)?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) trait Vault: SignInStore<Token = Zeroizing<Vec<u8>>> {
@@ -175,7 +192,7 @@ impl<S: Vault> Accounts<S> {
             }
             // A crash after add but before cleanup may leave both slots.
             if current.generation > 1 {
-                store.clear_index(current.generation.is_multiple_of(2))?;
+                current.clear_previous(&store)?;
             }
             current.retired.retain(|key| key.remove(&store).is_err());
         }
@@ -227,20 +244,25 @@ impl<S: Vault> Accounts<S> {
             let generation = self.current.generation.checked_add(1).ok_or(STORAGE)?;
             let mut retired = self.current.retired.clone();
             retired.extend(retire);
+            let mut lineage = self.current.lineage;
+            if generation == 1 {
+                getrandom::fill(&mut lineage).map_err(|_| STORAGE)?;
+            }
             let mut index = Index {
+                lineage,
                 generation,
                 accounts: accounts.iter().filter(|a| !a.temporary).cloned().collect(),
                 retired,
             };
             let slot = generation % 2 == 1;
-            // Never delete an unknown item occupying the next slot.
-            if self.store.index(slot)?.is_some() {
-                return Err(STORAGE);
-            }
+            // Retry a failed cleanup before reusing the slot. The add is
+            // final even if clearing the previous slot fails afterwards.
+            self.current.clear_previous(&self.store)?;
             self.store.add_index(slot, &index)?;
+            self.current.lineage = lineage;
             self.current.generation = generation;
             if generation > 1 {
-                let _ = self.store.clear_index(!slot);
+                let _ = self.current.clear_previous(&self.store);
             }
             index.retired.retain(|key| key.remove(&self.store).is_err());
             self.current.retired = index.retired;

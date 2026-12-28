@@ -250,7 +250,11 @@ fn removing_a_project_ends_access_even_when_the_next_slot_is_occupied() {
     })
     .unwrap();
     let slot = book.current.generation.is_multiple_of(2);
-    book.store.add_index(slot, &Index::default()).unwrap();
+    let unrelated = Index {
+        generation: book.current.generation - 1,
+        ..Index::default()
+    };
+    book.store.add_index(slot, &unrelated).unwrap();
     book.restrict(&id, |a| {
         a.projects.remove(&project("project"));
     })

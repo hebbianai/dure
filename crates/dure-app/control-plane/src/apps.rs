@@ -247,10 +247,9 @@ pub(super) async fn read(
         _ => return Err(retry()),
     };
     let active = || state.mail.read().ok()?.get(&id).cloned();
-    let connection = active().ok_or_else(retry)?;
-    if !connection.projects.contains(&before.project) {
-        return Err(unavailable());
-    }
+    let connection = active()
+        .filter(|connection| connection.projects.contains(&before.project))
+        .ok_or_else(unavailable)?;
     let job = Query {
         connection_id: id.clone(),
         project: before.project.clone(),
@@ -262,6 +261,11 @@ pub(super) async fn read(
         .try_send((job, reply))
         .map_err(|_| retry())?;
     let answer = receive.await.map_err(|_| retry())?;
+    // Expiration withdraws the registration immediately after sending this
+    // refusal. No account or mail data is returned on this path.
+    if matches!(answer, Answer::Unavailable) {
+        return Err(unavailable());
+    }
     if caller(state, peer, &body.session).await != Some(before)
         || !state.is_mutation_authority()
         || !active().is_some_and(|now| Arc::ptr_eq(&now, &connection))
@@ -270,7 +274,6 @@ pub(super) async fn read(
     }
     let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
     match (name, answer) {
-        (_, Answer::Unavailable) => return Err(unavailable()),
         (_, Answer::TooLong) => return Err(too_long()),
         (OPERATION, Answer::Messages(messages)) if !messages.is_empty() => {
             if !messages_fit(&messages) {
