@@ -142,3 +142,12 @@ fn reply_ends_even_if_another_descriptor_is_still_open() {
     assert_eq!(write_reply(&worker, 0, b"value").unwrap(), 0);
     assert_eq!(&**read_frame(&client, 6).unwrap(), b"\0value");
 }
+
+#[test]
+fn only_the_single_private_argument_selects_the_keyring_worker() {
+    let selects = |args: &[&str]| is_worker_invocation(args.iter().map(std::ffi::OsString::from));
+    assert!(selects(&["--dure-keyring"]));
+    assert!(!selects(&[]));
+    assert!(!selects(&["--other"]));
+    assert!(!selects(&["--dure-keyring", "extra"]));
+}

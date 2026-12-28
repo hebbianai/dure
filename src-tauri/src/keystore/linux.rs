@@ -163,9 +163,13 @@ fn disconnected(error: &Error) -> bool {
     }
 }
 
+pub(crate) fn is_worker_invocation(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    args.next().as_deref() == Some(std::ffi::OsStr::new("--dure-keyring")) && args.next().is_none()
+}
+
 impl super::Keystore {
     /// Handle a private keyring request before any desktop startup.
-    pub fn run_keyring_worker() -> ! {
+    pub(crate) fn run_keyring_worker() -> ! {
         std::process::exit(serve().unwrap_or(1))
     }
 }

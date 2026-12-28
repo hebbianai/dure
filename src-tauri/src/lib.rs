@@ -2175,6 +2175,10 @@ fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
 }
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if keystore::linux::is_worker_invocation(std::env::args_os().skip(1)) {
+        keystore::Keystore::run_keyring_worker();
+    }
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
     launch_environment::remove_terminal_scoped_variables();
