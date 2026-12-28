@@ -353,7 +353,8 @@ fn a_load_ends_with_the_message_the_agent_is_writing() {
         );
         // What it writes then goes on as before.
         client(relay.on_agent(reply("a", " more")));
-        client(relay.on_agent(done(1)));
+        // The connection that sent the prompt is gone, and its answer with it.
+        none(relay.on_agent(done(1)));
 
         // A finished message is the replay's alone.
         agent(relay.on_client(json!({"id": 3, "method": "session/load", "params": {}})));

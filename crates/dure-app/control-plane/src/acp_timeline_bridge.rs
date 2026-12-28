@@ -710,6 +710,10 @@ where
             answer => answer,
         };
         let finished = matches!(&answer, Ok(result) if result["stopReason"] == "end_turn");
+        if finished && self.binding.provider_id.as_str() == "opencode" {
+            let ended = state.projection.end_tools(turn, at)?;
+            self.apply(ended).await?;
+        }
         let (changes, failure) = state.projection.end_turn(finished, at)?;
         self.apply(changes).await?;
         // What the agent asked in the turn ends with it, in words when the

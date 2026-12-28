@@ -327,6 +327,11 @@ impl OpenTurn {
                 self.take(changes);
             }
         }
+        // agy's tools can outlive their turn, OpenCode's can't.
+        if turn.id.is_some() {
+            let ended = self.projection.end_tools(&self.context, at)?;
+            self.take(ended);
+        }
         let (changes, _) = self.projection.end_turn(false, at)?;
         self.take(changes);
         let row = |name: &str, body| {

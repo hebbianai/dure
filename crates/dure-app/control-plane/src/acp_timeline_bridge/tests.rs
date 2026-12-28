@@ -1373,7 +1373,7 @@ async fn a_turn_an_older_dure_left_to_opencode_shows_its_answer() {
     let agent = Agent {
         replay: vec![
             prompt,
-            tool("t1", "Check", "completed"),
+            tool("t1", "Check", "pending"),
             reply("msg_2", "Done"),
         ],
         ..plain()
@@ -1383,8 +1383,16 @@ async fn a_turn_an_older_dure_left_to_opencode_shows_its_answer() {
     let _attached = attached.unwrap();
     let page = until(&service, &binding, |page| !turn_ends(page).is_empty()).await;
     assert_eq!(turn_ends(&page), ["TurnCompleted"]);
-    let said = said(&page);
-    assert_eq!(said.last().unwrap(), "Assistant: Done", "{said:?}");
+    // The tool's end was too long for the driver to carry.
+    assert_eq!(
+        said(&page),
+        [
+            "User: Prompt 1",
+            "Tool Check Running",
+            "Tool Check Completed",
+            "Assistant: Done",
+        ]
+    );
 }
 
 /// An approval shows on the permission card, whose answer picks the agent's

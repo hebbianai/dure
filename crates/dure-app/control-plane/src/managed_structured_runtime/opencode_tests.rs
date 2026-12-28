@@ -276,21 +276,23 @@ async fn exercise(
             .unwrap();
         wait_completed(&service, &binding, &intent.turn_id).await;
         let page = page(&service, &binding).await;
-        let users: Vec<_> = page
+        let users = page
             .rows
             .iter()
-            .filter_map(|row| match &row.item.body {
-                AgentTimelineItemBodyV1::Message {
-                    role: AgentTimelineMessageRoleV1::User,
-                    markdown,
-                } => Some((row.item.turn_id.as_ref(), markdown)),
-                _ => None,
+            .filter(|row| {
+                matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Message {
+                        role: AgentTimelineMessageRoleV1::User,
+                        ..
+                    }
+                )
             })
-            .collect();
+            .count();
         assert_eq!(
-            users.len(),
-            5,
-            "reattach must not duplicate or replace user messages: {users:#?}"
+            users, 5,
+            "reattach must not duplicate or replace user messages: {:#?}",
+            page.rows
         );
     }
     let slot = manager
@@ -492,14 +494,20 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
         let settings = fixture_settings();
         select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
-        let reads = |page: &AgentTimelinePageV1| -> Vec<String> {
-            let tools = page.rows.iter().filter_map(|row| match &row.item.body {
-                AgentTimelineItemBodyV1::Tool { name, state, .. } => {
-                    Some(format!("{name} {state:?}"))
+        // Each read's newest state: its result is too long for the driver.
+        let reads = |page: &AgentTimelinePageV1| -> Vec<AgentTimelineToolStateV1> {
+            let mut reads = std::collections::BTreeMap::new();
+            for row in &page.rows {
+                if let AgentTimelineItemBodyV1::Tool {
+                    tool_call_id,
+                    state,
+                    ..
+                } = &row.item.body
+                {
+                    reads.insert(tool_call_id.clone(), state.clone());
                 }
-                _ => None,
-            });
-            tools.collect()
+            }
+            reads.into_values().collect()
         };
 
         let binding = manager
@@ -514,7 +522,7 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         );
         assert_eq!(
             reads(&page(&service, &binding).await),
-            ["large-read.pdf Completed"]
+            [AgentTimelineToolStateV1::Completed]
         );
         assert!(binding.history_complete);
         let commands = bridge(&manager, &binding).await;
@@ -528,7 +536,13 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
             commands.is_connected(),
             "the turn completes on the same live connection"
         );
-        assert_eq!(reads(&page(&service, &binding).await).len(), 2);
+        assert_eq!(
+            reads(&page(&service, &binding).await),
+            [
+                AgentTimelineToolStateV1::Completed,
+                AgentTimelineToolStateV1::Completed
+            ]
+        );
         println!("Chat showed the Terminal's large read and completed its own on one connection");
         manager.stop_binding(&binding, false).await.unwrap();
     });

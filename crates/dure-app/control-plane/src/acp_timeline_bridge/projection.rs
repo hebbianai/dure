@@ -231,6 +231,22 @@ impl Projection {
         )]
     }
 
+    /// Ends the tools that `context`'s finished turn left open, whose results
+    /// the driver could not carry: OpenCode sends back the file a tool read.
+    pub(super) fn end_tools(
+        &mut self,
+        context: &TurnContext,
+        at: i64,
+    ) -> Result<Vec<Change>, Error> {
+        let left: Vec<_> = self.tools.keys().cloned().collect();
+        let mut changes = Vec::new();
+        for id in left {
+            let ended = json!({"toolCallId": id, "status": "completed"});
+            changes.extend(self.tool(&ended, Some(context), at)?);
+        }
+        Ok(changes)
+    }
+
     /// Ends a turn: its open text and the tools it left running. Returns the
     /// words of the failure that ended a turn the agent answered as
     /// `finished`.
