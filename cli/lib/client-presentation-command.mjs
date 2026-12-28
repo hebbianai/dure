@@ -116,10 +116,12 @@ const SHOW_FILE_ADVICE = Object.freeze({
 const WEBSITE_ADVICE = "For a website: dure browser open-url URL.";
 
 function parsePaneOpenCommand(tail) {
-  const elsewhere = tail.find((word) => word === "--backend" || word === "--host");
+  const elsewhere = tail.find((word) => /^--(backend|host)(=|$)/.test(word))?.split("=")[0];
   if (elsewhere) {
-    throw invalidRequest(`pane open takes no ${elsewhere}: it shows what is on this computer. ` +
-      "Link a file on another computer in your answer instead, as [/path/report.csv](/path/report.csv).");
+    throw invalidRequest(`pane open takes no ${elsewhere}: it shows what is on this computer.` +
+      (tail.includes("file")
+        ? " An agent that runs on the other computer links the file in its answer, as [/path/report.csv](/path/report.csv)."
+        : ""));
   }
   const { options, target, targets } = readCommandTail(tail, {
     values: new Map([["--space", "space"], ["--space-id", "spaceId"]]),
@@ -127,7 +129,7 @@ function parsePaneOpenCommand(tail) {
   });
   if (target !== "mobile" && target !== "file") throw invalidRequest(`pane open takes mobile or file PATH. ${WEBSITE_ADVICE}`);
   if (target === "mobile" && targets.length !== 1) throw invalidRequest("open mobile takes no PATH.");
-  if (target === "file" && targets[1] === undefined) throw invalidRequest("pane open file needs a PATH.");
+  if (target === "file" && !targets[1]?.trim()) throw invalidRequest("pane open file needs a PATH.");
   if (target === "file" && /^https?:\/\//i.test(targets[1])) {
     throw invalidRequest(`pane open file takes a file on this computer, not a URL. ${WEBSITE_ADVICE}`);
   }
@@ -362,6 +364,9 @@ export function parseClientPresentationCommand(args) {
     return { help: false, ...parsePaneCommand(action, tail) };
   }
   if (domain === "pane" && action === "move") {
+    if (tail.includes("--space")) {
+      throw invalidRequest("pane move takes the Spaces' IDs, not their names: --from-space-id ID --space-id ID. dure client observe shows them.");
+    }
     const { target, options } = readCommandTail(tail, {
       values: new Map([["--from-space-id", "fromSpaceId"], ["--space-id", "spaceId"]]),
       flags: new Map([["--json", "json"]]), optionLabel: "client pane move",
