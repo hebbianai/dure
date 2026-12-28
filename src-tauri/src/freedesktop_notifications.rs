@@ -95,6 +95,15 @@ fn broke(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::InputOutput(io) if io.kind() != std::io::ErrorKind::TimedOut)
 }
 
+fn notification_failed(connection: &Connection, error: &zbus::Error) {
+    let lost = broke(error);
+    #[cfg(target_os = "linux")]
+    let lost = lost || stopped(connection);
+    if lost {
+        forget(connection);
+    }
+}
+
 /// The name this app goes by on the server, and its icon: the executable's,
 /// as the notification plugin sent them before.
 fn app_name() -> String {
@@ -140,11 +149,7 @@ fn notify(title: &str, body: &str, sound: Option<&str>) -> Result<Delivered, Str
                 SERVER_TIMEOUT,
             ),
         )
-        .inspect_err(|error| {
-            if broke(error) {
-                forget(&connection);
-            }
-        })
+        .inspect_err(|error| notification_failed(&connection, error))
         .map_err(|error| format!("notification server: {error}"))?;
     let id = reply
         .body()

@@ -98,13 +98,15 @@ fn bus() -> Daemon {
 fn assert_idle(home: &Path) {
     let socket = home.join("bus");
     std::fs::remove_file(&socket).unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+    drop(listener);
+    std::fs::remove_file(socket).unwrap();
 }
 
 static CLOSED: AtomicUsize = AtomicUsize::new(0);
@@ -151,6 +153,7 @@ fn notifications_reconnect_after_an_outage() {
         assert!(broke(&closed), "{closed:?}");
         assert!(send().unwrap_err().starts_with("session bus: "));
         assert_idle(home);
+        assert!(!home.join("bus").exists());
         let _second = notifications();
         assert_eq!(send(), Ok(42));
     });
@@ -236,6 +239,10 @@ fn keystore_recovers_saved_secrets_after_a_bus_drop() {
         assert_eq!(&*store.read(item).unwrap(), b"new");
         crate::secrets::delete_ssh_secret("host").unwrap();
         assert_eq!(get_ssh_secret("host").unwrap(), None);
+        let escaped = Item::Kept(r#"a "quoted" name\with a backslash"#);
+        store.add(escaped, b"escaped").unwrap();
+        assert_eq!(&*store.read(escaped).unwrap(), b"escaped");
+        store.delete(escaped).unwrap();
     });
 }
 
@@ -251,5 +258,24 @@ fn keystore_can_start_after_the_first_lookup_found_no_bus() {
         let _service = keyring();
         store.add(item, b"kept").unwrap();
         assert_eq!(&*store.read(item).unwrap(), b"kept");
+    });
+}
+
+#[test]
+fn a_stopped_reader_releases_the_cache_even_on_a_non_io_failure() {
+    isolated(|_| {
+        let server = notifications();
+        let bus = connection().unwrap();
+        let error = zbus::Error::InvalidReply;
+        notification_failed(&bus, &error);
+        assert!(kept().is_some());
+        drop(server);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !stopped(&bus) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        notification_failed(&bus, &error);
+        assert!(kept().is_none());
     });
 }
