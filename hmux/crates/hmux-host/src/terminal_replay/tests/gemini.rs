@@ -85,8 +85,12 @@ fn ready(provider: &str) -> TerminalReplay {
 }
 
 fn ready_at_width(provider: &str, width: u16) -> TerminalReplay {
+    ready_in_pane(provider, width, 40)
+}
+
+fn ready_in_pane(provider: &str, width: u16, height: u16) -> TerminalReplay {
     let mut replay =
-        TerminalReplay::new(fence(), 40, width, TerminalReplayLimits::default()).unwrap();
+        TerminalReplay::new(fence(), height, width, TerminalReplayLimits::default()).unwrap();
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
             provider,
@@ -273,6 +277,206 @@ fn an_incomplete_redraw_or_a_changed_line_revokes_the_claim() {
     draws(&mut replay, &single_row());
     assert!(!replay.resubmit_admitted());
     draws(&mut replay, &left(""));
+    assert!(!replay.resubmit_admitted());
+}
+
+// Gemini CLI 0.74.1 at 40x15. The prompt stays beside the first
+// visible row when the editor scrolls. Its tenth row can be just the
+// cursor on a newline inserted by the Enter that came with the paste.
+fn narrow_editor(rows: &[&str], column: usize, away: bool) -> Vec<u8> {
+    let top = 11 - rows.len();
+    let cursor = if away {
+        "\x1b[15;1H".to_owned()
+    } else {
+        format!("\x1b[11;{}H", column + 4)
+    };
+    format!(
+        "\x1b[?25l\x1b[?2026h\x1b[H\x1b[2J\x1b[{top};1H{}\r\n > {}\r\n{}\r\n workspace               sandbox\r\n ~/room                  no sandbox   …{cursor}\x1b[?2026l",
+        "▄".repeat(40),
+        rows.join("\r\n   "),
+        "▀".repeat(40),
+    )
+    .into_bytes()
+}
+
+fn narrow_paste(text: &str) -> TerminalReplay {
+    let mut replay = ready_in_pane("gemini", 40, 15);
+    replay
+        .ingest_output_at(&narrow_editor(&[HINT], 0, false), Instant::now() - LATER)
+        .unwrap();
+    assert!(!replay.input_reserved_for_person());
+    submit(&mut replay, SubmitWrite::Admitted, text);
+    replay
+}
+
+#[test]
+fn a_full_gemini_editor_can_show_only_the_end_of_the_owned_paste() {
+    let text = "0123456789abcdefghij".repeat(25);
+    let rows: Vec<_> = text
+        .as_bytes()
+        .chunks(34)
+        .map(|r| std::str::from_utf8(r).unwrap())
+        .collect();
+    for (newline, away) in [(true, false), (true, true), (false, false)] {
+        let mut visible = rows[rows.len() - 10 + usize::from(newline)..].to_vec();
+        let column = if newline {
+            visible.push(CURSOR);
+            0
+        } else {
+            visible.last().unwrap().len()
+        };
+        let frame = narrow_editor(&visible, column, away);
+        let mut replay = narrow_paste(&text);
+        let now = Instant::now();
+        replay.ingest_output_at(&frame, now).unwrap();
+        assert!(replay.editor_holds_input());
+        assert!(!replay.claim_resubmit(now + Duration::from_millis(399)));
+        assert!(replay.claim_resubmit(now + Duration::from_millis(400)));
+        assert!(replay.resubmit_admitted());
+        replay
+            .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
+            .unwrap();
+        assert!(!replay.claim_resubmit(now + LATER));
+
+        let mut replay = narrow_paste(&text);
+        draws(&mut replay, &frame);
+        replay.record_controller_key_input();
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    }
+}
+
+fn claim_next_tall_paste(replay: &mut TerminalReplay) -> bool {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    submit(replay, SubmitWrite::Admitted, &text);
+    draws(replay, &narrow_editor(&rows, 0, false));
+    replay.claim_resubmit(Instant::now() + LATER)
+}
+
+#[test]
+fn a_queued_prompt_does_not_block_the_next_scrolled_gemini_paste() {
+    let mut replay = ready_in_pane("gemini", 40, 15);
+    let source = AgentRuntimeStateSource::ProviderEvent;
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(source))
+        .unwrap();
+    draws(&mut replay, b"\x1b]7501;state=working\x07");
+    draws(&mut replay, &narrow_editor(&[HINT], 0, false));
+    submit(&mut replay, SubmitWrite::Queueable, ONE);
+    assert_eq!(
+        replay.pending_controller_input.unacknowledged_submit(),
+        Some(SubmittedInput::QueuedPrompt)
+    );
+    draws(&mut replay, b"\x1b]7501;state=idle\x07");
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(source))
+        .unwrap();
+    assert!(
+        replay
+            .pending_controller_input
+            .unacknowledged_submit()
+            .is_none()
+    );
+    assert!(claim_next_tall_paste(&mut replay));
+}
+
+#[test]
+fn only_an_acknowledged_submit_accounts_for_a_gemini_paste_that_never_drew() {
+    for late in [false, true] {
+        for acknowledged in [false, true] {
+            let mut replay = ready_in_pane("gemini", 40, 15);
+            let empty = narrow_editor(&[HINT], 0, false);
+            replay
+                .ingest_output_at(&empty, Instant::now() - LATER)
+                .unwrap();
+            replay.follow_startup_editor(Instant::now());
+            submit(&mut replay, SubmitWrite::Admitted, ONE);
+            if late {
+                replay.settle_sent_message(Instant::now() + LATER);
+            }
+            if acknowledged {
+                replay
+                    .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                        AgentRuntimeStateSource::ProviderEvent,
+                    ))
+                    .unwrap();
+            } else {
+                // Even a busy report followed by the same empty editor
+                // does not acknowledge this particular submit.
+                draws(&mut replay, b"\x1b]7501;state=working\x07");
+                draws(&mut replay, &empty);
+            }
+            assert_eq!(
+                replay
+                    .pending_controller_input
+                    .unacknowledged_submit()
+                    .is_none(),
+                acknowledged
+            );
+            assert_eq!(claim_next_tall_paste(&mut replay), acknowledged);
+        }
+    }
+}
+
+#[test]
+fn a_scrolled_gemini_paste_cannot_hide_two_keys_typed_during_a_gap() {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    let frame = narrow_editor(&rows, 0, true);
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &frame);
+    draws(&mut replay, b"\x1b[H\x1b[2J");
+    for key in ["a", "b"] {
+        replay.record_controller_key_input();
+        super::line_steps::types(&mut replay, key);
+    }
+    draws(&mut replay, &frame);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+
+    // The writer also checks the live draft after a successful claim.
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &frame);
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+    super::line_steps::types(&mut replay, "ab");
+    assert!(!replay.resubmit_admitted());
+}
+
+#[test]
+fn a_gemini_suffix_requires_the_full_viewport_both_rules_and_the_end_cursor() {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    let full = narrow_editor(&rows, 0, false);
+    let mut truncated = rows.clone();
+    truncated[8] = &text[..23];
+    let away = String::from_utf8(narrow_editor(&rows, 0, true)).unwrap();
+    let change = |from: &str, to: &str| {
+        String::from_utf8_lossy(&full)
+            .replacen(from, to, 1)
+            .into_bytes()
+    };
+    for wrong in [
+        narrow_editor(&rows[1..], 0, false),
+        narrow_editor(&rows[..9], 24, false),
+        narrow_editor(&rows, 1, false),
+        narrow_editor(&truncated, 0, false),
+        away.replace("workspace", "something").into_bytes(),
+        change(" > x", " > y"),
+        change("▄▄", "  "),
+        change("▀▀", "  "),
+        change(" > ", "   "),
+    ] {
+        let mut replay = narrow_paste(&text);
+        draws(&mut replay, &wrong);
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    }
+    let mut replay = narrow_paste(&text);
+    draws(&mut replay, &full);
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+    draws(&mut replay, &narrow_editor(&rows[1..], 0, false));
     assert!(!replay.resubmit_admitted());
 }
 

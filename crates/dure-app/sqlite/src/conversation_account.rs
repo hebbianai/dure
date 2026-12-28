@@ -140,12 +140,12 @@ pub struct UsageBinding {
 }
 
 impl SqliteDomainStore {
-    /// Current assignments in one read. A closed or sleeping runtime still
-    /// has a selection, but has no agent running on that login.
+    /// Current assignments in one read: login, Agent ID, name and whether
+    /// the Run started in its provider's cloud, outside the Host census.
     pub async fn login_agent_names(
         &self,
         provider: &ProviderIdV1,
-    ) -> Result<Vec<(String, String, String)>, DomainStoreErrorV1> {
+    ) -> Result<Vec<(String, String, String, bool)>, DomainStoreErrorV1> {
         let query = sqlx::AssertSqlSafe(login_agent_query());
         sqlx::query_as(query)
             .bind(provider.as_str())
@@ -215,7 +215,10 @@ pub(super) fn login_agent_query() -> String {
     format!(
         r#"
             SELECT json_extract(selection_json, '$.executionProfile.reference_id'), selections.agent_id,
-                   COALESCE(a.given_name, a.display_name)
+                   COALESCE(a.given_name, a.display_name),
+                   EXISTS (SELECT 1 FROM agent_spawn_receipts AS run
+                           WHERE run.planned_agent_id = selections.agent_id
+                             AND json_extract(run.receipt_json, '$.plan.request.worktree.kind') = 'cloud')
             FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
             WHERE selections.provider_id = ?1
               AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'

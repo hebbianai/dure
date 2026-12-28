@@ -202,10 +202,12 @@ impl TerminalReplay {
     pub(super) fn brief_enter_untaken(&self, now: Instant) -> bool {
         // These editors have no status-based startup evidence. Only a
         // recognised empty editor may reserve a sender's line.
-        if matches!(
-            self.paste_editor(),
-            Some(PasteEditor::OpenClaude | PasteEditor::Qwen)
-        ) {
+        if self.sender_editor().is_some()
+            || matches!(
+                self.paste_editor(),
+                Some(PasteEditor::OpenClaude | PasteEditor::Qwen | PasteEditor::Startup(_))
+            )
+        {
             return false;
         }
         let since = match self.unacknowledged_standing() {

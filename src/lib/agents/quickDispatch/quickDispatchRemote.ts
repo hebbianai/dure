@@ -1,3 +1,7 @@
+import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
+import { presentServerSignIn } from "@/lib/agents/presentServerSignIn";
+import { preflightRemoteAccountLaunch } from "@/lib/agents/remoteAccountOverlay";
+import { t } from "@/lib/i18n";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
 import { sameRemoteManagedBinding } from "@/lib/terminal/managedBindingEquality";
 import type {
@@ -6,7 +10,7 @@ import type {
 } from "@/lib/agents/addAgentCanonicalRun";
 import { addAgent } from "@/lib/agents/agentRegistration";
 import { ensureRemoteManagedAgentRuntime } from "@/lib/sessions/launch/remoteManagedAgentRuntime";
-import { sendHmuxInitialAgentPrompt } from "@/lib/sessions/managed/managedAgentInput";
+import { agentInputNotWritten, sendHmuxInitialAgentPrompt } from "@/lib/sessions/managed/managedAgentInput";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 import { openAgentPanelOnDesktop } from "@/lib/workspace/dock";
 import { useStore } from "@/store";
@@ -27,7 +31,7 @@ export function quickDispatchAgentId(actionId: string): string {
 /** Reuse the SSH registration/create/input authorities. The journal's stable ID
  * owns one registration; retrying never mints another Agent or conversation. */
 export async function runRemoteQuickDispatch(
-	input: CanonicalAddAgentRunPolicy,
+	input: CanonicalAddAgentRunPolicy & { displayName?: string },
 	paneTarget: CanonicalRunPaneTarget | null,
 	expected: QuickDispatchRemoteTarget,
 ): Promise<Agent> {
@@ -67,6 +71,12 @@ export async function runRemoteQuickDispatch(
 		)
 			throw new Error("quick_dispatch_registration_changed");
 		if (!agent) {
+			// A missing CLI or source directory must not leave a registration
+			// behind. The managed start checks its final checkout and login.
+			const host = useStore.getState().sshHosts.find((one) => one.id === expected.hostId);
+			if (!host) throw new Error("quick_dispatch_target_changed");
+			await preflightRemoteAccountLaunch(host, input.provider, input.project.path);
+			checkTarget();
 			agent = await addAgent({
 				id,
 				projectId: input.project.id,
@@ -82,7 +92,10 @@ export async function runRemoteQuickDispatch(
 			});
 		}
 		checkTarget();
-		const receipt = await ensureRemoteManagedAgentRuntime(agent, {
+		if (input.displayName && !agent.displayName)
+			renameAgentDisplayName(id, input.displayName);
+		const registered = agent;
+		const receipt = await ensureRemoteManagedAgentRuntime(registered, {
 			columns: 120,
 			rows: 30,
 			initialPrompt: input.prompt,
@@ -92,6 +105,11 @@ export async function runRemoteQuickDispatch(
 				permissionOverride: input.permissionOverride,
 				setupCommand: input.setupCommand ?? undefined,
 			},
+		}).catch((cause: unknown) => {
+			if (paneTarget)
+				presentServerSignIn(registered, cause, paneTarget.spaceId, paneTarget.windowLabel);
+			// The pane can fix the login. Keep this exact request for its first message.
+			throw cause;
 		});
 		checkTarget();
 		// Present the committed session so setup output stays visible while the
@@ -100,7 +118,15 @@ export async function runRemoteQuickDispatch(
 		// Providers without argv prompt support use the existing one-shot Host write.
 		let launched = receipt.agent;
 		if (input.prompt && !receipt.initialPromptAccepted) {
-			await sendHmuxInitialAgentPrompt(receipt.agent, input.prompt);
+			try {
+				await sendHmuxInitialAgentPrompt(receipt.agent, input.prompt);
+			} catch (cause) {
+				if (agentInputNotWritten(cause)) throw cause;
+				throw Object.assign(new Error(t("work.new.promptUncertain")), {
+					cause,
+					code: "agent_run_prompt_uncertain",
+				});
+			}
 			const { promptDigest } = await computePromptIdentity(input.prompt);
 			useStore.setState((state) => ({
 				agents: state.agents.map((current) => {

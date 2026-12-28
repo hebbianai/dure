@@ -1,5 +1,6 @@
 //! Connection-bound heavy-command turn adapter (`dure turn`, #4860).
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -211,6 +212,10 @@ impl HeavyTurns {
             .snapshot_json(self.hardware, self.default_limit, load_level, host_busy)
     }
 
+    pub(crate) fn waiting_by_agent(&self) -> HashMap<String, dure_app::HeavyTurnWaitSummaryV1> {
+        self.lock().waiting_by_agent()
+    }
+
     fn configure(
         &self,
         service: &ServiceState,
@@ -291,7 +296,7 @@ struct AcquireBodyV1 {
 }
 
 fn invalid(detail: &str) -> BackendDispatchError {
-    BackendDispatchError::terminal("backend_request_invalid").with_message(detail)
+    BackendDispatchError::terminal("request_invalid").with_message(detail)
 }
 
 pub(crate) async fn invoke(

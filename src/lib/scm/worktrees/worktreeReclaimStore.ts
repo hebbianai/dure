@@ -9,9 +9,12 @@
 // this only remembers its latest answers for the window.
 
 import {
+	dismissWorktreeAutoRemoveOffer,
 	inspectCheckoutStorage,
+	readWorktreeAutoRemove,
 	reclaimWorktrees,
 	scanReclaimableWorktrees,
+	setWorktreeAutoRemove,
 } from "@/lib/ipc";
 import { createValueStore } from "@/lib/state/broadcast";
 import { useStore } from "@/store";
@@ -22,6 +25,7 @@ import {
 	removableBytes,
 	removableWorktrees,
 	summarizeWorktreeReclaim,
+	type WorktreeAutoRemoveProjectState,
 	type WorktreeReclaimScan,
 	type WorktreeReclaimSummary,
 } from "@/lib/scm/worktrees/worktreeReclaim";
@@ -60,6 +64,12 @@ export interface LowDiskSpace {
 export interface WorktreeReclaimState {
 	/** Keyed by the project's registered local path. */
 	projects: Readonly<Record<string, ProjectWorktreeReclaim>>;
+	/** Per-project automatic finished-worktree removal preferences and quiet
+	 *  last-removed summaries, keyed by registered local path (#4806). */
+	autoRemove: Readonly<Record<string, WorktreeAutoRemoveProjectState>>;
+	autoRemoveLoaded: Readonly<Record<string, boolean>>;
+	autoRemoveBusy: Readonly<Record<string, boolean>>;
+	autoRemoveError: Readonly<Record<string, string>>;
 	lowDisk: LowDiskSpace | null;
 	/** The person closed the notice; it returns after space recovers and runs
 	 *  low again, or after the app restarts. */
@@ -68,9 +78,17 @@ export interface WorktreeReclaimState {
 
 const store = createValueStore<WorktreeReclaimState>({
 	projects: {},
+	autoRemove: {},
+	autoRemoveLoaded: {},
+	autoRemoveBusy: {},
+	autoRemoveError: {},
 	lowDisk: null,
 	lowDiskDismissed: false,
 });
+
+/** Monotonic mutation epoch per project path so an earlier in-flight read
+ *  never overwrites a newer user toggle or dismissal. */
+const autoRemoveEpoch = new Map<string, number>();
 
 export const subscribeWorktreeReclaim = store.subscribe;
 export const getWorktreeReclaimState = store.get;
@@ -258,8 +276,111 @@ export function lowDiskOffer(state: WorktreeReclaimState): LowDiskOffer | null {
 	return offer.count > 0 ? offer : null;
 }
 
+/** Loads per-project auto-remove settings and quiet history for `paths`.
+ *  Drops stale reads for any path mutated while this load was in flight, and
+ *  records read errors rather than leaving the switch enabled on unknown state. */
+export async function loadWorktreeAutoRemove(
+	paths: readonly string[],
+): Promise<void> {
+	if (paths.length === 0) return;
+	const epochs = new Map(
+		paths.map((path) => [path, autoRemoveEpoch.get(path) ?? 0]),
+	);
+	try {
+		const loaded = await readWorktreeAutoRemove(paths);
+		const state = store.get();
+		const nextAutoRemove = { ...state.autoRemove };
+		const nextLoaded = { ...state.autoRemoveLoaded };
+		const nextErrors = { ...state.autoRemoveError };
+		for (const path of paths) {
+			if ((autoRemoveEpoch.get(path) ?? 0) !== epochs.get(path)) continue;
+			if (loaded[path]) {
+				nextAutoRemove[path] = loaded[path];
+				nextLoaded[path] = true;
+				delete nextErrors[path];
+			}
+		}
+		store.set({
+			...state,
+			autoRemove: nextAutoRemove,
+			autoRemoveLoaded: nextLoaded,
+			autoRemoveError: nextErrors,
+		});
+	} catch (cause) {
+		const state = store.get();
+		const nextErrors = { ...state.autoRemoveError };
+		for (const path of paths) {
+			if ((autoRemoveEpoch.get(path) ?? 0) !== epochs.get(path)) continue;
+			nextErrors[path] = message(cause);
+		}
+		store.set({ ...state, autoRemoveError: nextErrors });
+	}
+}
+
+async function mutateAutoRemove(
+	path: string,
+	action: () => Promise<WorktreeAutoRemoveProjectState>,
+): Promise<void> {
+	const before = store.get();
+	if (before.autoRemoveBusy[path]) return;
+	autoRemoveEpoch.set(path, (autoRemoveEpoch.get(path) ?? 0) + 1);
+	const { [path]: _cleared, ...restErrors } = before.autoRemoveError;
+	store.set({
+		...before,
+		autoRemoveBusy: { ...before.autoRemoveBusy, [path]: true },
+		autoRemoveError: restErrors,
+	});
+	try {
+		const updated = await action();
+		const state = store.get();
+		const { [path]: _busy, ...restBusy } = state.autoRemoveBusy;
+		store.set({
+			...state,
+			autoRemove: { ...state.autoRemove, [path]: updated },
+			autoRemoveLoaded: { ...state.autoRemoveLoaded, [path]: true },
+			autoRemoveBusy: restBusy,
+		});
+		// Sibling registered projects pointing into the same Git repository
+		// share this setting by git_common_dir; refresh them in the background.
+		const siblings = registeredProjectRoots().filter((root) => root !== path);
+		if (siblings.length > 0) {
+			void loadWorktreeAutoRemove(siblings);
+		}
+	} catch (cause) {
+		const state = store.get();
+		const { [path]: _busy, ...restBusy } = state.autoRemoveBusy;
+		store.set({
+			...state,
+			autoRemoveBusy: restBusy,
+			autoRemoveError: { ...state.autoRemoveError, [path]: message(cause) },
+		});
+	}
+}
+
+export function setProjectWorktreeAutoRemove(
+	path: string,
+	enabled: boolean,
+): Promise<void> {
+	return mutateAutoRemove(path, () => setWorktreeAutoRemove(path, enabled));
+}
+
+export function dismissProjectWorktreeAutoRemoveOffer(
+	path: string,
+): Promise<void> {
+	return mutateAutoRemove(path, () => dismissWorktreeAutoRemoveOffer(path));
+}
+
 /** Tests only. */
 export function resetWorktreeReclaimStoreForTest(): void {
 	scansInFlight.clear();
-	store.set({ projects: {}, lowDisk: null, lowDiskDismissed: false });
+	autoRemoveEpoch.clear();
+	store.set({
+		projects: {},
+		autoRemove: {},
+		autoRemoveLoaded: {},
+		autoRemoveBusy: {},
+		autoRemoveError: {},
+		lowDisk: null,
+		lowDiskDismissed: false,
+	});
 }

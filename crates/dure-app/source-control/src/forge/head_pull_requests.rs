@@ -338,8 +338,19 @@ impl HeadPullRequestQuery {
                 if self.revision {
                     pull.revision = HeadRevision::deserialize(node).ok();
                 }
-                if pull.state == "OPEN" && !denied.contains(&(alias.as_str(), position as u64)) {
-                    pull.checks = HeadPullRequestChecks::from_node(node);
+                if pull.state == "OPEN" {
+                    let unread = denied.contains(&(alias.as_str(), position as u64));
+                    if !unread {
+                        pull.checks = HeadPullRequestChecks::from_node(node);
+                    }
+                    // A null rollup means no checks only if GitHub could
+                    // read it. The observer ignores unknown check states.
+                    if pull.checks.is_none() && (unread || !node["statusCheckRollup"].is_null()) {
+                        pull.checks = pull.revision.as_ref().map(|rev| HeadPullRequestChecks {
+                            head_commit: rev.head_ref_oid.clone(),
+                            state: "UNKNOWN".into(),
+                        });
+                    }
                 }
                 if pull.state == "OPEN"
                     && !pull.is_cross_repository
@@ -845,4 +856,17 @@ fn pull_request_revision_survives_missing_checks() {
     assert!(!revision.is_draft);
     assert_eq!(revision.base_ref_name, "main");
     assert_eq!(revision.head_ref_oid, "a".repeat(40));
+}
+
+#[cfg(test)]
+#[test]
+fn pull_request_a_denied_rollup_is_not_a_head_without_checks() {
+    let query = HeadPullRequestQuery::new(["topic"]).with_revision();
+    let reply = serde_json::json!({"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[
+        {"number":12,"url":"url","state":"OPEN","createdAt":"date","isDraft":false,"headRefOid":"a".repeat(40),"baseRefName":"main","baseRefOid":"b".repeat(40),"statusCheckRollup":null}
+    ]}}},"errors":[{"path":["repository","b0","nodes",0,"statusCheckRollup"]}]});
+    let response = query.parse(&reply.to_string()).unwrap();
+    let pull = &response.branches[0].1[0];
+    assert!(pull.revision.is_some());
+    assert_eq!(pull.checks.as_ref().unwrap().state, "UNKNOWN");
 }
