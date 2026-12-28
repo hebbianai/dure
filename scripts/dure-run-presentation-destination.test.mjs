@@ -520,8 +520,10 @@ describe("Run receipt summary", () => {
       "agent_spawn_prompt_behind_workspace_trust", "agent_spawn_prompt_held", "agent_spawn_waiting_for_folder_trust"]) {
       expect(exits(stopped(code)), code).toBe(4);
     }
-    expect(runReceiptSummary({ receipt: stopped("agent_spawn_prompt_held") }).error.message).toBe("The agent was started, but was not " +
-      "working yet. Dure holds the task and types it once the agent takes one: do not send the task again.");
+    const held = runReceiptSummary({ receipt: stopped("agent_spawn_prompt_held") });
+    expect(held.error.message).toContain("The agent was started, but was not working yet.");
+    expect(held.error.message).toContain(`dure attach ${held.sessionId} --workspace ${held.workspaceId}`);
+    expect(held.error.message).toContain("Dure holds the task and types it once the agent takes one: do not send the task again.");
     // It may never have reached the agent, or nothing says why.
     expect(exits(stopped("agent_spawn_prompt_unanswered"))).toBe(1);
     expect(exits(stopped(undefined))).toBe(1);
