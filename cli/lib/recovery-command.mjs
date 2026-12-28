@@ -100,9 +100,9 @@ each account's organization and plan. Name groups with:
 --groups '[{"name": "Both jobs", "accounts": ["ID", "default"]}]'
 (each put states the groups; omitted means none; default is the provider's own
 login). put warns when a group names an account that is not on --accounts.
-Logins signed in to the same provider account (including default) count as that
-account when the provider reports it; a login whose account cannot be read does
-not count as inside a group.
+Logins signed in to the same provider account and organization (including
+default) count as that account when the provider reports them; a login whose
+account or organization cannot be read does not count as inside a group.
 A move recovery refuses leaves the agent on its account; status then shows
 held "outside_group" (with heldDetail naming refused accounts and what each
 account in the agent's group needs) or held "other_organization". dure run

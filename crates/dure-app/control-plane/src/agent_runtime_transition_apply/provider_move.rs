@@ -105,7 +105,9 @@ pub(super) async fn admit(
     if source_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) {
         source_identities.insert_login(
             &source.execution_profile,
-            source_obs.as_ref().and_then(|obs| obs.account.as_deref()),
+            source_obs
+                .as_ref()
+                .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
     let mut target_identities = match target_policy.as_ref() {
@@ -125,7 +127,9 @@ pub(super) async fn admit(
     if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) {
         target_identities.insert_login(
             target_execution_profile,
-            target_obs.as_ref().and_then(|obs| obs.account.as_deref()),
+            target_obs
+                .as_ref()
+                .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
     match dure_app::cross_provider_move_boundary(

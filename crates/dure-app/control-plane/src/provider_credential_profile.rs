@@ -2199,11 +2199,12 @@ where
         read(prepared.resolved().map(|profile| profile.directory())).map_err(str::to_string)
     }
 
-    /// Observes provider account identities for `provider_id` when `policy`
-    /// names recovery groups: the provider's own login (`default`) and every
-    /// registered login (read once per unique profile folder/generation).
-    /// Logins whose provider account cannot be read are omitted so they never
-    /// count as inside a group by provider account identity.
+    /// Observes provider account + organization identities for `provider_id`
+    /// when `policy` names recovery groups: the provider's own login
+    /// (`default`) and every registered login (read once per unique profile
+    /// folder/generation). Logins whose provider account or organization
+    /// cannot be read are omitted so they never count as inside a group by
+    /// provider identity.
     pub(crate) async fn observe_group_identities(
         &self,
         provider_id: &ProviderIdV1,
@@ -2223,7 +2224,7 @@ where
                 observed_at_ms,
             )
             .await
-            .and_then(|obs| obs.account)
+            .and_then(|obs| obs.group_identity)
         {
             identities.insert(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1, account);
         }
@@ -2242,7 +2243,7 @@ where
                             observed_at_ms,
                         )
                         .await
-                        .and_then(|obs| obs.account);
+                        .and_then(|obs| obs.group_identity);
                     by_generation.insert(profile.credential_generation.as_str(), observed.clone());
                     observed
                 };
@@ -2329,10 +2330,10 @@ where
         };
         if same_provider {
             if !policy.groups.is_empty() {
-                identities.insert_login(source, source_login.account.as_deref());
+                identities.insert_login(source, source_login.group_identity.as_deref());
             }
         } else if !source_policy.groups.is_empty() {
-            source_identities.insert_login(source, source_login.account.as_deref());
+            source_identities.insert_login(source, source_login.group_identity.as_deref());
         }
         let mut eligible = Vec::with_capacity(policy.accounts.len());
         for account in &policy.accounts {
@@ -2383,7 +2384,8 @@ where
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
             if !policy.groups.is_empty()
-                && let Some(observed_account) = login.as_ref().and_then(|l| l.account.as_ref())
+                && let Some(observed_account) =
+                    login.as_ref().and_then(|l| l.group_identity.as_ref())
             {
                 identities.insert_profile(
                     account.profile.reference_id.clone(),
