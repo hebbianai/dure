@@ -791,17 +791,16 @@ export const ipc = {
 
   /**
    * The newest messages of an agent session's conversation (`ConversationTranscriptV1`).
-   *
    * `after` is the previous answer's cursor; when nothing moved since, the
    * answer is `unchanged` and carries no entries. A computer that closes
-   * without answering fails with `conversation_no_answer`: one failed ask, as
-   * likely a dropped relay as an older Dure.
+   * without answering fails with `conversation_no_answer`.
    */
   hubConversationTranscript: (
     hubId: string,
     session: ConversationSession,
     after?: ConversationCursor,
-    limit?: number, personViews = false,
+    limit?: number,
+    personViews = false,
   ) =>
     invoke<ConversationTranscriptAnswer>("hub_conversation_transcript", {
       id: hubId,

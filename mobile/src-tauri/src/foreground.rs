@@ -7,47 +7,73 @@
 
 /// Whether this app is active in the foreground and the device is unlocked.
 pub(crate) async fn app_in_front_and_unlocked(app: &tauri::AppHandle) -> bool {
+    let _ = app;
     #[cfg(target_os = "ios")]
     {
-        ios_in_front_and_unlocked(app).await
+        tauri::async_runtime::spawn_blocking(ios_in_front_and_unlocked)
+            .await
+            .unwrap_or(false)
     }
     #[cfg(target_os = "android")]
     {
-        let _ = app;
         tauri::async_runtime::spawn_blocking(android_in_front_and_unlocked)
             .await
             .unwrap_or(false)
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
-        let _ = app;
         true
     }
 }
 
 #[cfg(target_os = "ios")]
-async fn ios_in_front_and_unlocked(app: &tauri::AppHandle) -> bool {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    if app
-        .run_on_main_thread(move || {
-            let active = objc2::MainThreadMarker::new().is_some_and(|mtm| {
-                let application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
-                application.applicationState() == objc2_ui_kit::UIApplicationState::Active
-                    && application.isProtectedDataAvailable()
-            });
-            let _ = sender.send(active);
-        })
-        .is_err()
-    {
-        return false;
+fn ios_in_front_and_unlocked() -> bool {
+    use std::ffi::c_void;
+    use std::sync::mpsc;
+
+    fn read_on_main(mtm: objc2::MainThreadMarker) -> bool {
+        let application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
+        application.applicationState() == objc2_ui_kit::UIApplicationState::Active
+            && application.isProtectedDataAvailable()
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        receiver
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .unwrap_or(false)
-    })
-    .await
-    .unwrap_or(false)
+
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        return read_on_main(mtm);
+    }
+
+    // Dispatch directly onto libSystem's GCD main queue rather than through
+    // tao's `run_on_main_thread`: tao's observer runs only in
+    // `kCFRunLoopDefaultMode` and would stall while the user scrolls WKWebView
+    // (`UITrackingRunLoopMode`), whereas the GCD main queue drains in common modes.
+    #[repr(C)]
+    struct DispatchQueue {
+        _private: [u8; 0],
+    }
+    extern "C" {
+        static _dispatch_main_q: DispatchQueue;
+        fn dispatch_async_f(
+            queue: *const DispatchQueue,
+            context: *mut c_void,
+            work: unsafe extern "C" fn(*mut c_void),
+        );
+    }
+    unsafe extern "C" fn run(context: *mut c_void) {
+        // SAFETY: `context` came from `Box::into_raw` below and runs once.
+        let sender = unsafe { Box::from_raw(context.cast::<mpsc::SyncSender<bool>>()) };
+        let active = objc2::MainThreadMarker::new().is_some_and(read_on_main);
+        let _ = sender.send(active);
+    }
+
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let context = Box::into_raw(Box::new(sender)).cast::<c_void>();
+    // SAFETY: `_dispatch_main_q` is libSystem's process-lifetime main queue,
+    // and `run` reclaims `context` when executed.
+    unsafe {
+        dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), context, run);
+    }
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "android")]

@@ -438,11 +438,13 @@ describe("what an agent in error stopped on (#4290)", () => {
 	});
 
 	it("sends the failed message once more, once", async () => {
-		const { requests, act, card, readAgain } = requestsOver(async () => failedTimeline());
+		const read = vi.fn(async () => failedTimeline());
+		const { requests, act, card, readAgain } = requestsOver(read);
 		requests.observe(cardsFor(failedSessions));
 		await flush();
 		const failed = card();
 		expect(await Promise.all([requests.retry(failed), requests.retry(failed)])).toEqual([true, false]);
+		expect(read).toHaveBeenLastCalledWith("qa-hub", { boxId: "this-laptop", agentId: "chat-1" }, undefined, AGENT_CHAT_PAGE, false);
 		expect(act).toHaveBeenCalledTimes(1);
 		expect(act).toHaveBeenCalledWith("qa-hub", { boxId: "this-laptop", agentId: "chat-1" }, {
 			kind: "send",

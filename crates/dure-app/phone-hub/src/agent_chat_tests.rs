@@ -3812,6 +3812,7 @@ fn background_timeline_reads_leave_phone_eligible_for_answer_alert() {
     });
     let hub = TestHub::start({
         let store = Arc::clone(&store);
+        let backend = Arc::clone(&backend);
         move |services| {
             services
                 .keeping_notices(store)

@@ -1845,6 +1845,25 @@ pub(crate) mod tests {
         .expect("reads");
         assert!(!omitted_transcript.person_views);
 
+        for flag in [true, false] {
+            let timeline: AgentChatTimelineInput = serde_json::from_value(serde_json::json!({
+                "boxId": "b",
+                "agentId": "a",
+                "personViews": flag,
+            }))
+            .expect("reads");
+            assert_eq!(timeline.person_views, flag);
+
+            let transcript: TranscriptInput = serde_json::from_value(serde_json::json!({
+                "boxId": "b",
+                "workspaceId": "w",
+                "sessionId": "s",
+                "personViews": flag,
+            }))
+            .expect("reads");
+            assert_eq!(transcript.person_views, flag);
+        }
+
         for (requested, app_in_front, expected) in [
             (false, false, false),
             (false, true, false),

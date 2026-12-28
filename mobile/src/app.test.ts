@@ -5809,6 +5809,43 @@ describe("페어링한 컴퓨터", () => {
     });
   });
 
+  it("sends personViews false on terminal Chat transcript reads when hidden or switched to Terminal (#5012)", async () => {
+    const root = await openConversation();
+    // Hidden page: returning to Chat while backgrounded must not count as seen.
+    pick(root, '.session__view[data-view="terminal"]').click();
+    await settle();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      const beforeHidden = invocations.length;
+      pick(root, '.session__view[data-view="chat"]').click();
+      await settle();
+      await vi.waitFor(() =>
+        expect(invocations.slice(beforeHidden).some((entry) => entry.command === "hub_conversation_transcript")).toBe(true),
+      );
+      const hiddenRead = invocations.slice(beforeHidden).find((entry) => entry.command === "hub_conversation_transcript");
+      expect(hiddenRead?.args).toMatchObject({
+        id: HUB_ID,
+        input: { sessionId: "hub-live", personViews: false },
+      });
+    } finally {
+      visibility.mockRestore();
+    }
+    // Visible again: returning to Chat counts as seen.
+    pick(root, '.session__view[data-view="terminal"]').click();
+    await settle();
+    const beforeVisible = invocations.length;
+    pick(root, '.session__view[data-view="chat"]').click();
+    await settle();
+    await vi.waitFor(() =>
+      expect(invocations.slice(beforeVisible).some((entry) => entry.command === "hub_conversation_transcript")).toBe(true),
+    );
+    const visibleRead = invocations.slice(beforeVisible).find((entry) => entry.command === "hub_conversation_transcript");
+    expect(visibleRead?.args).toMatchObject({
+      id: HUB_ID,
+      input: { sessionId: "hub-live", personViews: true },
+    });
+  });
+
   it("shares a result seen in the agent's chat when the next Work refresh first lists its turn", async () => {
     hubRows = [hubRow()];
     const chat = {

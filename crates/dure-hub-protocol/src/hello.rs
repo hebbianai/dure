@@ -2478,9 +2478,8 @@ mod attach_tests {
             };
             let wire = serde_json::to_value(&timeline).unwrap();
             assert_eq!(
-                wire.get("person_views")
-                    .and_then(serde_json::Value::as_bool),
-                expected_field
+                wire.get("person_views"),
+                expected_field.map(serde_json::Value::Bool).as_ref()
             );
             let framed = encode_phone_hello_for("token-1", timeline.clone()).unwrap();
             assert_eq!(
@@ -2508,9 +2507,8 @@ mod attach_tests {
             };
             let wire = serde_json::to_value(&transcript).unwrap();
             assert_eq!(
-                wire.get("person_views")
-                    .and_then(serde_json::Value::as_bool),
-                expected_field
+                wire.get("person_views"),
+                expected_field.map(serde_json::Value::Bool).as_ref()
             );
             let framed = encode_phone_hello_for("token-1", transcript.clone()).unwrap();
             assert_eq!(

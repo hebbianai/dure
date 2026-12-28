@@ -143,7 +143,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
       view.setVisible(visible);
     },
     asked() {
-      cloud?.follow(shown);
+      cloud?.follow(shown && pageInFront(deps));
       view.asked();
     },
     dispose() {
@@ -151,7 +151,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
       view.dispose();
     },
     listed() {
-      cloud?.follow(shown);
+      cloud?.follow(shown && pageInFront(deps));
       view.agentWorks(agentId ? deps.agent(agentId, source.id).works ?? false : false);
       view.listed();
     },

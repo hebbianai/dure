@@ -391,6 +391,8 @@ describe("the conversation on screen", () => {
 			expect(read.mock.calls[0]?.[4]).toBe(true);
 
 			front = false;
+			screens.listed();
+			expect(made.follow).toHaveBeenLastCalledWith(false);
 			await made.cloudRead?.(hub!.hubId, { boxId: "box", agentId: "chat-1" }, undefined, 10);
 			expect(read.mock.calls[1]?.[4]).toBe(false);
 
