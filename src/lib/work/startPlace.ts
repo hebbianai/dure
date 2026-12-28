@@ -23,25 +23,31 @@ function pickedForHere(request: StartNewAgentRequest): string[] {
 	].filter((pick): pick is string => Boolean(pick));
 }
 
+/** What the backend is asked about a start's place. Asked again with the same
+ * key, it also says whether the cloud refused that start. */
+export function placeQuestion(request: StartNewAgentRequest, { body }: PreparedNewAgent): Record<string, unknown> {
+	return {
+		schemaVersion: 1,
+		idempotencyKey: body.idempotencyKey,
+		providerId: body.providerId,
+		executionProfile: body.executionProfile,
+		accountFixed: request.accountChoice !== "app_selected",
+		...(body.parentClaim ? { parentClaim: body.parentClaim } : {}),
+		place: body.place,
+	};
+}
+
 /** Asks this computer's backend once, before anything starts. A check that
  * fails is no reason not to start: the task runs here. */
 async function choosePlace(
 	request: StartNewAgentRequest,
-	{ body }: PreparedNewAgent,
+	prepared: PreparedNewAgent,
 ): Promise<ChosenPlace> {
 	if (request.files.length) return here({ reason: "files" });
 	const picked = pickedForHere(request);
 	if (picked.length) return here({ reason: "picked", picked });
 	try {
-		const place = await chooseCloudPlace({
-			schemaVersion: 1,
-			idempotencyKey: body.idempotencyKey,
-			providerId: body.providerId,
-			executionProfile: body.executionProfile,
-			accountFixed: request.accountChoice !== "app_selected",
-			...(body.parentClaim ? { parentClaim: body.parentClaim } : {}),
-			place: body.place,
-		});
+		const place = await chooseCloudPlace(placeQuestion(request, prepared));
 		const unreadable =
 			place?.kind === "cloud" &&
 			place.executionProfile !== undefined &&

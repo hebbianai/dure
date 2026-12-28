@@ -437,6 +437,19 @@ where
                         )?,
                     });
                 }
+                // A fault that passes keeps why, for backend recovery too.
+                if let Some(cause) = params.get("turn").and_then(passing_failure_cause) {
+                    mutations.push(AgentTimelineMutationV1::Append {
+                        item: self.item(
+                            "turn-failure-cause",
+                            cause.into_body("provider.codex"),
+                            turn_id.clone(),
+                            client_message_id.clone(),
+                            None,
+                            observed_at_ms,
+                        )?,
+                    });
+                }
                 mutations.push(AgentTimelineMutationV1::Append {
                     item: self.item(
                         "turn-completed",

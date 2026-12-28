@@ -17,6 +17,14 @@ use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::SessionFence;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExitTail {
+    Disabled,
+    Requested,
+    Pending,
+    Captured,
+}
+
 /// Ephemeral presentation state for one attached structured surface.
 ///
 /// The runtime stores this value beside the attachment's geometry proposal.
@@ -27,6 +35,7 @@ pub struct ViewProjection {
     projection_id: u64,
     attached: bool,
     viewport_rows: Option<u16>,
+    exit_tail: ExitTail,
     follow_tail: bool,
     anchor_status: ViewportAnchorStatus,
     rows_from_tail: Option<u64>,
@@ -126,6 +135,7 @@ impl ViewProjection {
             projection_id,
             attached: true,
             viewport_rows: Some(viewport_rows),
+            exit_tail: ExitTail::Disabled,
             follow_tail: true,
             anchor_status: ViewportAnchorStatus::FollowTail,
             rows_from_tail: Some(0),
@@ -170,6 +180,33 @@ impl ViewProjection {
         })
     }
 
+    /// Opt this attachment into a tail frame when its provider ends.
+    pub fn request_exit_tail(&mut self) {
+        self.exit_tail = ExitTail::Requested;
+    }
+
+    /// Emit exactly one marked picture for each opted-in attachment, even
+    /// if it already follows the tail. No client intent is consumed.
+    pub fn prepare_exit(&mut self) -> bool {
+        if self.exit_tail != ExitTail::Requested {
+            return false;
+        }
+        self.exit_tail = ExitTail::Pending;
+        self.reset_to_tail();
+        self.pending_local_change = true;
+        true
+    }
+
+    fn reset_to_tail(&mut self) {
+        self.follow_tail = true;
+        self.anchor_status = ViewportAnchorStatus::FollowTail;
+        self.rows_from_tail = Some(0);
+        self.anchor = None;
+        self.anchor_logical = None;
+        self.anchor_buffer = None;
+        self.pending_scroll_rows = 0;
+    }
+
     /// Gives up a scroll that is too long to show in one step, so the viewport
     /// stays where it is. Returns whether there was one.
     pub fn discard_pending_scroll(&mut self) -> bool {
@@ -187,6 +224,7 @@ impl ViewProjection {
             projection_id: self.projection_id,
             attached: self.attached,
             viewport_rows: self.viewport_rows,
+            exit_tail: self.exit_tail,
             follow_tail: self.follow_tail,
             anchor_status: self.anchor_status,
             rows_from_tail: self.rows_from_tail,
@@ -333,6 +371,11 @@ impl CapturedViewportSource {
                 reason: "capture projection is detached or belongs to another source",
             });
         }
+        // A late resize or viewport intent must not replace the final batch
+        // while the runtime is still preparing the Exit control record.
+        if projection.exit_tail == ExitTail::Captured {
+            return Ok(None);
+        }
         let Some(viewport_rows) = projection.viewport_rows else {
             return Ok(None);
         };
@@ -430,6 +473,10 @@ impl CapturedViewportSource {
             .find
             .as_ref()
             .map(|find| find.viewport_find(&viewport.rows, self.source.snapshot.columns));
+        let exit_tail = projection.exit_tail == ExitTail::Pending;
+        if exit_tail {
+            projection.exit_tail = ExitTail::Captured;
+        }
         Ok(Some(CapturedViewportFrame {
             terminal_epoch: self.origin_fence.terminal_epoch.clone(),
             through_output_seq: self.through_output_seq,
@@ -437,6 +484,7 @@ impl CapturedViewportSource {
             projection_revision,
             geometry,
             source: self.source.clone(),
+            exit_tail: exit_tail.then_some(true),
             follow_tail: projection.follow_tail,
             applied_intent_seq: projection.applied_intent_seq,
             anchor_status: projection.anchor_status,
@@ -553,6 +601,7 @@ pub struct CapturedViewportFrame {
     projection_revision: u64,
     geometry: ViewportProjectionGeometry,
     source: CachedViewportSource,
+    exit_tail: Option<bool>,
     follow_tail: bool,
     applied_intent_seq: u64,
     anchor_status: ViewportAnchorStatus,
@@ -577,6 +626,7 @@ impl CapturedViewportFrame {
             projection_revision: self.projection_revision,
             rows: self.geometry.viewport_rows,
             source: self.source.clone(),
+            exit_tail: self.exit_tail,
             follow_tail: self.follow_tail,
             applied_intent_seq: self.applied_intent_seq,
             anchor_status: self.anchor_status,
@@ -601,6 +651,7 @@ impl CapturedViewportFrame {
                 projection_revision: self.projection_revision,
                 geometry: &self.geometry,
                 source: &self.source,
+                exit_tail: self.exit_tail,
                 follow_tail: self.follow_tail,
                 applied_intent_seq: self.applied_intent_seq,
                 anchor_status: self.anchor_status,
@@ -646,6 +697,7 @@ struct DegradedViewportFrame {
     projection_revision: u64,
     rows: u16,
     source: CachedViewportSource,
+    exit_tail: Option<bool>,
     follow_tail: bool,
     applied_intent_seq: u64,
     anchor_status: ViewportAnchorStatus,
@@ -703,6 +755,7 @@ impl DegradedViewportFrame {
             input_output_timing: None,
             find: None,
             content_reduced: false,
+            exit_tail: self.exit_tail,
         };
         let tail = ViewportFrame {
             title: String::new(),
@@ -828,13 +881,7 @@ impl TerminalReplay {
                     projection.rows_from_tail = Some(0);
                     ViewportIntentDisposition::NoChange
                 } else {
-                    projection.follow_tail = true;
-                    projection.anchor_status = ViewportAnchorStatus::FollowTail;
-                    projection.rows_from_tail = Some(0);
-                    projection.anchor = None;
-                    projection.anchor_logical = None;
-                    projection.anchor_buffer = None;
-                    projection.pending_scroll_rows = 0;
+                    projection.reset_to_tail();
                     ViewportIntentDisposition::Applied
                 }
             }
@@ -1208,13 +1255,7 @@ impl TerminalReplay {
         }
         projection.attached = false;
         projection.viewport_rows = None;
-        projection.follow_tail = true;
-        projection.anchor_status = ViewportAnchorStatus::FollowTail;
-        projection.rows_from_tail = Some(0);
-        projection.anchor = None;
-        projection.anchor_logical = None;
-        projection.anchor_buffer = None;
-        projection.pending_scroll_rows = 0;
+        projection.reset_to_tail();
         projection.pending_local_change = false;
         projection.last_intent = None;
         projection.applied_intent_seq = 0;
@@ -1290,6 +1331,7 @@ struct ViewportFrameMetadata<'a> {
     projection_revision: u64,
     geometry: &'a ViewportProjectionGeometry,
     source: &'a CachedViewportSource,
+    exit_tail: Option<bool>,
     follow_tail: bool,
     applied_intent_seq: u64,
     anchor_status: ViewportAnchorStatus,
@@ -1305,6 +1347,7 @@ fn build_viewport_frame(
         projection_revision,
         geometry,
         source,
+        exit_tail,
         follow_tail,
         applied_intent_seq,
         anchor_status,
@@ -1370,6 +1413,7 @@ fn build_viewport_frame(
         active_buffer: source.snapshot.active_buffer,
         rows: viewport.rows,
         tables: Some(viewport.tables),
+        exit_tail,
         content_reduced: viewport.content_reduced,
         cursor,
         input_modes: source.snapshot.input_modes,
@@ -2470,6 +2514,72 @@ mod tests {
             "PTY ingest waited behind immutable projection work"
         );
         capture_result.unwrap();
+    }
+
+    #[test]
+    fn exit_tail_is_never_inferred_from_returning_from_the_alternate_screen() {
+        let mut replay = replay();
+        populate(&mut replay, "history", 18);
+        let mut view = replay.attach_view_projection().unwrap();
+        view.request_exit_tail();
+        configure(&mut replay, &mut view, 1, 3);
+        assert_eq!(frame(&take_frame(&mut replay, &mut view)).exit_tail, None);
+        scroll(&mut replay, &mut view, 2, 5);
+        assert!(!frame(&take_frame(&mut replay, &mut view)).follow_tail);
+        for bytes in [b"\x1b[?1049happ".as_slice(), b"\x1b[?1049l", b"live"] {
+            replay.ingest_output(bytes).unwrap();
+            let record = take_frame(&mut replay, &mut view);
+            assert!(frame(&record).follow_tail);
+            assert_eq!(frame(&record).applied_intent_seq, 2);
+            assert_eq!(frame(&record).exit_tail, None);
+        }
+        assert!(view.prepare_exit());
+        let mut fork = view.fork_for_projection();
+        let last = take_frame(&mut replay, &mut fork);
+        assert_eq!(frame(&last).exit_tail, Some(true));
+        assert!(view.commit_projected(fork).unwrap());
+        // A resize racing finalization must not supersede the marked batch.
+        configure(&mut replay, &mut view, 3, 4);
+        assert!(
+            replay
+                .take_latest_viewport_frame(&mut view)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn exit_tail_reprojects_only_a_watching_surface_even_without_more_output() {
+        let mut replay = replay();
+        populate(&mut replay, "history", 18);
+        for watching in [false, true] {
+            let mut view = replay.attach_view_projection().unwrap();
+            if watching {
+                view.request_exit_tail();
+            }
+            configure(&mut replay, &mut view, 1, 3);
+            let tail = take_frame(&mut replay, &mut view);
+            assert_eq!(frame(&tail).exit_tail, None);
+            scroll(&mut replay, &mut view, 2, 5);
+            let pinned = take_frame(&mut replay, &mut view);
+            assert!(!frame(&pinned).follow_tail);
+
+            assert_eq!(view.prepare_exit(), watching);
+            if watching {
+                let last = take_frame(&mut replay, &mut view);
+                assert!(frame(&last).follow_tail);
+                assert_eq!(frame(&last).exit_tail, Some(true));
+                assert_eq!(frame(&last).applied_intent_seq, 2);
+                assert_eq!(row_text(frame(&last), 0), row_text(frame(&tail), 0));
+                assert!(!view.prepare_exit());
+            }
+            assert!(
+                replay
+                    .take_latest_viewport_frame(&mut view)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 
     #[test]

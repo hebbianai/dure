@@ -309,6 +309,10 @@ pub const TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY: &str = "terminal_draft_res
 /// rides the attachment's own viewport frames; other records keep their minor.
 pub const TERMINAL_HISTORY_FIND_CAPABILITY: &str = "terminal_history_find_v1";
 
+/// A viewport requests the output tail before Exit, even if its
+/// current viewport is scrolled. That last frame alone carries `exit_tail`.
+pub const TERMINAL_EXIT_TAIL_CAPABILITY: &str = "terminal_exit_tail_v1";
+
 /// Selects exactly one prompt wire lane without reinterpreting independent
 /// terminal capabilities requested by the same attachment.
 #[must_use]
@@ -382,7 +386,9 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
     let agent_prompt =
         requested(AGENT_PROMPT_CAPABILITY) || requested(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY);
     let process_observed_agent_prompt = requested(PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
+    let exit_tail = requested(TERMINAL_EXIT_TAIL_CAPABILITY);
     let dependent = input
+        || exit_tail
         || agent_prompt
         || process_observed_agent_prompt
         || requested(TERMINAL_VIEWPORT_WHEEL_CAPABILITY)
@@ -391,6 +397,7 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
         || WRITABLE_SURFACE_CAPABILITIES.into_iter().any(requested)
         || requested(TERMINAL_HISTORY_FIND_CAPABILITY);
     binary == viewport
+        && (!exit_tail || !agent_prompt)
         && (!dependent || (binary && viewport))
         && (!process_observed_agent_prompt || requested(AGENT_PROMPT_CAPABILITY))
 }
@@ -482,6 +489,13 @@ fn writable_surface_permits(selected_capabilities: &[String], capability: &str) 
             .iter()
             .any(|selected| selected == required)
     })
+}
+
+/// Input authority and the final viewport are negotiated independently.
+#[must_use]
+pub fn terminal_exit_tail_permitted(selected: &[String]) -> bool {
+    selected.iter().any(|c| c == TERMINAL_EXIT_TAIL_CAPABILITY)
+        && terminal_capability_request_is_consistent(selected)
 }
 
 /// Whether this attachment selected minor-7 history find. Find is read-only
@@ -7056,6 +7070,33 @@ mod tests {
             DraftGuardedInput::Unavailable.missing_capability(text),
             Some(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
         );
+    }
+
+    #[test]
+    fn exit_tail_needs_the_hosts_explicit_selection() {
+        let mut selected = vec![
+            TERMINAL_STATE_BINARY_CAPABILITY.to_string(),
+            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string(),
+        ];
+        assert!(!terminal_exit_tail_permitted(&selected));
+        selected.push(TERMINAL_EXIT_TAIL_CAPABILITY.to_string());
+        assert!(terminal_exit_tail_permitted(&selected));
+        selected.push(TERMINAL_INPUT_INTENT_CAPABILITY.to_string());
+        assert!(terminal_exit_tail_permitted(&selected));
+    }
+
+    #[test]
+    fn exit_tail_is_for_viewports_including_writers_but_not_agent_prompts() {
+        let mut request = vec!["terminal_exit_tail_v1".to_string()];
+        assert!(!terminal_capability_request_is_consistent(&request));
+        request.push(TERMINAL_STATE_BINARY_CAPABILITY.to_string());
+        request.push(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string());
+        assert!(terminal_capability_request_is_consistent(&request));
+        request.push(TERMINAL_INPUT_INTENT_CAPABILITY.to_string());
+        assert!(terminal_capability_request_is_consistent(&request));
+        request.pop();
+        request.push(AGENT_PROMPT_CAPABILITY.to_string());
+        assert!(!terminal_capability_request_is_consistent(&request));
     }
 
     #[test]

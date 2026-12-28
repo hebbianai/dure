@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChosenPlace, StartPlaceWhy } from "../../../cli/lib/contracts/start-place.mjs";
 import { sentences, t } from "@/lib/i18n";
 import { timeUntil } from "@/lib/ui/moment";
-import { startNote, startNoteReset } from "./startPlaceNotice";
+import { startNote, startNoteReset, unknownPlace } from "./startPlaceNotice";
 
 const cloud = "Codex Cloud";
 const resetsAtMs = Date.now() + 2 * 86_400_000;
@@ -55,6 +55,25 @@ describe("the line about where Dure started an agent", () => {
 				]),
 			}),
 		);
+	});
+
+	it("says why the cloud refused a task that goes on here", () => {
+		const refused = (code: string, elsewhere?: string) =>
+			startNote({ placeNotice: { place: { kind: "here", why: { reason: "refused", code } }, provider: "codex", elsewhere } }, false, false)?.text;
+		expect(refused("cloud_usage_limit", "Work")).toBe(here("work.place.why.refusedLimit", { cloud, account: "Work" }));
+		expect(refused("cloud_usage_limit")).toBe(here("work.place.why.refusedLimitOwn", { cloud }));
+		expect(refused("cloud_rate_limit", "Work")).toBe(here("work.place.why.refusedRate", { cloud, account: "Work" }));
+		expect(refused("cloud_sign_in", "Work")).toBe(why({ reason: "setup", code: "cloud_sign_in" }));
+		expect(refused("cloud_new_code")).toBe(here("work.place.why.refused", { cloud }));
+	});
+
+	it("says when nobody knows whether the cloud has the task", () => {
+		expect(unknownPlace("codex", "cloud_turn_failed")).toBe(t("work.place.unanswered", { cloud }));
+		expect(unknownPlace("codex", "agent_spawn_structured_prompt_failed")).toBe(t("work.place.unknown", { cloud }));
+		expect(unknownPlace("codex", "cloud_usage_limit")).toBe(
+			sentences([t("agents.chat.turnFailure.usageLimit"), t("work.place.unknown", { cloud })]),
+		);
+		expect(unknownPlace("codex", "cloud_sign_in")).toBeUndefined();
 	});
 
 	it("joins the account that Dure took first for a task that stays here", () => {

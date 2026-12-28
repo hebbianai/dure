@@ -36,7 +36,12 @@ export async function resolveRemoteHmuxStandaloneController(
 	const target = planRemoteHmuxCatalogTarget(hosts, binding.hostId, trust);
 	// The catalog is asked fresh every time: a pane that just created or
 	// re-launched its session must see a listing taken after that.
-	const receipt = await remoteHmuxCatalog(target);
+	const receipt = binding.runtime === "hmux_standalone_v1"
+		? await remoteHmuxCatalog(target, {
+				sessionId: binding.sessionId,
+				workspaceId: binding.workspaceId,
+			})
+		: await remoteHmuxCatalog(target);
 	const session = selectRemoteHmuxSession(receipt, {
 		hostId: binding.hostId,
 		sessionId: binding.sessionId,
