@@ -6206,7 +6206,9 @@ describe("Resume from a provider conversation ID", () => {
     const refused = { ...structuredClone(planned), state: "retry_required", lastSequence: 4, completed: [worktree],
       recovery: { kind: "retry_required", stage: "runtime_launch", failed_attempt: 1, error_code: CONFLICT, inputs: launchInputs,
         ...(refusalDetail ? { error_detail: refusalDetail } : {}) } };
-    const receipts = { applying: planned, succeeded, refused };
+    const failed = { ...structuredClone(planned), state: "failed", recovery: { kind: "none" },
+      terminalCode: "agent_spawn_discarded" };
+    const receipts = { applying: planned, succeeded, refused, failed };
     // The project root, for a preview that asks for it as dure run's does.
     const presentationProject = { projectId: plan.authority.projectId, rootId: plan.authority.rootId,
       repositoryId: plan.authority.repositoryId, root: "/work/dure" };
@@ -6550,19 +6552,28 @@ describe("Resume from a provider conversation ID", () => {
     expect(naming).toEqual({ schemaVersion: 1, agentId: f.planned.plan.agentId, name: displayName, initial: true });
   });
 
-  it("retries an initial name kept before registration, and leaves a completed Agent alone", async () => {
-    const f = namedResume({ rename: () => ({ result: { schemaVersion: 1, name: null, changed: false } }) });
-    const confirm = (target) => collectRunsCommand({ ...target, opts: { ...target.opts, confirmRestart: true } });
-    expect(await confirm(f)).toMatchObject({ ok: true, conversationResume: { agentName: displayName } });
-    expect(operations(f)).toEqual(["agent_spawn.preview", "agent_name.set", "agent_spawn.apply"]);
-    const done = namedResume({ previewState: "succeeded" });
-    expect(await confirm(done)).toMatchObject({ ok: true });
-    expect(operations(done)).toEqual(["agent_spawn.preview"]);
+  it("reports the same name on first launch, pending registration and completed replay", async () => {
+    const name = "  Review   " + "📚".repeat(54);
+    const kept = "Review " + "📚".repeat(53);
+    for (const [previewState, result] of [["applying", kept], ["applying", null], ["succeeded", null]]) {
+      const f = namedResume({ previewState, rename: () => ({ result: { schemaVersion: 1, name: result, changed: result !== null } }) });
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name, confirmRestart: true } });
+      expect(report).toMatchObject({ ok: true, conversationResume: { agentName: kept } });
+      expect(operations(f)).toEqual(previewState === "succeeded" ? ["agent_spawn.preview"]
+        : ["agent_spawn.preview", "agent_name.set", "agent_spawn.apply"]);
+    }
   });
 
-  it("does not launch under a generated handle when the backend cannot name a planned Agent", async () => {
+  it("reports the original failure without naming a discarded Agent", async () => {
+    const f = namedResume({ previewState: "failed" });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, error: { code: "agent_spawn_discarded" } });
+    expect(operations(f)).toEqual(["agent_spawn.preview"]);
+  });
+
+  it.each(["agent_name_agent_not_found", "backend_request_invalid"])("does not launch if initial naming fails (%s)", async (code) => {
     const f = namedResume({ rename: () => {
-      throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_name_agent_not_found" } });
+      throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
     } });
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
     expect(report.ok).toBe(false);

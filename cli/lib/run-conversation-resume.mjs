@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { requestAgentRename } from "./agent-name.mjs";
+import { initialAgentName, requestAgentRename } from "./agent-name.mjs";
 import { collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { defaultAgentRunName, resolveAgentRunAccount } from "./agent-run.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -51,7 +51,8 @@ export async function collectRunConversationResume({
   const name = agentName ?? defaultAgentRunName(`${providerId}-resume`, requestId);
   const needsDisplayName = !isDureSlugV1(name);
   const handle = needsDisplayName ? defaultAgentRunName(`${providerId}-resume`, JSON.stringify([requestId, name])) : name;
-  const base = { providerId, conversationId, agentName: name, agentLookup, execution: "not_requested",
+  const base = { providerId, conversationId, agentName: needsDisplayName ? initialAgentName(name) : name,
+    agentLookup, execution: "not_requested",
     ...(notice ? { notice } : {}), ...(backendProfileId ? { backendProfileId } : {}) };
   const failure = (error, details = {}) => ({ ...base, ok: false, state: "unavailable", ...details, error });
   if (!isDureProviderConversationRefV1(conversationId) || !isDureDomainIdV1(requestId)) {
@@ -132,16 +133,17 @@ export async function collectRunConversationResume({
     },
   };
   if (!confirmRestart) return prepared;
-  if (needsDisplayName && planned.state !== "succeeded") {
+  const finished = planned.recovery.kind === "none";
+  if (needsDisplayName && !finished) {
     const kept = await requestAgentRename({ backend, requestBackend, agentId: planned.plan.agentId,
       name, called: handle, initial: true, environment, loadRegistry, callerBackend });
     if (kept.error) return failure({ ...kept.error,
       message: "The backend could not keep --name before launch. Update the backend or preview again without --name and its retry key." });
-    prepared.agentName = kept.name ?? name;
+    prepared.agentName = kept.name ?? base.agentName;
   }
   // A replayed key returns its durable plan; a lost successful response is
   // reported from that receipt instead of launching again.
-  const report = planned.state === "succeeded" ? preview : await spawn("apply", {
+  const report = finished ? preview : await spawn("apply", {
     operationId: planned.operationId, planToken: planned.plan.planToken,
     expectedLastSequence: planned.lastSequence,
   });

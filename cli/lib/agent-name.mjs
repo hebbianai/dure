@@ -7,6 +7,12 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { AGENT_NAME_CAPABILITY } from "./listed-agent-names.mjs";
 import { localBackend } from "./run-parent.mjs";
 
+// Match AgentNameInputV1 when reporting a preview or replay before the
+// backend can return its kept name. Count Unicode code points.
+export const MAX_AGENT_NAME_CHARS = 60;
+export const initialAgentName = (line) =>
+  [...line.trim().replace(/\s+/gu, " ")].slice(0, MAX_AGENT_NAME_CHARS).join("").trimEnd();
+
 /** The refusals of a rename, worded for `name`, what the Agent is called now. */
 const RENAME_REFUSALS = Object.freeze({
   agent_name_named_by_person: (name) => `A person named this agent ${name}, and only a person renames it. ` +
@@ -36,6 +42,8 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
         ...(initial ? { initial } : {}) },
     }, backend.transportOptions);
   } catch (error) {
+    // The first version of agent_name.v1 did not accept initial names.
+    if (initial && error?.details?.code === "backend_request_invalid") return { error: { code: error.details.code } };
     const refusal = RENAME_REFUSALS[error?.details?.code];
     if (!refusal) throw error;
     return { error: { code: error.details.code, message: refusal(called) } };

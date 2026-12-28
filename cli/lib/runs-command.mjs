@@ -38,7 +38,7 @@ import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
 import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-messages.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
-import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
+import { formatAgentRename, MAX_AGENT_NAME_CHARS, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
@@ -83,7 +83,7 @@ Runs of the same name. Text names the Agent and gives its ID once; --json keeps 
 IDs and commands.
 
 Rename gives the Agent a name in plain words, such as "Phone messages": any language,
-one line of up to 60 characters, cut there. Its backend keeps it, and list and show print it
+one line of up to ${MAX_AGENT_NAME_CHARS} characters, cut there. Its backend keeps it, and list and show print it
 (givenName in --json). Its worktree, branch, ID and the handle its Run started with
 (name) stay as they were and still select it. Only a person changes a name a person
 gave; from an agent's own shell, here or for a server's agent, the rename is that
