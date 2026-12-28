@@ -1,3 +1,4 @@
+import type { ResendIds } from "./agentChatActionRequests";
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
 import type {
 	AgentChatProviderResume,
@@ -154,7 +155,7 @@ export interface AgentChatSessionPort {
 	update(
 		patch: Pick<
 			AgentChatSessionSnapshot,
-			"providerResume" | "resentFailureItemId" | "sentAgainMessageId" | "answeredCloudQuestion" | "actionError"
+			"providerResume" | "resentFailureItemId" | "refusedResends" | "answeredCloudQuestion" | "actionError"
 		>,
 	): void;
 	authority(): {
@@ -167,6 +168,7 @@ export interface AgentChatSessionPort {
 	send(
 		input: string,
 		restore: RestoreUnsentInput,
+		resend?: ResendIds,
 	): Promise<void>;
 }
 

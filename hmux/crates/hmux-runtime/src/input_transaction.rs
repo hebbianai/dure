@@ -11,7 +11,7 @@ use hmux_host::local_protocol::{
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{ProgramStatusRead, SubmitWrite};
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 use crate::controller_input::SubmitScanner;
 use crate::controller_input_effect::ControllerInputEffect;
 
@@ -499,31 +499,14 @@ impl InputAdmission {
         }
     }
 
-    /// Whether this is a fresh brief whose one attempt something else that
-    /// was typed used up (`SessionHost::fresh_prompt_spent`).
-    pub(crate) fn fresh_prompt_spent(&self, host: &SessionHost, fence: &SessionFence) -> bool {
-        self.fresh_prompt_key().is_some()
-            && self
-                .agent_prompt()
-                .is_some_and(|(target, _)| host.fresh_prompt_spent(fence, target))
-    }
-
-    /// Whether this is a fresh brief whose attempt is over in the Host
-    /// (`SessionHost::fresh_prompt_attempt_over`); never for other writes.
-    pub(crate) fn fresh_prompt_attempt_over(
+    /// A final refusal for a held brief, as distinct from a passing one.
+    pub(crate) fn fresh_prompt_end(
         &self,
         host: &SessionHost,
         fence: &SessionFence,
-    ) -> bool {
-        match self {
-            Self::AgentPrompt(prompt) => host.fresh_prompt_attempt_over(fence, &prompt.target),
-            Self::Ordinary
-            | Self::DraftGuarded { .. }
-            | Self::AttentionResponse(_)
-            | Self::QuestionAnswers(_)
-            | Self::DraftResolution { .. } => false,
-            Self::Resubmit => false,
-        }
+    ) -> Option<hmux_host::local_protocol::FreshPromptLetGoReason> {
+        let (target, _) = self.agent_prompt()?;
+        host.fresh_prompt_end(fence, target)
     }
 
     /// The same admission for the Host's own write of a held prompt: each
@@ -872,7 +855,7 @@ pub(crate) fn apply_input_transaction(
     )
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_input_transaction_with_actor(
     host: &mut SessionHost,
@@ -900,7 +883,7 @@ pub(crate) fn apply_input_transaction_with_actor(
 /// provider's readable output before deciding, so an approval's answer, and a
 /// key of the person's that is to count as a dialog's answer, need a provider
 /// that wrote nothing for a while (`SessionHost::read_without_settling`).
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) fn complete_synchronously(
     mut prepared: PreparedInput<'_>,
     host: &mut SessionHost,

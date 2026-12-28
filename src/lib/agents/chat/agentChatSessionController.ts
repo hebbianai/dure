@@ -161,7 +161,7 @@ export class AgentChatSessionController {
 			update: (patch) => this.update(patch),
 			authority: () => this.requireConversationAuthority(),
 			reobserve: () => this.connect(false),
-			send: (input, restore) => this.submissions.send(input, restore),
+			send: (input, restore, resend) => this.submissions.send(input, restore, resend),
 		};
 	}
 

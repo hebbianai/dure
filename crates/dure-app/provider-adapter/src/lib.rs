@@ -299,7 +299,14 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "gemini",
         executable: "gemini",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
+        // The backend that runs Gemini chooses its argv. Remove the Windows
+        // exception once its Host can type into Gemini's editor. Elsewhere
+        // defer resumed prompts: 0.74.1 can submit before loading history.
+        prompt_delivery: PromptDelivery::Named(if cfg!(windows) {
+            LaunchFlag::Always("--prompt-interactive")
+        } else {
+            LaunchFlag::FreshOnly("--prompt-interactive")
+        }),
         default_arguments: &[],
         auto_edit_arguments: Some(&["--approval-mode=auto_edit"]),
         plan_arguments: None,

@@ -1260,9 +1260,9 @@ describe("talkView", () => {
 		});
 
 		it("is as tall as a finger needs, and looks no taller than the other actions", async () => {
-			const css = readFileSync(join(import.meta.dirname, "talkView.css"), "utf8");
+			const css = readFileSync(join(import.meta.dirname, "chatView.css"), "utf8");
 			const styles = document.head.appendChild(document.createElement("style"));
-			styles.textContent = readFileSync(join(import.meta.dirname, "chatView.css"), "utf8") + css;
+			styles.textContent = css;
 			await shows([missed()]);
 			const [button] = buttons();
 			expect(getComputedStyle(button).minHeight).toBe("32px");

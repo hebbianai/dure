@@ -364,6 +364,25 @@ pub struct TranscriptInput {
     /// is answered without the desktop reading its transcript.
     #[serde(default)]
     after: Option<ConversationCursor>,
+    /// Whether a person is viewing this conversation on screen in the foreground
+    /// (#5012). Defaults to false so background reads cannot quiet answer alerts.
+    #[serde(default)]
+    person_views: bool,
+}
+
+fn transcript_request_from(input: TranscriptInput, app_in_front: bool) -> HubRequest {
+    HubRequest::ConversationTranscriptV1 {
+        box_id: input.box_id,
+        workspace_id: input.workspace_id,
+        session_id: input.session_id,
+        limit: input.limit,
+        after: input.after,
+        person_views: Some(input.person_views && app_in_front),
+    }
+}
+
+async fn resolve_person_views(app: &tauri::AppHandle, requested: bool) -> bool {
+    requested && crate::foreground::app_in_front_and_unlocked(app).await
 }
 
 #[tauri::command]
@@ -399,13 +418,8 @@ pub async fn hub_conversation_transcript(
     id: String,
     input: TranscriptInput,
 ) -> Result<HubConversationTranscriptResult, CommandError> {
-    let request = HubRequest::ConversationTranscriptV1 {
-        box_id: input.box_id,
-        workspace_id: input.workspace_id,
-        session_id: input.session_id,
-        limit: input.limit,
-        after: input.after,
-    };
+    let in_front = resolve_person_views(&app, input.person_views).await;
+    let request = transcript_request_from(input, in_front);
     exchange(&app, &id, move |stream, token| {
         transcript_on_stream(stream, token, request)
     })
@@ -744,6 +758,24 @@ pub struct AgentChatTimelineInput {
     pub(crate) before: Option<u64>,
     #[serde(default)]
     pub(crate) limit: Option<u32>,
+    /// Whether a person is viewing this Chat (or its conversation in Work) on
+    /// screen in the foreground (#5012). Defaults to false so background reads
+    /// cannot quiet answer alerts.
+    #[serde(default)]
+    pub(crate) person_views: bool,
+}
+
+fn agent_chat_timeline_request_from(
+    input: AgentChatTimelineInput,
+    app_in_front: bool,
+) -> HubRequest {
+    HubRequest::AgentChatTimelineV1 {
+        box_id: input.target.box_id,
+        agent_id: input.target.agent_id,
+        before: input.before,
+        limit: input.limit,
+        person_views: Some(input.person_views && app_in_front),
+    }
 }
 
 /// The chat of a chat-owned agent opened, refreshed, or paged back.
@@ -753,12 +785,8 @@ pub async fn hub_agent_chat_timeline(
     id: String,
     input: AgentChatTimelineInput,
 ) -> Result<HubAgentChatTimelineResult, CommandError> {
-    let request = HubRequest::AgentChatTimelineV1 {
-        box_id: input.target.box_id,
-        agent_id: input.target.agent_id,
-        before: input.before,
-        limit: input.limit,
-    };
+    let in_front = resolve_person_views(&app, input.person_views).await;
+    let request = agent_chat_timeline_request_from(input, in_front);
     exchange(&app, &id, move |stream, token| {
         agent_chat_timeline_on_stream(stream, token, request)
     })
@@ -1060,6 +1088,7 @@ pub(crate) mod tests {
             session_id: "session-1".to_string(),
             limit: None,
             after: Some(cursor()),
+            person_views: Some(true),
         }
     }
 
@@ -1389,6 +1418,7 @@ pub(crate) mod tests {
             agent_id: "agent-1".to_string(),
             before: None,
             limit: None,
+            person_views: Some(true),
         };
         let mut incoming = ack();
         incoming.extend(agent_chat::encode_timeline(&answer).expect("encodes"));
@@ -1826,6 +1856,81 @@ pub(crate) mod tests {
                 .send_on(&mut stream, "token-1")
                 .unwrap_or_else(|error| panic!("{case}: an error ({})", error.code));
             assert_eq!(read.state, AgentPromptState::Unknown, "{case}");
+        }
+    }
+
+    #[test]
+    fn person_views_defaults_to_false_and_requires_the_app_in_front() {
+        let omitted_timeline: AgentChatTimelineInput =
+            serde_json::from_value(serde_json::json!({ "boxId": "b", "agentId": "a" }))
+                .expect("reads");
+        assert!(!omitted_timeline.person_views);
+
+        let omitted_transcript: TranscriptInput = serde_json::from_value(serde_json::json!({
+            "boxId": "b",
+            "workspaceId": "w",
+            "sessionId": "s",
+        }))
+        .expect("reads");
+        assert!(!omitted_transcript.person_views);
+
+        for flag in [true, false] {
+            let timeline: AgentChatTimelineInput = serde_json::from_value(serde_json::json!({
+                "boxId": "b",
+                "agentId": "a",
+                "personViews": flag,
+            }))
+            .expect("reads");
+            assert_eq!(timeline.person_views, flag);
+
+            let transcript: TranscriptInput = serde_json::from_value(serde_json::json!({
+                "boxId": "b",
+                "workspaceId": "w",
+                "sessionId": "s",
+                "personViews": flag,
+            }))
+            .expect("reads");
+            assert_eq!(transcript.person_views, flag);
+        }
+
+        for (requested, app_in_front, expected) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let timeline = agent_chat_timeline_request_from(
+                AgentChatTimelineInput {
+                    target: AgentChatTarget {
+                        box_id: "b".into(),
+                        agent_id: "a".into(),
+                    },
+                    before: None,
+                    limit: Some(60),
+                    person_views: requested,
+                },
+                app_in_front,
+            );
+            assert!(matches!(
+                timeline,
+                HubRequest::AgentChatTimelineV1 { person_views: Some(got), .. } if got == expected
+            ));
+
+            let transcript = transcript_request_from(
+                TranscriptInput {
+                    box_id: "b".into(),
+                    workspace_id: "w".into(),
+                    session_id: "s".into(),
+                    limit: Some(50),
+                    after: None,
+                    person_views: requested,
+                },
+                app_in_front,
+            );
+            assert!(matches!(
+                transcript,
+                HubRequest::ConversationTranscriptV1 { person_views: Some(got), .. } if got == expected
+            ));
         }
     }
 }
