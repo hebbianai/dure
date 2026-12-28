@@ -2284,6 +2284,11 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::remote_servers::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[1],
     crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES,
+    crate::agent_runtime_removal::CREATE_COMPLETED_REMOVAL_INDEX,
+    crate::agent_names::CREATE_GIVEN_NAME_INDEX,
+    crate::agent_spawn::CREATE_STATE_AGENT_NAME_INDEX,
+    crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
+    crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4278,6 +4283,26 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     111,
                     &[crate::agent_queue::context::CREATE],
                     "migrate_v110_to_v111",
+                )
+                .await?;
+            }
+            111 => {
+                // Indexes for occupied-name reads, given-name lookups and
+                // message-progress lookups (#4890). Purely additive.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    111,
+                    112,
+                    &[
+                        crate::agent_runtime_removal::CREATE_COMPLETED_REMOVAL_INDEX,
+                        crate::agent_names::CREATE_GIVEN_NAME_INDEX,
+                        crate::agent_spawn::CREATE_STATE_AGENT_NAME_INDEX,
+                        crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
+                        crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
+                    ],
+                    "migrate_v111_to_v112",
                 )
                 .await?;
             }

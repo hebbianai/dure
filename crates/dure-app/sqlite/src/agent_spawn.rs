@@ -102,6 +102,12 @@ pub(crate) const CREATE_PLANNED_AGENT_ID_INDEX: &str = "CREATE INDEX IF NOT EXIS
     agent_spawn_receipts_planned_agent_id ON agent_spawn_receipts(planned_agent_id)";
 pub(crate) const CREATE_PLANNED_AGENT_NAME_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
     agent_spawn_receipts_planned_agent_name ON agent_spawn_receipts(planned_agent_name)";
+/// Covers Run state with the planned Agent ID and name so occupied-name reads
+/// and failed-Run exclusions stay in the index instead of parsing every
+/// `receipt_json` (#4890).
+pub(crate) const CREATE_STATE_AGENT_NAME_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agent_spawn_receipts_state_agent_name_idx \
+    ON agent_spawn_receipts (state, planned_agent_id, planned_agent_name)";
 
 /// The Runs whose operation ID (`?2`), Agent ID (a JSON array, `?3`) or name
 /// (`?2` or `?4`) a selector equals, each found through its index.

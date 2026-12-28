@@ -2545,3 +2545,10 @@ CREATE TABLE IF NOT EXISTS agent_context_actions (
     active INTEGER NOT NULL,
     record_json TEXT NOT NULL
 );
+
+-- step 111 -> 112 (oldest reader 53, oldest writer 53)
+CREATE INDEX IF NOT EXISTS agent_runtime_closes_completed_removal_idx ON agent_runtime_closes (agent_id) WHERE CASE WHEN json_valid(removal_json) THEN json_extract(removal_json, '$.completedAtMs') END IS NOT NULL;
+CREATE INDEX IF NOT EXISTS agents_given_name_idx ON agents (agent_id, given_name) WHERE given_name IS NOT NULL;
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_state_agent_name_idx ON agent_spawn_receipts (state, planned_agent_id, planned_agent_name);
+CREATE INDEX IF NOT EXISTS workflow_interaction_events_opened_interaction_idx ON workflow_interaction_events (authority_key, CASE WHEN json_valid(event_json) AND json_extract(event_json, '$.kind.kind') = 'interaction_opened' THEN json_extract(event_json, '$.kind.interactionId') END);
+CREATE INDEX IF NOT EXISTS workflow_interaction_deliveries_event_cursor_idx ON workflow_interaction_deliveries (authority_key, event_cursor);
