@@ -412,7 +412,8 @@ describe("a computer's rows on a full Host's account", () => {
       .toMatchObject({ desktop: "Work", branch: "topic" });
     const other = { ...laptop([session("s-1")]), hubId: "other" };
     expect(mergeLayouts(saved, { ...restarted, hubs: [own, other] }).placements).toEqual({});
-    expect(mergeLayouts(saved, { ...restarted, census: [server("s-1", "unrelated")] }).placements).toEqual({});
+    const unrelated = { ...server("s-1"), serverId: "unrelated" };
+    expect(mergeLayouts(saved, { ...restarted, census: [unrelated] }).placements).toEqual({});
   });
 
   it("keeps each computer's sidebar placement when their servers share a session ID", () => {
