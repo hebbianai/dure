@@ -38,7 +38,7 @@ pub(crate) fn refusal(request: &HubRequest) -> Option<(Result<Vec<u8>, FrameErro
                 "answer_result",
             ))
         }
-        HubRequest::AgentChatAnswerV1 { .. } => Some((
+        HubRequest::AgentChatAnswerV1 { .. } | HubRequest::AgentChatAlertAnswerV1 { .. } => Some((
             agent_chat::encode_action(
                 &HubAgentChatActionResult::refused(AgentChatRefusal::Rejected, ALLOW_IT_FIRST)
                     .because(AgentChatRefusalReason::PhoneNotAllowed),

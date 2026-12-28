@@ -92,7 +92,7 @@ pub(crate) async fn conversation_with_reference(
     provider_id: &str,
     conversation_ref: Option<&str>,
 ) -> (TempDir, Arc<ConversationService>, AgentInteractionBindingV1) {
-    let temporary = TempDir::new().unwrap();
+    let temporary = crate::fixture_files::private_root();
     let store = Arc::new(
         SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
             .await
