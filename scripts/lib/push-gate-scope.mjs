@@ -113,6 +113,7 @@ const HMUX_TESTED_CLI_PATHS = new Set([
   "cli/lib/bounded-command.mjs",
   "cli/lib/managed-rehost-identity.mjs",
   "cli/lib/managed-rehost-status.mjs",
+  "cli/lib/process-interrupt.mjs",
   "cli/lib/program-launch.mjs",
 ]);
 const PUSH_SERVICE_PREFIX = "mobile/push-service/";

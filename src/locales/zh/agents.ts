@@ -992,6 +992,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.goneTitle": "{agent} 无法启动",
 	"agents.folderTrust.goneEffect": "此次启动所用的账户已被移除或重新登录。请结束此次启动，然后重新启动智能体。",
 	"agents.folderTrust.endStart": "结束此次启动",
+	"agents.folderTrust.confirmServer": "Dure 尚未确认 {server} 的 ID，因此你的回答无法送达服务器。如果此服务器是你设置的，请先确认服务器，再决定是否信任此文件夹。",
 	"agents.folderTrust.trust": "信任",
 	"agents.folderTrust.dontTrust": "不信任",
 	"agents.folderTrust.replace": "替换并信任",

@@ -428,6 +428,15 @@ describe("dure run introduces the agent only once the backend started the Run", 
     expect(introduce).toHaveBeenCalledWith({ profileId: "remote-a", caller: { agentId: CLIENT.agentId } });
   });
 
+  it("warns when results can arrive but the parent introduction for messages was not confirmed", async () => {
+    const warn = vi.fn();
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
+      requestBackend: spawnBackend(), parent: CLIENT, introduce: async () => undefined, recordRun: async () => CLIENT, warn });
+    expect(report.receipt.state).toBe("succeeded");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("dure send --to-client --parent may not reach you"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`dure runs response ${report.receipt.plan.agentId} --backend remote-a`));
+  });
+
   it("never for a Run the backend didn't start, or one with another parent", async () => {
     const introduce = vi.fn(async () => CLIENT);
     const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
