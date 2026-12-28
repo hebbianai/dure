@@ -183,6 +183,7 @@ export function AgentChatTranscript({
 				: undefined,
 		[canGoOn],
 	);
+	const { available, sent } = unconfirmedToSendAgain(session, composerClosed);
 	const { sendUnconfirmedAgain } = session;
 	const sendAgainRef = useRef(sendUnconfirmedAgain);
 	sendAgainRef.current = sendUnconfirmedAgain;
@@ -302,10 +303,8 @@ export function AgentChatTranscript({
 				resend={canResend ? resend : undefined}
 				goOn={goOn}
 				boxed={boxesFailedTurn}
-				sendAgainFor={
-					unconfirmedToSendAgain(session, composerClosed)?.clientMessageId
-				}
-				sentAgain={session.sentAgainMessageId}
+				sendAgainFor={available.size ? new Set(available.keys()) : undefined}
+				sentAgain={sent}
 				sendAgain={sendAgain}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>

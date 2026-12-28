@@ -12,6 +12,7 @@
 import { AGENT_STEP, canSendAgain, DELIVERY_LIMIT_MENU, DELIVERY_WAITING, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
 import { isSentSecret, type PrincipalId, type TeamMessage, type TeamParty } from "@/lib/team/teamModel";
 import { CLOCK, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
+import { sendAgainControl, withSendAgain } from "./chatMessageRow";
 import type { ComposerItem } from "./composerPictures";
 import { element } from "./dom";
 import { currentLanguage, t } from "./i18n";
@@ -213,10 +214,7 @@ export function createTalkDelivery(options: TalkDeliveryOptions) {
 			const clientId = sentAgainAs(message, agent);
 			let one = all.get(clientId);
 			if (!one) {
-				const button = element("button", "chat__meta-action talk__again", t("team.notDelivered.sendAgain"));
-				button.type = "button";
-				const note = element("span", "talk__again-note");
-				note.setAttribute("role", "status");
+				const { button, note } = sendAgainControl();
 				const made: Again = { button, note, message, why: [] };
 				button.addEventListener("click", () => press(made, clientId));
 				all.set(clientId, made);
@@ -224,9 +222,7 @@ export function createTalkDelivery(options: TalkDeliveryOptions) {
 			}
 			one.message = message;
 			if (options.parties.length > 1) one.button.setAttribute("aria-label", `${t("team.notDelivered.sendAgain")} · ${nameOf(agent)}`);
-			const missed = element("span", "talk__missed");
-			missed.append(line, one.button, one.note);
-			return missed;
+			return withSendAgain(line, one);
 		},
 		/** The words may read differently now. */
 		repaint: () => all.forEach(say),

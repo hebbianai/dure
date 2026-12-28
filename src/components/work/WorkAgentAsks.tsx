@@ -248,6 +248,7 @@ function ChatAgentFailedTurn({
 	if (!failure) return line;
 	const reason = presentTurnFailure(failure.reason, failure.cause);
 	const closed = disabled || launchSelection?.presentation.switching === true;
+	const { available, sent } = unconfirmedToSendAgain(session, closed);
 	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
 	// A conversation too long for its model would stop at once again.
 	const goesOn =
@@ -268,8 +269,8 @@ function ChatAgentFailedTurn({
 			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
 			goOn={closed ? undefined : goOn}
 			clientMessageId={session.page?.rows.find(({ item }) => item.itemId === failure.itemId)?.item.clientMessageId}
-			sendAgainFor={unconfirmedToSendAgain(session, closed)?.clientMessageId}
-			sentAgain={session.sentAgainMessageId}
+			sendAgainFor={available.size ? new Set(available.keys()) : undefined}
+			sentAgain={sent}
 			sendAgain={(id) => void session.sendUnconfirmedAgain(id).catch(() => {})}
 		>
 			{session.actionError && (
@@ -350,8 +351,8 @@ function FailedTurnCard({
 	resend?: () => void;
 	goOn?: ChatGoOn;
 	clientMessageId?: string | null;
-	sendAgainFor?: string;
-	sentAgain?: string;
+	sendAgainFor?: ReadonlySet<string>;
+	sentAgain?: ReadonlySet<string>;
 	sendAgain?: (clientMessageId: string) => void;
 	children?: ReactNode;
 }) {

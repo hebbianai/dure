@@ -179,12 +179,14 @@ describe("providerRunCmd — 원격(SSH)", () => {
 });
 
 describe("exact resume", () => {
+	const auggieId = "2559c882-de3f-499c-af76-5caac7aa1f07";
+
 	function resume(provider: Provider, conversationId: string): string {
 		return providerRunCmd(provider, { convId: conversationId, resume: true });
 	}
 
 	it.each(PROVIDER_IDS)("preserves the exact request or refuses %s", (provider) => {
-		const conversationId = "conversation-selected";
+		const conversationId = provider === "auggie" ? auggieId : "conversation-selected";
 		if (PROVIDERS[provider].resumeId) {
 			expect(resume(provider, conversationId)).toContain(conversationId);
 		} else {
@@ -193,6 +195,21 @@ describe("exact resume", () => {
 			);
 		}
 	});
+
+	it.each([auggieId, "01ARZ3NDEKTSV4RRFFQ69G5FAV"])(
+		"selects Auggie session %s instead of continuing the latest",
+		(id) => {
+			expect(providerRunCmd("auggie", { resume: true })).toBe("auggie --continue");
+			expect(resume("auggie", id)).toBe(`auggie --session ${id}`);
+		},
+	);
+
+	it.each(["2559c882", "01ARZ3NDEKTSV4RRFFQ69G5FA", "session.jsonl", "--continue"])(
+		"rejects an inexact Auggie session %s",
+		(id) => {
+			expect(() => resume("auggie", id)).toThrow("conversation_resume_identity_invalid");
+		},
+	);
 
 	it.each(["", "   "])("refuses an empty exact identity %j", (conversationId) => {
 		expect(() => resume("codex", conversationId)).toThrow(
@@ -377,6 +394,11 @@ describe("accounts that reach their provider only through Dure", () => {
 });
 
 describe("로컬 명령과 원격 디렉터리", () => {
+	it("uses Auggie's auth subcommand for login", () => {
+		expect(providerLoginCmd("auggie")).toBe("auggie auth login");
+		expect(providerDefaultRemoteLoginCmd("auggie")).toBe("auggie auth login");
+	});
+
 	it("reports which providers can resume one exact conversation", () => {
 		expect(providerSupportsExplicitResume("codex")).toBe(true);
 		expect(providerSupportsExplicitResume("gemini")).toBe(true);

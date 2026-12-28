@@ -117,13 +117,14 @@ const places: Record<string, string> = {
 	"choice-server": "build-01",
 	receipts: "Work computer",
 	delivery: "Laptop",
+	"limit-menu": "Laptop",
 	unconfirmed: "Laptop",
 	"secret-long": "design-studio-mac-mini-second-floor",
 	"secret-widest": "design-studio-mac-mini-second-floor-meeting-room-by-the-window",
 };
 const paired = ["secret-open", "secret-refused", "secret-unknown", "secret-held", "secret-sent", "secret-until", "secret-expired", "secret-stopped"].includes(scene);
 const computer = paired ? "Work computer" : places[scene] ?? "MacBook Pro";
-const waiting = scene === "waiting" || scene === "waiting-two";
+const waiting = scene === "waiting" || scene === "waiting-two" || scene === "limit-menu";
 const agentName = scene === "waiting-two" ? "login-session-renewal-integration-tests" : scene === "receipts" ? "phone-layout" : "login-fix";
 const ahead = scene === "working" && query.has("ahead");
 const now = Date.now() - (ahead ? 10 * MINUTE : 0);
@@ -281,6 +282,12 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		agent(4, "I am checking the build."),
 		said("me", 1, "Please check the phone layout too.", {
 			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
+		}),
+	],
+	"limit-menu": () => [
+		agent(6, "Hit the usage limit while checking the build."),
+		said("me", 1, "Please finish the checks once the limit resets.", {
+			notDelivered: [{ agent: "agent", limit: "delivery.limit_menu", untilMs: now + 90 * MINUTE }],
 		}),
 	],
 	missed: () => [

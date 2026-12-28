@@ -4,6 +4,7 @@ import { isAbsolute, posix, relative, resolve } from "node:path";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
@@ -27,8 +28,9 @@ const CLAIM_HELP = `dure claim — say what you are working on so others see ove
 
 A claim is advisory: nothing is locked. It belongs to one Git repository (all of
 its worktrees) and replaces the holder's previous claim there. HOLDER defaults
-to the current Dure session; then --branch and --worktree default to the
-current checkout. Outside a session, name the holder (an agent or bot name).
+to the current Dure session, or to the agent in a Chat; then --branch and
+--worktree default to the current checkout. Outside a session, name the holder
+(an agent or bot name). A claim under a given name stands beside your own.
 
 Path patterns are relative to the current directory inside the repository and
 may use * and ? within a name and ** across folders. A folder covers everything
@@ -255,7 +257,7 @@ export function formatClaimList(result, nowMs = Date.now()) {
  *  worktree is recorded as Git names its checkout, as the default is, so every
  *  claim on one checkout names it alike. */
 function claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform, git, realpath }) {
-  const holder = parsed.holder ?? sessionId;
+  const holder = parsed.holder ?? sessionId ?? callerClaim(environment)?.agentId;
   if (!holder) {
     return { error: "Name the holder (dure claim HOLDER ...); outside a Dure session there is no default." };
   }
@@ -274,8 +276,8 @@ function claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform
   const claim = {
     repository: checkout.repository,
     holder,
-    ...(self ? { sessionId } : {}),
-    ...(self && environment.HMUX_WORKSPACE_ID?.trim()
+    ...(self && sessionId ? { sessionId } : {}),
+    ...(self && sessionId && environment.HMUX_WORKSPACE_ID?.trim()
       ? { workspaceId: environment.HMUX_WORKSPACE_ID.trim() }
       : {}),
     ...(parsed.issue ? { issue: parsed.issue.replace(/^#/u, "") } : {}),
@@ -294,10 +296,10 @@ function claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform
  *  else the one claim recorded for this checkout: the agent working here may
  *  have made it in an earlier session. When nothing is released,
  *  `checkoutClaims` holds the claims recorded for this checkout. */
-async function releaseClaim(request, { repository, root }, { named, sessionId }) {
+async function releaseClaim(request, { repository, root }, { named, defaultHolder }) {
   const release = async (holder) =>
     (await request("work_claim.release", { schemaVersion: 1, repository, holder })).released ?? null;
-  const holder = named ?? sessionId;
+  const holder = named ?? defaultHolder;
   const released = holder ? await release(holder) : null;
   if (released) return { holder, released, checkoutClaims: [] };
   const { claims } = await request("work_claim.list", { schemaVersion: 1, repository });
@@ -395,7 +397,9 @@ export async function runClaimCommand(
     if (backend.error) throw backend.error;
     const request = (name, payload) => requestClaim({ backend, requestBackend }, name, payload);
     if (parsed.action === "release") {
-      const outcome = await releaseClaim(request, checkout, { named: parsed.holder, sessionId });
+      const outcome = await releaseClaim(request, checkout, {
+        named: parsed.holder, defaultHolder: sessionId ?? callerClaim(environment)?.agentId,
+      });
       output(
         parsed.json
           ? JSON.stringify({
