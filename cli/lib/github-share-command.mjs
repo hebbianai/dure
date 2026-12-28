@@ -1,4 +1,4 @@
-import { missingOptionValue } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { execFile, spawn } from "./program-launch.mjs";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";

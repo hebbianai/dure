@@ -10,7 +10,7 @@ import {
 } from "./backend-profile-add.mjs";
 import { removeSshProfile } from "./backend-profile-files.mjs";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
-import { missingOptionValue } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";

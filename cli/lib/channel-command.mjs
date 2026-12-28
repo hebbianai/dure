@@ -1,4 +1,4 @@
-import { missingOptionValue } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { classifyMessageArgs, misplacedMessageOption } from "./message-arguments.mjs";
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";

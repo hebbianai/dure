@@ -1,7 +1,7 @@
 // Reading the arguments of a `dure client` command: its options, flags and
 // targets, each bounded, and refused with the argument that is wrong.
 
-import { missingOptionValue } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 export const MAX_ID_CHARACTERS = 512;
 const MAX_PATH_CHARACTERS = 4096;
 

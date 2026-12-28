@@ -185,7 +185,7 @@ describe("the help of one runs action", () => {
     ["compact", "dure runs compact <agent> [--backend ID] [--json]"],
     ["answer", "answer ID yes [--backend ID]", 'not-yet -- "-'],
   ])("keeps the tested details of the whole help under %s", (action, ...details) => {
-    const help = commandGroupHelp(RUNS_COMMANDS, [action, "--help"]);
+    const help = commandGroupHelp(RUNS_COMMANDS, [action, "--help"]).replace(/\s+/g, " ");
     for (const detail of details) expect(help).toContain(detail);
   });
 

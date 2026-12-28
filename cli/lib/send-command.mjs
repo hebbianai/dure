@@ -1,5 +1,6 @@
 import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
-import { checkedIdempotencyKey, missingOptionValue } from "./cli-options.mjs";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";

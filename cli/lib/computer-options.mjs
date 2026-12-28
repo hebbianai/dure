@@ -1,4 +1,4 @@
-import { missingOptionValue } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 // Validate all desktop input before invoking an OS command. The shared CLI
 // parser accepts unrelated flags and cannot distinguish options from payloads.
 export const COMPUTER_HELP = `dure computer <sub> — macOS desktop control (osascript)

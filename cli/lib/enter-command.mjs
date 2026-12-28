@@ -1,6 +1,7 @@
 import { unlistedTerminal } from "./agent-terminal.mjs";
 import { requestWithin } from "./backend-query-context.mjs";
-import { checkedIdempotencyKey, missingOptionValue } from "./cli-options.mjs";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { qualifiedAgentName } from "./client-registry.mjs";
 import { extractDraftGuard } from "./draft-guard-options.mjs";
 import { chooseLiveAgent } from "./live-agent-choice.mjs";

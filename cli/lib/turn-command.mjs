@@ -18,7 +18,7 @@ import {
   parseBackendTransportResponse,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
-import { missingOptionValue } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { agentDisplayName, agentsInSession } from "./client-registry.mjs";
 import { callerClaim, nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { controlPlaneProgram, spawn } from "./program-launch.mjs";
