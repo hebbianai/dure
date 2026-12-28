@@ -1,4 +1,5 @@
 {
   "antigravity": "--settings '{\"agentMode\":\"\"}'",
+  "cline": "--auto-approve=false",
   "qwen-code": "--approval-mode=default"
 }

@@ -294,6 +294,14 @@ describe("명령을 다 모르는 에이전트", () => {
     );
   });
 
+  it("keeps Cline interactive with the selected approvals on start and resume", () => {
+    expect(providerFreshManagedCmd("cline", "default")).toBe("cline --tui --auto-approve=false");
+    expect(providerRunCmd("cline", { convId: "session-1" })).toBe(
+      "cline --tui --auto-approve=false --id session-1",
+    );
+    expect(providerRunCmd("cline", { skipPermissions: true })).toBe("cline --tui --auto-approve=true");
+  });
+
   it("asks first by Default where the provider's own default approves on its own", () => {
     // The reviewed adapter's Default words, the same text its launch command
     // line carries, so the app's command and the adapter's plan agree.

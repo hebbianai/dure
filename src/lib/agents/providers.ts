@@ -211,11 +211,9 @@ function localAccountPrefix(
 // fail-closed로 거부한다. 명령 조립부는 configEnv 부재 시 계정을 조용히
 // 무시한다(레거시 계약) — env 없는 프로바이더에 디렉터리를 강제하지 않는다.
 
-/** 에이전트 설정에서 '권한 확인 건너뛰기'가 켜져 있으면 위험 플래그를 붙인다.
- *  플래그는 실행 파일 바로 뒤에 넣는다 — codex처럼 서브커맨드를 쓰는 CLI는
- *  맨 뒤에 붙이면 서브커맨드의 인자로 먹힌다. Otherwise the provider's
- *  Default arguments go there: the reviewed adapter's shell words that make a
- *  provider whose own default approves on its own ask first. */
+/** Keep fixed startup arguments before permissions, then any resume or
+ * fork arguments. Commands with a different entry point take the flag
+ * immediately after the executable. */
 function applyPermissionFlag(
 	provider: Provider,
 	base: string,
@@ -225,8 +223,9 @@ function applyPermissionFlag(
     ? spec(provider).skipPermFlag
     : (defaultLaunchArguments as Partial<Record<Provider, string>>)[provider];
   if (!flag) return base;
-  const [bin, ...rest] = base.split(" ");
-  return [bin, flag, ...rest].join(" ");
+  const start = spec(provider).cmd;
+  const prefix = base === start || base.startsWith(`${start} `) ? start : base.split(" ")[0];
+  return `${prefix} ${flag}${base.slice(prefix.length)}`;
 }
 
 function applyManagedLaunchPolicy(provider: Provider, base: string): string {

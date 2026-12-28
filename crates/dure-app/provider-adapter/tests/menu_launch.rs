@@ -196,6 +196,34 @@ fn continue_does_not_fabricate_an_exact_resume_command() {
 }
 
 #[test]
+fn cline_keeps_the_chosen_approval_mode_in_the_restart_recipe() {
+    let provider = ProviderIdV1::new("cline").unwrap();
+    for (mode, flag) in [
+        (ProviderPermissionModeV1::Default, "--auto-approve=false"),
+        (
+            ProviderPermissionModeV1::SkipPermissions,
+            "--auto-approve=true",
+        ),
+    ] {
+        let plan = dure_provider_adapter::native_provider_session_launch_plan(
+            &provider,
+            &mode,
+            None,
+            None,
+            NativeProviderConversationReference::Fresh,
+            "__DURE_CONVERSATION__",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.launch.arguments, ["--tui", flag]);
+        assert_eq!(
+            plan.resume_arguments.unwrap(),
+            ["--tui", flag, "--id", "__DURE_CONVERSATION__"]
+        );
+    }
+}
+
+#[test]
 fn cline_keeps_the_initial_prompt_in_interactive_mode() {
     let provider = ProviderIdV1::new("cline").unwrap();
     let plan = native_provider_launch_plan_with_initial_prompt(
@@ -208,7 +236,15 @@ fn cline_keeps_the_initial_prompt_in_interactive_mode() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(plan.arguments, ["--tui", "--", "\ndescribe the image"]);
+    assert_eq!(
+        plan.arguments,
+        [
+            "--tui",
+            "--auto-approve=false",
+            "--",
+            "\ndescribe the image"
+        ]
+    );
 }
 
 /// Qualify the actual launch argv against installed CLI parsers without starting
@@ -428,7 +464,7 @@ fn cline_only_takes_the_brief_on_the_command_line_when_fresh() {
     };
     assert_eq!(
         resume(None).unwrap().unwrap().arguments,
-        ["--tui", "--id", "conversation-1"]
+        ["--tui", "--auto-approve=false", "--id", "conversation-1"]
     );
     assert_eq!(
         resume(Some("follow up")).unwrap_err().as_str(),

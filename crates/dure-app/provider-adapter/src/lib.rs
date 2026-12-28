@@ -474,10 +474,10 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         startup_arguments: &["--tui"],
         // Cline 3.0.77 clears its positional prompt when --id selects a chat.
         prompt_delivery: PromptDelivery::FreshFramedPositional,
-        default_arguments: &[],
+        default_arguments: &["--auto-approve=false"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--auto-approve=true"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--id"]),

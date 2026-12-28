@@ -1,7 +1,5 @@
-//! The managed terminal integrations of the providers whose hooks are
-//! scripts: Pi, Gemini, Qwen Code, Antigravity, Cursor, OpenClaude, OpenCode and Kilo
-//! Code. Each
-//! is a set of owner-only files in one directory, whose launcher the
+//! Managed terminal launchers and their optional activity hooks. Each
+//! integration is a set of owner-only files in one directory, whose launcher the
 //! integration document lists as the provider's `CommandWrapper`. The Dure
 //! app writes them into its channel's directory, and a backend on a host
 //! without an app writes the same files into a directory of its own (#1804).
@@ -19,7 +17,7 @@ use crate::{
 
 /// The providers whose managed integration `managed_hook_integration_v1`
 /// renders, in the order a publisher writes them.
-pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
+pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 9] = [
     "pi",
     "gemini",
     "qwen-code",
@@ -28,12 +26,13 @@ pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
     "openclaude",
     "opencode",
     "kilocode",
+    "cline",
 ];
 
 /// Whether a launch of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`, needs
 /// its managed integration: Pi, Gemini and Qwen Code take their launch
-/// settings from it. The others' integrations only report activity, so a
-/// launch without one still starts. On Windows these three do too: their
+/// settings from it. Other integrations can be absent on older hosts.
+/// On Windows these three can also start without their integrations:
 /// launchers are shell scripts, which nobody publishes there.
 pub fn managed_hook_integration_required_v1(provider: &str) -> bool {
     cfg!(not(windows)) && matches!(provider, "pi" | "gemini" | "qwen-code")
@@ -310,6 +309,20 @@ pub fn managed_hook_integration_v1(
         .iter()
         .find(|launch| launch.provider == provider);
     let (mut files, launcher, script) = match (provider, extension_launch) {
+        // Cline 3 accepts an unknown --id and creates it on the first turn.
+        // Check the saved messages with the same binary and account first.
+        ("cline", _) => (
+            Vec::new(),
+            "managed-cline-launch.sh",
+            format!(
+                "#!/bin/sh\nset -eu\nprovider=$1\nshift\n{}exec \"$provider\" \"$@\"\n",
+                resume_check(
+                    "--id",
+                    "Cline",
+                    r#""$provider" history export "$argument" --output /dev/null"#
+                ),
+            ),
+        ),
         (_, Some(launch)) => {
             let install = quote(&path(launch.extension.0));
             // A launch on a Dure account moves onto the account's folder
@@ -510,6 +523,27 @@ pub fn managed_hook_integration_v1(
             path: path(launcher),
         },
     }))
+}
+
+// A missing ID can create a new conversation. Probe through the selected
+// executable and discard the transcript. Only static script fragments enter
+// the launcher here. The actual session ID stays a single quoted argument.
+fn resume_check(flag: &str, name: &str, lookup: &str) -> String {
+    format!(
+        r#"previous=
+for argument do
+  if [ "$previous" = {flag} ]; then
+    if ! ( {lookup} ) </dev/null >/dev/null 2>&1; then
+      echo "Could not open the requested {name} session." >&2
+      exit 1
+    fi
+    break
+  fi
+  [ "$argument" != -- ] || break
+  previous=$argument
+done
+"#
+    )
 }
 
 fn file((name, contents): (&'static str, &str)) -> ManagedHookFileV1 {
@@ -925,7 +959,12 @@ mod tests {
             let hook = scripts
                 .iter()
                 .find(|script| script.contains("\"/opt/dure/hmux-runtime\""));
-            assert!(hook.is_some(), "{provider}");
+            if provider == "cline" {
+                assert_eq!(scripts.len(), 1);
+                assert!(hook.is_none());
+            } else {
+                assert!(hook.is_some(), "{provider}");
+            }
             assert!(
                 scripts
                     .iter()
