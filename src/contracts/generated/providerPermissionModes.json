@@ -18,8 +18,7 @@
     "skip_permissions"
   ],
   "cline": [
-    "default",
-    "skip_permissions"
+    "default"
   ],
   "codebuff": [
     "default"

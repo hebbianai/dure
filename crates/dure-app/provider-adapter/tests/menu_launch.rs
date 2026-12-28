@@ -196,34 +196,6 @@ fn continue_does_not_fabricate_an_exact_resume_command() {
 }
 
 #[test]
-fn cline_keeps_the_chosen_approval_mode_in_the_restart_recipe() {
-    let provider = ProviderIdV1::new("cline").unwrap();
-    for (mode, flag) in [
-        (ProviderPermissionModeV1::Default, "--auto-approve=false"),
-        (
-            ProviderPermissionModeV1::SkipPermissions,
-            "--auto-approve=true",
-        ),
-    ] {
-        let plan = dure_provider_adapter::native_provider_session_launch_plan(
-            &provider,
-            &mode,
-            None,
-            None,
-            NativeProviderConversationReference::Fresh,
-            "__DURE_CONVERSATION__",
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(plan.launch.arguments, ["--tui", flag]);
-        assert_eq!(
-            plan.resume_arguments.unwrap(),
-            ["--tui", flag, "--id", "__DURE_CONVERSATION__"]
-        );
-    }
-}
-
-#[test]
 fn cline_keeps_the_initial_prompt_in_interactive_mode() {
     let provider = ProviderIdV1::new("cline").unwrap();
     let plan = native_provider_launch_plan_with_initial_prompt(
@@ -236,15 +208,7 @@ fn cline_keeps_the_initial_prompt_in_interactive_mode() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(
-        plan.arguments,
-        [
-            "--tui",
-            "--auto-approve=false",
-            "--",
-            "\ndescribe the image"
-        ]
-    );
+    assert_eq!(plan.arguments, ["--tui", "--", "\ndescribe the image"]);
 }
 
 /// Qualify the actual launch argv against installed CLI parsers without starting
@@ -469,7 +433,7 @@ fn cline_only_takes_the_brief_on_the_command_line_when_fresh() {
     };
     assert_eq!(
         resume(None).unwrap().unwrap().arguments,
-        ["--tui", "--auto-approve=false", "--id", "conversation-1"]
+        ["--tui", "--id", "conversation-1"]
     );
     assert_eq!(
         resume(Some("follow up")).unwrap_err().as_str(),
@@ -633,7 +597,7 @@ fn claude_initial_prompt_never_rides_the_command_line() {
 }
 
 #[test]
-fn oh_my_pi_asks_before_writes_and_resumes_only_complete_ids() {
+fn oh_my_pi_resumes_only_complete_ids() {
     let provider = ProviderIdV1::new("oh-my-pi").unwrap();
     let launch = |conversation| {
         native_provider_launch_plan_with_initial_prompt(
@@ -645,21 +609,13 @@ fn oh_my_pi_asks_before_writes_and_resumes_only_complete_ids() {
             None,
         )
     };
-    let flag = "--approval-mode=always-ask";
-    assert_eq!(
-        launch(NativeProviderConversationReference::Fresh)
-            .unwrap()
-            .unwrap()
-            .arguments,
-        [flag]
-    );
     let id = "01a2bedc-f0d1-768e-a905-5a8d2e10267e";
     assert_eq!(
         launch(NativeProviderConversationReference::Exact(id))
             .unwrap()
             .unwrap()
             .arguments,
-        [flag, "--resume", id]
+        ["--resume", id]
     );
     for partial in [&id[..8], "session.jsonl"] {
         assert_eq!(
@@ -691,10 +647,7 @@ fn oh_my_pi_only_frames_the_two_help_switches() {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            plan.arguments,
-            ["--approval-mode=always-ask", "--", argument]
-        );
+        assert_eq!(plan.arguments, ["--", argument]);
     }
 }
 

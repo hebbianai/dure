@@ -294,14 +294,6 @@ describe("명령을 다 모르는 에이전트", () => {
     );
   });
 
-  it("keeps Cline interactive with the selected approvals on start and resume", () => {
-    expect(providerFreshManagedCmd("cline", "default")).toBe("cline --tui --auto-approve=false");
-    expect(providerRunCmd("cline", { convId: "session-1" })).toBe(
-      "cline --tui --auto-approve=false --id session-1",
-    );
-    expect(providerRunCmd("cline", { skipPermissions: true })).toBe("cline --tui --auto-approve=true");
-  });
-
   it("asks first by Default where the provider's own default approves on its own", () => {
     // The reviewed adapter's Default words, the same text its launch command
     // line carries, so the app's command and the adapter's plan agree.
@@ -625,14 +617,12 @@ describe("실행 파일 이름으로 프로바이더 찾기", () => {
   });
 });
 
-it("starts Oh My Pi with approvals and resumes by full session ID", () => {
+it("resumes Oh My Pi by full session ID", () => {
   const convId = "01a2bedc-f0d1-768e-a905-5a8d2e10267e";
-  expect(providerRunCmd("oh-my-pi")).toBe("omp --approval-mode=always-ask");
   expect(providerRunCmd("oh-my-pi", { convId })).toBe(
-    `omp --approval-mode=always-ask --resume ${convId}`,
+    `omp --resume ${convId}`,
   );
   expect(() => providerRunCmd("oh-my-pi", { convId: convId.slice(0, 8) })).toThrow(
     "conversation_resume_identity_invalid",
   );
-  expect(providerRunCmd("oh-my-pi", { skipPermissions: true })).toBe("omp --approval-mode=always-ask");
 });

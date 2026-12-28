@@ -55,11 +55,8 @@ printf '%s\n' "$@"
     assert!(missing.stdout.is_empty());
     let saved = run(Exact("1798498227582_saved"), None);
     assert!(saved.status.success());
-    assert_eq!(
-        saved.stdout,
-        b"--tui\n--auto-approve=false\n--id\n1798498227582_saved\n"
-    );
+    assert_eq!(saved.stdout, b"--tui\n--id\n1798498227582_saved\n");
     let fresh = run(Fresh, Some("--id"));
     assert!(fresh.status.success());
-    assert_eq!(fresh.stdout, b"--tui\n--auto-approve=false\n--\n\n--id\n");
+    assert_eq!(fresh.stdout, b"--tui\n--\n\n--id\n");
 }

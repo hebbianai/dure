@@ -284,7 +284,7 @@ export const PROVIDERS = {
   },
   cline: { label: "Cline", cmd: "cline --tui", credentialFiles: [], logo: "cline",
     resumeId: (id) => `cline --tui --id ${id}`,
-    skipPermFlag: "--auto-approve=true",
+    skipPermFlag: "--auto-approve true",
     loginCmd: "cline auth",
     accountUrl: "https://app.cline.bot/dashboard",
     modelFlag: "--model",
