@@ -37,27 +37,6 @@ pub(super) struct BackendBox {
 }
 
 impl LocalBox for BackendBox {
-    fn prompt_guard(
-        &self,
-        request: &PromptRequest,
-        permission: &PhonePermission,
-    ) -> Result<Box<dyn Send>, HubAgentPromptResult> {
-        let backend = self.records.backend().map_err(|_| {
-            HubAgentPromptResult::refused(
-                dure_hub_protocol::conversation::ConversationRefusal::Unavailable,
-                "The backend is closing",
-            )
-        })?;
-        let guard = self
-            .records
-            .wait(
-                Duration::from_secs(10),
-                terminal_prompt(&backend, request, permission),
-            )
-            .ok_or_else(|| HubAgentPromptResult::unknown("The backend did not answer in time"))??;
-        Ok(Box::new(guard))
-    }
-
     fn catalog(&self) -> Result<LocalSessionCatalog, ClientError> {
         Ok(LocalSessionCatalog::new(&self.hmux.discovery_root))
     }
@@ -99,11 +78,7 @@ pub(super) struct NudgedConversations<S> {
 
 impl<S> NudgedConversations<S> {
     fn wrote(&self, session_id: &str, result: HubAgentPromptResult) -> HubAgentPromptResult {
-        if matches!(
-            result.state,
-            AgentPromptState::WrittenToPty | AgentPromptState::Unknown
-        ) && self.owner.watch_runs()
-        {
+        if result.state != AgentPromptState::Refused && self.owner.watch_runs() {
             self.nudges.nudge(session_id);
         }
         result
@@ -157,9 +132,7 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
             match answer.state {
                 AgentPromptState::WrittenToPty => PhoneAnswerOutcome::Written,
                 AgentPromptState::Refused => PhoneAnswerOutcome::Refused,
-                AgentPromptState::Waiting | AgentPromptState::Unknown => {
-                    PhoneAnswerOutcome::Unknown
-                }
+                AgentPromptState::Unknown => PhoneAnswerOutcome::Unknown,
             },
         ));
     }
@@ -175,109 +148,4 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
     fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
         self.sink.watch(request)
     }
-}
-
-// Neither lock is held for long unless the terminal is slow. Past this the text
-// goes back to the phone's message box: nothing was written.
-const LOCK_WITHIN: Duration = Duration::from_secs(4);
-// Older rows of one terminal can name it again, so an owner is not one row.
-const MAX_OWNERS: u32 = 8;
-
-// Return the owned guards to the synchronous caller. They must live through the
-// Host's confirmed write, including any attachment transfer, so that no
-// handover starts under it. Only a handover changes what happens to a message:
-// without one, neither another operation on the agent nor a stale or doubled
-// binding is a reason to wait or to refuse what the Host itself still checks.
-pub(crate) async fn terminal_prompt(
-    state: &crate::ServiceState,
-    request: &PromptRequest,
-    permission: &PhonePermission,
-) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, HubAgentPromptResult> {
-    use crate::agent_compaction::handover;
-    use crate::agent_runtime_projection::{AgentRuntimeObservedV1 as Observed, read_locked};
-    use dure_app::AgentRuntimeBindingAuthorityV1::NativeCli;
-    let refuse = || {
-        HubAgentPromptResult::refused(
-            dure_hub_protocol::conversation::ConversationRefusal::Unavailable,
-            "This agent cannot take this message now",
-        )
-    };
-    let mut owners: Vec<_> = crate::agent_runtime_session_lookup::session_owners(
-        state,
-        &request.session_id,
-        Some(&request.workspace_id),
-        MAX_OWNERS,
-    )
-    .await
-    .ok_or_else(refuse)?
-    .into_iter()
-    .map(|owner| owner.binding.agent_id)
-    .collect();
-    owners.sort();
-    owners.dedup();
-    let queues = async || {
-        for id in &owners {
-            if state
-                .store
-                .context_queues_input(id, &request.session_id)
-                .await
-                .map_err(|_| refuse())?
-            {
-                return Ok::<_, HubAgentPromptResult>(true);
-            }
-        }
-        Ok(false)
-    };
-    if !owners.is_empty() && !state.is_mutation_authority() {
-        return Err(refuse());
-    }
-    let writing = tokio::time::timeout(LOCK_WITHIN, handover::hold_starts(state, &owners))
-        .await
-        .map_err(|_| refuse())?;
-    if !queues().await? {
-        return Ok(writing);
-    }
-    // The agent's own lock comes first for whoever takes both.
-    drop(writing);
-    let [id] = owners.as_slice() else {
-        return Err(refuse());
-    };
-    let guard = tokio::time::timeout(LOCK_WITHIN, state.agent_operations.acquire(id))
-        .await
-        .map_err(|_| refuse())?;
-    if !queues().await? {
-        // It ended meanwhile, and none starts while the agent is held.
-        return Ok(vec![guard]);
-    }
-    let observed = read_locked(state, id).await.map_err(|_| refuse())?;
-    let (selection, authority) = match &observed {
-        Observed::Stable {
-            selection,
-            authority,
-        } => (selection.as_ref(), authority.as_ref()),
-        Observed::Transitioning { transition, .. } => (
-            &transition.intent.source,
-            &transition.intent.source_authority,
-        ),
-        _ => return Err(refuse()),
-    };
-    let NativeCli { authority } = authority else {
-        return Err(refuse());
-    };
-    if authority.binding.session_id != request.session_id
-        || authority.runtime_workspace_id != request.workspace_id
-        || authority.terminal_epoch != request.expected_terminal_epoch
-        || !request.keep_during_handover
-        || !request.attachments.is_empty()
-        || permission.to_write().is_err()
-    {
-        return Err(refuse());
-    }
-    let kept = handover::hold_input(state, selection, authority, &request.text)
-        .await
-        .map_err(|_| refuse())?;
-    if kept.is_none() {
-        return Ok(vec![guard]);
-    }
-    Err(HubAgentPromptResult::waiting())
 }
