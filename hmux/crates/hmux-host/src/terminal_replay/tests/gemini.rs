@@ -438,8 +438,7 @@ fn a_taken_or_abandoned_paste_cannot_submit_a_later_identical_label() {
     }
 }
 
-#[test]
-fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
+fn alternate_prompts() -> [(&'static str, Vec<u8>); 4] {
     let vim = editor(
         "",
         &[(
@@ -447,16 +446,6 @@ fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
             67,
         )],
         4,
-    );
-    let voice = format!(
-        "{}\x1b[38;2;95;95;95m{}\x1b[39m\r\n\
-        \x1b[48;2;95;95;95m \x1b[38;2;215;175;255m🎤\x1b[39m\x1b[38;2;215;175;255m > \
-        \x1b[7m\x1b[39m \x1b[27m\x1b[38;2;175;175;175m Type your message or hold space to talk (Esc to exit)\x1b[39m{}\x1b[49m\r\n\
-        \x1b[38;2;95;95;95m{}\x1b[39m\r\n\r\n\r\n\x1b[4A\x1b[7G\x1b[?2026l",
-        redraw(),
-        "▄".repeat(100),
-        " ".repeat(39),
-        "▀".repeat(100)
     );
     let plain = format!(
         "{}{}\r\n > \x1b[7m \x1b[27m Type your message or @path/to/file\r\n{}\r\n\r\n\r\n\x1b[4A\x1b[4G\x1b[?2026l",
@@ -474,14 +463,30 @@ fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
         "{}Shift+Tab to accept edits\x1b[39m\r\n>  \x1b[7m \x1b[27m\x1b[38;2;175;175;175m Type your message or @path/to/file\x1b[39m\x1b[?2026l",
         redraw()
     );
-    for (name, frame) in [
+    [
         ("vim", vim),
-        ("voice", voice.into_bytes()),
         ("plain", plain.into_bytes()),
         ("no background", no_background.into_bytes()),
         ("screen reader", reader.into_bytes()),
+    ]
+}
+
+#[test]
+fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
+    let voice = format!(
+        "{}\x1b[38;2;95;95;95m{}\x1b[39m\r\n\
+        \x1b[48;2;95;95;95m \x1b[38;2;215;175;255m🎤\x1b[39m\x1b[38;2;215;175;255m > \
+        \x1b[7m\x1b[39m \x1b[27m\x1b[38;2;175;175;175m Type your message or hold space to talk (Esc to exit)\x1b[39m{}\x1b[49m\r\n\
+        \x1b[38;2;95;95;95m{}\x1b[39m\r\n\r\n\r\n\x1b[4A\x1b[7G\x1b[?2026l",
+        redraw(),
+        "▄".repeat(100),
+        " ".repeat(39),
+        "▀".repeat(100)
+    );
+    for (name, frame) in alternate_prompts().into_iter().chain([
+        ("voice", voice.into_bytes()),
         ("blank", format!("{}\x1b[?2026l", redraw()).into_bytes()),
-    ] {
+    ]) {
         let mut replay = ready("gemini");
         draws(&mut replay, &frame);
         assert!(!replay.input_reserved_for_person(), "{name}");
@@ -1068,8 +1073,7 @@ fn screen_reader_trust_holds_only_during_startup() {
 }
 
 #[test]
-fn a_trust_heading_above_a_settled_editor_still_blocks_the_start() {
-    // A partial redraw can leave the trust heading above the new editor.
+fn a_trust_heading_above_a_settled_editor_is_history() {
     let mut frame = format!("\x1b[?25l\x1b[?2026h{}\r\n", QUESTIONS[1]).into_bytes();
     frame.extend_from_slice(&empty()[redraw().len()..]);
     let mut replay = ready("gemini");
@@ -1077,8 +1081,9 @@ fn a_trust_heading_above_a_settled_editor_still_blocks_the_start() {
         .ingest_output_at(&frame, Instant::now() - LATER)
         .unwrap();
     assert!(replay.at_available_gemini_editor());
-    assert!(replay.startup_editor_pending());
-    assert!(replay.input_reserved_for_person());
+    replay.follow_startup_editor(Instant::now());
+    assert!(!replay.startup_editor_pending());
+    assert!(!replay.input_reserved_for_person());
 }
 
 #[test]
@@ -1115,11 +1120,12 @@ fn a_numbered_startup_choice_outlasts_both_timeouts() {
     }
 }
 
+const KEY: &str = "\x1b[38;2;215;255;215m│\x1b[39m \x1b[1m\x1b[38;2;255;255;255mEnter Gemini API Key\x1b[22m\x1b[39m                                                                             \x1b[38;2;215;255;215m│\x1b[39m";
+const WAIT: &str = "\x1b[38;2;135;135;135m│\x1b[39m ⠋ Waiting for authentication... (Press Esc or Ctrl+C to cancel)                                  \x1b[38;2;135;135;135m│\x1b[39m";
+
 #[test]
 fn authentication_holds_the_brief_with_or_without_borders() {
     // 0.74.1 screen-reader rows at 30 columns, then the default UI at 100.
-    const KEY: &str = "\x1b[38;2;215;255;215m│\x1b[39m \x1b[1m\x1b[38;2;255;255;255mEnter Gemini API Key\x1b[22m\x1b[39m                                                                             \x1b[38;2;215;255;215m│\x1b[39m";
-    const WAIT: &str = "\x1b[38;2;135;135;135m│\x1b[39m ⠋ Waiting for authentication... (Press Esc or Ctrl+C to cancel)                                  \x1b[38;2;135;135;135m│\x1b[39m";
     for screen in [
         "?  Get started".to_owned(),
         "How would you like to \r\nauthenticate for this project?".to_owned(),
@@ -1199,7 +1205,7 @@ fn a_box_outside_the_header_still_holds_even_with_an_update_below_it() {
 }
 
 #[test]
-fn a_box_above_the_editor_still_holds_but_a_clipped_old_answer_does_not() {
+fn neither_an_old_approval_nor_a_clipped_answer_above_the_prompt_holds() {
     // After folder trust, the bottom of the answered dialog can stay
     // above the restarted CLI. The heading and upper border have scrolled off.
     const ANSWER: &str = " \x1b[38;2;255;255;175m│\x1b[39m \x1b[38;2;215;255;215m\x1b[48;2;0;95;0m●\x1b[39m \x1b[38;2;175;175;175m1.\x1b[39m \x1b[38;2;215;255;215mTrust folder (work)\x1b[39m              \x1b[49m                                                         \x1b[38;2;255;255;175m│\x1b[39m";
@@ -1207,10 +1213,7 @@ fn a_box_above_the_editor_still_holds_but_a_clipped_old_answer_does_not() {
     let bottom = trust.split_once(QUESTIONS[1]).unwrap().1;
     let answered = format!("{ANSWER}{bottom}");
     let approval = dialog(QUESTIONS[2]);
-    for (panel, holds) in [
-        (&approval[redraw().len()..], true),
-        (answered.as_str(), false),
-    ] {
+    for panel in [&approval[redraw().len()..], answered.as_str()] {
         let mut replay = ready("gemini");
         let mut frame = format!(
             "\x1b[?25l\x1b[?2026h{}",
@@ -1220,6 +1223,132 @@ fn a_box_above_the_editor_still_holds_but_a_clipped_old_answer_does_not() {
         frame.extend_from_slice(&empty()[redraw().len()..]);
         draws(&mut replay, &frame);
         replay.follow_startup_editor(Instant::now() + LATER);
-        assert_eq!(replay.input_reserved_for_person(), holds);
+        assert!(!replay.input_reserved_for_person());
+    }
+}
+
+// --resume, 100x40. Keep the shell command and its borders or the model's
+// quoted titles. Omit the tool result, other turns and the variable paths.
+// Ink commits the transcript before it draws the composer in its own frame.
+fn resumed(history: &str, prompt: &[u8]) -> Vec<u8> {
+    let mut bytes = format!("\x1b[?2026h{history}\r\n\x1b[?2026l\x1b[?25l\x1b[?2026h").into_bytes();
+    bytes.extend_from_slice(&prompt[redraw().len()..]);
+    bytes
+}
+
+fn check_resume(layout: &str, history: &str, prompt: &[u8]) {
+    let mut replay = ready("gemini");
+    let start = Instant::now();
+    replay
+        .ingest_output_at(&resumed(history, prompt), start)
+        .unwrap();
+    replay.follow_startup_editor(start + Duration::from_secs(2));
+    assert_eq!(replay.provider_start, ProviderStart::Ready, "{layout}");
+    assert!(!replay.input_reserved_for_person(), "{layout}");
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+        AgentPromptAdmission::Eligible,
+        "{layout}"
+    );
+    assert_eq!(replay.at_available_gemini_editor(), layout == "default");
+}
+
+#[test]
+fn resumed_shell_output_does_not_hold_the_brief() {
+    let rule = "─".repeat(94);
+    let padding = " ".repeat(68);
+    let color = format!(
+        "\x1b[38;2;135;135;135m╭{rule}╮\x1b[39m\r\n\
+        \x1b[38;2;135;135;135m│\x1b[39m \x1b[38;2;215;255;215m✓\x1b[39m  \x1b[1m\x1b[38;2;255;255;255mShell\x1b[22m\x1b[39m \x1b[38;2;175;175;175mprintf \"ready\\n\"\x1b[39m{padding}\x1b[38;2;135;135;135m│\x1b[39m\r\n\
+        \x1b[38;2;135;135;135m╰{rule}╯\x1b[39m"
+    );
+    let plain =
+        format!("╭{rule}╮\r\n│ ✓  \x1b[1mShell\x1b[22m printf \"ready\\n\"{padding}│\r\n╰{rule}╯");
+    check_resume("default", &color, &empty());
+    for (layout, prompt) in alternate_prompts() {
+        let history = match layout {
+            "plain" => &plain,
+            "screen reader" => continue, // No box in this layout.
+            _ => &color,
+        };
+        check_resume(layout, history, &prompt);
+    }
+}
+
+#[test]
+fn a_resumed_answer_can_quote_trust_and_authentication_questions() {
+    let color = "\x1b[38;2;215;175;255m✦ \x1b[38;2;255;255;255mDo you trust the files in this folder?\x1b[39m\r\n  \x1b[38;2;255;255;255mEnter Gemini API Key\x1b[39m\r\n  \x1b[38;2;255;255;255mWaiting for authentication...\x1b[39m";
+    let plain = "✦ Do you trust the files in this folder?\r\n  Enter Gemini API Key\r\n  Waiting for authentication...";
+    let reader = "Model:  \x1b[38;2;255;255;255mDo you trust the files in this folder?\x1b[39m\r\n\x1b[38;2;255;255;255mEnter Gemini API Key\x1b[39m\r\n\x1b[38;2;255;255;255mWaiting for authentication...\x1b[39m";
+    check_resume("default", color, &empty());
+    for (layout, prompt) in alternate_prompts() {
+        let history = match layout {
+            "plain" => plain,
+            "screen reader" => reader,
+            _ => color,
+        };
+        check_resume(layout, history, &prompt);
+    }
+}
+
+#[test]
+fn typing_in_the_plain_prompt_does_not_reopen_a_quoted_question() {
+    // NO_COLOR, after typing over the hint. The draft belongs to the
+    // person even once the start wait ends.
+    let history = "✦ Do you trust the files in this folder?";
+    let rule = "─".repeat(100);
+    let prompt = format!(
+        "{}{rule}\r\n > Draft\x1b[7m \x1b[27m\r\n{rule}\r\n\r\n\r\n\x1b[4A\x1b[9G\x1b[?2026l",
+        redraw()
+    );
+    let mut replay = ready("gemini");
+    super::line_steps::types(&mut replay, "Draft");
+    draws(&mut replay, &resumed(history, prompt.as_bytes()));
+    replay.follow_startup_editor(Instant::now() + LATER);
+    assert_eq!(replay.provider_start, ProviderStart::Ready);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(replay.input_reserved_for_person());
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+}
+
+#[test]
+fn a_live_dialog_replaces_the_composer_in_every_layout() {
+    // Default, Vim and ui.useBackgroundColor=false give identical dialogs.
+    // NO_COLOR keeps the same borders and bold titles.
+    let plain = |indent: &str, row: &str, padding: usize| {
+        let rule = "─".repeat(if indent.is_empty() { 98 } else { 96 });
+        format!(
+            "{}{indent}╭{rule}╮\r\n{indent}│{row}{}│\r\n{indent}╰{rule}╯\r\n\x1b[?2026l",
+            redraw(),
+            " ".repeat(padding)
+        )
+    };
+    for panel in [
+        dialog(QUESTIONS[0]),
+        dialog(QUESTIONS[0]).replace(QUESTIONS[0], KEY),
+        dialog(WAIT),
+        dialog(QUESTIONS[1]),
+        plain("", "   ● 1. Sign in with Google", 71),
+        plain("", " \x1b[1mEnter Gemini API Key\x1b[22m", 77),
+        plain(
+            "",
+            " ⠋ Waiting for authentication... (Press Esc or Ctrl+C to cancel)",
+            34,
+        ),
+        plain(
+            " ",
+            " \x1b[1mDo you trust the files in this folder?\x1b[22m",
+            57,
+        ),
+    ] {
+        let mut replay = ready("gemini");
+        draws(&mut replay, panel.as_bytes());
+        replay.follow_startup_editor(Instant::now() + LATER);
+        assert!(replay.startup_editor_pending(), "{panel}");
+        assert!(replay.input_reserved_for_person());
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+            AgentPromptAdmission::Pending
+        );
     }
 }

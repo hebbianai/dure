@@ -874,6 +874,37 @@ fn gemini_notice(rows: &[&str], first: usize, bottom: usize, width: u16, text: &
             })
 }
 
+// DefaultAppLayout and ScreenReaderAppLayout put either DialogManager
+// or Composer below history. A tool result can have the same rounded
+// border as a dialog. Only use the prompt to bound the search for a
+// question, never to authorize an Enter.
+fn gemini_input_prompt(above: &str, row: &str) -> bool {
+    // In screen-reader mode the approval mode can replace the marker.
+    let row = row.strip_prefix("🎤 ").unwrap_or(row);
+    let Some(input) = [
+        "> ",
+        "* ",
+        "! ",
+        "YOLO mode ",
+        "Plan mode ",
+        "Accepting edits ",
+        "Shell mode ",
+    ]
+    .iter()
+    .find_map(|marker| row.strip_prefix(marker)) else {
+        return false;
+    };
+    // NO_COLOR and ui.useBackgroundColor=false draw a thin rule. The
+    // screen reader puts the mode hint immediately above the input.
+    // Both survive typing. Block bars alone can also frame a sent message.
+    (!above.is_empty() && above.chars().all(|c| c == '─'))
+        || above.starts_with("Shift+Tab ")
+        || (input.starts_with("  ")
+            && ["Type your ", "Press 'Esc' ", "Press 'i' "]
+                .iter()
+                .any(|prefix| input.trim_start().starts_with(prefix)))
+}
+
 // Gemini CLI 0.74.1 draws sent messages between the very same two rules.
 // With focus, only the box containing the hidden cursor is the editor.
 // After CSI O, Ink leaves the cursor below the footer. Only the box
@@ -894,12 +925,20 @@ impl super::TerminalReplay {
 
     fn gemini_question(&self) -> bool {
         let screen = self.screen_contents();
+        let rows: Vec<_> = screen.lines().map(str::trim).collect();
+        let rows = match rows
+            .windows(2)
+            .rposition(|pair| gemini_input_prompt(pair[0], pair[1]))
+        {
+            Some(prompt) => &rows[prompt + 2..],
+            None => &rows[..],
+        };
         let starting = self.provider_start != super::ProviderStart::Ready;
         if starting {
             // Screen-reader mode drops borders and can wrap inside words.
-            // Only at launch can even a quoted question hold the brief.
-            let compact: String = screen
-                .chars()
+            let compact: String = rows
+                .iter()
+                .flat_map(|row| row.chars())
                 .filter(|c| !c.is_whitespace() && *c != '│')
                 .collect();
             if [
@@ -920,14 +959,9 @@ impl super::TerminalReplay {
         }
         // A lone bordered row can be tool output. Look for the lower
         // border and read the panel above it, including clipped dialogs.
-        let rows: Vec<_> = screen.lines().map(str::trim).collect();
-        let mut above_editor = false;
         for (bottom, row) in rows.iter().enumerate().rev() {
-            if row.starts_with('▀') {
-                if !starting {
-                    break;
-                }
-                above_editor = true;
+            if !starting && row.starts_with('▀') {
+                break;
             }
             if !row.starts_with('╰') || !row.ends_with('╯') {
                 continue;
@@ -941,9 +975,7 @@ impl super::TerminalReplay {
                 contents.push(inner.trim());
                 first -= 1;
             }
-            // After a trust restart the tail of the old answer can
-            // remain at the top of the screen above the new editor.
-            if contents.is_empty() || (above_editor && first == 0) {
+            if contents.is_empty() {
                 continue;
             }
             contents.reverse();
@@ -962,7 +994,7 @@ impl super::TerminalReplay {
             {
                 return true;
             }
-            if starting && !gemini_notice(&rows, first, bottom, self.terminal.size().1, &text) {
+            if starting && !gemini_notice(rows, first, bottom, self.terminal.size().1, &text) {
                 return true;
             }
         }
