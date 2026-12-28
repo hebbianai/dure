@@ -63,7 +63,7 @@ const launchAccount = {
 
 const cloudStepScenes = ["waiting", "other", "sent"]
   .flatMap((state) => ["", "-ko"].map((lang) => `cloud_environment_unavailable-${state}-narrow${lang}`))
-const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused"]
+const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused", "busy", "also", "kept"]
   .flatMap((why) => [`place-${why}`, `place-${why}-ko`]);
 
 const paneHealthHover = {
@@ -129,7 +129,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/first-start.fixture.html",
     viewport: { width: 440, height: 500 },
     scenes: startPlaceScenes,
-    about: "Where Dure started an agent for the cloud if possible, and why, in a narrow pane",
+    about: "Where Dure started an agent for the cloud if possible, and why, and the question whether a repository's tasks may use the cloud, in a narrow pane",
   },
   "launch-account": {
     ...launchAccount,

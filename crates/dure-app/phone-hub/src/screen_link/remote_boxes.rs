@@ -36,7 +36,7 @@ const NO_ANSWER: &str = "Dure did not answer for this server";
 
 fn unanswered(why: Unanswered) -> String {
     match why {
-        Unanswered::NotAsked => NO_SCREEN,
+        Unanswered::NotAsked | Unanswered::Unsupported | Unanswered::MissingCapability => NO_SCREEN,
         Unanswered::Lost => NO_ANSWER,
     }
     .to_string()
@@ -156,7 +156,7 @@ impl RemoteBoxes for ScreenBoxes {
                     self.computer
                 ))
             }
-            Err(Unanswered::NotAsked) if !self.link.serves(wire::REMOTE_PASTE) => {
+            Err(Unanswered::Unsupported | Unanswered::MissingCapability) => {
                 SessionFileResult::refused(format!(
                     "Update Dure on {} to paste into this server's terminal, then paste again",
                     self.computer
