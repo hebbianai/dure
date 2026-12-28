@@ -178,21 +178,24 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   let interrupting = false;
   let answering: string | undefined;
   let loadingOlder = false;
-  let fetching = false;
+  let fetching: number | undefined;
   let again = false;
   let visible = false;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let held: string[] = [];
   let generation = 0;
-  const load = createAgentLoadRow(options.closed ? {} : options, false, paint, () => {
-    // A restarted Chat keeps the agent ID, but its sequence numbers start over.
+  let replacing = false;
+  const load = createAgentLoadRow(options.closed ? {} : options, false, paint, (replace) => {
+    // Sequence numbers start over. Keep the old page visible until its
+    // replacement arrives, then apply that answer without merging history.
     ++generation;
-    timeline = undefined;
+    replacing = replace;
     fallback = undefined;
     wait = undefined;
     void refresh();
   });
+  const paused = () => !!load.following() || (!!timeline && load.starting());
   const watcher = options.watch
     ? createChatWatch(options.watch, load, {
         changed: () => void refresh(),
@@ -271,7 +274,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       timeline?.history_complete,
       resending,
       [...problems],
-      queuedHint, held, moving,
+      queuedHint, held, moving, load.active(),
       compacting,
       sending,
       retried,
@@ -282,13 +285,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
+    const shown = shownItems(timeline?.items ?? []);
+    const missing = missingReceipts(held, timeline);
+    const inPlace = shown.filter((item) => item.kind === "message" && item.held).length;
+    const caption = load.waiting(inPlace + (timeline?.queued.length ?? 0) + missing.length);
     const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
     const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
     const offers = timeline && !moving && !options.closed && !fallback && (sending === undefined || resending !== undefined)
       ? phoneResends(timeline, refusals) : undefined;
     frame.keepPlace(() =>
       frame.showRows(
-        gatherToolRuns(shownItems(timeline?.items ?? []), toolRunCall).flatMap((item) => {
+        gatherToolRuns(shown, toolRunCall).flatMap((item) => {
           if (isToolRun(item)) return [toolRunRow(item, openedRows)];
           if (moving && item.kind === "status" && item.state === "session_exited") return [];
           const sequence = item.kind === "status" ? item.sequence : undefined;
@@ -302,7 +309,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             ? item.client_message_id : undefined;
           const line = item.kind === "message" && id ? unconfirmed.get(id) : undefined;
           const row = itemRow(item, {
-            compacting: moving ? t("agents.kept.waitingOne") : compacting,
+            compacting: caption ?? compacting,
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && failureLook(failed, {
@@ -346,11 +353,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           queuedNotice
             ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
             : personRow(queued.preview, false, options.copyText),
-          moving ? t("agents.kept.waitingOne") : compacting ?? t(queuedHint),
+          caption ?? compacting ?? t(queuedHint),
         ),
       );
     }
-    for (const text of missingReceipts(held, timeline)) outgoing.append(waitingRow(text, options.copyText));
+    for (const text of missing) outgoing.append(waitingRow(text, options.copyText, caption));
     if (sending !== undefined && !resending && (!moving || missingReceipts([sending], timeline).length)) {
       outgoing.append(
         queuedLook(
@@ -653,6 +660,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else {
       wait = undefined;
       timeline = step.timeline;
+      replacing = false;
       if (!load.moving()) held = [];
       updateQueueWait();
       if (timeline.turn || timeline.latest_failure?.sequence !== retried) retried = undefined;
@@ -677,24 +685,25 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   /** One read at a time; one asked meanwhile runs after it. */
   async function refresh(): Promise<void> {
     if (disposed || fallback) return;
-    if (fetching) {
-      again = true;
+    if (paused()) return schedule();
+    if (fetching !== undefined) {
+      if (!replacing || fetching !== generation) again = true;
       return;
     }
-    fetching = true;
     const current = generation;
+    fetching = current;
     try {
       const answer = await options.fetch();
-      if (generation !== current) return;
+      if (generation !== current || paused()) return;
       silentCloses = 0;
-      if (!disposed) applyStep(applyTimelineAnswer(timeline, answer));
+      if (!disposed) applyStep(applyTimelineAnswer(replacing ? undefined : timeline, answer));
     } catch (error) {
-      if (generation !== current) return;
+      if (generation !== current || paused()) return;
       const failed = timelineFailure(error, silentCloses);
       silentCloses = failed.silentCloses;
       if (!disposed) applyStep(failed.step);
     } finally {
-      fetching = false;
+      fetching = undefined;
       if (again && !disposed) {
         again = false;
         void refresh();
@@ -706,7 +715,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   older.addEventListener("click", async () => {
     const before = timeline?.older;
-    if (before == null || loadingOlder) return;
+    if (before == null || loadingOlder || replacing || paused()) return;
     loadingOlder = true;
     const current = generation;
     paint();

@@ -156,7 +156,7 @@ export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions, Lo
 }
 
 export interface ChatController {
-  moving(): boolean;
+  searching(): boolean;
   draft(): TerminalDraft | undefined;
   restore(draft: TerminalDraft): void;
   /** Put the chat into `container`. Its draft, messages and place are kept. */
@@ -192,7 +192,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const key = options.queueKey;
   const self = {};
   const held = terminalReceipts();
-  const load = createAgentLoadRow(options, true, () => { paint(); deliver(); });
+  const load = createAgentLoadRow(options, true, () => { paint(); deliver(); }, () => void refresh());
 
   let transcript: ChatTranscript | undefined;
   let wait: ChatWait | undefined;
@@ -401,9 +401,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
   // A prompt sent during a turn shows in the transcript only when the turn
   // ends, so it stays above one held behind it.
   const paintOutgoing = () => {
+    const receipts = held.texts();
+    const caption = load.waiting(receipts.length);
     const ids = (shown?: readonly PromptPicture[]) => shown?.map((picture) => picture.id);
     const drawn = JSON.stringify([
-      held.texts(), queued?.text, ids(queued?.pictures), queued?.wait, delivering,
+      receipts, caption, queued?.text, ids(queued?.pictures), queued?.wait, delivering,
       sent?.text, ids(sent?.pictures), sent?.whileWorking, runtime?.compactingSinceMs,
     ]);
     if (drawn === outgoingDrawn) return;
@@ -411,7 +413,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     const compacting = runtime?.compactingSinceMs !== undefined ? compactionCaption(options.agentName) : undefined;
     outgoing.replaceChildren(
       ...(sent ? [sentRow(sent, options.copyText, compacting)] : []),
-      ...held.texts().map((text) => waitingRow(text, options.copyText)),
+      ...receipts.map((text) => waitingRow(text, options.copyText, caption)),
       ...(queued ? [queuedRow(queued)] : []),
     );
   };
@@ -635,10 +637,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   }
 
   const applyStep = (step: TranscriptStep) => {
-    if (load.moving() && (step.kind === "fallback" || step.kind === "wait")) {
-      load.ended();
-      return;
-    }
+    if (load.moving() && step.kind !== "show") return;
     if (step.kind === "fallback") {
       wait = undefined;
       if (fallback !== step.fallback) {
@@ -829,7 +828,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   paint(true);
 
   return {
-    moving: load.moving,
+    searching: () => !!load.following(),
     draft() {
       const episode = load.following();
       return episode ? { episode, text: input.value, pictures: attached(), held: held.texts() } : undefined;
@@ -847,7 +846,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     },
     observe(next) {
       runtime = next;
-      if (!next || next.lifecycle === "exited") load.ended();
+      if (next?.lifecycle === "exited") load.ended();
       const mark = refreshMark(next);
       if (mark !== lastMark) {
         const first = lastMark === undefined;

@@ -218,7 +218,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       load: { hubId: source.id, target, fresh: async () => {
         await deps.resume?.refresh();
         const hub = hubNow(screen, deps);
-        return hub?.reachable ? hub.sessions : [];
+        return hub?.reachable ? hub.sessions : undefined;
       } },
       holdBack: deps.holdBack,
       agentName: session.session_name?.trim(),

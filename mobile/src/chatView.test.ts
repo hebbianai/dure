@@ -1766,11 +1766,52 @@ describe("following a working agent's transcript", () => {
     expect(row?.hidden).toBe(true);
   });
 
+  it("restores the ordinary exited state when the handover search expires", async () => {
+    vi.useFakeTimers();
+    const { controller, container } = open({
+      load: { hubId: "hub", target: { agentId: "agent", boxId: "box" }, fresh: async () => [] },
+      watch: async (_, read) => {
+        read({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "h", state: "starting" },
+        } });
+        return () => {};
+      },
+    });
+    controller.setVisible(true);
+    controller.observe(runtime({ lifecycle: "exited" }));
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(container.textContent).not.toContain(t("chat.status.exited"));
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(container.textContent).toContain(t("chat.status.exited"));
+  });
+
+  it("checks the handover deadline before restoring a suppressed fallback", async () => {
+    vi.useFakeTimers();
+    const { controller, options } = open({
+      load: { hubId: "hub", target: { agentId: "agent", boxId: "box" }, fresh: async () => [] },
+      fetch: async () => ({ ...TRANSCRIPT, outcome: "refused", code: "unsupported_runtime" }),
+      watch: async (_, read) => {
+        read({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "h", state: "writing" },
+        } });
+        read({ agent_load_v1: true, agent_load: null });
+        return () => {};
+      },
+    });
+    controller.setVisible(true);
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(options.fallBack).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(options.fallBack).toHaveBeenCalledExactlyOnceWith("not_available");
+  });
+
   it("lets the hub hold text while writing and never draws it as sent or editable", async () => {
+    let clear = () => {};
     const send = vi.fn<ChatViewOptions["send"]>(async () => ({ state: "waiting" }));
     const { controller, container } = open({
       send, load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
       watch: async (_, onLoad) => {
+        clear = () => onLoad({ agent_load_v1: true, agent_load: null });
         onLoad?.({ agent_load_v1: true, agent_load: {
           can_handover: false, can_compact: false, handover: { episode: "job", state: "writing" },
         } });
@@ -1787,9 +1828,18 @@ describe("following a working agent's transcript", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][3]).toBe(true);
     expect(container.textContent?.match(/After the restart/g)).toHaveLength(1);
-    expect(container.querySelector(".chat__outgoing .chat__meta")?.textContent).toBe("1 message is waiting for this agent.");
+    expect(container.querySelector(".agent-load")?.textContent).toBe("Writing a handover… 1 message is waiting for this agent.");
+    expect(container.querySelector(".chat__outgoing .chat__meta")?.textContent).toBe("Waiting for the handover");
     expect(container.querySelector(".chat__row--sent, .chat__outgoing button")).toBeNull();
     expect(loadChatEntry(localStorage, key)).toBeUndefined();
+    type(container, "And then this");
+    await flush();
+    expect(container.querySelector(".agent-load")?.textContent).toBe("Writing a handover… 2 messages are waiting for this agent.");
+    expect(container.textContent?.match(/Waiting for the handover/g)).toHaveLength(2);
+    clear();
+    expect(container.textContent).not.toContain("Waiting for the handover");
+    expect(container.textContent).not.toContain("messages are waiting");
+    expect(container.querySelector(".chat__row--sent, .chat__outgoing button")).toBeNull();
   });
 
   it("watches the new conversation once the transcript shows it", async () => {

@@ -21,6 +21,8 @@ export const en: Record<string, string> = {
   "agents.handover.tooLong": "the handover is too long",
   "agents.handover.unconfirmed": "the request could not be confirmed",
   "agents.kept.waitingOne": "1 message is waiting for this agent.",
+  "agents.kept.waiting": "{count} messages are waiting for this agent.",
+  "agents.kept.handover": "Waiting for the handover",
   "agents.compaction.hide": "Hide",
   "agents.compaction.line": "This agent spent {duration} of the last 3 hours compacting its conversation instead of working.",
   "agents.compaction.action": "Compact with a short summary",

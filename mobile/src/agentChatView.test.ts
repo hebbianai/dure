@@ -24,7 +24,7 @@ import { ko } from "./locales/ko";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
-import type { AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
+import type { AgentChatActionAnswer, AgentChatTimelineAnswer, HubProbeSession, WatchNotice } from "./ipc";
 
 const flush = (): Promise<unknown> =>
   vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise((resolve) => setTimeout(resolve, 0));
@@ -144,6 +144,82 @@ describe("handover in the agent's own Chat", () => {
     controller?.setVisible(false);
     read?.({ agent_load_v1: true, agent_load: offer });
     expect(row()).toBeNull();
+  });
+
+  it.each(["clear", "uncertain"])("replaces the Chat page once after starting ends with %s", async (end) => {
+    let report!: (notice: AgentLoadNotice) => void;
+    let change!: () => void;
+    const fresh = vi.fn(async () => [
+      { ready: true, box_id: "box", session_id: "a", agent_chat: true } as HubProbeSession,
+    ]);
+    let finish!: (page: AgentChatTimelineAnswer) => void;
+    const fetch = vi.fn<AgentChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(answer(timeline()))
+      .mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { container } = open({
+      load: { ...load, fresh }, fetch,
+      watch: async (notice, onLoad) => {
+        report = onLoad;
+        change = () => notice("changed");
+        return () => {};
+      },
+    });
+    await flush();
+    report({ agent_load_v1: true, agent_load: writing });
+    report({ agent_load_v1: true, agent_load: { ...offer, handover: { state: "starting", episode: "job" } } });
+    change();
+    await flush();
+    expect(fresh).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Fix the build");
+    report({ agent_load_v1: true, agent_load: end === "clear" ? null :
+      { ...offer, handover: { state: "uncertain", episode: "job" } } });
+    change();
+    await flush();
+    controller?.listed();
+    expect(fresh).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Fix the build");
+    finish(answer(timeline({ items: [{ kind: "message", sequence: 10, role: "agent", text: "New start" }],
+      latest: 10, older: 10, history_complete: false })));
+    await flush();
+    expect(container.textContent).toContain("New start");
+    expect(container.textContent).not.toContain("Fix the build");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts the Chat queue, held rows and unmatched phone receipts once in a handover", async () => {
+    let report!: (notice: AgentLoadNotice) => void;
+    let change!: () => void;
+    let page = timeline();
+    const { container } = open({
+      load, fetch: async () => answer(page),
+      watch: async (notice, onLoad) => {
+        report = onLoad;
+        change = () => notice("changed");
+        return () => {};
+      },
+      act: async () => ({ state: "done", delivery: "queued" }),
+    });
+    await flush();
+    report({ agent_load_v1: true, agent_load: writing });
+    send(container, "From this phone");
+    await flush();
+    for (const queued of [[], [{ preview: "From this phone" }]]) {
+      page = timeline({ items: [{ kind: "message", sequence: 4, role: "user", held: true, text: "Earlier" }],
+        queued: [{ preview: "Another message" }, ...queued] });
+      change();
+      await flush();
+      expect(container.querySelector(".agent-load p")?.textContent)
+        .toBe("Writing a handover… 3 messages are waiting for this agent.");
+      expect(container.textContent?.match(/Waiting for the handover/g)).toHaveLength(3);
+      expect(container.textContent?.match(/From this phone/g)).toHaveLength(1);
+      expect(container.textContent).not.toContain("1 message is waiting");
+    }
+    report({ agent_load_v1: true, agent_load: null });
+    expect(container.textContent).not.toContain("messages are waiting");
+    expect(container.textContent).not.toContain("Waiting for the handover");
+    expect(container.textContent).toContain(t("agentChat.queued"));
   });
 
   it("shows a held send once before and after it reaches the Chat queue", async () => {

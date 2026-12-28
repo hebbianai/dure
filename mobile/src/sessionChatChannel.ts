@@ -29,7 +29,8 @@ export function sessionChatChannel(
     viewed: () => boolean;
     attached: () => ApprovalGate | undefined;
     home: () => ApprovalGate;
-    fresh: (hubId: string) => Promise<readonly HubProbeSession[]>;
+    fresh: (hubId: string) => Promise<readonly HubProbeSession[] | undefined>;
+    searchChanged: () => void;
     move: (next: HubProbeSession) => Promise<boolean>;
   },
 ): Pick<ChatViewOptions,
@@ -45,7 +46,7 @@ export function sessionChatChannel(
       ? (notice, load) => ipc.hubConversationWatch(source.id, target, notice, load) : undefined,
     load: agentId && session.chat_watch === true ? {
       hubId: source.id, target: { boxId: source.boxId, agentId },
-      fresh: () => deps.fresh(source.id), terminal: { session, move: deps.move },
+      fresh: () => deps.fresh(source.id), terminal: { session, move: deps.move, searchChanged: deps.searchChanged },
     } : undefined,
     ...(session.background_work === true
       ? { backgroundWork: () => ipc.hubAgentBackgroundWork(source.id, target) }

@@ -693,7 +693,7 @@ export function startApp(root: HTMLElement): () => void {
   const reconnectLostTerminal = (signal?: Event) => {
     const screen = state.screen;
     const lost = state.terminalUnavailable;
-    if (disposed || slide.from(screen) || screen.kind !== "terminal" || chat?.moving() || !lost?.connectionLost ||
+    if (disposed || slide.from(screen) || screen.kind !== "terminal" || chat?.searching() || !lost?.connectionLost ||
       lost.attachmentId !== screen.attached.terminal.attachment_id ||
       state.opening === screen.session.session_id ||
       document.visibilityState !== "visible" || !navigator.onLine) return;
@@ -3806,14 +3806,19 @@ export function startApp(root: HTMLElement): () => void {
         fresh: async (id) => {
           await readHubs({ fresh: true });
           const hub = state.hubSessions[id];
-          return hub?.reachable ? hub.sessions : [];
+          return hub?.reachable ? hub.sessions : undefined;
         },
+        searchChanged: () => queueMicrotask(() => {
+          if (disposed || chat !== created || !state.terminalUnavailable || state.screen.kind !== "terminal") return;
+          setState({});
+          reconnectLostTerminal();
+        }),
         move: async (next) => {
           const from = state.screen;
           if (from.kind !== "terminal" || from.view !== "chat" || chat !== created || state.opening) return false;
           const generation = ++sessionOpenGeneration;
           const current = () => !disposed && generation === sessionOpenGeneration && state.screen === from &&
-            chat === created && created.moving();
+            chat === created && created.searching();
           await attach(from.source, next, from.attached.role === "controller", from.returnTo, generation, current, from.watchReason, true);
           return chat !== created;
         },
@@ -3873,7 +3878,7 @@ export function startApp(root: HTMLElement): () => void {
         limitResetsAtMs: sessionLimitResetMs(routes),
         runtime: state.terminalRuntime?.attachmentId === attachmentId
           ? state.terminalRuntime.runtime : undefined,
-        unavailable: state.terminalUnavailable?.attachmentId === attachmentId && !chat?.moving()
+        unavailable: state.terminalUnavailable?.attachmentId === attachmentId && !chat?.searching()
           ? state.terminalUnavailable.detail : undefined,
         panel: state.panel,
         tray: keyTray.groupKeys(state.tray),

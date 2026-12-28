@@ -27,8 +27,8 @@ export function missingReceipts(texts: readonly string[], timeline?: AgentChatTi
   });
 }
 
-export function waitingRow(text: string, copy: CopyText) {
-  return queuedLook(messageRow("user", text, false, copy), t("agents.kept.waitingOne"));
+export function waitingRow(text: string, copy: CopyText, caption?: string) {
+  return queuedLook(messageRow("user", text, false, copy), caption ?? t("agentChat.held"));
 }
 
 /** The terminal has no transcript entry until the hub releases the message.

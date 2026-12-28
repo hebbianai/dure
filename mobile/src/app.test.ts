@@ -5426,7 +5426,7 @@ describe("페어링한 컴퓨터", () => {
   });
 
   /** A session that reports a conversation, opened from the list: on Chat. */
-  async function openConversation(): Promise<HTMLElement> {
+  async function openConversation(offers?: Partial<HubProbeSession>): Promise<HTMLElement> {
     hubRows = [hubRow()];
     hubCatalogSessions = [{
       ...remoteSession(),
@@ -5438,6 +5438,7 @@ describe("페어링한 컴퓨터", () => {
       box_id: "this-laptop",
       box_label: "맥북",
       conversation: true,
+      ...offers,
     }];
     const root = await launch();
     [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
@@ -5446,6 +5447,40 @@ describe("페어링한 컴퓨터", () => {
     await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
     return root;
   }
+
+  it.each(["waiting", "writing"] as const)("reconnects the old terminal while a handover is %s", async (phase) => {
+    const { ipc } = await import("./ipc");
+    const watch = vi.spyOn(ipc, "hubConversationWatch").mockImplementation(async (_, _target, _notice, read) => {
+      read?.({ agent_load_v1: true, agent_load: {
+        can_handover: false, can_compact: false, handover: { episode: "h", state: phase },
+      } });
+      return () => {};
+    });
+    let online = false;
+    const connectivity = vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
+    try {
+      const root = await openConversation({
+        chat_watch: true, presentation: { kind: "agent", agentId: "river", displayState: "waiting" },
+      });
+      expect(watch).toHaveBeenCalledTimes(1);
+      const previous = activeAttachmentId!;
+      await vi.waitFor(() => expect(pendingTerminalReads.has(previous)).toBe(true));
+      activeAttachmentId = undefined;
+      pendingTerminalReads.get(previous)?.resolve(new TextEncoder().encode(JSON.stringify({
+        kind: "closed", code: "hmux_transport_closed", message: "Transport closed", retryDirective: "reconnect",
+      })).buffer);
+      await settle();
+      expect(root.querySelector(".session .banner__action")?.textContent).toBe(t("terminal.reconnectNow"));
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      await vi.waitFor(() => expect(activeAttachmentId).toBeDefined());
+      expect(activeAttachmentId).not.toBe(previous);
+      expect(root.querySelector(".session .banner")).toBeNull();
+    } finally {
+      connectivity.mockRestore();
+      watch.mockRestore();
+    }
+  });
 
   it.each(["Chat", "terminal"])("follows a %s handover past an empty listing with the draft intact", async (kind) => {
     const { ipc } = await import("./ipc");

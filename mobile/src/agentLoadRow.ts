@@ -44,7 +44,7 @@ function sentence(row: NonNullable<ReturnType<typeof loadDisplay>>, terminal: bo
 }
 
 export function createAgentLoadRow(
-  { load: port, holdBack }: LoadOptions, terminal: boolean, changed: () => void, refresh = changed,
+  { load: port, holdBack }: LoadOptions, terminal: boolean, changed: () => void, refresh?: (replace: boolean) => void,
 ) {
   const node = element("section", "agent-load");
   node.hidden = true;
@@ -52,7 +52,18 @@ export function createAgentLoadRow(
   let pending = false;
   let sheet: HTMLElement | undefined;
   let release: (() => void) | undefined;
-  const follow = createHandoverFollow(port, refresh);
+  let waiting = 0;
+  const active = () => handingOver(state.load);
+  const follow = createHandoverFollow(port, () => {
+    // A Chat keeps its agent ID throughout. Its listing alone cannot tell
+    // the new page from the old one while the handover is still running.
+    if (!active()) refresh?.(true);
+  }, () => {
+    if (active()) state = { ...state, load: undefined };
+    draw();
+    changed();
+    refresh?.(false);
+  });
   const keyboard = new MutationObserver(() => draw());
 
   async function choose(choice: LoadChoice) {
@@ -103,6 +114,9 @@ export function createAgentLoadRow(
     };
     const line = element("p", undefined, sentence(row, terminal));
     line.setAttribute("role", "status");
+    if (active() && waiting) {
+      line.append(" ", waiting === 1 ? t("agents.kept.waitingOne") : t("agents.kept.waiting", { count: waiting }));
+    }
     if (state.problem) line.append(" ", t(`agents.context.${state.problem}`));
     node.append(line);
     if (row.kind === "offer") node.append(button("ask", t(row.fresh ? "agents.handover.action" : "agents.compaction.action")));
@@ -134,25 +148,41 @@ export function createAgentLoadRow(
     release = holdBack?.(close);
   }
 
-  const active = () => handingOver(state.load);
   return {
     node, active,
     offered: () => !!state.offered,
     moving: () => active() || !!follow.episode(),
+    starting: () => state.load?.handover?.state === "starting",
+    waiting(count: number) {
+      if (waiting !== count) {
+        waiting = count;
+        if (active()) draw();
+      }
+      return active() && count ? t("agents.kept.handover") : undefined;
+    },
     following: follow.episode,
     arrive: follow.arrive,
     ended() {
       const job = state.load?.handover;
-      if (job && active()) follow.start(job.episode);
+      if (job && active() && (terminal || job.state !== "starting")) follow.start(job.episode);
     },
     read(notice: AgentLoadNotice) {
       if (!port) return;
       const before = state.load?.handover;
       state = receiveLoad(state, notice);
       const job = state.load?.handover;
-      if (!state.offered || job?.state === "failed" || job?.compact || (!job && before?.state === "waiting")) follow.stop();
-      else if (job?.state === "starting" || (job?.state === "uncertain" && before)) {
+      if (!state.offered || job?.compact || job?.state === "failed") {
+        follow.stop();
+      } else if (job?.state === "waiting" || job?.state === "writing") {
+        // The watch is back on the original conversation.
+        follow.stop();
+      } else if (job?.state === "starting") {
+        if (terminal) follow.start(job.episode);
+        else follow.stop();
+      } else if (job?.state === "uncertain" && before && before.state !== "uncertain") {
         follow.start(job.episode);
+      } else if (!job && before?.state === "waiting") {
+        follow.stop();
       } else if (!job && before && !before.compact && (before.state === "writing" || before.state === "starting")) {
         follow.start(before.episode);
       }

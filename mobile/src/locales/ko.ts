@@ -21,6 +21,8 @@ export const ko: Record<string, string> = {
   "agents.handover.tooLong": "인수인계가 너무 깁니다",
   "agents.handover.unconfirmed": "요청을 확인하지 못했습니다",
   "agents.kept.waitingOne": "이 에이전트에게 보낼 메시지 1개가 기다리고 있습니다.",
+  "agents.kept.waiting": "이 에이전트에게 보낼 메시지 {count}개가 기다리고 있습니다.",
+  "agents.kept.handover": "인수인계를 기다리는 중",
   "agents.compaction.hide": "숨기기",
   "agents.compaction.line": "이 에이전트는 최근 3시간 중 {duration} 동안 대화를 압축하느라 작업하지 못했습니다.",
   "agents.compaction.action": "짧게 요약해 압축",
