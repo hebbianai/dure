@@ -474,9 +474,9 @@ mod tests {
                 .unwrap();
             assert!(prepared.initial_prompt_accepted);
             let line = prepared.request.command().last().unwrap();
-            let words = crate::shell_words::split(line).unwrap();
-            let end: Vec<_> = words.iter().map(String::as_str).collect();
-            assert!(end.ends_with(&last), "{words:?}");
+            // The start of the line sets the PATH, which only a shell can split.
+            let end = format!(" {}", crate::shell_words::join(last));
+            assert!(line.ends_with(&end), "{line}");
         }
     }
 
