@@ -415,7 +415,8 @@ impl SqliteDomainStore {
                 LEFT JOIN workflow_dispatches AS dispatch ON dispatch.dispatch_id = occurrence.dispatch_id
                 WHERE occurrence.schedule_id = ?1 AND occurrence.scheduled_for_ms IS NOT NULL
                   AND (occurrence.state = 'failed' OR dispatch.state = 'completed'
-                    OR (occurrence.state = 'started' AND json_type(occurrence.run_template_json, '$.agentPrompt') IS NOT NULL))
+                    OR (occurrence.state = 'started' AND CASE WHEN json_valid(occurrence.run_template_json)
+                        THEN json_type(occurrence.run_template_json, '$.agentPrompt') END IS NOT NULL))
                 ORDER BY occurrence.scheduled_for_ms DESC LIMIT -1 OFFSET 256
             )"#).bind(record.schedule_id.as_str()).execute(&mut *connection).await
                 .map_err(|e| map_sqlx("compact_finished_schedule_occurrences", e))?;

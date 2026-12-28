@@ -662,6 +662,51 @@ async fn deleted_schedule_cannot_admit_a_new_occurrence() {
 }
 
 #[tokio::test]
+async fn a_damaged_past_launch_does_not_keep_the_next_launch_pending() {
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let mut request = put_request();
+    request.expression = "* * * * *".into();
+    let id = store.put_schedule(&request, 0).await.unwrap().schedule_id;
+    store
+        .claim_schedule_occurrence(&id, 1, 60_000, "first", 60_000)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .finish_schedule_launch("first", Some("start-1"), None, 60_001)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE schedule_occurrences SET run_template_json = '{' WHERE idempotency_key = 'first'",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    store
+        .claim_schedule_occurrence(&id, 1, 120_000, "next", 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let next = store
+        .finish_schedule_launch("next", Some("start-2"), None, 120_001)
+        .await
+        .unwrap();
+    assert_eq!(next.launch_state, ScheduleLaunchStateV1::Started);
+    assert!(
+        store
+            .pending_schedule_occurrences(10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(occurrences_kept(&store, &id).await, 2);
+}
+
+#[tokio::test]
 async fn failed_occurrences_compact_without_reopening_old_admission() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("state.sqlite");
