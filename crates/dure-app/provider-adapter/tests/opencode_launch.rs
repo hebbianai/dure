@@ -134,3 +134,67 @@ fn opencode_accepts_fresh_and_exact_launch_plans() {
         std::fs::write(path, serde_json::to_vec(&plans).unwrap()).unwrap();
     }
 }
+
+#[cfg(unix)]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+#[cfg(unix)]
+#[test]
+fn opencode_checks_the_requested_session_before_starting_the_editor() {
+    use std::path::Path;
+
+    let root = tempfile::tempdir().unwrap();
+    let cli = root.path().join("opencode fixture");
+    fixture_executable::write_fixture_executable(
+        &cli,
+        r#"#!/bin/sh
+case "$1" in
+  session|export)
+    test "$*" = "$LOOKUP ses_saved" || exit 1
+    echo "private conversation"
+    ;;
+  *) printf '%s\n' "$@" ;;
+esac
+"#,
+    );
+    let hooks = dure_app::managed_hook_integration_v1(
+        "opencode",
+        root.path(),
+        Path::new("/opt/dure/hmux-runtime"),
+    )
+    .unwrap()
+    .unwrap();
+    let script = std::str::from_utf8(&hooks.files.last().unwrap().contents).unwrap();
+    let run = |lookup: &str, conversation, prompt| {
+        let plan = native_provider_launch_plan_with_initial_prompt(
+            &ProviderIdV1::new("opencode").unwrap(),
+            &ProviderPermissionModeV1::SkipPermissions,
+            None,
+            None,
+            conversation,
+            prompt,
+        )
+        .unwrap()
+        .unwrap();
+        Command::new("/bin/sh")
+            .args(["-c", script, "launcher"])
+            .arg(&cli)
+            .args(plan.arguments)
+            .env("LOOKUP", lookup)
+            .output()
+            .unwrap()
+    };
+    use NativeProviderConversationReference::{Exact, Fresh};
+    for lookup in ["export", "session export"] {
+        let saved = run(lookup, Exact("ses_saved"), None);
+        assert!(saved.status.success());
+        assert_eq!(saved.stdout, b"--auto\n--session\nses_saved\n");
+        let missing = run(lookup, Exact("ses_missing"), None);
+        assert!(!missing.status.success());
+        assert!(missing.stdout.is_empty());
+    }
+    let fresh = run("", Fresh, Some("--session"));
+    assert!(fresh.status.success());
+    assert_eq!(fresh.stdout, b"--auto\n--prompt=--session\n");
+}

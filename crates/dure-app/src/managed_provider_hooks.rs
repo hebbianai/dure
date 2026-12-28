@@ -479,17 +479,24 @@ pub fn managed_hook_integration_v1(
             (files, "managed-openclaude-launch.sh", script)
         }
         ("opencode" | "kilocode", None) => {
-            let launch = if provider == "opencode" {
-                &OPENCODE_LAUNCH
+            let (launch, before_launch) = if provider == "opencode" {
+                // OpenCode 2 creates a missing --session on the first turn.
+                // Its export command moved under `session` in 2.x.
+                let check = resume_check(
+                    "--session",
+                    "OpenCode",
+                    r#""$provider" session export "$argument" || "$provider" export "$argument""#,
+                );
+                (&OPENCODE_LAUNCH, check)
             } else {
-                &KILO_LAUNCH
+                (&KILO_LAUNCH, String::new())
             };
             let configuration =
                 json!({ "plugin": [file_url(&path(OPENCODE_PLUGIN_FILE))] }).to_string();
             // A value the person set stays theirs: that launch runs without
             // activity reporting rather than losing their settings.
             let script = format!(
-                "#!/bin/sh\nset -eu\nprovider=$1\nshift\nif [ -z \"${{{variable}:-}}\" ]; then\n  {variable}={}\n  export {variable}\nfi\nunset DURE_OPENCODE_REPORTER_PID\nexec \"$provider\" \"$@\"\n",
+                "#!/bin/sh\nset -eu\nprovider=$1\nshift\n{before_launch}if [ -z \"${{{variable}:-}}\" ]; then\n  {variable}={}\n  export {variable}\nfi\nunset DURE_OPENCODE_REPORTER_PID\nexec \"$provider\" \"$@\"\n",
                 quote(&configuration),
                 variable = launch.variable,
             );
