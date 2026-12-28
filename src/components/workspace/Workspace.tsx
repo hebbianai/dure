@@ -136,11 +136,14 @@ export const Workspace = memo(function Workspace({
   desktopId,
   active,
   frozen = false,
+  onReturnPopout,
 }: {
   desktopId: string;
   active: boolean;
   /** Mounted-but-frozen shell tier: hidden, no paint, non-terminal state preserved. */
   frozen?: boolean;
+  /** Return handler surfaced in pane headers when a popout window uses the OS caption. */
+  onReturnPopout?: () => void;
 }) {
   // 외관 > 분할 패널. 저장된 프리퍼런스에 아직 이 필드가 없을 수 있어(구버전
   // persist) 기본값으로 메운다.
@@ -556,6 +559,7 @@ export const Workspace = memo(function Workspace({
       frozen={frozen}
       presentationRoleStore={presentationRoleStore}
       commitLayout={commitPaneChange}
+      returnPopoutWindow={onReturnPopout}
     >
       {/* Inactive workspaces move off-screen so Dockview and non-terminal pane
           state remain mounted. Warm shells also keep their structured terminal
