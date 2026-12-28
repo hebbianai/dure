@@ -1,5 +1,5 @@
 //! Warns the leads of a host's live Runs, once per episode, when a volume
-//! holding their projects runs short of space ([`crate::storage_pressure`]).
+//! holding their projects runs short of space ([`dure_session_runtime::storage_pressure`]).
 //!
 //! Every few minutes the loop reads the free space of each volume holding a
 //! registered project. It scans folders only before sending a warning. The
@@ -21,6 +21,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dure_git_checkout::{GitCheckoutVolume, git_repository_identity, list_checkouts};
+use dure_session_runtime::storage_pressure::{
+    PressureChange, PressureEpisode, Reading, ReclaimableBuildOutputHint, SAMPLE_INTERVAL,
+    VolumePressure, warning_message_with_candidates,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::MissedTickBehavior;
@@ -30,10 +34,6 @@ use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
 use crate::run_links::{ChildRuntime, LinkedParent, RunLink, child_ended, child_runtime};
-use crate::storage_pressure::{
-    PressureChange, PressureEpisode, Reading, ReclaimableBuildOutputHint, SAMPLE_INTERVAL,
-    VolumePressure, warning_message_with_candidates,
-};
 use crate::store_upkeep::StoreUpkeep;
 use crate::{BackendDispatchError, ControlPlaneError, ServiceState, now_ms, projects_catalog};
 
