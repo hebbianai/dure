@@ -479,7 +479,9 @@ async fn leave_out_of_notices_on(
     Ok(changed.unwrap_or(false))
 }
 
-/// What [`leave_out_of_notices_on`] does, as writes of the caller's own.
+/// What [`leave_out_of_notices_on`] does, as writes of the caller's own: a
+/// notice given back with its first message gone asks it so, as nothing
+/// else says that any more.
 async fn put_together_again_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -903,7 +905,9 @@ pub(crate) async fn requeue_refused_on(
         }
         let first = AgentClientMessageIdV1::new(first)
             .map_err(|error| corrupt_identifier("requeued client_message_id", error))?;
-        leave_out_of_notices_on(connection, binding, Some(&first), at_ms).await?;
+        // The record that said so gave its place to the notice: what fails
+        // here fails this write, which is asked again.
+        put_together_again_on(connection, binding, Some(&first), at_ms).await?;
     } else {
         notice_waits_on(connection, binding, &queued, at_ms).await?;
     }
@@ -1091,11 +1095,13 @@ async fn unread_on(
             // messages again is not withdrawn with its first message: its
             // own second ID then says only that this message is gone
             // ([`leave_out_of_notices_on`]).
-            let notice = turn_effect_on(connection, session, message)
-                .await?
-                .is_some_and(|effect| gives_several_again(&effect.intent));
-            if unread.is_empty() && (notice || !withdrawn_on(connection, session, message).await?) {
-                break;
+            if unread.is_empty() {
+                let notice = turn_effect_on(connection, session, message)
+                    .await?
+                    .is_some_and(|effect| gives_several_again(&effect.intent));
+                if notice || !withdrawn_on(connection, session, message).await? {
+                    break;
+                }
             }
             continue;
         };
