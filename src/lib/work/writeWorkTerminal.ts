@@ -1,6 +1,5 @@
 import { agentBackendProfileId, agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { waitsForPerson } from "@/lib/agents/needsPerson";
 import { buildQuickDispatchPrompt, quickDispatchPromptByteLength } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
 import {
@@ -30,14 +29,18 @@ export function currentWorkTerminal({ profile, agentId }: { profile: string; age
 	return writesToWorkTerminal(agent) ? agent : undefined;
 }
 
+function displayState({ id }: TerminalAgent) {
+	return useAgentAttention.getState().displayStates[id] ?? useStore.getState().agentActivity[id];
+}
+
 function terminalRefusal(agent: TerminalAgent, text: string): WriteFirstOutcome | undefined {
-	const state = useAgentAttention.getState().displayStates[agent.id] ?? useStore.getState().agentActivity[agent.id];
+	const state = displayState(agent);
 	if (state === "exited") return { taken: false, notice: { reason: "terminal.ended" } };
-	// Enter could answer a question or approve a request in the terminal, or
-	// choose in the menu shown at a usage limit or a sign-in. A failed turn
-	// leaves the prompt free for the next message.
-	if (waitsForPerson(state) && state !== "error")
-		return { taken: false, notice: { reason: state === "blocked" || state === "input" ? "terminal.attention_pending" : "terminal.refused" } };
+	// Enter could answer a question or approve a request in the terminal. A
+	// failed turn or a usage limit may leave the prompt free: there the Host
+	// refuses the write only while a menu holds the keys.
+	if (state === "blocked" || state === "input")
+		return { taken: false, notice: { reason: "terminal.attention_pending" } };
 	// Submitting the message adds one byte for Enter.
 	if (quickDispatchPromptByteLength(text) + 1 > MAX_MANAGED_AGENT_INPUT_BYTES)
 		return { taken: false, notice: { reason: "terminal.too_long" } };
@@ -75,7 +78,10 @@ export async function writeWorkTerminal(
 	} catch (error) {
 		if (!agentInputNotWritten(error)) return { taken: false, notice: { reason: "terminal.unconfirmed" } };
 		const code = error instanceof Error && "code" in error ? error.code : undefined;
-		const reason = code === "hmux_input_draft_pending" ? "terminal.draft"
+		// The Host gives one code for the person's unsent text and for an open menu.
+		const state = displayState(agent);
+		const reason = code === "hmux_input_draft_pending"
+			? (state === "limit" || state === "signedOut" ? "terminal.menu" : "terminal.draft")
 			: code === "pane_changed" ? "terminal.changed" : "terminal.refused";
 		return { taken: false, notice: { reason } };
 	}

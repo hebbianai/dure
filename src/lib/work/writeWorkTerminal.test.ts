@@ -74,7 +74,7 @@ describe("Work's first message to a terminal agent", () => {
 		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "For the terminal", true, 0);
 	});
 
-	it.each(["working", "unknown", "error"] as const)("sends and arms completion when the agent state is %s", async (state) => {
+	it.each(["working", "unknown", "error", "limit", "signedOut"] as const)("sends and arms completion when the agent state is %s", async (state) => {
 		useAgentAttention.setState({ displayStates: { [agent.id]: state } });
 		change(place, () => ({ body: "Hello" }));
 		expect(await send()).toEqual({ taken: true, kept: false });
@@ -83,17 +83,30 @@ describe("Work's first message to a terminal agent", () => {
 	});
 
 	it.each([
-		["exited", "work.conversation.terminalEnded"],
-		["limit", "agents.nativeChat.error.refused"],
-		["signedOut", "agents.nativeChat.error.refused"],
-	] as const)("writes nothing and says why when the agent state is %s", async (state, reason) => {
+		["limit", "work.conversation.terminalMenu"],
+		["signedOut", "work.conversation.terminalMenu"],
+		["error", "agents.nativeChat.error.terminalDraft"],
+		["waiting", "agents.nativeChat.error.terminalDraft"],
+	] as const)("says what holds the terminal's keys when the Host refuses the write in state %s", async (state, reason) => {
+		const error = new ManagedAgentInputError("hmux_input_draft_pending", "held");
+		error.deliveryState = "not_written";
+		vi.mocked(input.sendHmuxAgentCommandInput).mockRejectedValue(error);
 		useAgentAttention.setState({ displayStates: { [agent.id]: state } });
+		change(place, () => ({ body: "Hello" }));
+		expect(await send()).toEqual({ taken: false, kept: false });
+		expect(draft()).toMatchObject({ body: "Hello", sending: false });
+		expect(noticeText(draft().notice!, undefined)).toBe(t(reason));
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
+	});
+
+	it("writes nothing to an ended session and says that it has ended", async () => {
+		useAgentAttention.setState({ displayStates: { [agent.id]: "exited" } });
 		change(place, () => ({ body: "Hello" }));
 		expect(await send()).toEqual({ taken: false, kept: false });
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(list.openWith).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ body: "Hello", sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t(reason));
+		expect(noticeText(draft().notice!, undefined)).toBe(t("work.conversation.terminalEnded"));
 	});
 
 	it.each(["before", "during"] as const)("keeps the whole draft if a question appears %s upload", async (when) => {
