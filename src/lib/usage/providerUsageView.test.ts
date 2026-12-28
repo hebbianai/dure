@@ -523,6 +523,35 @@ describe("the Codex usage view: notices", () => {
 });
 
 describe("the Codex usage view: limits", () => {
+	it("drops reset session limits while keeping the current Codex windows", () => {
+		const view = codex(
+			report({
+				codexAccounts: [codexAccount({
+					usage: usage({
+						usedPercent: 100,
+						resetsAt: NOW,
+						usedPercentWeekly: 34,
+						weeklyResetsAt: NOW + 86400,
+						rateLimits: [{
+							limitId: "codex_bengalfox",
+							limitName: "GPT-5.3-Codex-Spark",
+							usedPercent: 12,
+							resetsAt: NOW + 3600,
+							usedPercentWeekly: 100,
+							weeklyResetsAt: NOW - 60,
+						}],
+					}),
+				})],
+			}),
+			{ credentialId: "acc-a" },
+		);
+		expect(view.limits.map(({ id, pct }) => [id, pct])).toEqual([
+			["codex-weekly", 34],
+			["codex_bengalfox", 12],
+		]);
+		expect(view.pct).toBe(34);
+	});
+
 	it("shows the general budget's 5-hour and weekly windows beside each model's own limit", () => {
 		const view = codex(
 			report({
