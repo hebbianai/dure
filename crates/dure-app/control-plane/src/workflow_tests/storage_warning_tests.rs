@@ -223,31 +223,35 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
     .unwrap();
 
     let make_worktree = |name: &str| {
+        std::fs::create_dir_all(repository_root.join(".worktrees")).unwrap();
         let target = repository_root.join(".worktrees").join(name);
         let op = dure_app::OperationIdV1::new(format!("create-{name}")).unwrap();
-        let prepared = dure_git_checkout::prepare_git_checkout_creation(
+        let creation = dure_git_checkout::prepare_git_checkout_creation(
             &repository_root,
             &target,
             &op,
-            &dure_app::OperationIdV1::new(format!("owner-{name}")).unwrap(),
+            &["HEAD"],
         )
+        .unwrap()
+        .expect("a fresh path admits creation")
+        .admit()
         .unwrap();
         run_git(
             &repository_root,
-            &["worktree", "add", "-b", name, target.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-b",
+                name,
+                target.to_str().unwrap(),
+                "HEAD",
+            ],
         );
-        let instance = dure_git_checkout::capture_git_checkout_instance(
-            &dure_git_checkout::GitCheckoutCaptureRequestV1 {
-                repository_path: repository_root.to_string_lossy().into_owned(),
-                checkout_path: target.to_string_lossy().into_owned(),
-            },
-        )
-        .unwrap();
-        let registration = dure_app::GitCheckoutRegistrationV1 {
-            repository_path: repository_root.to_string_lossy().into_owned(),
-            instance: instance.clone(),
-        };
-        let _ = prepared.activate(&registration).unwrap();
+        creation.activate().unwrap();
+        let registration = dure_git_checkout::capture_git_checkout_registration(&target)
+            .unwrap()
+            .unwrap();
+        let instance = registration.instance.clone();
         dure_git_checkout::release_git_checkout_registration(
             &registration,
             &op,

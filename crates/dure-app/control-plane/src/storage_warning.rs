@@ -109,9 +109,7 @@ pub(crate) async fn auto_remove_tick(
     if !state.is_mutation_authority() {
         return Ok(0);
     }
-    let Some(dure_home) = state.projects_catalog_path.parent().map(Path::to_path_buf) else {
-        return Ok(0);
-    };
+    let dure_home = state.home.clone();
     let prefs = read_prefs(&dure_home);
     let enabled_keys: BTreeSet<String> = prefs
         .into_iter()

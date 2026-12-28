@@ -239,7 +239,7 @@ pub(crate) fn reclaim_membership(
 pub(crate) fn authority_ref_path(
     repository: &Path,
     instance: &GitCheckoutInstanceV1,
-) -> Option<PathBuf> {
+) -> Option<std::path::PathBuf> {
     let repository = TrustedLocator::parse(
         &path_string(repository, "repository path").ok()?,
         "repository path",

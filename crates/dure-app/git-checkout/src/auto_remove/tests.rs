@@ -6,11 +6,11 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dure_app_protocol::{GitCheckoutRegistrationV1, OperationIdV1};
+use dure_app_protocol::OperationIdV1;
 
 use super::*;
 use crate::{
-    capture_git_checkout_instance, prepare_git_checkout_creation,
+    capture_git_checkout_registration, prepare_git_checkout_creation,
     release_git_checkout_registration, scrub_git_environment,
 };
 
@@ -76,29 +76,28 @@ impl TestRepo {
     }
 
     fn created_worktree(&self, name: &str, release: bool) -> (PathBuf, GitCheckoutInstanceV1) {
+        fs::create_dir_all(self.root.join(".worktrees")).unwrap();
         let target = self.root.join(".worktrees").join(name);
         let op = OperationIdV1::new(format!("create-{name}")).unwrap();
-        let prepared = prepare_git_checkout_creation(
-            &self.root,
-            &target,
-            &op,
-            &OperationIdV1::new(format!("owner-{name}")).unwrap(),
-        )
-        .unwrap();
+        let creation = prepare_git_checkout_creation(&self.root, &target, &op, &["HEAD"])
+            .unwrap()
+            .expect("a fresh path admits creation")
+            .admit()
+            .unwrap();
         git(
             &self.root,
-            &["worktree", "add", "-b", name, target.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-b",
+                name,
+                target.to_str().unwrap(),
+                "HEAD",
+            ],
         );
-        let instance = capture_git_checkout_instance(&crate::GitCheckoutCaptureRequestV1 {
-            repository_path: self.root.to_string_lossy().into_owned(),
-            checkout_path: target.to_string_lossy().into_owned(),
-        })
-        .unwrap();
-        let registration = GitCheckoutRegistrationV1 {
-            repository_path: self.root.to_string_lossy().into_owned(),
-            instance: instance.clone(),
-        };
-        let _ = prepared.activate(&registration).unwrap();
+        creation.activate().unwrap();
+        let registration = capture_git_checkout_registration(&target).unwrap().unwrap();
+        let instance = registration.instance.clone();
         if release {
             release_git_checkout_registration(
                 &registration,
