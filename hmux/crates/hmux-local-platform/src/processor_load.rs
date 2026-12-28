@@ -39,7 +39,7 @@ impl ProcessorLoad {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn one_minute_load() -> Option<f64> {
     let mut load = [0.0_f64; 1];
     // SAFETY: getloadavg writes at most the explicitly supplied one f64.
@@ -47,7 +47,7 @@ fn one_minute_load() -> Option<f64> {
     (count == 1 && load[0].is_finite() && load[0] >= 0.0).then_some(load[0])
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), target_os = "android"))]
 fn one_minute_load() -> Option<f64> {
     None
 }

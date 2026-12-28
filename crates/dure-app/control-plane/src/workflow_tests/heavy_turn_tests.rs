@@ -1,4 +1,5 @@
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::time::{Duration, timeout};
 
 use super::*;
