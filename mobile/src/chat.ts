@@ -13,6 +13,7 @@
  * DOM or a computer; `chatView.ts` draws it.
  */
 
+import { isShutdownProvider } from "@/lib/agents/providerCatalog";
 import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
@@ -146,7 +147,7 @@ export function chatForReading(session: Partial<Pick<HubProbeSession, "agent_cha
 
 /** The backend offers Resume on one generation of a terminal agent. */
 export function resumableAgentId(session: RemoteSession & Partial<HubProbeSession>): string | undefined {
-  if (!session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
+  if (isShutdownProvider(session.provider_id) || !session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
       session.presentation?.restingSinceMs !== undefined || session.failure?.code !== "provider_exited" ||
       session.failure.terminal_epoch !== session.terminal_epoch) return undefined;
   return session.presentation?.agentId?.trim() || undefined;

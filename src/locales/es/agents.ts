@@ -966,6 +966,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.startTimedOut": "El agente no se ha iniciado en {minutes} minutos.",
 	"agents.quickDispatch.startTimedOutOn": "El agente no se ha iniciado en {host} en {minutes} minutos.",
 	"agents.startFailure.notOnWindows": "Los agentes de {label} todavía no pueden ejecutarse en Windows. En un servidor sí.",
+	"agents.startFailure.providerShutdown": "{provider} cerró el {date}. Elige otro agente.",
 	"agents.startFailure.general": "No se pudo iniciar el agente.",
 	"agents.startFailure.worktree": "No se pudo crear el worktree.",
 	"agents.startFailure.branchOpen": "No se pudo crear el worktree: la rama {branch} ya está abierta en otro worktree.",

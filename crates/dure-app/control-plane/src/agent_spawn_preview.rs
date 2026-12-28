@@ -83,6 +83,21 @@ pub(crate) fn unattended_interaction_preference(
     (!integration_missing).then_some(AgentSpawnInteractionPreferenceV1::NativeCli)
 }
 
+/// Refuse before resolving logins or recording a plan. Saved identities and
+/// completed receipts are still valid after their provider closes.
+pub(crate) fn require_active_provider(provider: &str) -> Result<(), BackendDispatchError> {
+    if let Some(message) = dure_provider_adapter::provider_shutdown_message(provider) {
+        return Err(
+            BackendDispatchError::terminal("agent_spawn_provider_unavailable")
+                .with_message(message)
+                .with_details(
+                    json!({"providerId": provider, "reasonCode": "provider_service_ended"}),
+                ),
+        );
+    }
+    Ok(())
+}
+
 pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
@@ -105,6 +120,7 @@ pub(crate) async fn preview_agent_spawn_at(
 ) -> Result<Value, BackendDispatchError> {
     let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
+    require_active_provider(incoming.provider_id.as_str())?;
     let names_account = incoming.execution_profile.is_some();
     let execution_profile = incoming
         .execution_profile
@@ -273,7 +289,9 @@ pub(crate) async fn preview_agent_spawn_at(
         if resolved.is_none() {
             return Err("agent_spawn_request_invalid".into());
         }
-        Some(provider::choose(state, &mut request, existing.as_ref()).await?)
+        let notice = provider::choose(state, &mut request, existing.as_ref()).await?;
+        require_active_provider(request.provider_id.as_str())?;
+        Some(notice)
     } else {
         None
     };

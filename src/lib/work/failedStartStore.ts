@@ -3,7 +3,7 @@
 // conversation's box show the same one and run its two ways out.
 import { create } from "zustand";
 import { providerRefusal, startStepSentence } from "@/lib/agents/startStepWords";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { errorMessage } from "@/lib/payloadGuards";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -91,7 +91,7 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 				const server = target.source === "ssh"
 					? directConversations().getState().sources.find((source) => source.profile === profileId)?.server ?? target.remote.host
 					: null;
-				showErrorToast(startStepSentence({ ...refusal, providerId: start.step?.providerId }, server, t));
+				showErrorToast(startStepSentence({ ...refusal, providerId: refusal.providerId ?? start.step?.providerId }, server, t, currentLang()));
 			} else showErrorToast(errorMessage(cause));
 			return false;
 		} finally {

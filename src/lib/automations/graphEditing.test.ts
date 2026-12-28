@@ -5,6 +5,7 @@ import {
 	defaultPositions,
 	dependencyEdges,
 	removeNode,
+	shutdownProvider,
 	updateNode,
 } from "./graphEditing";
 import { normalizeGraphLayouts } from "./graphPresentation";
@@ -22,6 +23,16 @@ const template = () =>
 	);
 
 describe("graph editing", () => {
+	it("finds a shutdown provider in a saved agent step without changing the graph", () => {
+		const { definition } = template();
+		const review = definition.nodes[1];
+		expect(shutdownProvider(definition)).toBeUndefined();
+		review.inputs.providerId = { kind: "literal", value: "codebuff" };
+		expect(shutdownProvider(definition)).toBe("codebuff");
+		expect(review.inputs.providerId.value).toBe("codebuff");
+		review.inputs.providerId = { kind: "literal", value: "codex" };
+		expect(shutdownProvider(definition)).toBeUndefined();
+	});
 	it("keeps a missing source visible after deletion, including through save and reopen", () => {
 		const edited = removeNode(template().definition, "collect");
 		const reopened = parseDefinition(JSON.parse(JSON.stringify(edited)));

@@ -1,3 +1,5 @@
+import { ACTIVE_PROVIDER_IDS, PROVIDERS, scheduledShutdownProvider } from "@/lib/agents/providerCatalog";
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import {
 	type AgentExecutionProfileV1,
 	parseAgentExecutionProfileV1,
@@ -310,6 +312,7 @@ export function saysWhyNotStarted({
 	blockedReason,
 }: ScheduleOccurrence): boolean {
 	if (launchState !== "failed" || !errorCode) return false;
+	if (providerShutdownMessage(scheduledShutdownProvider(errorCode))) return true;
 	const said = agentId === undefined ? START_FAILURES : PROMPT_FAILURES;
 	if (typeof said[errorCode] === "string") return true;
 	// A previous folder hold does not explain a failure after it was released.
@@ -386,6 +389,8 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
 	const { launchState, errorCode, blockedReason } = occurrence;
+	const ended = providerShutdownMessage(scheduledShutdownProvider(errorCode));
+	if (ended) return ended;
 	// A declined folder or a skipped run says more than "folder trust".
 	if (
 		launchState === "failed" &&
@@ -504,6 +509,8 @@ export function isScheduleDraftValid(draft: ScheduleDraft): boolean {
 	);
 }
 
+export const SCHEDULE_PROVIDERS = ACTIVE_PROVIDER_IDS.filter((id) => PROVIDERS[id].workflowDelegate);
+
 export function newScheduleDraft(): Extract<
 	ScheduleDraft,
 	{ runTemplate: ScheduleTemplate }
@@ -515,7 +522,7 @@ export function newScheduleDraft(): Extract<
 		timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
 		runTemplate: {
 			projectId: "",
-			providerId: "claude",
+			providerId: SCHEDULE_PROVIDERS[0],
 			prompt: "",
 		},
 	};

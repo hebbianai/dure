@@ -14,7 +14,7 @@ pub(crate) async fn drive_locked(
     drive_prepared(state, transition, None, cause)
         .await
         .map_err(|error| match error {
-            DriveError::FirstSetup(error) => error.code,
+            DriveError::Preflight(error) => error.code,
             DriveError::Failed(error) => error,
             // As it answered before: the registry's code.
             DriveError::Login(failure) => failure.error.code().to_string(),
@@ -25,7 +25,7 @@ pub(crate) async fn drive_locked(
 /// target login its preparation refused, kept whole so that a request which
 /// drives an admitted change says which check it waits on (#2662).
 pub(super) enum DriveError {
-    FirstSetup(Box<crate::BackendDispatchError>),
+    Preflight(Box<crate::BackendDispatchError>),
     Failed(String),
     Login(Box<crate::provider_credential_profile::ProviderCredentialLaunchFailureV1>),
 }
@@ -50,7 +50,7 @@ impl From<&str> for DriveError {
 impl From<DriveError> for crate::BackendDispatchError {
     fn from(error: DriveError) -> Self {
         match error {
-            DriveError::FirstSetup(error) => *error,
+            DriveError::Preflight(error) => *error,
             DriveError::Failed(error) => error.into(),
             DriveError::Login(failure) => {
                 let refused = Self::from(failure.error.code());
@@ -80,6 +80,13 @@ pub(super) async fn drive_prepared(
     // A previous backend may have admitted this change before it could
     // check first setup. Recheck before replay can stop the source.
     let intent = &transition.intent;
+    if transition.permits_target_effects()
+        || (transition.state == AgentRuntimeTransitionStateV1::Admitted
+            && !transition.target_is_deferred())
+    {
+        crate::agent_spawn_preview::require_active_provider(intent.target_provider_id().as_str())
+            .map_err(|error| DriveError::Preflight(Box::new(error)))?;
+    }
     if prepared_profile.is_none()
         && transition.state == AgentRuntimeTransitionStateV1::Admitted
         && let Some(error) = state
@@ -87,7 +94,7 @@ pub(super) async fn drive_prepared(
             .await
             .map_err(store_error)?
     {
-        return Err(DriveError::FirstSetup(Box::new(error)));
+        return Err(DriveError::Preflight(Box::new(error)));
     }
     // The stop or wake the target launched after, when launched here.
     let mut launched_at_ms = None;

@@ -1052,6 +1052,20 @@ describe("durable Run commands", () => {
       return { ...f, run, started, resume };
     }
 
+    it("refuses a shutdown provider by agent name before rehosting", async () => {
+      const f = rebootFixture();
+      f.runtime.receipt.providerId = "codebuff";
+      f.runtime.projectionContext.agent.providerId = "codebuff";
+      f.entry.providerId = "codebuff";
+      const report = await f.resume(true);
+      expect(f.started).toEqual([]);
+      expect(report.ok).toBe(false);
+      expect(formatRunsCommand(report)).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+      const shown = await collectRunsCommand({ ...f, opts: { rest: ["show", f.entry.name] } });
+      expect(formatRunsCommand(shown)).not.toContain("Recover:");
+      expect(formatRunsCommand(shown)).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
+    });
+
     it("resumes the saved conversation behind the Host-absence fence instead of dialing the dead Host", async () => {
       const f = rebootFixture();
       const report = await f.resume(true);

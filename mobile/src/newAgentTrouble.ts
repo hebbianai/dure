@@ -4,7 +4,7 @@ import { givingMessage } from "@/lib/work/startOutcome";
 import { FOLDER_WAITING, providerRefusal, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { element, glyph } from "./dom";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { UNPROVEN } from "./newAgentCloud";
 import { inProgress, type NewFailure, type NewResult } from "./newAgent";
 
@@ -27,7 +27,7 @@ export function newAgentRefusal(error: NewFailure, computer: string, providerId?
 	// An older computer may have sent an explanation with no details at all.
 	// The sentences name the computer, so they need one.
 	if (!step || !computer || (error.details === undefined && error.message !== error.code)) return { next: error.message };
-	return { next: startStepSentence({ ...step, providerId }, computer, t), details: startStepDetails(step) };
+	return { next: startStepSentence({ ...step, providerId: step.providerId ?? providerId }, computer, t, currentLanguage()), details: startStepDetails(step) };
 }
 
 /** `computer` is the name of the computer the agent was to start on. */
@@ -56,7 +56,7 @@ export function newAgentTrouble(
 		// Nothing failed: Home asks about the folder, as the computer does.
 		if (step.errorCode === FOLDER_WAITING) return { next: t("new.folderWaiting"), folderQuestion: receipt.operationId };
 		return {
-			said: startStepSentence(step, computer, t),
+			said: startStepSentence(step, computer, t, currentLanguage()),
 			next,
 			details: startStepDetails(step),
 		};

@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { useEffect } from "react";
 import { useCloudChoice, withCloudChoice } from "./useCloudChoice";
 import { useCloudEnvironments } from "./useCloudEnvironments";
@@ -49,7 +50,7 @@ export function useWorkNew(observe = true) {
 	const accounts = useStore((state) => state.accounts);
 	const hosts = useStore((state) => state.sshHosts);
 	const uiPrefs = useStore((state) => state.uiPrefs);
-	const preferred = uiPrefs.defaultProvider;
+	const preferred = uiPrefs.defaultProvider && isActiveProvider(uiPrefs.defaultProvider) ? uiPrefs.defaultProvider : undefined;
 	const activeAccounts = useStore((state) => state.activeAccounts);
 	const installed = useStore((state) => state.installedAgents);
 	const installedDetected = useStore((state) => state.installedAgentsDetected);

@@ -1,3 +1,4 @@
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import { Play, RefreshCw, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useManagedAgentRecoveryBarState } from "@/components/sessions/useManagedAgentRecoveryBarState";
@@ -268,6 +269,10 @@ export function ManagedAgentRecoveryBar({
 		});
 	};
 
+	const ended = providerShutdownMessage(provider);
+	if (ended && (visible || activity === "exited")) {
+		return <SessionMessage placement={placement} text={ended} />;
+	}
 	if (!agent || !binding || !visible) return fallback;
 	if (suspended) return null;
 	const conversationId =

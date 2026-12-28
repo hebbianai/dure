@@ -429,6 +429,10 @@ async fn load_or_admit(
         }
         // A move to another provider (#2857).
         let target_provider = body.provider_move_from(&source.provider_id).cloned();
+        let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
+        if activation != TargetActivation::Deferred {
+            crate::agent_spawn_preview::require_active_provider(provider.as_str())?;
+        }
         if cloud && target_provider.is_some() {
             return Err(cloud_move_refusal());
         }
@@ -506,7 +510,6 @@ async fn load_or_admit(
             source_already_stopped || activation.defers_target(),
         )?;
 
-        let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
         let profile = &target_execution_profile;
         let mode = body.target_interaction_profile;
         let wake = source_already_stopped || activation.wakes_after_stop();

@@ -1,3 +1,4 @@
+import { scheduledShutdownProvider, shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { validExecutionProfile } from "./agent-spawn-query.mjs";
 import { isProviderEffortSelection, isProviderModelSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
@@ -553,6 +554,8 @@ export function formatScheduleCommand(report) {
   }
   if (["dure.schedules.run_once", "dure.schedules.inspect"].includes(report.kind)) {
     const occurrence = report.occurrence;
+    const ended = shutdownRefusal(scheduledShutdownProvider(occurrence.errorCode));
+    if (ended && report.kind === "dure.schedules.run_once") return ended.message;
     const session = occurrence.runtime?.session;
     return `${occurrence.idempotencyKey} — ${occurrenceStatus(occurrence, report.source?.profileId)}${session ? `\nSession: ${session.sessionId}\nWorkspace: ${session.workspaceId}` : ""}${report.resultMarkdown == null ? "" : `\n\n${report.resultMarkdown}`}`;
   }
@@ -599,6 +602,8 @@ export function formatScheduleCommand(report) {
 function pauseLine(schedule, source) {
   if (!schedule.autoPause || schedule.deletedAtMs !== undefined) return "";
   const { reason, atMs } = schedule.autoPause;
+  const ended = shutdownRefusal(schedule.runTemplate?.providerId);
+  if (ended) return `\n${schedule.scheduleId} paused. ${ended.message}`;
   const resume = `dure schedule set ${schedule.scheduleId} --expected-revision ${schedule.revision} --enabled --backend ${source.profileId}`;
   return `\n${schedule.scheduleId} paused itself after 3 runs made no progress (${reasonWords(reason)}). Off since ${new Date(atMs).toISOString()}. Resume with ${resume}`;
 }
@@ -661,6 +666,8 @@ function promptStatus(occurrence, backendId) {
 /** One line on where an occurrence's launch, runtime and report stand. A
  * command it names for an agent that exists selects `backendId`. */
 export function occurrenceStatus(occurrence, backendId) {
+  const ended = shutdownRefusal(scheduledShutdownProvider(occurrence.errorCode));
+  if (ended) return ended.message;
   if (occurrence.agentId !== undefined) return promptStatus(occurrence, backendId);
   if (occurrence.run?.completed) return "Report received";
   const status = scheduleRuntimeStatus(occurrence.runtime);

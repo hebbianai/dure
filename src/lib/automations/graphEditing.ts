@@ -1,3 +1,4 @@
+import { isShutdownProvider } from "@/lib/agents/providerCatalog";
 import type {
 	ActionContract,
 	ActionRef,
@@ -9,6 +10,16 @@ import type {
 	WorkflowNode,
 	WorkflowRecord,
 } from "./graphContract";
+
+/** Only a literal is known before execution. The backend checks resolved inputs. */
+export function shutdownProvider(definition: WorkflowDefinition): string | undefined {
+	for (const node of definition.nodes) {
+		const binding = node.inputs.providerId;
+		if (node.action.actionId === "agent" && binding?.kind === "literal" && typeof binding.value === "string" && isShutdownProvider(binding.value)) {
+			return binding.value;
+		}
+	}
+}
 
 export function workflowDraft(record: WorkflowRecord): WorkflowDraft {
 	return {

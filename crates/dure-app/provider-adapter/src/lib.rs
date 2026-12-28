@@ -4,6 +4,9 @@
 //! resulting argv. Keeping the reviewed provider spellings here prevents
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
 pub mod claude_permission_mode;
 pub mod cli_channel;
 mod codex_account;
@@ -647,8 +650,24 @@ impl<'a> NativeProviderConversationReference<'a> {
     }
 }
 
+/// The catalog still identifies saved sessions, even when their provider
+/// can no longer start a process. Covers structured and native providers.
+pub fn provider_shutdown_message(id: &str) -> Option<&'static str> {
+    static ENDED: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        serde_json::from_str(env!("DURE_PROVIDER_SHUTDOWNS")).expect("provider shutdowns")
+    });
+    ENDED.get(id).map(String::as_str)
+}
+
+static ACTIVE_ADAPTERS: LazyLock<Vec<&NativeProviderAdapter>> = LazyLock::new(|| {
+    ADAPTERS
+        .iter()
+        .filter(|adapter| provider_shutdown_message(adapter.provider_id).is_none())
+        .collect()
+});
+
 pub fn reviewed_native_provider_ids() -> impl ExactSizeIterator<Item = &'static str> {
-    ADAPTERS.iter().map(|adapter| adapter.provider_id)
+    ACTIVE_ADAPTERS.iter().map(|adapter| adapter.provider_id)
 }
 
 pub fn native_provider_preflight_plan(
@@ -850,6 +869,9 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     conversation: NativeProviderConversationReference<'_>,
     initial_prompt: Option<&str>,
 ) -> Result<Option<AgentProviderLaunchPlanV1>, ExtensionFailureCodeV1> {
+    if provider_shutdown_message(provider_id.as_str()).is_some() {
+        return Err(failure("provider_service_ended"));
+    }
     let Some(adapter) = adapter(provider_id) else {
         return Ok(None);
     };
@@ -1130,8 +1152,9 @@ pub fn exact_uuid_identity(value: &str) -> bool {
 }
 
 fn adapter(provider_id: &ProviderIdV1) -> Option<&'static NativeProviderAdapter> {
-    ADAPTERS
+    ACTIVE_ADAPTERS
         .iter()
+        .copied()
         .find(|adapter| adapter.provider_id == provider_id.as_str())
 }
 
@@ -1612,7 +1635,7 @@ mod tests {
 
     #[test]
     fn every_reviewed_provider_has_one_preflight_plan() {
-        assert_eq!(reviewed_native_provider_ids().len(), 24);
+        assert_eq!(reviewed_native_provider_ids().len(), 23);
         for provider_id in reviewed_native_provider_ids() {
             assert!(native_provider_preflight_plan(&provider(provider_id)).is_some());
         }

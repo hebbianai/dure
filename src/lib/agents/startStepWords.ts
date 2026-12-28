@@ -3,7 +3,7 @@
 // step, else it is the general one. The step, the code and any evidence stay
 // out of it: `startStepDetails` has them, for a report. The desktop and the
 // phone share this table; each passes the `t` of its own catalogs.
-import { PROVIDERS } from "@/lib/agents/providerCatalog";
+import { PROVIDERS, providerShutdown } from "@/lib/agents/providerCatalog";
 import { isWindowsFilePath } from "@/lib/files/externalFileDrop";
 import { asRecord } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
@@ -213,7 +213,11 @@ function worktreeSentence({ errorCode, detail, branch }: StartStepFailure, t: Tr
 
 /** What a person reads about a step that failed on `hostName` (null for this
  *  computer). */
-export function startStepSentence(step: StartStepFailure, hostName: string | null, t: Translate): string {
+export function startStepSentence(step: StartStepFailure, hostName: string | null, t: Translate, language: string): string {
+	if (step.reasonCode === "provider_service_ended" || step.errorCode === "provider_service_ended") {
+		const ended = providerShutdown(step.providerId, language);
+		if (ended) return t("agents.startFailure.providerShutdown", ended);
+	}
 	const said = step.sentence ?? runtimeSentence(step, hostName, t);
 	if (said) return said;
 	const { stage, errorCode, providerId, cloud } = step;

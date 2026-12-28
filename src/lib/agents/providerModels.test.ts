@@ -308,3 +308,8 @@ describe("turn settings confirmation matching", () => {
 		expect(sameObservedTurnEffort("codex", "ultracode", "xhigh")).toBe(false);
 	});
 });
+
+it("offers no sign-in after shutdown on this computer or SSH", () => {
+	expect(catalogAllowsSignIn("codebuff", "not_signed_in")).toBe(false);
+	expect(catalogAllowsSignIn("codebuff", "not_signed_in", true)).toBe(false);
+});

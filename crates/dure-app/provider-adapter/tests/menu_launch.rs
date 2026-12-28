@@ -21,7 +21,6 @@ fn installed_menu_providers_deliver_the_first_turn_at_launch() {
         "qwen-code",
         "cline",
         "continue",
-        "codebuff",
         "kilocode",
         "mistral-vibe",
         "antigravity",
@@ -47,7 +46,7 @@ fn installed_menu_providers_deliver_the_first_turn_at_launch() {
                 goose_prompt.as_str()
             } else if matches!(
                 id,
-                "droid" | "cline" | "continue" | "codebuff" | "openclaude" | "command-code"
+                "droid" | "cline" | "continue" | "openclaude" | "command-code"
             ) {
                 framed.as_str()
             } else {
@@ -126,7 +125,6 @@ fn installed_clis_accept_interactive_first_turn_arguments() {
         "qwen-code",
         "cline",
         "continue",
-        "codebuff",
         "kilocode",
         "mistral-vibe",
         "antigravity",
@@ -171,7 +169,6 @@ fn positional_first_turn_text_cannot_become_a_cli_option() {
         "droid",
         "cline",
         "continue",
-        "codebuff",
         "mistral-vibe",
         "openclaude",
         "oh-my-pi",
@@ -193,7 +190,7 @@ fn positional_first_turn_text_cannot_become_a_cli_option() {
                 "--",
                 if matches!(
                     id,
-                    "droid" | "cline" | "continue" | "codebuff" | "openclaude" | "command-code"
+                    "droid" | "cline" | "continue" | "openclaude" | "command-code"
                 ) {
                     "\n--help"
                 } else {
@@ -452,5 +449,27 @@ fn claude_initial_prompt_never_rides_the_command_line() {
                 .as_str(),
             "initial_prompt_launch_unsupported"
         );
+    }
+}
+
+#[test]
+fn shutdown_removes_native_offers_and_refuses_fresh_and_exact_plans() {
+    let provider = ProviderIdV1::new("codebuff").unwrap();
+    assert!(!dure_provider_adapter::reviewed_native_provider_ids().any(|id| id == "codebuff"));
+    assert!(dure_provider_adapter::native_provider_preflight_plan(&provider).is_none());
+    for conversation in [
+        NativeProviderConversationReference::Fresh,
+        NativeProviderConversationReference::Exact("previous"),
+    ] {
+        let failure = native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            conversation,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(failure.as_str(), "provider_service_ended");
     }
 }

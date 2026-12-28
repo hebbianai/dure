@@ -2610,6 +2610,7 @@ async fn apply_agent_spawn_once(
     let observed = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     let mut locked_agent_ids = vec![observed.plan.agent_id.clone()];
     if agent_spawn_apply::requires_external_context(&observed) {
+        agent_spawn_preview::require_active_provider(observed.plan.request.provider_id.as_str())?;
         if let AgentSpawnWorktreePolicyV1::ExistingWorkspace { source } =
             &observed.plan.request.worktree
         {
@@ -4805,9 +4806,16 @@ async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+            match boxed_operation(|| {
+                agent_spawn_preview::preview_agent_spawn_at(state, &authority, &request.body, None)
+            })
+            .await
+            {
                 Ok(value) => Ok(value),
-                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
+                Err(error) if error.details.is_some() => Err(error),
+                Err(error) => {
+                    Err(agent_spawn_preview_failure(state, &request.body, error.message).await)
+                }
             }
         }
         "agent_spawn.apply" => {

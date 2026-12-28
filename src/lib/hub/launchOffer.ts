@@ -15,7 +15,7 @@
  * seat — one space and one project — and its id names that pair.
  */
 
-import { PROVIDERS } from "@/lib/agents/providerCatalog";
+import { isActiveProvider, PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { Provider } from "@/lib/agents/providerContracts";
 import type { AgentKind, LaunchTarget } from "@/lib/hub/launchOfferWire";
 import type { Project, Space, SshHostConfig } from "@/types";
@@ -100,7 +100,7 @@ export function buildLaunchOffer(input: LaunchOfferInput): {
 	const present = new Set(input.installedKinds);
 	return {
 		targets,
-		kinds: input.kinds.map((id) => ({
+		kinds: input.kinds.filter(isActiveProvider).map((id) => ({
 			id,
 			label: PROVIDERS[id]?.label ?? id,
 			installed: present.has(id),

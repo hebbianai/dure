@@ -1,3 +1,4 @@
+import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { type ProviderPreflight, providerPreflight } from "@/lib/ipc";
 import {
@@ -28,6 +29,7 @@ export async function requireProjectProvider(
 	provider: Provider,
 	options: { terminalEnv?: TerminalEnvironment; includeVersion?: boolean } = {},
 ): Promise<ProviderPreflight | undefined> {
+	requireActiveProvider(provider);
 	if (project.kind !== "local") return undefined;
 	const notHere = cannotRunHere(provider, { hostId: null });
 	if (notHere) throw new Error(notHere);

@@ -1,16 +1,16 @@
-import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
+import { ACTIVE_PROVIDER_IDS, isActiveProvider, PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { AccountUsageProfileInput, UsageRecentReport } from "@/lib/ipc";
 import { hasAccountReading } from "@/lib/usage/accountUsageSnapshots";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import type { AccountProfile } from "@/types";
 
 /** Providers whose accounts the app's periodic account usage check reads. */
-export const CHECKED_PROVIDERS: readonly UsageRefreshProvider[] = [
+export const CHECKED_PROVIDERS = ([
 	"codex",
 	"claude",
 	"antigravity",
 	"grok",
-];
+] as const satisfies readonly UsageRefreshProvider[]).filter(isActiveProvider);
 
 /** Providers whose default login the check never reads. Antigravity's is in
  * the person's keychain, which Dure never has agy use, so only Dure's own
@@ -38,7 +38,7 @@ export function usageProviders(
 	accounts: readonly AccountProfile[],
 	report: UsageRecentReport | null,
 ): UsageRefreshProvider[] {
-	return PROVIDER_IDS.filter(isCheckedProvider).filter(
+	return ACTIVE_PROVIDER_IDS.filter(isCheckedProvider).filter(
 		(provider) =>
 			(LISTED_ONCE_READ.has(provider)
 				? hasAccountReading(report, provider)

@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import type { Provider } from "@/types";
 
 /** The one place a "default agent" preference is turned into a provider.
@@ -11,9 +12,10 @@ import type { Provider } from "@/types";
  * than carrying their own literal fallback. */
 export function resolveDefaultProvider(
 	preferred: Provider | undefined,
-	available: readonly Provider[],
+	candidates: readonly Provider[],
 	installed?: readonly Provider[],
 ): Provider {
+	const available = candidates.filter(isActiveProvider);
 	if (preferred !== undefined && available.includes(preferred)) return preferred;
 	if (installed && installed.length > 0) {
 		const present = new Set(installed);

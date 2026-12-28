@@ -1,5 +1,7 @@
 /** Verified provider installers for onboarding; unknown targets stay unset. */
 
+import { requireActiveProvider } from "@/lib/agents/startStepFailure";
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import { cannotRunHere } from "@/lib/agents/windowsLimits";
@@ -74,7 +76,7 @@ export const NODE_NPM_INSTALL_GUIDE =
 
 /** Providers with a verified first-party install path. Onboarding derives its
  * rows from this catalog instead of maintaining a Claude/Codex special case. */
-export const INSTALLABLE_PROVIDER_IDS = [
+export const INSTALLABLE_PROVIDER_IDS = ([
 	"claude",
 	"codex",
 	"kimi",
@@ -84,7 +86,7 @@ export const INSTALLABLE_PROVIDER_IDS = [
 	"hermes",
 	"qwen-code",
 	"antigravity",
-] as const satisfies readonly Provider[];
+] as const satisfies readonly Provider[]).filter(isActiveProvider);
 
 /** Some Windows execution policies allow an exact uv-managed Python binary but
  * reject uv's minor-version directory junction. Pin the current Hermes Python
@@ -232,6 +234,7 @@ export function providerInstallCommand(
 	provider: Provider,
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ): string | undefined {
+	if (!isActiveProvider(provider)) return;
 	const commands = COMMANDS[provider];
 	const script = POSIX_PROVIDER_INSTALLERS[provider];
 	if (script && (platform === "macos" || platform === "linux")) {
@@ -261,6 +264,7 @@ export function providerInstallExecutionCommand(
 	command: string,
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ): string {
+	requireActiveProvider(provider);
 	const providerCommands = COMMANDS[provider];
 	const executionCommand =
 		providerCommands?.executionPlatforms?.[platform] ?? command;

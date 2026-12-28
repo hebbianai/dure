@@ -1,3 +1,5 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
+import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { askServerSignIn } from "@/components/agents/ServerSignInQuestion";
 import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
@@ -51,6 +53,7 @@ export function resumeEndedAgent(
 	agent: Agent,
 	panelId = `agent:${agent.id}`,
 ): Promise<unknown> {
+	requireActiveProvider(agent.provider);
 	if (managedAgentAwaitsFirstStart(agent))
 		return startAgentFirstSessionInPane(agent.id, panelId);
 	const chat = chatProfileOf(agent);
@@ -80,7 +83,7 @@ export function useEndedSessionRecovery(
 		close,
 	}: EndedSessionSurface,
 ): { readonly recovery: TerminalAttachRecovery; readonly signInRequired: boolean } {
-	const signInRequired = useExitedAtSignIn(agent);
+	const signInRequired = useExitedAtSignIn(agent) && isActiveProvider(agent.provider);
 	const accountName = useAgentAccountName(agent);
 	const continuation = useConversationContinuation(agent);
 	const projects = useStore((state) => state.projects);
@@ -91,7 +94,7 @@ export function useEndedSessionRecovery(
 	const conversationId = managedConversationId(agent) ?? "";
 	const resumable = canResumeEndedAgent(agent, projects) || (signInRequired && !conversationId && project !== undefined);
 	const panelId = paneId ?? `agent:${agent.id}`;
-	const awaitsFirstStart = managedAgentAwaitsFirstStart(agent);
+	const awaitsFirstStart = isActiveProvider(agent.provider) && managedAgentAwaitsFirstStart(agent);
 	const restingSinceMs = useAgentAttention((state) => state.restingSince[agent.id]);
 	const restart = useFinishAgentRestart(agent, paneId);
 	const recovery: TerminalAttachRecovery = {

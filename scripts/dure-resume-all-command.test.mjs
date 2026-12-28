@@ -232,3 +232,10 @@ describe("dure resume --all", () => {
     expect(text).toContain("  dup (88888888): conversation conv-3");
   });
 });
+
+it("skips shutdown providers without rehosting them", async () => {
+  const f = fixture({ old: { runtime: runtimeFor("old", { providerId: "codebuff" }), session: sessionFor("old", "stale_transport") } });
+  const report = await collectResumeAll(f);
+  expect(f.started).toEqual([]);
+  expect(formatResumeAll(report)).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
+});

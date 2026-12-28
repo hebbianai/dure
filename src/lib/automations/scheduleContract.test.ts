@@ -12,7 +12,7 @@ import {
 	withoutReport,
 	withScheduleInteractionPreference,
 } from "@/lib/automations/scheduleContract";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 
 const schedule = {
@@ -621,4 +621,18 @@ it("explains an Antigravity setup refusal in a scheduled run", () => {
 		errorCode: "antigravity_first_setup_open" });
 	expect(saysWhyNotStarted(failed)).toBe(true);
 	expect(occurrenceStatus(failed)).toContain("Antigravity");
+});
+
+it("keeps a shutdown schedule editable and explains its failed occurrence", () => {
+	const draft = startDraft({ ...schedule, runTemplate: { ...schedule.runTemplate, providerId: "codebuff" } });
+	expect(draft.runTemplate?.providerId).toBe("codebuff");
+	const failed = parseOccurrence({ ...occurrence, launchState: "failed", errorCode: "provider_service_ended.codebuff" });
+	const previous = currentLang();
+	try {
+		setLang("en");
+		expect(occurrenceStatus(failed)).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+		expect(saysWhyNotStarted(failed)).toBe(true);
+	} finally {
+		setLang(previous);
+	}
 });

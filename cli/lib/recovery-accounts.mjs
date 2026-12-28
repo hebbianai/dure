@@ -2,7 +2,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, const
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isAccountFolderEntryName, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
@@ -31,7 +31,7 @@ export const LOGIN_OBSERVATION_CAPABILITY = "account_recovery.login_observation.
 /** A backend that signs providers in on its own host with dure accounts add. */
 export const SIGN_IN_CAPABILITY = "provider_credential_profile.sign_in.v1";
 /** The providers such a backend signs in. */
-export const SIGN_IN_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].backendSignIn);
+export const SIGN_IN_PROVIDERS = ACTIVE_PROVIDER_IDS.filter((providerId) => PROVIDERS[providerId].backendSignIn);
 
 /** `words` as one English list: "a", "a or b", "a, b or c". */
 export function wordList(words, conjunction) {
@@ -541,7 +541,7 @@ function shellPath(path, homeDirectory) {
 
 /** The provider's own sign-in, pointed at each signed-out profile directory. */
 function signInLines({ providerId, accounts, environment, homeDirectory }) {
-  const provider = Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId] : undefined;
+  const provider = ACTIVE_PROVIDER_IDS.includes(providerId) ? PROVIDERS[providerId] : undefined;
   const signedOut = accounts.filter(({ signedIn, profileName }) => signedIn === false && profileName);
   if (!signedOut.length || !provider?.configEnv || !provider.loginCmd) return [];
   const accountsRoot = join(appRootDirectory(environment, homeDirectory), "accounts");
@@ -636,7 +636,7 @@ function addLine(providerIds, backendId, signsIn) {
   const register = (provider) => `dure accounts register ${provider} --dir NAME --backend ${backendId}`;
   if (providerIds.length === 1 || !signsIn) {
     const provider = providerIds.length === 1 ? providerIds[0] : "PROVIDER";
-    return signsIn && PROVIDERS[provider]?.backendSignIn
+    return signsIn && SIGN_IN_PROVIDERS.includes(provider)
       ? `Sign ${provider} in on this backend's host: dure accounts add ${provider} --backend ${backendId} (see dure accounts help)`
       : `Add a login signed in on this backend's host: ${register(provider)} (see dure accounts help)`;
   }

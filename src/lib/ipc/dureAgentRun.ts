@@ -6,7 +6,7 @@ import {
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
-import { START_STEP_FAILED } from "@/lib/agents/startStepFailure";
+import { providerShutdownMessage, START_STEP_FAILED } from "@/lib/agents/startStepFailure";
 import { providerRefusal, providerSetupWords, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
@@ -19,10 +19,7 @@ import {
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
-import {
-	isDureDomainIdV1,
-	isDureProviderConversationRefV1,
-} from "@/lib/ipc/dureProtocolIdentity";
+import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord as record } from "@/lib/payloadGuards";
 import { isGitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import type { HmuxManagedStopFenceV1, Provider } from "@/types";
@@ -134,7 +131,9 @@ export class DureAgentRunError extends Error {
 		readonly launchedRun?: DureAgentRunResultV1,
 	) {
 		const key = providerSetupWords(code, details?.reasonCode)?.ipc;
-		super(key ? t(key) : (projectRootRefusalMessage(code) ?? message));
+		const ended = details?.reasonCode === "provider_service_ended" && typeof details.providerId === "string"
+			? providerShutdownMessage(details.providerId) : undefined;
+		super(ended ?? (key ? t(key) : (projectRootRefusalMessage(code) ?? message)));
 		this.name = "DureAgentRunError";
 	}
 }

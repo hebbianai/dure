@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
@@ -114,7 +115,7 @@ export function AccountsPage({
 		: [];
 	const [tools, setTools] = useState<Provider>();
 	const withoutAgentRuns = accountsWithoutAgentRuns(registry, accounts);
-	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])];
+	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])].filter(isActiveProvider);
 	const cli = useProviderDetails(providers, !!embedded && local);
 	const [signedOut, setSignedOut] = useState<ReadonlySet<string>>(new Set());
 	const onIdentity = useMemo(

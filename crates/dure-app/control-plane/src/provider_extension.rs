@@ -512,28 +512,28 @@ fn provider_registry(
     structured_sessions: Arc<dyn StructuredSessionSource>,
 ) -> AgentProviderRegistry {
     let mut registry = AgentProviderRegistry::default();
-    register_provider(
-        &mut registry,
-        BundledAgentProvider::new(
-            "dure.bundled.codex",
-            "Dure bundled Codex provider",
-            "codex",
-            "codex",
-            Arc::clone(&integrations),
-            Arc::clone(&structured_sessions),
-        ),
-    );
-    register_provider(
-        &mut registry,
-        BundledAgentProvider::new(
+    for (provider, extension, name) in [
+        ("codex", "dure.bundled.codex", "Dure bundled Codex provider"),
+        (
+            "claude",
             "dure.bundled.claude",
             "Dure bundled Claude provider",
-            "claude",
-            "claude",
-            Arc::clone(&integrations),
-            Arc::clone(&structured_sessions),
         ),
-    );
+    ] {
+        if dure_provider_adapter::provider_shutdown_message(provider).is_none() {
+            register_provider(
+                &mut registry,
+                BundledAgentProvider::new(
+                    extension,
+                    name,
+                    provider,
+                    provider,
+                    Arc::clone(&integrations),
+                    Arc::clone(&structured_sessions),
+                ),
+            );
+        }
+    }
     register_provider(
         &mut registry,
         NativeAgentProviders::new(structured_sessions, integrations),
@@ -936,7 +936,7 @@ mod tests {
     #[test]
     fn every_reviewed_provider_resolves_through_one_registry() {
         let registry = test_local_agent_provider_registry();
-        assert_eq!(registry.provider_count(), 24);
+        assert_eq!(registry.provider_count(), 23);
         for (provider, executable) in [
             ("claude", "claude"),
             ("codex", "codex"),
