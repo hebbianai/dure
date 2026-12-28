@@ -725,13 +725,50 @@ fn serve_relayed_phone(
     if write_frame(&mut data, &hello).is_err() {
         return;
     }
-    match frame::read::<RelayAnswer, _>(&mut data, MAX_RELAY_FRAME_BYTES) {
-        Ok(RelayAnswer::Paired) => {}
-        _ => return,
+    #[cfg(not(windows))]
+    let accepted = matches!(
+        frame::read(&mut data, MAX_RELAY_FRAME_BYTES),
+        Ok(RelayAnswer::Paired)
+    );
+    #[cfg(windows)]
+    let accepted = paired(&mut data, &connection);
+    if !accepted {
+        return;
     }
 
     connection.allow(service.limits.pre_auth);
     (service.serve)(data, connection);
+}
+
+/// Winsock can leave an outstanding receive pending after shutdown on the
+/// registry's socket. Wait for room to read on the dial's own thread, where
+/// eviction and stop can wake it even halfway through the relay's frame.
+#[cfg(any(windows, test))]
+fn paired(data: &mut TcpStream, connection: &ConnectionRegistration) -> bool {
+    struct Answer<'a>(&'a mut TcpStream, &'a ConnectionRegistration);
+
+    impl std::io::Read for Answer<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                match self.0.read(bytes) {
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if !self.1.wait_for_answer(Duration::from_millis(10)) {
+                            return Err(std::io::ErrorKind::ConnectionAborted.into());
+                        }
+                    }
+                    result => return result,
+                }
+            }
+        }
+    }
+
+    if data.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let answer = frame::read(&mut Answer(data, connection), MAX_RELAY_FRAME_BYTES);
+    matches!(answer, Ok(RelayAnswer::Paired))
+        && connection.wait_for_answer(Duration::ZERO)
+        && data.set_nonblocking(false).is_ok()
 }
 
 /// A connection to the first of `endpoint`'s addresses that answers, with
@@ -1206,6 +1243,61 @@ mod tests {
         assert!(!dialled_within(Duration::from_millis(500)));
         service.declining.fetch_sub(1, Ordering::AcqRel);
         assert!(dialled_within(Duration::from_secs(20)));
+    }
+
+    /// Model a pending receive that shutdown on the registry handle never wakes.
+    /// Even a partial answer must give the worker back when its place is taken.
+    #[test]
+    fn a_quiet_dial_releases_its_worker_without_a_socket_wakeup() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let connect = || {
+            let dial = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            (dial, listener.accept().unwrap().0)
+        };
+        let (registered, _peer) = connect();
+        let (mut data, mut relay) = connect();
+        let connections = Arc::new(LiveConnections::new(Budget {
+            unproved: 1,
+            main: 0,
+            aside: 0,
+        }));
+        let first = connections.register(&registered, REGISTER_TIMEOUT).unwrap();
+        relay.write_all(&[0]).unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let answer = paired(&mut data, &first);
+            drop(first);
+            let _ = done.send(answer);
+        });
+        assert!(result.recv_timeout(Duration::from_millis(50)).is_err());
+        let (next, _next_peer) = connect();
+        let _second = connections.register(&next, REGISTER_TIMEOUT).unwrap();
+        assert_eq!(result.recv_timeout(Duration::from_secs(1)), Ok(false));
+        worker.join().unwrap();
+        assert_eq!(connections.len(), 1);
+    }
+
+    #[test]
+    fn a_split_pairing_answer_leaves_the_stream_blocking_for_tls() {
+        use std::io::Read as _;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut data = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut relay = listener.accept().unwrap().0;
+        let connections = Arc::new(LiveConnections::default());
+        let connection = connections.register(&data, REGISTER_TIMEOUT).unwrap();
+        let answer = frame::encode(&RelayAnswer::Paired, MAX_RELAY_FRAME_BYTES).unwrap();
+        relay.write_all(&answer[..1]).unwrap();
+        let worker = std::thread::spawn(move || {
+            assert!(paired(&mut data, &connection));
+            let mut byte = [0];
+            data.read_exact(&mut byte).unwrap();
+            byte
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        relay.write_all(&answer[1..]).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        relay.write_all(&[42]).unwrap();
+        assert_eq!(worker.join().unwrap(), [42]);
     }
 
     /// Every thread serves someone who can't be let go. The next callers are told

@@ -746,6 +746,39 @@ impl Drop for ConnectionRegistration {
 }
 
 impl ConnectionRegistration {
+    /// Wait at most `pause` before trying the relay again. Registration and
+    /// stop notify this same condition under the lock, so neither wake is lost.
+    #[cfg(any(windows, test))]
+    pub(super) fn wait_for_answer(&self, pause: std::time::Duration) -> bool {
+        let registry = &self.registry;
+        let entries = registry
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let remaining = |entries: &[LiveConnection]| {
+            if registry.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            let entry = entries
+                .iter()
+                .find(|entry| entry.id == self.id && !entry.let_go)?;
+            entry
+                .deadline?
+                .checked_duration_since(std::time::Instant::now())
+        };
+        let Some(left) = remaining(&entries) else {
+            return false;
+        };
+        if pause.is_zero() {
+            return true;
+        }
+        let (entries, _) = registry
+            .changed
+            .wait_timeout(entries, pause.min(left))
+            .unwrap_or_else(|error| error.into_inner());
+        remaining(&entries).is_some()
+    }
+
     /// Give the connection `budget` from now in place of the deadline it had, unless
     /// it is ending.
     pub(super) fn allow(&self, budget: std::time::Duration) {
