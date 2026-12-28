@@ -213,23 +213,12 @@ async fn all_settled(
         return Ok(unknown);
     };
     let id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
-    let check = |seqs, posted| settled(state, opened, &row.conversation, &id, seqs, posted);
-    // One they deleted says nothing, as the conversation says nothing under
-    // it: the reading goes on with what they wrote before it.
-    let there = opened
-        .reply_inputs(
-            row.conversation.clone(),
-            newest.seq.saturating_sub(1),
-            Range::Before(newest.seq.saturating_add(1)),
-            1,
-        )
-        .await
-        .map_err(personal_error)?;
-    let mut since = if there.is_empty() {
-        Since::default()
-    } else {
-        check(vec![newest.seq], 0).await?
+    let check = |seqs, posted, deleted| {
+        settled(state, opened, &row.conversation, &id, seqs, posted, deleted)
     };
+    let stands = opened.input_stands(row.conversation.clone(), newest.seq);
+    let deleted = !stands.await.map_err(personal_error)?;
+    let mut since = check(vec![newest.seq], 0, deleted).await?;
     if since.unconfirmed {
         return Ok(since);
     }
@@ -256,7 +245,7 @@ async fn all_settled(
             .await
             .map_err(personal_error)?;
         let seqs = earlier.iter().map(|message| message.seq).collect();
-        let more = check(seqs, reply.posted).await?;
+        let more = check(seqs, reply.posted, false).await?;
         since.waits |= more.waits;
         since.received |= more.received;
         since.unconfirmed |= more.unconfirmed;
@@ -268,6 +257,11 @@ async fn all_settled(
 /// What the records say of the messages `seqs`. One whose delivery nothing
 /// tells of waits, and one the person took back waits for nothing. None is
 /// unconfirmed that the agent has written after: `posted` is its newest post.
+///
+/// Of ones the person `deleted` the row says one thing only, as the
+/// conversation says nothing under them: that they wait, while they are
+/// still on their way to the agent. That is one handed on before it was
+/// deleted, which the agent has not taken and nobody took back.
 async fn settled(
     state: &ServiceState,
     opened: &Opened,
@@ -275,6 +269,7 @@ async fn settled(
     agent: &AgentIdV1,
     seqs: Vec<u64>,
     posted: u64,
+    deleted: bool,
 ) -> Result<Since, BackendDispatchError> {
     let count = seqs.len();
     let deliveries = opened
@@ -282,7 +277,7 @@ async fn settled(
         .await
         .map_err(personal_error)?;
     let mut since = Since {
-        waits: deliveries.len() != count,
+        waits: !deleted && deliveries.len() != count,
         ..Since::default()
     };
     for delivery in deliveries {
@@ -290,9 +285,14 @@ async fn settled(
             since.waits = true;
             continue;
         }
+        // The route gives nobody a deleted message that it had not handed
+        // on. A start's first message is its Host's to type either way.
+        let handed =
+            delivery.state == DeliveryState::Taken || agent_start::is_note_delivery(&delivery.id);
         match has(state, opened, agent, &delivery).await? {
-            Has::Yes => since.received = true,
-            Has::Unconfirmed => since.unconfirmed |= delivery.seq > posted,
+            Has::Yes => since.received |= !deleted,
+            Has::Unconfirmed => since.unconfirmed |= !deleted && delivery.seq > posted,
+            Has::No if deleted && !handed => {}
             Has::No => {
                 let ids = mention_ids(&opened.organization, &delivery.id);
                 let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;

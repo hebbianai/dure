@@ -171,6 +171,22 @@ impl Opened {
             .await
     }
 
+    /// Whether the person's message `seq` is still there: they have not
+    /// deleted it.
+    pub(crate) async fn input_stands(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<bool, PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| {
+            facts
+                .message(&conversation, seq)
+                .is_some_and(|m| m.author == person && m.deleted_at_ms.is_none())
+        })
+        .await
+    }
+
     /// The person's unanswered messages in one page. A partial automatic
     /// reply can itself fall after the cutoff, so skip the agent's posts.
     pub(crate) async fn reply_inputs(

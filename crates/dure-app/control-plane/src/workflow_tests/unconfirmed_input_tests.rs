@@ -375,37 +375,69 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
 
 /// What the person deleted says nothing in the list, as the conversation
 /// says nothing under it. The row read the delivery of the conversation's
-/// newest message whatever had become of that message, and kept saying that
-/// it waits, or that nobody knows whether it arrived, of one that was gone
-/// (#3633). What they wrote before it still counts.
+/// newest message whatever had become of that message. It kept saying that
+/// nobody knows whether it arrived, on top and counted, or that it waits,
+/// of one that was gone (#3633). One thing the row still says of such a
+/// message: that it waits, while it is still on its way to the agent.
 #[tokio::test]
 async fn the_work_list_says_nothing_of_a_message_the_person_deleted() {
     let listed = Listed::working().await;
     let chat = &listed.chat;
     let binding = &chat.conversation.binding;
-    // One that waits in the agent's queue, taken back.
-    listed.write("waits").await;
-    assert_eq!(listed.says().await, [false; 3]);
-    listed.delete(listed.newest().await).await;
-    assert_eq!(listed.says().await, [false, false, true]);
-
     // One whose hand-over got no answer.
     listed.write("first").await;
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
     chat.provider.unanswered.store(true, Ordering::SeqCst);
     let drained = chat.state.agent_conversations.start_queued_turn(binding);
     assert!(drained.await.is_err());
-    let first = listed.newest().await;
     assert_eq!(listed.says().await, [true, false, false]);
-    // A later one that waits, taken back: the first one's word stays.
+    listed.delete(listed.newest().await).await;
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One the route had not handed on is given to nobody.
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    let post = personal::post(&listed.dm, TEXT, "not-handed");
+    personal::command(&chat.state, None, &post).await.unwrap();
+    assert_eq!(listed.says().await, [false; 3]);
+    listed.delete(listed.newest().await).await;
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One in the agent's queue is still on its way there: the row says that
+    // it waits, until the agent has it.
+    listed.write("queued").await;
+    listed.delete(listed.newest().await).await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [false; 3]);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert_eq!(listed.says().await, [false, false, true]);
+}
+
+/// What the person wrote before a message they deleted still counts: the
+/// row goes on saying that nobody knows whether the earlier one arrived.
+#[tokio::test]
+async fn the_work_list_reads_on_behind_a_message_the_person_deleted() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    listed.write("first").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
     chat.provider.unanswered.store(false, Ordering::SeqCst);
     chat.provider.lacks_steering.store(true, Ordering::SeqCst);
     listed.write("second").await;
     listed.delete(listed.newest().await).await;
     assert_eq!(listed.says().await, [true, false, false]);
-    // The first one deleted too: nothing of theirs is left to speak of.
-    listed.delete(first).await;
-    assert_eq!(listed.says().await, [false, false, true]);
+    // The agent has the deleted one by now: still the earlier one's word.
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert_eq!(listed.says().await, [true, false, false]);
 }
 
 /// The row says it too of a message its provider took and ended without
