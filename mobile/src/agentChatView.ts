@@ -42,13 +42,11 @@ import {
   agentChatProviderExited,
   agentChatResponding,
   applyTimelineAnswer,
-  choose,
   lastTurnFailure,
   standingFailure,
   mergeOlder,
   phoneResends,
   pollDelay,
-  questionAnswers,
   shownItems,
   timelineFailure,
   toolRunCall,
@@ -62,12 +60,11 @@ import { openedDiffs } from "./agentChatFiles";
 import { limitResetsText } from "./agentRowText";
 import {
   addPermissionAnswers,
-  hasOptionDescriptions,
   permissionRules,
   permissionTitle,
-  questionOptionButton,
   sendAgentChatAnswer,
 } from "./agentChatPending";
+import { type QuestionDraft, questionCard } from "./agentChatQuestionCard";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
 import type { CopyText } from "./chatCodeBlock";
 import { chatStatusClock, compactionCaption, type LiveTurn, workingWords } from "./workingTurn";
@@ -207,7 +204,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   /** Hold the watch while the chat is shown and usable. */
   const holdWatch = () => watcher?.hold(visible && !disposed ? "conversation" : undefined);
   /** Per pending question card: chosen options and own words, by question. */
-  const drafts = new Map<string, { selections: ReadonlySet<number>[]; others: string[] }>();
+  const drafts = new Map<string, QuestionDraft>();
   /** The connectors whose page was opened from here, by request. */
   const opened = new Set<string>();
   const diffs = openedDiffs();
@@ -372,6 +369,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const followStatus = chatStatusClock(status);
   const paintStatus = (turn: true | LiveTurn | undefined) => {
     const parts: Node[] = [];
+    let compacting = false;
     if (fallback) {
       parts.push(element("span", undefined, t(AGENT_CHAT_FALLBACK_TEXT[fallback])));
       const retry = element("button", "chat__meta-action", t("chat.retry"));
@@ -389,6 +387,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else if (!timeline) {
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
     } else if (typeof turn === "object" && turn.compactingSinceMs !== undefined) {
+      compacting = true;
       parts.push(loader(12), workingWords(turn));
     } else if (typeof turn === "object" && turn.heavyTurnWait !== undefined) {
       parts.push(workingWords(turn));
@@ -400,6 +399,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);
+    load.compactingShown(compacting);
     status.hidden = parts.length === 0;
     followStatus(visible && !disposed);
   };
@@ -461,76 +461,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     return card;
   };
 
-  const questionCard = (pending: AgentChatPending & { kind: "question" }) => {
-    const draft = drafts.get(pending.request_id) ?? {
-      selections: pending.questions.map(() => new Set<number>()),
-      others: pending.questions.map(() => ""),
-    };
-    drafts.set(pending.request_id, draft);
-    const card = element("div", "agent-chat__card");
-    const submit = element("button", "pair-button pair-button--solid", t("agentChat.question.submit"));
-    submit.type = "button";
-    const ready = () => questionAnswers(pending.questions, draft.selections, draft.others);
-    const refreshSubmit = presses.wire(
-      submit,
-      pending.request_id,
-      () => answering !== undefined || ready() === undefined,
-      () => {
-        const answers = ready();
-        if (!answers) return;
-        void answer(pending, { kind: "question", answers });
-      },
-    );
-    pending.questions.forEach((question, index) => {
-      if (question.header) card.append(element("p", "agent-chat__card-hint", question.header));
-      card.append(
-        withMessageLang(element("p", "agent-chat__card-title", question.question), question.question),
-      );
-      const described = hasOptionDescriptions(question.options);
-      const options = element(
-        "div",
-        described ? "agent-chat__options agent-chat__options--described" : "agent-chat__options",
-      );
-      const other = question.allow_other ? element("input", "agent-chat__other") : undefined;
-      question.options.forEach((option, optionIndex) => {
-        const button = questionOptionButton(option, "agent-chat");
-        const selected = draft.selections[index]?.has(optionIndex) === true;
-        button.setAttribute("aria-pressed", String(selected));
-        presses.wire(button, pending.request_id, () => false, () => {
-          if (other) {
-            other.value = "";
-            draft.others[index] = "";
-          }
-          draft.selections[index] = choose(draft.selections[index], optionIndex, question.multi_select);
-          for (const [other, node] of [...options.children].entries()) {
-            node.setAttribute("aria-pressed", String(draft.selections[index]?.has(other) === true));
-          }
-          refreshSubmit();
-        });
-        options.append(button);
-      });
-      card.append(options);
-      if (other) {
-        other.type = question.is_secret ? "password" : "text";
-        other.placeholder = t("agentChat.question.other");
-        other.value = draft.others[index] ?? "";
-        other.addEventListener("input", () => {
-          draft.others[index] = other.value;
-          if (other.value && draft.selections[index]?.size) {
-            draft.selections[index] = new Set();
-            for (const node of options.children) node.setAttribute("aria-pressed", "false");
-          }
-          refreshSubmit();
-        });
-        card.append(other);
-      }
-    });
-    const actions = element("div", "agent-chat__card-actions");
-    actions.append(submit);
-    card.append(actions);
-    return card;
-  };
-
   /** Opening the page answers nothing: the provider tries the tool again at
    * the answer, so that waits until the person says they are done. */
   const reconnectCard = (pending: AgentChatPending & { kind: "reconnect" }) => {
@@ -585,7 +515,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     diffs.keep(ids);
     const cardFor = (request: AgentChatPending) => {
       if (request.kind === "permission") return permissionCard(request);
-      if (request.kind === "question") return questionCard(request);
+      if (request.kind === "question") return questionCard(request, drafts, presses, answering, answer);
       if (request.kind === "reconnect") return reconnectCard(request);
       const card = element("div", "agent-chat__card");
       card.append(element("p", "agent-chat__card-title", t("agentChat.pending.elsewhere")));

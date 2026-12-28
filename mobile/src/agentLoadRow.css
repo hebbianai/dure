@@ -4,7 +4,10 @@
 
 .agent-load {
   display: grid;
-  flex: none;
+  min-height: 0;
+  max-height: calc(var(--app-viewport-height, 100dvh) * 0.45);
+  overflow-y: auto;
+  grid-auto-rows: max-content;
   grid-template-columns: minmax(0, 1fr) 44px;
   align-items: center;
   gap: 6px 4px;
@@ -17,6 +20,11 @@
 .agent-load p {
   grid-column: 1 / -1;
   margin: 0;
+}
+
+.agent-load p:lang(ko),
+.agent-load-sheet .sheet__note:lang(ko) {
+  line-height: 1.5;
 }
 
 .agent-load .pair-button {
@@ -37,6 +45,14 @@
   min-height: 44px;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.agent-load-sheet .sheet__panel {
+  outline: none;
+}
+
+.agent-load-sheet .sheet__panel > * {
+  flex: none;
 }
 
 .agent-load-sheet .sheet__note {

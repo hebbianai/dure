@@ -426,6 +426,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     if (drawn === statusDrawn) return;
     statusDrawn = drawn;
     const parts: Node[] = [];
+    let compacting = false;
     const say = (text: string) => parts.push(element("span", undefined, t(text)));
     if (fallback) {
       say(FALLBACK_TEXT[fallback]);
@@ -444,6 +445,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       parts.push(loader(12));
       say("chat.loading");
     } else if (runtime?.compactingSinceMs !== undefined) {
+      compacting = true;
       parts.push(loader(12), workingWords({ compactingSinceMs: runtime.compactingSinceMs, turnClock: turnClock(now(), now) }));
     } else if (state === "working") {
       parts.push(loader(12));
@@ -454,6 +456,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       say("chat.empty");
     }
     status.replaceChildren(...parts);
+    load.compactingShown(compacting);
     status.hidden = parts.length === 0;
     followStatus(visible && !disposed);
   };
@@ -542,8 +545,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
     composerNote.hidden = text === "";
     // Set only when it changes: the line is read out as it changes.
     if (composerNote.textContent !== text) composerNote.textContent = text;
-    const waits = text === "" && !queued && sendWaits(runtime, admission());
-    frame.showHint(waits ? t("chat.composer.waits") : undefined);
+    if (text) frame.showHint(undefined);
+    else if (load.moving() && attached().length) frame.showHint(t("agents.handover.pictures"));
+    else frame.showHint(!queued && sendWaits(runtime, admission()) ? t("chat.composer.waits") : undefined);
   };
 
   /** The last answer, with the computer's clock its times are on. */

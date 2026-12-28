@@ -594,6 +594,27 @@ describe("the chat view", () => {
       );
     });
 
+    it("shows the compaction row only when the terminal status is not saying it", async () => {
+      const { container, controller } = open({
+        load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+        watch: async (_, read) => {
+          read({ agent_load_v1: true, agent_load: {
+            can_handover: false, can_compact: false, handover: { episode: "job", state: "compacting" },
+          } });
+          return () => {};
+        },
+      });
+      controller.observe(runtime({ compactingSinceMs: 1 }));
+      controller.setVisible(true);
+      const line = t("common.compactingConversation");
+      expect(container.querySelector(".agent-load")?.textContent).toBe(line);
+      await flush();
+      expect(container.querySelector(".chat__status")?.textContent).toContain(line);
+      expect(container.querySelector(".agent-load:not([hidden])")).toBeNull();
+      controller.observe(runtime());
+      expect(container.querySelector(".agent-load:not([hidden])")?.textContent).toBe(line);
+    });
+
     it("uses the compaction clock for a manual compaction at rest and during a turn", async () => {
       const { container } = open({ now: () => 3 * MINUTE });
       controller?.setVisible(true);
@@ -2019,6 +2040,49 @@ describe("following a server's transcript as a stream (#2006)", () => {
 describe("pictures with a prompt", () => {
   const shot: PromptPicture = { id: "shot", mediaType: "image/png", dataB64: "iVBORw0K" };
   const tray = (container: HTMLElement) => container.querySelectorAll(".chat__pictures img");
+
+  it.each(["picture", "handover"])("explains why a picture waits until the %s goes away", async (remove) => {
+    let clear!: () => void;
+    const { controller, container } = open({
+      pictures: "offered", load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+      watch: async (_, read) => {
+        clear = () => read({ agent_load_v1: true, agent_load: null });
+        read({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "job", state: "writing" },
+        } });
+        return () => {};
+      },
+    });
+    controller.restore({ episode: "previous", text: "check", pictures: [shot], held: [] });
+    controller.observe(runtime());
+    controller.setVisible(true);
+    await flush();
+    const hint = container.querySelector<HTMLElement>(".chat__hint")!;
+    const send = container.querySelector<HTMLButtonElement>(".chat__send")!;
+    expect(send.disabled).toBe(true);
+    expect(hint.textContent).toBe("Pictures can be sent once the new conversation has started.");
+    expect(hint.hidden).toBe(false);
+    if (remove === "picture") container.querySelector<HTMLButtonElement>(".chat__picture-remove")!.click();
+    else clear();
+    expect(hint.hidden).toBe(true);
+    expect(send.disabled).toBe(false);
+  });
+
+  it("keeps a returned prompt warning ahead of the handover picture hint", () => {
+    saveReturnedDraft(localStorage, key, "check", "identity_changed", [shot]);
+    const { controller, container } = open({
+      pictures: "offered", load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+      watch: async (_, read) => {
+        read({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "job", state: "waiting" },
+        } });
+        return () => {};
+      },
+    });
+    controller.setVisible(true);
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.identityChanged"));
+    expect(container.querySelector<HTMLElement>(".chat__hint")?.hidden).toBe(true);
+  });
 
   it("sends pictures given back with their words, and shows them until a read shows the message", async () => {
     saveReturnedDraft(localStorage, key, "look", "identity_changed", [shot]);

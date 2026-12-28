@@ -5,6 +5,7 @@ import { type AgentLoadNotice, newContextPress, sendContextRequest } from "./age
 import { type LoadChoice, type LoadState, chooseLoad, finishLoad, handingOver, loadDisplay, receiveLoad } from "./agentLoadState";
 import iconX from "./assets/icon-x.svg";
 import { element, glyph, sheetShell } from "./dom";
+import { enter } from "./enterMotion";
 import { type AgentLoadPort, createHandoverFollow } from "./handoverFollow";
 import { currentLanguage, t } from "./i18n";
 
@@ -48,6 +49,11 @@ export function createAgentLoadRow(
 ) {
   const node = element("section", "agent-load");
   node.hidden = true;
+  const line = element("p");
+  line.setAttribute("role", "status");
+  let controlsDrawn: string | undefined;
+  let questionDrawn: string | undefined;
+  let compacting = false;
   let state: LoadState = {};
   let pending = false;
   let sheet: HTMLElement | undefined;
@@ -79,55 +85,80 @@ export function createAgentLoadRow(
     draw();
   }
 
+  const button = (choice: LoadChoice, label: string) => {
+    const close = choice === "dismiss";
+    const control = element("button", close ? "icon-tap" : "pair-button pair-button--outline");
+    control.type = "button";
+    control.disabled = !!state.sending;
+    if (close) {
+      control.setAttribute("aria-label", label);
+      control.append(glyph(iconX, 18));
+    } else control.textContent = label;
+    control.addEventListener("click", () => {
+      // A detached control belonged to a different question or episode.
+      if (node.contains(control) || sheet?.contains(control)) void choose(choice);
+    });
+    return control;
+  };
+
   function draw() {
     keyboard.disconnect();
-    sheet?.remove();
-    sheet = undefined;
-    release?.();
-    release = undefined;
     if (state.load?.line && !state.load.handover) {
       keyboard.observe(document.documentElement, { attributes: true, attributeFilter: ["data-keyboard"] });
     }
     const row = loadDisplay(state, pending, document.documentElement.dataset.keyboard === "on");
-    node.replaceChildren();
-    node.hidden = !row;
-    node.inert = !!row && !!state.question;
-    if (!row) {
+    if (!row || (row.kind === "compacting" && compacting)) {
       if (state.question) state = { ...state, question: undefined };
+      drawQuestion();
+      if (!node.hidden) {
+        node.hidden = true;
+        node.replaceChildren();
+        controlsDrawn = undefined;
+      }
       return;
     }
 
-    const button = (choice: LoadChoice, label: string) => {
-      const close = choice === "dismiss";
-      const control = element("button", close ? "icon-tap" : "pair-button pair-button--outline");
-      control.type = "button";
-      control.disabled = !!state.sending;
-      if (close) {
-        control.setAttribute("aria-label", label);
-        control.append(glyph(iconX, 18));
-      } else control.textContent = label;
-      control.addEventListener("click", () => {
-        // A detached control belonged to a different question or episode.
-        if (node.contains(control) || sheet?.contains(control)) void choose(choice);
-      });
-      return control;
-    };
-    const line = element("p", undefined, sentence(row, terminal));
-    line.setAttribute("role", "status");
+    // A notice can arrive between touch down and release. Keep the controls
+    // in place while their actions and the episode they act on are the same.
+    const words = [sentence(row, terminal)];
     if (active() && waiting) {
-      line.append(" ", waiting === 1 ? t("agents.kept.waitingOne") : t("agents.kept.waiting", { count: waiting }));
+      words.push(waiting === 1 ? t("agents.kept.waitingOne") : t("agents.kept.waiting", { count: waiting }));
     }
-    if (state.problem) line.append(" ", t(`agents.context.${state.problem}`));
-    node.append(line);
-    if (row.kind === "offer") node.append(button("ask", t(row.fresh ? "agents.handover.action" : "agents.compaction.action")));
-    if (row.kind === "waiting") node.append(button("cancel", t("agents.handover.withdraw")));
-    if (row.kind === "failed") node.append(button(row.compact ? "summary" : "retry", t("chat.retry")));
-    if (row.kind === "uncertain") node.append(button("resend", t("agents.handover.resend")));
-    if (row.kind === "offer" || row.kind === "failed" || row.kind === "uncertain") {
-      node.append(button("dismiss", t("agents.compaction.hide")));
+    if (state.problem) words.push(t(`agents.context.${state.problem}`));
+    const text = words.join(" ");
+    if (line.textContent !== text) line.textContent = text;
+    const controls = JSON.stringify([
+      row.episode, row.kind, row.kind === "offer" ? row.fresh : row.compact, !!state.sending, currentLanguage(),
+    ]);
+    if (controls !== controlsDrawn) {
+      controlsDrawn = controls;
+      node.hidden = false;
+      node.replaceChildren(line);
+      if (row.kind === "offer") node.append(button("ask", t(row.fresh ? "agents.handover.action" : "agents.compaction.action")));
+      if (row.kind === "waiting") {
+        node.append(button("cancel", t(row.compact ? "agents.compaction.withdraw" : "agents.handover.withdraw")));
+      }
+      if (row.kind === "failed") node.append(button(row.compact ? "summary" : "retry", t("chat.retry")));
+      if (row.kind === "uncertain") node.append(button("resend", t("agents.handover.resend")));
+      if (row.kind === "offer" || row.kind === "failed" || row.kind === "uncertain") {
+        node.append(button("dismiss", t("agents.compaction.hide")));
+      }
     }
-    if (!state.question) return;
+    drawQuestion();
+  }
+
+  function drawQuestion() {
     const fresh = state.question === "handover";
+    const question = state.question && JSON.stringify([state.question, fresh && state.load?.can_compact, currentLanguage()]);
+    if (question === questionDrawn) return;
+    questionDrawn = question;
+    const opening = !sheet;
+    sheet?.remove();
+    sheet = undefined;
+    release?.();
+    release = undefined;
+    node.inert = !!state.question;
+    if (!state.question) return;
     const title = t(fresh ? "agents.handover.title" : "agents.compaction.title");
     const close = () => void choose("close");
     const { host, panel } = sheetShell(title, close, "sheet--tray agent-load-sheet");
@@ -142,6 +173,7 @@ export function createAgentLoadRow(
     if (fresh && state.load?.can_compact) panel.append(button("summary", t("agents.compaction.action")));
     panel.append(button("close", t(fresh ? "agents.handover.cancel" : "agents.compaction.cancel")));
     sheet = host;
+    if (opening) enter(host);
     document.body.append(host);
     panel.tabIndex = -1;
     panel.focus({ preventScroll: true });
@@ -192,6 +224,11 @@ export function createAgentLoadRow(
     blocked(next: boolean) {
       if (pending === next) return;
       pending = next;
+      draw();
+    },
+    compactingShown(shown: boolean) {
+      if (compacting === shown) return;
+      compacting = shown;
       draw();
     },
     hide() {

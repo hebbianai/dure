@@ -116,6 +116,25 @@ describe("handover in the agent's own Chat", () => {
   const offer = { can_handover: true, can_compact: true, line: { episode: "long", held_up_seconds: 5400 } };
   const writing = { ...offer, handover: { episode: "job", state: "writing" } } as const;
 
+  it("shows the compaction row only when the Chat status is not saying it", async () => {
+    let compacting = true;
+    const { container } = open({
+      load, works: () => compacting ? { compactingSinceMs: 1 } : undefined,
+      watch: async (_, read) => {
+        read({ agent_load_v1: true, agent_load: { ...offer, handover: { state: "compacting", episode: "summary" } } });
+        return () => {};
+      },
+    });
+    const line = t("common.compactingConversation");
+    expect(container.querySelector(".agent-load")?.textContent).toBe(line);
+    await flush();
+    expect(container.querySelector(".chat__status")?.textContent).toContain(line);
+    expect(container.querySelector(".agent-load:not([hidden])")).toBeNull();
+    compacting = false;
+    controller?.listed();
+    expect(container.querySelector(".agent-load:not([hidden])")?.textContent).toBe(line);
+  });
+
   it("shows the offer last, yields to a question and keeps progress beside it", async () => {
     let read: ((notice: AgentLoadNotice) => void) | undefined;
     let changed = () => {};

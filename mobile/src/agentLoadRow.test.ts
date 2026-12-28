@@ -85,6 +85,74 @@ describe("one row above the composer", () => {
   };
   const request = () => vi.mocked(invoke).mock.lastCall?.[1] as { input: { request: { action_id: string } } };
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it.each(["Start fresh with a handover", "Start fresh"])("keeps a press on %s across a new duration", async (label) => {
+    const row = make(offer);
+    const confirming = label === "Start fresh";
+    if (confirming) tap("Start fresh with a handover");
+    const sheet = document.querySelector(".agent-load-sheet");
+    const line = row.node.querySelector("p");
+    const button = buttons().find((entry) => entry.textContent === label)!;
+    vi.mocked(invoke).mockResolvedValueOnce({ outcome: "accepted" });
+    button.focus();
+    button.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    row.read({ agent_load_v1: true, agent_load: offer });
+    row.read({ agent_load_v1: true, agent_load: { ...offer, line: { ...offer.line, held_up_seconds: 5520 } } });
+    expect(row.node.querySelector("p")).toBe(line);
+    expect(row.node.textContent?.replaceAll("\u00a0", " ")).toContain("1 h 32 min");
+    expect(button.isConnected).toBe(true);
+    expect(document.activeElement).toBe(button);
+    expect(document.querySelector(".agent-load-sheet")).toBe(sheet);
+    button.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    button.click();
+    await flush();
+    if (confirming) {
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(request().input.request).toMatchObject({ action: "handover" });
+    } else {
+      expect(document.querySelectorAll(".agent-load-sheet")).toHaveLength(1);
+      expect(invoke).not.toHaveBeenCalled();
+    }
+  });
+
+  it("animates a sheet on entry only and keeps focus on a repeated notice", () => {
+    const row = make(offer);
+    tap("Start fresh with a handover");
+    const sheet = document.querySelector(".agent-load-sheet")!;
+    expect(sheet.classList.contains("motion-enter")).toBe(true);
+    expect(document.activeElement).toBe(sheet.querySelector(".sheet__panel"));
+    sheet.dispatchEvent(new Event("animationend"));
+    row.read({ agent_load_v1: true, agent_load: offer });
+    expect(document.querySelector(".agent-load-sheet")).toBe(sheet);
+    expect(sheet.classList.contains("motion-enter")).toBe(false);
+    tap("Keep this conversation");
+    tap("Start fresh with a handover");
+    expect(document.querySelector(".agent-load-sheet.motion-enter")).not.toBeNull();
+  });
+
+  it("keeps large text scrollable and removes only the sheet panel outline", () => {
+    const css = readFileSync(join(__dirname, "agentLoadRow.css"), "utf8");
+    expect(css).toMatch(/\.agent-load\s*\{[^}]*max-height: calc\(var\(--app-viewport-height, 100dvh\) \* 0\.45\)/);
+    expect(css).toMatch(/\.agent-load\s*\{[^}]*overflow-y: auto/);
+    expect(css).toMatch(/\.agent-load\s*\{[^}]*grid-auto-rows: max-content/);
+    expect(css).toMatch(/\.agent-load-sheet \.sheet__panel > \*\s*\{[^}]*flex: none/);
+    expect(css).toMatch(/\.agent-load-sheet \.sheet__panel\s*\{[^}]*outline: none/);
+  });
+
+  it("names compaction in the waiting line and cancels only that episode", async () => {
+    const row = make({ ...offer, handover: { state: "waiting", episode: "summary", compact: true } });
+    expect(row.node.querySelector("p")?.textContent).toBe("Compacting starts when the agent finishes its current turn.");
+    vi.mocked(invoke).mockResolvedValueOnce({ outcome: "accepted" });
+    tap("Cancel");
+    await flush();
+    expect(request().input.request).toEqual({ action: "cancel", episode: "summary" });
+  });
+
+  it("introduces the compaction failure reason without assuming it is a clause", () => {
+    const row = make({ ...offer, handover: { state: "failed", episode: "summary", compact: true, reason: "empty" } });
+    expect(row.node.querySelector("p")?.textContent).toBe("The conversation couldn't be compacted: no answer.");
+  });
+
   it("responds to keyboard changes without waiting for another watch reading", async () => {
     const row = make(offer);
     document.documentElement.dataset.keyboard = "on";
