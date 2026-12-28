@@ -6,14 +6,12 @@
 
 # Dure
 
-### あなたが導く。<br>エージェントが報告する。
+### すべての AI エージェントを、<br>ひとつのアプリに。
 
-Claude Code、Codex、Gemini CLI など、すべてのエージェントとすべてのアカウントをひとつの場所に。<br>
-人にメッセージを送るように、チャットでエージェントに仕事を頼めます。<br>
-エージェントがエージェントを管理し、あなたはリードと話すだけです。<br>
-スマホからでもデスクトップからでも、このコンピューターやサーバーのエージェントに。
+Claude Code、Codex、Antigravity、Gemini、Cursor、Grok Build とすべてのアカウントをひとつに。<br>
+チャットで仕事を頼み、リードエージェントに任せ、デスクトップ・サーバー・iPhone から続けられます。
 
-**[macOS 版をダウンロード](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [ウェブサイト](https://www.dureai.dev/) &nbsp;·&nbsp; [ドキュメント](https://docs.dureai.dev/jp/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[macOS 版をダウンロード](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [ウェブサイト](https://www.dureai.dev/) &nbsp;·&nbsp; [ドキュメント](https://docs.dureai.dev/jp/introduction) &nbsp;·&nbsp; [エージェント向けガイド](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux ベータ版 · iPhone アプリ · 使い慣れたコーディングエージェント CLI とアカウントをそのまま</sub>
 
@@ -175,7 +173,7 @@ Dure の名称、ロゴ、アプリアイコン、およびコミュニティビ
 
 <div align="center">
 
-**あなたが導く。エージェントが報告する。**
+**すべての AI エージェントを、ひとつのアプリに。**
 
 [Dure をダウンロード](https://www.dureai.dev/download/mac/) · [ドキュメントを読む](https://docs.dureai.dev/jp/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 

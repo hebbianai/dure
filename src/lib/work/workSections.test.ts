@@ -138,6 +138,11 @@ describe("Work sections", () => {
 		// Its agent was removed and answers nothing any more: nothing holds it.
 		const gone = { ...lost, direct: { ...lost.direct!, with: [{ principal: "p-a", kind: "agent" as const, agentId: "a", here: false }] } };
 		expect(rowChoices(gone, hidden)).toMatchObject({ hidden: true, canHide: true });
+		// Nor does anything hold the row of a stopped agent, which takes nothing
+		// until it is resumed. Resumed, its row comes back.
+		const run = (session: "live" | "ended") => ({ id: "a", profile: "local", managed: false, leads: false, needsPerson: false, session });
+		expect(rowChoices({ ...lost, agent: run("ended") }, hidden)).toMatchObject({ hidden: true, canHide: true });
+		expect(rowChoices({ ...lost, agent: run("live") }, hidden)).toMatchObject({ hidden: false, canHide: false });
 	});
 
 	it("keeps a declined start hidden that was hidden before its row knew of the start (#4391)", () => {

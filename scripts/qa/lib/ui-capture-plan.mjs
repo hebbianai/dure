@@ -7,6 +7,12 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const schedulePauses = {
+  page: "scripts/qa/schedule-workspace.fixture.html",
+  scenes: ["schedules", "schedules-ko", "runs", "runs-ko"],
+  about: "Automatic and manual pauses, an active schedule and three runs with different blockers",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -306,10 +312,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "remote-account-sign-in": {
     page: "scripts/qa/remote-account-sign-in.fixture.html",
     viewport: { width: 760, height: 620 },
-    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "name", "code", "paste", "failed", "finishing", "done",
-      "menu-few-ko", "settings-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
+    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "settings-local", "name", "code", "paste", "failed", "finishing", "done",
+      "menu-few-ko", "settings-ko", "settings-local-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
   },
+  "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
+  "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },
@@ -392,6 +400,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 640 },
     scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
+  },
+  "work-pull-requests": {
+    page: "scripts/qa/work-pull-requests.fixture.html",
+    viewport: { width: 832, height: 440 },
+    scenes: ["en", "ko"].flatMap((language) =>
+      ["wide", "narrow"].flatMap((width) => ["off", "on"].map((choice) => `${language}-${width}-${choice}`)),
+    ),
+    about: "An agent's menu with Follow its pull request off and on, beside its lead's Team tab, where an open pull request says that its checks failed",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",

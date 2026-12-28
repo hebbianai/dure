@@ -221,4 +221,43 @@ describe("registeredLoginMeter", () => {
 	it("has no meter for a login nothing describes", () => {
 		expect(registeredLoginMeter(null, NOW_SEC)).toBe(null);
 	});
+
+	it("keeps loginExpiresAtMs when signed in and drops it when signed out or invalid", () => {
+		const expiresAtMs = (NOW_SEC + 3 * 86_400) * 1000;
+		const readings = registeredLoginReadings({
+			logins: [
+				{
+					credentialGeneration: "credential-v2-expiring",
+					signedIn: true,
+					loginExpiresAtMs: expiresAtMs,
+					usage: null,
+				},
+				{
+					credentialGeneration: "credential-v2-out",
+					signedIn: false,
+					loginExpiresAtMs: expiresAtMs,
+					usage: null,
+				},
+				{
+					credentialGeneration: "credential-v2-odd",
+					signedIn: true,
+					loginExpiresAtMs: "not-a-timestamp",
+					usage: null,
+				},
+			],
+		});
+		expect(readings?.get("credential-v2-expiring")).toEqual({
+			signedIn: true,
+			loginExpiresAtMs: expiresAtMs,
+			usage: null,
+		});
+		expect(readings?.get("credential-v2-out")).toEqual({
+			signedIn: false,
+			usage: null,
+		});
+		expect(readings?.get("credential-v2-odd")).toEqual({
+			signedIn: true,
+			usage: null,
+		});
+	});
 });

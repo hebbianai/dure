@@ -6,13 +6,15 @@ import {
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { canSignInDirectory } from "@/lib/agents/backendSignIn";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
+import { isLoginExpiringSoon } from "@/lib/usage/signedOutDetail";
 import { PROVIDERS, type Provider } from "@/types";
 
 /** Signing accounts in on a remote backend, as an accounts list offers it. */
 export interface BackendSignInActions {
 	add(): void;
-	/** Signs `account` in again; undefined unless it is signed out there and
-	 * its folder is known, so a sign-in never lands in another account. */
+	/** Signs `account` in again; undefined unless it is signed out or ending
+	 * within a week there and its folder is known, so a sign-in never lands in
+	 * another account. */
 	again(account: AccountChoice): (() => void) | undefined;
 }
 
@@ -68,7 +70,12 @@ export function useBackendSignIn({
 		actions: {
 			add: () => open(),
 			again: (account) => {
-				if (account.reading?.signedIn !== false) return undefined;
+				if (
+					account.reading?.signedIn !== false &&
+					!isLoginExpiringSoon(account.reading?.loginExpiresAtMs)
+				) {
+					return undefined;
+				}
 				const directory = backend.loginDirectory?.(account.id);
 				return canSignInDirectory(provider, directory)
 					? () => open({ name: accountChoiceLabel(account), directory })

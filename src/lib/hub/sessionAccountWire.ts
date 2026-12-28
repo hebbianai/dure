@@ -63,6 +63,9 @@ export interface SessionAccountChoiceReply {
 	readonly unnamed?: true;
 	/** Present when the hosting backend observed this account signed out. */
 	readonly signedOut?: SessionAccountSignedOutReply;
+	/** Epoch milliseconds when the provider says this sign-in ends, when known
+	 * and still signed in. */
+	readonly loginExpiresAtMs?: number;
 }
 
 type HubSessionAccountOutcome =

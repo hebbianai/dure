@@ -50,6 +50,7 @@ use commands::resolve_channel_dure_payload;
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_INSTALL_OUTPUT_BYTES: usize = 64 * 1024;
 mod dirs { pub fn home_dir() -> Option<std::path::PathBuf> { std::env::var_os("HOME").map(Into::into) } }
+mod dunce { pub fn canonicalize(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> { path.canonicalize() } }
 mod app_channel {
   pub const APP_CHANNEL_ENV: &str = "DURE_APP_CHANNEL";
   pub fn current_name() -> Result<String, String> { Ok("stable".into()) }
@@ -68,6 +69,7 @@ mod hebbian_bounded_process {
     pub fn args<I, S>(&mut self, args: I) -> &mut Self where I: IntoIterator<Item=S>, S: AsRef<std::ffi::OsStr> { self.0.get_mut().args(args); self }
     pub fn env(&mut self, key: impl AsRef<std::ffi::OsStr>, value: impl AsRef<std::ffi::OsStr>) -> &mut Self { self.0.get_mut().env(key, value); self }
     pub fn capture_stderr(&mut self, _: bool) -> &mut Self { self }
+    pub fn leaves_a_service(&mut self, _: bool) -> &mut Self { self }
     pub fn arguments(&self) -> Vec<std::ffi::OsString> { self.0.borrow().get_args().map(Into::into).collect() }
   }
   ${outputContract}
@@ -102,7 +104,11 @@ fn main() {
   });
   if (!admission.ok) throw new Error(admission.message);
   try {
-    execFileSync("rustc", ["--edition=2021", filename, "-o", executable], { stdio: "pipe" });
+    execFileSync("rustc", ["--edition=2021", filename, "-o", executable], {
+      stdio: "pipe",
+      // Cargo gives the app's build its version.
+      env: { ...process.env, CARGO_PKG_VERSION: "0.0.0" },
+    });
   } finally {
     admission.reservation?.release();
   }

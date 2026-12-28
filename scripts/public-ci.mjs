@@ -106,9 +106,9 @@ export const RUST_JOB_SCOPES = Object.freeze({
   // iOS on macOS, whose SDK only a Mac has. A change that builds for the
   // computer can still fail on mobile (#2101).
   runMobileRustChecks: Object.freeze(["mobile-rust"]),
-  // The desktop app's Windows program, compiled on a Windows runner: the desktop
-  // checks build src-tauri for macOS only, and code that compiles there can
-  // still fail for Windows (#2163). It needs no Mac, so pull requests run it too.
+  // The desktop app, compiled on a Windows runner: the desktop checks build
+  // src-tauri for macOS only, and code that compiles there can still fail for
+  // Windows (#2163). It needs no Mac, so pull requests run it too.
   runWindowsChecks: Object.freeze(["desktop"]),
   // The process sampler's own tests and lints, which no build that links it
   // runs: on Linux, for pull requests too. Its macOS tests are a step of the

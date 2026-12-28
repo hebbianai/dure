@@ -6601,6 +6601,7 @@ async fn first_setup_allows_chat_to_sleep_and_wake() {
                 wake_after_stop: false,
                 scheduled_work_holds: false,
                 stop_background_work: false,
+                stop_processes: Vec::new(),
                 ended_conversation: None,
                 expected_idle: None,
             },

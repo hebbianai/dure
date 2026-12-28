@@ -310,6 +310,12 @@ async fn advance_close(
             .agent_conversation_runtimes
             .forget_reattach_failure(&binding.interaction_session_id);
     }
+    // A terminal Agent's Host stops with it. Of a first message that Host
+    // held, the Work list says from now on that nobody knows more: open
+    // lists and pages read again.
+    if stopped {
+        state.phone_hub.personal_progress.invalidate();
+    }
     crate::agent_runtime_changes::announce(state, &close.intent.source.agent_id).await;
     Ok(advanced)
 }

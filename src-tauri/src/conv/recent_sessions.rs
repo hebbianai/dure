@@ -260,10 +260,7 @@ struct DiscoveryRoots {
 
 impl DiscoveryRoots {
     fn from_environment() -> Self {
-        let home = std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home = crate::app_home::person_home().unwrap_or_default();
         // Claude's, Codex's and Pi's roots, as the transcript readers resolve
         // them (`dure_agent_transcripts`).
         let transcripts = TranscriptLocations::from_environment().roots;

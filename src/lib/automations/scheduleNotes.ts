@@ -1,7 +1,7 @@
 // What a schedule's row says beside whether it is on: the folder it waits for
 // an answer about (#3460), or what turned it off without the person pausing
-// it: their Don't trust, or the end of the agent it sends its prompt to
-// (#3508).
+// it: their Don't trust, the end of the agent it sends its prompt to
+// (#3508), or three scheduled runs without progress (#527).
 import {
 	AGENT_ENDED,
 	AGENT_NOT_FOUND,
@@ -16,6 +16,12 @@ export type TurnedOff = "not_trusted" | "agent_gone";
 
 export type ScheduleNote =
 	| { readonly kind: "waits"; readonly folder: string }
+	| {
+			readonly kind: "automatic";
+			readonly reason: string;
+			readonly atMs: number;
+			readonly folder?: string;
+	  }
 	| { readonly kind: TurnedOff };
 
 export type ScheduleNotes = ReadonlyMap<string, ScheduleNote>;
@@ -42,10 +48,21 @@ export function turnedOffBy(
 	runs: readonly ScheduleOccurrence[],
 ): TurnedOff | undefined {
 	if (schedule.enabled) return undefined;
+	// A paused edit changes updatedAtMs but keeps the original pause time.
+	const pause = schedule.autoPause;
 	const last = runs.find(
-		(run) => turnsOff(run) && run.updatedAtMs >= schedule.updatedAtMs,
+		(run) =>
+			turnsOff(run) &&
+			(pause ? run.updatedAtMs > pause.atMs : run.updatedAtMs >= schedule.updatedAtMs),
 	);
 	return last && turnsOff(last);
+}
+
+/** The saved cause survives edits while paused. Resuming clears it. */
+export function automaticPause(schedule: AutomationSchedule): Extract<ScheduleNote, { kind: "automatic" }> | undefined {
+	if (schedule.enabled || !schedule.autoPause) return undefined;
+	const { reason, atMs } = schedule.autoPause;
+	return { kind: "automatic", reason, atMs };
 }
 
 async function waiting({ authority }: ScheduleSnapshot): Promise<ScheduleNotes> {
@@ -72,11 +89,17 @@ export async function readScheduleNotes(
 			.filter((schedule) => !schedule.enabled)
 			.map(async (schedule) => {
 				const runs = await client.occurrences(schedule.scheduleId, snapshot.authority).catch(unread);
-				const kind = runs && turnedOffBy(schedule, runs);
-				return kind && ([schedule.scheduleId, { kind }] as const);
+				return { schedule, kind: runs && turnedOffBy(schedule, runs) };
 			}),
 	]);
-	const notes = new Map<string, ScheduleNote>(paused.filter((note) => note !== undefined));
-	for (const [id, note] of waits ?? []) notes.set(id, note);
+	const notes = new Map(waits);
+	for (const { schedule, kind } of paused) {
+		const id = schedule.scheduleId;
+		const wait = notes.get(id);
+		const pause = automaticPause(schedule);
+		// A question that is open now goes before an earlier decline.
+		if (kind) notes.set(id, wait ?? { kind });
+		else if (pause) notes.set(id, wait?.kind === "waits" ? { ...pause, folder: wait.folder } : pause);
+	}
 	return notes;
 }

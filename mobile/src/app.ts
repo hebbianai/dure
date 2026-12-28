@@ -886,7 +886,7 @@ export function startApp(root: HTMLElement): () => void {
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
-    if (listed) { home.landed(); chatOnly.listed(); }
+    if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
     if (state.rowInfo && (listed || ("rowInfo" in next && !state.rowInfo.request))) {
       state.rowInfo = readInfoContext(state.rowInfo, listedRows(), ipc.hubAgentChatTimeline, (rowInfo) => {
         if (state.rowInfo && state.rowInfo.request === rowInfo.request) setState({ rowInfo: { ...rowInfo, copied: state.rowInfo.copied } });

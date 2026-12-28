@@ -28,10 +28,13 @@
 //! 그래도 로그에 남기지 않는다는 것은 코드로 지킨다 — 아래 어디에도 페이로드를
 //! `eprintln!`이나 `log`로 흘리는 곳이 없다.
 
+#[cfg(unix)]
 use nix::ifaddrs::{getifaddrs, InterfaceAddress};
+#[cfg(unix)]
 use nix::net::if_::InterfaceFlags;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::net::Ipv4Addr;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -304,12 +307,10 @@ fn resolve_cli<T>(
         .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from);
     let triple = format!("hmux-{}", std::env::consts::ARCH);
+    let resources = crate::app_resources::resource_dir(app).ok();
     let candidates = [
-        app.path().resource_dir().ok().map(|dir| dir.join("hmux")),
-        app.path()
-            .resource_dir()
-            .ok()
-            .map(|dir| dir.join(triple.clone())),
+        resources.as_ref().map(|dir| dir.join("hmux")),
+        resources.as_ref().map(|dir| dir.join(&triple)),
         std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("hmux"))),
@@ -373,6 +374,7 @@ pub struct NetworkChoice {
 /// `tailscale0`) 사용자가 바꿀 수도 있다. 대역은 Tailscale이 문서에 못박은
 /// 값이라 더 안정적이다. 다만 이건 힌트일 뿐이라 틀려도 주소는 그대로 쓸 수
 /// 있다 — 화면의 문구 하나가 달라질 뿐이다.
+#[cfg(unix)]
 fn looks_tailnet(address: Ipv4Addr) -> bool {
     let [first, second, ..] = address.octets();
     first == 100 && (64..=127).contains(&second)
@@ -381,10 +383,17 @@ fn looks_tailnet(address: Ipv4Addr) -> bool {
 /// The IPv4 addresses this computer can offer a phone, tailnet addresses first.
 ///
 /// Fails when the OS cannot list them, which is not the same as having none.
+#[cfg(unix)]
 pub fn network_choices() -> Result<Vec<NetworkChoice>, String> {
     getifaddrs()
         .map(choices_from)
         .map_err(|error| format!("Could not read this computer's network addresses: {error}"))
+}
+
+/// Reading them on Windows is still to be written, and the phone page says so.
+#[cfg(windows)]
+pub fn network_choices() -> Result<Vec<NetworkChoice>, String> {
+    Err("Dure can't connect a phone on Windows yet".to_string())
 }
 
 /// The interface addresses a phone could reach. Apart from the tailnet ones they
@@ -395,6 +404,7 @@ pub fn network_choices() -> Result<Vec<NetworkChoice>, String> {
 /// gives `lo` an address outside 127.0.0.0/8. IPv6 is left out for now: the QR
 /// payload carries a dotted address unescaped (see `qr.rs`), so an address with
 /// colons needs a new format.
+#[cfg(unix)]
 fn choices_from(addresses: impl Iterator<Item = InterfaceAddress>) -> Vec<NetworkChoice> {
     let mut choices: Vec<NetworkChoice> = addresses
         .filter(|entry| {
@@ -962,7 +972,7 @@ fn ssh_pairings_of_device(
         .collect())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

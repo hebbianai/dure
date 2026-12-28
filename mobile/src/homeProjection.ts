@@ -72,6 +72,11 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** The model the agent can go on with while it stands on its model group's
 	 * limit (#4621), as its computer chose it. */
 	readonly goOnWithModel?: SessionPresentation["goOnWithModel"];
+	/** Its change to such a model waits, and for what (#4621). */
+	readonly modelChangeWaits?: SessionPresentation["modelChangeWaits"];
+	/** It changed to such a model and the message to go on didn't reach it
+	 * (#4621). */
+	readonly goOnUntold?: SessionPresentation["goOnUntold"];
 	/** Since when the agent rests (#3928), as its computer says: a message
 	 * wakes it. */
 	readonly restingSinceMs?: number;
