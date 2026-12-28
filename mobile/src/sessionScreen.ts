@@ -269,8 +269,8 @@ function paintStop(stop: HTMLElement, { runtime, unavailable, failureText }: Ses
   const reason = failed && runtime.turnFailure ? listedTurnFailure({ reason: runtime.turnFailure }) : undefined;
   if (reason && !reason.atLimit) delete stop.dataset.reset;
   const words = stop.dataset.reset ?? (reason ? failureRowText(reason, false) : stop.dataset.failure)
-    ?? (failed ? t("home.needsYou.error") : undefined);
-  stop.textContent = words ? `${words} · ` : "";
+    ?? (failed ? t("agents.chat.lifecycle.turn_failed") : undefined);
+  stop.textContent = words ? `${words.replaceAll("-", "-\u2060")} · ` : "";
 }
 
 /** Runtime observations repaint the mark and stop, preserving the keyboard and selection. */

@@ -904,7 +904,7 @@ describe("the chat view", () => {
     await flush();
     const attention = container.querySelector<HTMLElement>(".chat__attention");
     expect(attention?.hidden).toBe(false);
-    expect(attention?.textContent).toContain(t("chat.attention.error"));
+    expect(attention?.textContent).toContain(t("agents.chat.lifecycle.turn_failed"));
 
     type(container, "retry");
     await flush();

@@ -31,7 +31,7 @@ export function listedTurnFailure(value: unknown) {
 }
 
 export function failureRowText(failure: ReturnType<typeof listedTurnFailure>, atLimit: boolean): string {
-	return t(failure?.row ?? (atLimit ? "agents.status.limitReached" : "home.needsYou.error"));
+	return t(failure?.row ?? (atLimit ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed"));
 }
 
 /** Why only a person can move the agent forward. "result" is not a wait. */
@@ -46,7 +46,7 @@ const NEEDS_PERSON_TEXT: Readonly<
 	approval: "home.needsYou.approval",
 	input: "home.needsYou.input",
 	sign_in: "agents.status.signedOutGuidance",
-	error: "home.needsYou.error",
+	error: "agents.chat.lifecycle.turn_failed",
 	unexpected_exit: "home.needsYou.unexpectedExit",
 	sign_in_exit: "home.needsYou.signInExit",
 	start_failed: "agents.startFailure.general",

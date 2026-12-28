@@ -114,7 +114,7 @@ export function attentionNoticeText(notice: AttentionNotice, turnFailure?: strin
   if (reason && (notice.kind === "error" || notice.kind === "limit")) return t(presentTurnFailure(reason).copy);
   switch (notice.kind) {
     case "error":
-      return t("chat.attention.error");
+      return t("agents.chat.lifecycle.turn_failed");
     case "limit":
       return t(AGENT_STATUS_MARK.limit.labelKey);
     case "held_prompts":

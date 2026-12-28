@@ -269,7 +269,7 @@ function failureSentences(
 	if (atLimit) {
 		return resets ? [t(presentTurnFailure("usage_limit").copy), resets] : [t(AGENT_STATUS_MARK.limit.labelKey)];
 	}
-	return [t("home.needsYou.error")];
+	return [t("agents.chat.lifecycle.turn_failed")];
 }
 
 /**

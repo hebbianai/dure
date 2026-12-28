@@ -252,6 +252,11 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 	const failed = renderSessionScreen({ ...base, failureText: "Turn failed", now }, actions);
 	expect(failed.querySelector(".session__detail")?.textContent).toBe("Turn failed · Work · Dure");
 	paintSessionState(failed, { session: limited, runtime: {
+		lifecycle: "running", activity: "waiting", attention: "error", revision: "1", turnCompletedCount: "1",
+		turnFailure: "authentication_failed",
+	} });
+	expect(failed.querySelector(".session__detail")?.textContent).toBe("Turn failed · sign-\u2060in not valid · Work · Dure");
+	paintSessionState(failed, { session: limited, runtime: {
 		lifecycle: "running", activity: "working", attention: "none", revision: "2", turnCompletedCount: "1",
 	} });
 	expect(failed.querySelector(".session__detail")?.textContent).toBe("Work · Dure");

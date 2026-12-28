@@ -569,7 +569,7 @@ describe("a failed turn in the conversation (#4290)", () => {
 			"agents.chat.turnFailure.authenticationFailed"],
 		["a reason nobody knows", { ...lost, copy: "agents.chat.turnFailure.providerError", recoveries: [] },
 			"agents.chat.turnFailure.providerError"],
-		["a timeline that says no failure", null, "home.needsYou.error"],
+		["a timeline that says no failure", null, "agents.chat.lifecycle.turn_failed"],
 	])("opens its chat for %s", (_name, failure, copy) => {
 		const { says, button } = draw(chatAgent(), failure);
 		expect(says).toBe(t(copy));
