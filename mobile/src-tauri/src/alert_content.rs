@@ -2080,7 +2080,7 @@ mod tests {
             json!({"sequence": 9, "kind": "conversation_summary", "text": "History"}),
             json!({"sequence": 10, "kind": "skipped_hooks", "count": 0}),
             json!({"sequence": 11, "kind": "cloud_changes", "place": "waiting", "branch": "a"}),
-            json!({"sequence": 11, "kind": "status", "state": "session_exited"}),
+            json!({"sequence": 12, "kind": "status", "state": "session_exited"}),
         ]);
         with_meta["latest_failure"]["sequence"] = 8.into();
         check_chat_failure(
