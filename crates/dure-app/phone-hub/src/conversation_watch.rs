@@ -14,7 +14,7 @@
 //! chat is shown and the agent works.
 
 use super::conversation::{BoxRoute, ConversationSink, Refusal, SessionRequest, open_watch};
-use super::server::{self, ConnectionRegistration};
+use super::server::ConnectionRegistration;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::{ObservedAgent, follow_observed};
 use dure_hub_protocol::conversation::{HubConversationWatchEvent, encode_watch_event};
@@ -31,14 +31,25 @@ pub(crate) fn serve_watch(
     route: BoxRoute,
     request: SessionRequest,
     pace: WatchPace,
+    contexts: Option<&dyn crate::agent_context::AgentContexts>,
 ) {
-    match open_watch(sink, route, request) {
-        Ok(changes) => server::serve_watch(connection, changes.as_ref(), pace, |signal| {
-            watch::tell(
-                out,
-                encode_watch_event(&HubConversationWatchEvent::signal(signal)),
-            )
-        }),
+    match open_watch(sink, route, request.clone()) {
+        Ok(changes) => crate::agent_context::serve(
+            connection,
+            changes,
+            pace,
+            contexts,
+            crate::agent_context::Target::Terminal(&request),
+            |signal, agent_load| {
+                watch::tell(
+                    out,
+                    encode_watch_event(&HubConversationWatchEvent {
+                        agent_load,
+                        ..HubConversationWatchEvent::signal(signal)
+                    }),
+                )
+            },
+        ),
         Err((code, detail)) => {
             let _ = watch::tell(
                 out,
@@ -164,7 +175,7 @@ mod tests {
         route: BoxRoute,
     ) -> Vec<HubConversationWatchEvent> {
         let mut phone = Vec::new();
-        serve_watch(&mut phone, None, sink, route, request(), PACE);
+        serve_watch(&mut phone, None, sink, route, request(), PACE, None);
         let mut reader = phone.as_slice();
         let mut events = Vec::new();
         while !reader.is_empty() {
@@ -191,6 +202,84 @@ mod tests {
             [WatchSignal::Watching, WatchSignal::Changed]
         );
         assert_eq!(*sink.asked.lock().unwrap(), [request()]);
+    }
+
+    #[test]
+    fn phone_context_changes_wake_the_terminal_watch_without_file_writes() {
+        use crate::agent_context::{AgentContexts, Publish, Target};
+        use crate::test_hub::{BOX_ID, TestHub};
+        use dure_hub_protocol::{
+            HubCatalog,
+            agent_context::{AgentLoad, ContextOutcome, ContextRequest, LoadUpdate, LongLine},
+            hello::{self, HubRequest},
+        };
+        use std::sync::Arc;
+
+        struct Context(std::sync::mpsc::Sender<Publish>);
+        impl AgentContexts for Context {
+            fn act(
+                &self,
+                _: &HubCatalog,
+                _: &str,
+                _: &str,
+                _: ContextRequest,
+                _: &crate::permission::PhonePermission,
+            ) -> ContextOutcome {
+                unreachable!("read only")
+            }
+            fn watch(&self, target: Target<'_>, publish: Publish) -> Option<Box<dyn Send>> {
+                assert!(matches!(target,Target::Terminal(session) if *session==request()));
+                self.0.send(publish).unwrap();
+                Some(Box::new(()))
+            }
+        }
+        let (send, updates) = channel();
+        let (writes, receiver) = channel();
+        let hub = TestHub::start(|services| {
+            services
+                .serving_agent_contexts(Arc::new(Context(send)))
+                .serving_conversations(Arc::new(Watching::new(Ok(Box::new(Sent(Mutex::new(
+                    receiver,
+                )))))))
+        });
+        let open = HubRequest::ConversationWatchV1 {
+            box_id: BOX_ID.into(),
+            workspace_id: request().workspace_id,
+            session_id: request().session_id,
+        };
+        let mut stream = hub.send(&hello::encode_phone_hello_for(hub.token(), open).unwrap());
+        assert!(hello::read_ack(&mut stream).unwrap().agent_load_v1);
+        let first = read_watch_event(&mut stream).unwrap();
+        assert_eq!(first.signal, WatchSignal::Watching);
+        assert!(first.agent_load.unchanged());
+        let publish = updates.recv_timeout(Duration::from_secs(3)).unwrap();
+        let load = Some(AgentLoad {
+            can_compact: true,
+            can_handover: true,
+            line: Some(LongLine {
+                episode: "c:1".into(),
+                held_up_seconds: 3000,
+            }),
+            handover: None,
+        });
+        publish(load.clone());
+        let changed = read_watch_event(&mut stream).unwrap();
+        assert_eq!(changed.signal, WatchSignal::Changed);
+        assert_eq!(changed.agent_load, LoadUpdate::Changed(load.clone()));
+        publish(load);
+        writes.send(()).unwrap();
+        assert!(
+            read_watch_event(&mut stream)
+                .unwrap()
+                .agent_load
+                .unchanged()
+        );
+        publish(None);
+        assert_eq!(
+            read_watch_event(&mut stream).unwrap().agent_load,
+            LoadUpdate::Changed(None)
+        );
+        drop(writes);
     }
 
     #[test]

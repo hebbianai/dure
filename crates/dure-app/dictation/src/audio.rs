@@ -1,4 +1,4 @@
-use crate::Captured;
+use crate::{Captured, PhraseEnd};
 
 /// The rate speech engines take: 16 kHz, one channel.
 pub const SPEECH_RATE: u32 = 16_000;
@@ -88,7 +88,7 @@ impl Pause {
         self.waiting_for_voice || self.quiet >= 8
     }
 
-    pub fn boundary(&mut self, sound: &Captured) -> Option<usize> {
+    pub fn boundary(&mut self, sound: &Captured) -> Option<(usize, PhraseEnd)> {
         let frame = (sound.sample_rate as usize / FRAMES_PER_SECOND).max(1)
             * usize::from(sound.channels.max(1));
         for moment in sound.samples[self.scanned..].chunks_exact(frame) {
@@ -105,7 +105,7 @@ impl Pause {
                 // A signal present on just one channel can fall below
                 // the voice threshold in mono. Keep it with the phrase.
                 if gap && audible(Speech::from_frames(sound, moment).samples()) {
-                    return Some(self.scanned - frame);
+                    return Some((self.scanned - frame, PhraseEnd::Cut));
                 }
                 continue;
             }
@@ -115,12 +115,15 @@ impl Pause {
             self.quiet += 1;
             // Prefer a 600 ms pause. After ten seconds accept a shorter
             // 80 ms gap, without ever cutting through continuous voice.
-            if self.quiet >= 30
-                || (self.scanned >= frame * FRAMES_PER_SECOND * 10 && self.quiet >= 4)
-            {
-                self.waiting_for_voice = true;
-                return Some(self.scanned);
-            }
+            let end = if self.quiet >= 30 {
+                PhraseEnd::Pause
+            } else if self.scanned >= frame * FRAMES_PER_SECOND * 10 && self.quiet >= 4 {
+                PhraseEnd::Cut
+            } else {
+                continue;
+            };
+            self.waiting_for_voice = true;
+            return Some((self.scanned, end));
         }
         None
     }

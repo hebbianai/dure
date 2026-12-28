@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
 	begin: vi.fn(),
 	recordEnd: vi.fn(),
 	stop: vi.fn(),
-	openAgentPanel: vi.fn(),
 	openTerminal: vi.fn(),
 	resolveRemoteSession: vi.fn(),
 	resolvePane: vi.fn(async (panelId: string) => ({
@@ -32,7 +31,6 @@ vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 	MANAGED_BOOTSTRAP_GEOMETRY: { columns: 120, rows: 30 },
 }));
 vi.mock("@/lib/workspace/dock", () => ({
-	openAgentPanel: mocks.openAgentPanel,
 	resolvePaneById: mocks.resolvePane,
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
@@ -47,7 +45,6 @@ import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structured
 import {
 	managedAgentAwaitsFirstStart,
 	remoteAgentStartsFreshHere,
-	resumeAgentPanel,
 	startEndedRemoteAgent,
 	startAgentFirstSessionInPane,
 	startManagedAgentFirstSession,
@@ -542,16 +539,14 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 	});
 });
 
-describe("Resume from the Spaces list", () => {
+describe("First start shown in an agent pane", () => {
 	beforeEach(() => {
 		mocks.begin.mockReset();
-		mocks.openAgentPanel.mockReset();
 		useStore.setState({ agents: [] });
 	});
 
-	it("opens the pane and starts a session that was never created, the pane showing it as brought back", async () => {
+	it("shows recovery in the pane while starting a session that was never created", async () => {
 		useStore.setState({ agents: [neverStarted] });
-		mocks.openAgentPanel.mockReturnValue("agent:agent-1");
 		let commit!: () => void;
 		mocks.begin.mockReturnValue({
 			source: "ssh",
@@ -561,11 +556,7 @@ describe("Resume from the Spaces list", () => {
 		});
 		const health = hmuxPaneHealthId("desktop-1", "agent:agent-1");
 
-		const resumed = resumeAgentPanel("desktop-1", neverStarted);
-		expect(mocks.openAgentPanel).toHaveBeenCalledExactlyOnceWith(
-			"desktop-1",
-			neverStarted,
-		);
+		const resumed = startAgentFirstSessionInPane(neverStarted.id, "agent:agent-1");
 		await vi.waitFor(() => expect(mocks.begin).toHaveBeenCalledOnce());
 		expect(getHmuxPaneHealth(health)).toMatchObject({
 			state: "recovering",
@@ -579,7 +570,6 @@ describe("Resume from the Spaces list", () => {
 
 	it("leaves a failed start's cause on the pane", async () => {
 		useStore.setState({ agents: [neverStarted] });
-		mocks.openAgentPanel.mockReturnValue("agent:agent-1");
 		mocks.begin.mockReturnValue({
 			source: "ssh",
 			receipt: Promise.reject(
@@ -587,10 +577,10 @@ describe("Resume from the Spaces list", () => {
 			),
 		});
 
-		await resumeAgentPanel("desktop-2", neverStarted);
+		await expect(startAgentFirstSessionInPane(neverStarted.id, "agent:agent-1")).rejects.toThrow("Claude Code isn't installed on Build box");
 
 		expect(
-			getHmuxPaneHealth(hmuxPaneHealthId("desktop-2", "agent:agent-1")),
+			getHmuxPaneHealth(hmuxPaneHealthId("desktop-1", "agent:agent-1")),
 		).toMatchObject({
 			state: "error",
 			reason: "Claude Code isn't installed on Build box",
@@ -600,32 +590,18 @@ describe("Resume from the Spaces list", () => {
 	it("leaves a missing server sign-in on the pane for it to ask about, and opens nothing itself", async () => {
 		const refusal = new ServerSignInNeededError("Work", "Build box");
 		useStore.setState({ agents: [neverStarted] });
-		mocks.openAgentPanel.mockReturnValue("agent:agent-1");
 		mocks.begin.mockReturnValue({
 			source: "ssh",
 			receipt: Promise.reject(refusal),
 		});
 
-		await resumeAgentPanel("desktop-signin", neverStarted);
+		await expect(startAgentFirstSessionInPane(neverStarted.id, "agent:agent-1")).rejects.toThrow(refusal.message);
 
 		const health = getHmuxPaneHealth(
-			hmuxPaneHealthId("desktop-signin", "agent:agent-1"),
+			hmuxPaneHealthId("desktop-1", "agent:agent-1"),
 		);
 		expect(health).toMatchObject({ state: "error", reason: refusal.message });
 		expect(serverSignInNeeded(refusal.message)).toBeDefined();
 		expect(mocks.openTerminal).not.toHaveBeenCalled();
-	});
-
-	it.each([
-		["a session that was already created", started, "agent:agent-1"],
-		["a pane that did not open", neverStarted, false],
-	])("only opens the pane for %s", async (_name, agent, opened) => {
-		useStore.setState({ agents: [agent] });
-		mocks.openAgentPanel.mockReturnValue(opened);
-
-		await resumeAgentPanel("desktop-3", agent);
-
-		expect(mocks.openAgentPanel).toHaveBeenCalledOnce();
-		expect(mocks.begin).not.toHaveBeenCalled();
 	});
 });

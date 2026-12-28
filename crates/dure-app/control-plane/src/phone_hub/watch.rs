@@ -43,9 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentRecoveryStore as _, DomainStore as _,
-};
+use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1, DomainStore as _};
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
 use dure_hub_protocol::push::{PushApproval, PushChatApproval, PushId};
 use dure_phone_hub::alerts::{
@@ -827,9 +825,16 @@ impl Watch {
             return false;
         };
         let now = (self.now_ms)();
+        let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
+        let identities = match self.backend.upgrade() {
+            Some(state) => {
+                crate::agent_recovery::observe_grouped_provider_identities(&state, now_i64).await
+            }
+            None => std::collections::HashMap::new(),
+        };
         let switch = self
             .store
-            .agent_signed_out_switches(i64::try_from(now).unwrap_or(i64::MAX))
+            .agent_signed_out_switches_with(now_i64, &identities)
             .await
             .ok()
             .and_then(|switches| {

@@ -53,14 +53,6 @@ export function ProviderConversationHistory({
 	// single collapsed line per turn read badly (owner, 2026-09-08). The text
 	// folds at two lines and the block opens on click; three full
 	// transcripts stacked here used to make one session taller than the pane.
-	// Two turns at two lines, down from three at three: this preview is the
-	// default open state of an unopened agent's card, and at three-by-three
-	// the conversation took the card past the sidebar's fold before the
-	// Resume / Hide row it exists for (owner call 2026-09-14). The block per
-	// turn is what the 2026-09-08 call was about, and that stays.
-	// The block is the sidebar's nested-content surface (the faint tint the
-	// subagent rows below and the spaces tab's agent details use), not a
-	// white bordered card — on glass that reads as a raised control.
 	const [openTurns, setOpenTurns] = useState<ReadonlySet<number>>(
 		() => new Set(),
 	);

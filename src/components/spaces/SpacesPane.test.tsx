@@ -10,21 +10,13 @@ import {
 } from "@testing-library/react";
 import { Profiler } from "react";
 import { createDockview } from "dockview-react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { endSpacesRowDrag } from "@/lib/spaces/spacesDrag";
 import type { Agent, Project } from "@/types";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
-import { prepareAgentRemoval, executeAgentRemoval } from "@/lib/agents/resourceLifecycle";
 import { registerDockview, unregisterDockview } from "@/lib/workspace/dock/dockRegistry";
-import { agentRemovalRegistrationIdentity } from "@/lib/agents/agentRemovalRegistration";
-vi.mock("@/lib/agents/resourceLifecycle", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/lib/agents/resourceLifecycle")>(),
-  prepareAgentRemoval: vi.fn(),
-  executeAgentRemoval: vi.fn(),
-}));
-
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/window", () => ({
@@ -71,15 +63,8 @@ vi.mock("@/lib/workspace/pane/paneCloseCoordinator", () => ({
 vi.mock("@/lib/workspace/window/windows", () => ({
 	openAgentDiffWindow: vi.fn(),
 }));
-vi.mock("@/lib/agents/agentRemovalDialog", () => ({
-	openAgentRemovalDialog: vi.fn(),
-}));
 vi.mock("@/lib/agents/agentInstalls", () => ({
 	useAvailableProviders: () => ["claude", "codex"],
-	useQuickStartProviders: (limit: number) => ({
-		available: ["claude", "codex"],
-		quick: ["claude", "codex"].slice(0, limit),
-	}),
 }));
 
 const providerConversationMocks = vi.hoisted(() => ({
@@ -89,33 +74,17 @@ const providerConversationMocks = vi.hoisted(() => ({
 vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
 	listProviderConversations: providerConversationMocks.list,
 }));
-vi.mock("@/lib/spaces/unopenedAgentPresentation", async (importOriginal) => {
-	const original =
-		await importOriginal<
-			typeof import("@/lib/spaces/unopenedAgentPresentation")
-		>();
-	return {
-		...original,
-		unopenedAgentConversation: vi.fn(original.unopenedAgentConversation),
-	};
-});
-
-import { activityLabel } from "@/components/agents/StatusBits";
 import { SpacesPane } from "@/components/spaces/SpacesPane";
-import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
-import { resetRecentSessionHistoryForTests } from "@/lib/sessions/recentSessionHistoryResource";
 import { useSpacesCollapsedGroups } from "@/lib/spaces/spacesCollapsedGroupsStore";
 import { useSpacesPaneUi } from "@/lib/spaces/spacesPaneUiStore";
-import { unopenedAgentConversation } from "@/lib/spaces/unopenedAgentPresentation";
 import {
 	movePanelsToDesktop,
 	openAgentPanelOnDesktop,
 	withDesktopDockview,
 } from "@/lib/workspace/dock";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
-import { useUnopenedAgentVisibilityStore } from "@/lib/spaces/unopenedAgentVisibilityStore";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useHiddenFilePanes } from "@/lib/workspace/pane/hiddenFilePanesStore";
 import {
@@ -124,10 +93,6 @@ import {
 } from "@/lib/workspace/pane/paneDragState";
 import { useStore } from "@/store";
 import { agentPinKey } from "@/lib/agents/agentPin";
-import { buttonDisabled } from "@/qa/buttonDisabled";
-
-const conversationLookupCalls = () =>
-	vi.mocked(unopenedAgentConversation).mock.calls.length;
 
 const PROJECTS: Project[] = [
 	{
@@ -206,18 +171,9 @@ function dragDataTransfer() {
 	} as unknown as DataTransfer;
 }
 
-const REPO_ONE_KEY = '["project","p1"]';
-
-// The fold store starts with the unopened queue folded; these tests reason
-// about a fully open list unless they say otherwise.
-beforeEach(() => {
-	useSpacesCollapsedGroups.setState({ collapsed: {} });
-});
-
 afterEach(() => {
 	cleanup();
 	endSpacesRowDrag();
-	resetRecentSessionHistoryForTests();
 	useStore.setState({
 		layouts: {},
 		projects: [],
@@ -235,7 +191,6 @@ afterEach(() => {
 	useSpacesCollapsedGroups.setState({ collapsed: {} });
 	useHiddenFilePanes.setState({ hidden: {} });
 	useHiddenPanes.setState({ hidden: {} });
-	useUnopenedAgentVisibilityStore.setState({ hidden: [] });
 	useStore.setState({ agentActivity: {} });
 	useStore.setState({ focusCtx: null });
 	setDragState(null);
@@ -266,7 +221,7 @@ describe("SpacesPane hierarchy", () => {
 			);
 		}
 		expect(screen.getByText("Alpha Open")).toBeTruthy();
-		expect(screen.getByText("U Alpha")).toBeTruthy();
+		expect(screen.queryByText("U Alpha")).toBeNull();
 		expect(onRender.mock.calls.length - before).toBe(0);
 		act(() =>
 			useStore.setState((state) => ({
@@ -308,45 +263,6 @@ describe("SpacesPane hierarchy", () => {
 		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(useStore.getState().projects).toEqual([]);
 		expect(screen.getByRole("button", { name: t("spaces.empty.addFolder") })).toBeTruthy();
-	});
-
-	it("uses the exact provider thread title and activity time for an unopened agent", async () => {
-		const now = Date.now();
-		seedStore();
-		useStore.setState((state) => ({
-			agents: state.agents.map((agent) =>
-				agent.id === "agent-u1"
-					? {
-						...agent,
-						displayName: undefined,
-						conversationId: "conversation-u1",
-					}
-					: agent,
-			),
-		}));
-		providerConversationMocks.list.mockResolvedValue([
-			{
-				provider: "claude",
-				id: "conversation-u1",
-				cwd: "/repo-one/wt-agent-u1",
-				title: "Review the reconnect lifecycle",
-				mtime: now / 1000,
-				resumeCapability: "exact",
-				executionLocation: "local",
-			},
-		]);
-
-		render(<SpacesPane />);
-
-		expect(
-			await screen.findByText("Review the reconnect lifecycle"),
-		).toBeTruthy();
-		expect(screen.queryByText("2시간 전")).toBeNull();
-		act(() => publishConversationMetadata("agent-u1", "conversation-u1", {
-			title: "Review the reconnect lifecycle",
-			activityAt: new Date(now - 2 * 60 * 60 * 1_000).toISOString(),
-		}));
-		expect(screen.getByText("2시간 전")).toBeTruthy();
 	});
 
 	it("comes back where it was scrolled when the tab returns, as the Files tree does", () => {
@@ -398,7 +314,6 @@ describe("SpacesPane derivation cost", () => {
 			await Promise.resolve();
 		});
 		const commits = onRender.mock.calls.length;
-		const lookups = conversationLookupCalls();
 		for (let index = 0; index < 32; index += 1) {
 			act(() =>
 				useStore
@@ -421,149 +336,14 @@ describe("SpacesPane derivation cost", () => {
 			act(() => useAgentAttention.getState().ack("not-registered"));
 		}
 		expect.soft(onRender.mock.calls.length - commits).toBe(0);
-		expect(conversationLookupCalls() - lookups).toBe(0);
-		expect(screen.getByText("U Alpha")).toBeTruthy();
+		expect(providerConversationMocks.list).not.toHaveBeenCalled();
+		expect(screen.queryByText("U Alpha")).toBeNull();
 		expect(screen.getByText("Alpha Open")).toBeTruthy();
 	});
 
-	it("keeps unopened activity, unread ordering, acknowledgement and hidden episode recovery current", () => {
-		seedStore();
-		const { container } = render(<SpacesPane />);
-		const ids = () =>
-			[...container.querySelectorAll('[data-space-kind="unopened-agent"]')].map(
-				(row) => row.getAttribute("data-agent-id"),
-			);
-		const row = () =>
-			container.querySelector('[data-agent-id="agent-u2"]') as HTMLElement;
-		act(() => useStore.getState().setAgentActivity("agent-u2", "connecting"));
-		expect(
-			within(row()).getByRole("img", { name: activityLabel("connecting") }),
-		).toBeTruthy();
-		// agent-u2 finishes its turn `completed` in front of this window while
-		// agent-u1 works: a result nobody has read asks for the person first.
-		const bump = (completed: number) =>
-			useAgentAttention.getState().applyAttentionResolution({
-				displayStates: { "agent-u1": "working", "agent-u2": "waiting" },
-				bumps: [{ agentId: "agent-u2", kind: "done" }],
-				consumedArms: [],
-				turns: { "agent-u2": { terminalEpoch: "terminal-1", completed } },
-			});
-		act(() => bump(1));
-		expect(ids().slice(0, 2)).toEqual(["agent-u2", "agent-u1"]);
-		const working = container.querySelector(
-			'[data-agent-id="agent-u1"]',
-		) as HTMLElement;
-		expect(
-			within(working).getByRole("img", { name: activityLabel("working") }),
-		).toBeTruthy();
-		act(() => useAgentAttention.getState().ack("agent-u2"));
-		expect(ids().slice(0, 2)).toEqual(["agent-u1", "agent-u2"]);
-		act(() =>
-			useUnopenedAgentVisibilityStore
-				.getState()
-				.hide({ id: "agent-u2", episode: 1 }),
-		);
-		expect(row()).toBeNull();
-		act(() => useAgentAttention.getState().ack("agent-u2"));
-		expect(row()).toBeNull();
-		act(() => bump(2));
-		expect(ids().slice(0, 2)).toEqual(["agent-u2", "agent-u1"]);
-		act(() =>
-			useAgentAttention.setState({
-				displayStates: {},
-				episodes: {},
-				turns: {},
-				readMarks: {},
-				watchedFinishes: {},
-			}),
-		);
-		act(() => useUnopenedAgentVisibilityStore.getState().restoreAll());
-		expect(
-			within(row()).getByRole("img", { name: activityLabel("connecting") }),
-		).toBeTruthy();
-	});
-
-	it("resubscribes when unopened candidates are added, opened, hidden, restored or removed", async () => {
-		seedStore();
-		const onRender = vi.fn();
-		const { container } = render(
-			<Profiler id="spaces" onRender={onRender}>
-				<SpacesPane />
-			</Profiler>,
-		);
-		await act(async () => {
-			await Promise.resolve();
-		});
-		const row = () =>
-			container.querySelector(
-				'[data-space-kind="unopened-agent"][data-agent-id="agent-new"]',
-			);
-		act(() => useStore.getState().setAgentActivity("agent-new", "connecting"));
-		act(() =>
-			useStore.setState((state) => ({
-				agents: [...state.agents, makeAgent("agent-new", "p1", "New Agent")],
-			})),
-		);
-		expect(
-			within(row() as HTMLElement).getByRole("img", {
-				name: activityLabel("connecting"),
-			}),
-		).toBeTruthy();
-		act(() =>
-			useStore.setState((state) => ({
-				layouts: {
-					...state.layouts,
-					"desk-3": { panels: { "agent:agent-new": agentPane("agent-new") } },
-				},
-			})),
-		);
-		expect(row()).toBeNull();
-		act(() => useStore.getState().setAgentActivity("agent-new", "exited"));
-		act(() =>
-			useStore.setState((state) => ({
-				layouts: { ...state.layouts, "desk-3": { panels: {} } },
-			})),
-		);
-		expect(
-			within(row() as HTMLElement).getByRole("img", {
-				name: activityLabel("exited"),
-			}),
-		).toBeTruthy();
-		act(() => useHiddenPanes.getState().markHidden("agent-new", "desk-3", "agent:agent-new"));
-		expect(row()).toBeNull();
-		act(() => useStore.getState().setAgentActivity("agent-new", "connecting"));
-		act(() => useHiddenPanes.getState().clearHidden("agent-new"));
-		expect(
-			within(row() as HTMLElement).getByRole("img", {
-				name: activityLabel("connecting"),
-			}),
-		).toBeTruthy();
-		act(() =>
-			useStore.setState((state) => ({
-				agents: state.agents.filter((agent) => agent.id !== "agent-new"),
-			})),
-		);
-		expect(row()).toBeNull();
-		const commits = onRender.mock.calls.length;
-		const lookups = conversationLookupCalls();
-		act(() => useStore.getState().setAgentActivity("agent-new", "exited"));
-		act(() =>
-			useAgentAttention
-				.getState()
-				.applyAttentionResolution({
-					displayStates: { "agent-new": "blocked" },
-					bumps: [],
-					consumedArms: [],
-				}),
-		);
-		expect.soft(onRender.mock.calls.length - commits).toBe(0);
-		expect(conversationLookupCalls() - lookups).toBe(0);
-	});
-
-	it("looks up provider history only for unopened rows after an agent edit", () => {
+	it("renames a pane without listing provider history", () => {
 		seedStore();
 		render(<SpacesPane />);
-		const baseline = conversationLookupCalls();
 
 		act(() => {
 			useStore.setState((state) => ({
@@ -576,23 +356,7 @@ describe("SpacesPane derivation cost", () => {
 		});
 
 		expect(screen.getByText("Renamed Open")).toBeTruthy();
-		expect(conversationLookupCalls() - baseline).toBe(3);
-	});
-
-	it("derives the unopened list with one conversation lookup per attention event", () => {
-		seedStore();
-		render(<SpacesPane />);
-		const baseline = conversationLookupCalls();
-
-		act(() => {
-			useAgentAttention.setState((state) => ({
-				readMarks: { ...state.readMarks, "agent-u1": { "terminal-1": 0 } },
-			}));
-		});
-
-		// The provider inventory is indexed once, then each unopened candidate
-		// performs one O(1) exact-identity lookup before sorting.
-		expect(conversationLookupCalls() - baseline).toBe(3);
+		expect(providerConversationMocks.list).not.toHaveBeenCalled();
 	});
 });
 
@@ -652,154 +416,6 @@ describe("SpacesPane selection", () => {
 		expect(selectedKeys(container)).toEqual(["agent:agent-b", "agent:agent-c"]);
 		fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Bravo" } });
 		expect(selectedKeys(container)).toEqual(["agent:agent-b"]);
-	});
-});
-
-describe("SpacesPane unopened agents by repository", () => {
-	const unopenedRegion = (name: string) =>
-		screen.getByRole("region", {
-			name: `${t("spaces.pane.unopenedAgents")} ${name}`,
-		});
-
-  it("clears all unopened agents including hidden/search-filtered rows, preserves worktrees, and prevents duplicate dispatch", async () => {
-    seedStore();
-    useUnopenedAgentVisibilityStore.getState().hide({ id: "agent-u2", episode: 0 });
-    useSpacesPaneUi.setState({ query: "U Alpha" });
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
-    vi.mocked(prepareAgentRemoval).mockImplementation(async (id) => ({
-      preview: { agents: [useStore.getState().agents.find((agent) => agent.id === id)!] },
-    }));
-    vi.mocked(executeAgentRemoval).mockImplementation(async () => {
-      await pending;
-      return { agentIds: [] };
-    });
-    render(<SpacesPane />);
-    const clear = screen.getByRole("button", { name: t("spaces.pane.clearUnopened") });
-    fireEvent.click(clear);
-    fireEvent.click(clear);
-    await waitFor(() => expect(executeAgentRemoval).toHaveBeenCalledTimes(3));
-    expect(vi.mocked(prepareAgentRemoval).mock.calls).toEqual(
-      useStore.getState().agents.filter((agent) => agent.id.startsWith("agent-u")).map((agent) => [
-        agent.id, { deleteWorktree: false, expectedIdentity: agentRemovalRegistrationIdentity(agent) },
-      ]),
-    );
-    expect(clear.getAttribute("aria-disabled")).toBe("true");
-    await act(async () => finish());
-    expect(buttonDisabled(clear)).toBe(false);
-  });
-
-  it("skips an agent whose pane opens while removal is being prepared", async () => {
-    seedStore();
-    const element = document.createElement("div");
-    document.body.append(element);
-    const api = createDockview(element, {
-      createComponent: () => ({ element: document.createElement("div"), init() {} }),
-    });
-    vi.mocked(prepareAgentRemoval).mockImplementation(async (id) => {
-      if (id === "agent-u1") {
-        api.addPanel({ id: "new-slot", component: "agent", params: { agentRef: { agentId: id } } });
-        registerDockview("clear-test", api);
-      }
-      return { preview: { agents: [useStore.getState().agents.find((agent) => agent.id === id)!] } };
-    });
-    vi.mocked(executeAgentRemoval).mockResolvedValue({ agentIds: [] });
-    try {
-      render(<SpacesPane />);
-      fireEvent.click(screen.getByRole("button", { name: t("spaces.pane.clearUnopened") }));
-      await waitFor(() => expect(executeAgentRemoval).toHaveBeenCalledTimes(2));
-      expect(vi.mocked(executeAgentRemoval).mock.calls.map(([operation]) => operation.preview.agents[0].id))
-        .toEqual(["agent-u2", "agent-u3"]);
-    } finally {
-      unregisterDockview("clear-test", api);
-      api.dispose();
-      element.remove();
-    }
-  });
-
-  it("reports a failed removal and still clears the other unopened agents", async () => {
-    seedStore();
-    vi.mocked(prepareAgentRemoval).mockImplementation(async (id) => {
-      if (id === "agent-u2") throw new Error("Host unreachable");
-      return { preview: { agents: [useStore.getState().agents.find((agent) => agent.id === id)!] } };
-    });
-    vi.mocked(executeAgentRemoval).mockImplementation(async (operation) => {
-      const ids = operation.preview.agents.map((agent) => agent.id);
-      useStore.setState((state) => ({ agents: state.agents.filter((agent) => !ids.includes(agent.id)) }));
-      return { agentIds: ids };
-    });
-    render(<SpacesPane />);
-    fireEvent.click(screen.getByRole("button", { name: t("spaces.pane.clearUnopened") }));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("U Bravo: Host unreachable"));
-    expect(useStore.getState().agents.map((agent) => agent.id)).toEqual(["agent-a", "agent-b", "agent-u2"]);
-    expect(executeAgentRemoval).toHaveBeenCalledTimes(2);
-  });
-
-	it("groups the unopened agents under their repositories and folds a group on its own", () => {
-		seedStore();
-		render(<SpacesPane />);
-
-		const repoOne = unopenedRegion("Repo One");
-		expect(within(repoOne).getByText("U Alpha")).toBeTruthy();
-		expect(within(repoOne).getByText("U Bravo")).toBeTruthy();
-		expect(within(unopenedRegion("Repo Two")).getByText("U Charlie")).toBeTruthy();
-		// The queue only names the repository: no quick-add rail on its head row
-		expect(
-			within(repoOne).queryByRole("button", { name: t("common.openTerminal") }),
-		).toBeNull();
-		expect(screen.queryByRole("region", { name: "Repo One" })).toBeNull();
-		fireEvent.click(within(repoOne).getByRole("button", { name: "Repo One" }));
-
-		expect(within(repoOne).queryByText("U Alpha")).toBeNull();
-		// The Space has an independent fold.
-		expect(screen.getByText("Alpha Open")).toBeTruthy();
-		expect(useSpacesCollapsedGroups.getState().collapsed).toEqual({
-			[`unopened ${REPO_ONE_KEY}`]: true,
-		});
-	});
-
-	it("starts folded — the queue is closed until someone opens it", () => {
-		seedStore();
-		// The store's own initial state, not the test reset's open map.
-		useSpacesCollapsedGroups.setState(useSpacesCollapsedGroups.getInitialState());
-		render(<SpacesPane />);
-		const section = screen.getByRole("region", {
-			name: t("spaces.pane.unopenedAgents"),
-		});
-
-		expect(
-			within(section)
-				.getByRole("button", { name: new RegExp(t("spaces.pane.unopenedAgents")) })
-				.getAttribute("aria-expanded"),
-		).toBe("false");
-		expect(within(section).queryByText("U Alpha")).toBeNull();
-		// The open list is not folded by default.
-		expect(screen.getByText("Alpha Open")).toBeTruthy();
-	});
-
-	it("folds the whole section from its heading and remembers it", () => {
-		seedStore();
-		render(<SpacesPane />);
-		const section = screen.getByRole("region", {
-			name: t("spaces.pane.unopenedAgents"),
-		});
-		const toggle = within(section).getByRole("button", {
-			name: new RegExp(t("spaces.pane.unopenedAgents")),
-		});
-		expect(toggle.getAttribute("aria-expanded")).toBe("true");
-		// The label leads, in the column the other headings use; the chevron
-		// trails at the far end of the row.
-		expect(toggle.firstElementChild?.tagName).toBe("H3");
-		expect(toggle.lastElementChild?.tagName.toLowerCase()).toBe("svg");
-
-		fireEvent.click(toggle);
-
-		expect(within(section).queryByText("U Alpha")).toBeNull();
-		expect(within(section).queryByText("U Charlie")).toBeNull();
-		expect(toggle.getAttribute("aria-expanded")).toBe("false");
-		expect(useSpacesCollapsedGroups.getState().collapsed).toEqual({ unopened: true });
-		// The open list is untouched.
-		expect(screen.getByText("Alpha Open")).toBeTruthy();
 	});
 });
 
@@ -927,6 +543,64 @@ describe("SpacesPane row of a hidden agent pane", () => {
 });
 
 describe("SpacesPane add menu of a Space", () => {
+	it("uses the selected SSH pane in a saved Space even when search hides that pane", async () => {
+		seedStore();
+		const host = { id: "dev", name: "Dev", user: "dev", auth: "auto", host: "dev.test", port: 22 } as const;
+		useStore.setState({
+			sshHosts: [host],
+			layouts: { "desk-2": {
+				activeGroup: "g",
+				grid: { root: { type: "leaf", data: { id: "g", views: ["other", "shell"], activeView: "shell" } } },
+				panels: {
+					other: { contentComponent: "terminal", params: { cwd: "/local", sessionId: "other" } },
+					shell: { contentComponent: "ssh", params: { hostId: host.id, cwd: "/repo", sessionId: "shell" } },
+				},
+			} },
+		});
+		invoke.mockImplementation(async (command) => {
+			if (command === "dure_backend_profiles") return { schemaVersion: 1, profiles: [] };
+			throw new Error(command);
+		});
+		render(<SpacesPane />);
+		fireEvent.change(screen.getByRole("searchbox"), { target: { value: "/local" } });
+		fireEvent.keyDown(screen.getByRole("button", { name: t("spaces.desktop.addTo", { name: "Two" }) }), { key: "Enter" });
+		expect(await screen.findByRole("menuitem", { name: t("common.startNewAgent") })).toBeTruthy();
+	});
+
+	it.each(["configured", "unreadable"])("does not offer a start for a server with a %s catalog", async (kind) => {
+		seedStore();
+		const host = { id: "dev", name: "Dev", user: "dev", auth: "auto", host: "dev.test", port: 22 } as const;
+		useStore.setState({
+			sshHosts: [host],
+			layouts: { "desk-2": { panels: { shell: {
+				contentComponent: "ssh", params: { hostId: host.id, cwd: "/repo", sessionId: "shell" },
+			} } } },
+		});
+		invoke.mockImplementation(async (command) => {
+			if (command !== "dure_backend_profiles") throw new Error("offline");
+			if (kind === "unreadable") throw new Error("unreadable");
+			return { schemaVersion: 1, profiles: [{
+				id: "different-id", kind: "ssh", default: false, protocolSupported: true, missingCapabilities: [],
+				target: { source: "ssh", hostId: "different-id", appHostId: host.id,
+					remote: { host: host.host, port: host.port, user: host.user } },
+			}] };
+		});
+		render(<SpacesPane />);
+		fireEvent.keyDown(screen.getByRole("button", { name: t("spaces.desktop.addTo", { name: "Two" }) }), { key: "Enter" });
+		await screen.findByRole("menu");
+		expect(invoke).toHaveBeenCalledWith("dure_backend_profiles");
+		expect(screen.getAllByRole("menuitem")).toHaveLength(3);
+	});
+
+	it("searches panes only, even when an agent without a pane needs attention", () => {
+		seedStore();
+		useAgentAttention.setState({ displayStates: { "agent-u1": "blocked" } });
+		render(<SpacesPane />);
+		expect(screen.queryByText("U Alpha")).toBeNull();
+		fireEvent.change(screen.getByRole("searchbox"), { target: { value: "U Alpha" } });
+		expect(screen.getByText(t("spaces.empty.noMatches"))).toBeTruthy();
+	});
+
 	it("opens a terminal on the Space whose heading was used", async () => {
 		seedStore();
 
