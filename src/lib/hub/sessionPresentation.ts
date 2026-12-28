@@ -101,11 +101,13 @@ export interface SessionPresentation
 		 * says so to the phone, never this app. */
 		readonly attemptId?: string;
 	};
-	/** When the usage limit that stopped the Agent resets: a terminal Agent's
-	 * model group's, while recovery is off and nothing continues it by itself
-	 * (`agent_recovery.waits`'s `limitsReached`), or a Chat Agent's, while it
-	 * is in error (`chatLimitsReached`, #4588). Shown on the phone only while in the future. Absent
-	 * otherwise and from older desktops. */
+	/** When the usage limit that stopped the Agent resets, beside
+	 * `displayState: "error"`: a terminal Agent's, while nothing continues it by
+	 * itself and it stands at the very episode its backend lists
+	 * (`matchedLimitResetMs`), a failed turn or Claude's own limit dialog
+	 * (#4708), or a Chat Agent's (`chatLimitsReached`, #4588). Shown on the
+	 * phone only while in the future. Absent otherwise; an older desktop sends
+	 * the dialog as `input` with `terminalDialog`. */
 	readonly limitResetsAtMs?: number;
 	/** The model of another group that has room on the same login, for an Agent
 	 * that stands on its model group's limit (#4621). The phone draws it and
@@ -245,11 +247,16 @@ export function sessionPresentation(
 	account?: SessionAccountSummary,
 	relation?: SessionAgentRelation,
 ): SessionPresentation {
+	// Claude's own limit dialog travels as a turn the limit stopped, which a
+	// phone already out reads too, and not as a dialog (#4708). A failed turn
+	// with a reset is at its limit too, whatever its Host said of it (#4724).
+	const atLimitDialog = row.limitResetsAtMs !== undefined && row.hostWait?.reason === "terminal_dialog";
+	const atLimit = atLimitDialog || (row.limitResetsAtMs !== undefined && row.displayState === "error");
 	return {
 		pinned: row.pinned,
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
-		...catalogDisplayState(row.displayState),
+		...catalogDisplayState(atLimit ? "limit" : row.displayState),
 		...(row.now?.kind === "responding" && row.now.compactingSinceMs !== undefined && {
 			compactingSinceMs: row.now.compactingSinceMs,
 		}),
@@ -297,7 +304,7 @@ export function sessionPresentation(
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
 		// The question is a dialog in that terminal as well.
-		...(waitsInTerminal(row.hostWait)
+		...(waitsInTerminal(row.hostWait) && !atLimitDialog
 			? { terminalDialog: true as const }
 			: {}),
 		...(row.hostWait?.reason === "held_prompts"

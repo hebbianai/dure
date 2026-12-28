@@ -4,12 +4,10 @@ import {
 	agentLoginBackendProfileId,
 	appAccountChoices,
 	registryLoginChoices,
+	signedInOnlyRegistry,
 } from "@/lib/agents/agentAccountChoices";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
-import {
-	type BackendLoginRegistry,
-	useBackendLogins,
-} from "@/lib/agents/backendLoginRegistry";
+import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import {
 	type AccountChoice,
 	type AccountChoices,
@@ -48,22 +46,6 @@ export interface AgentAccountChoices {
 }
 
 const NONE: AccountChoices = { choices: [], choiceOf: (id) => id };
-
-/** A registry whose readings say only whether each login is signed in. */
-function signedInOnly(
-	registry: BackendLoginRegistry | undefined,
-): BackendLoginRegistry | undefined {
-	if (!registry?.logins) return registry;
-	return {
-		...registry,
-		logins: new Map(
-			[...registry.logins].map(([generation, { signedIn }]) => [
-				generation,
-				{ signedIn, usage: null },
-			]),
-		),
-	};
-}
 
 /**
  * The account control's choices for `agent` in its `project` (see
@@ -107,7 +89,7 @@ export function useAgentAccountChoices(
 			? appAccountChoices(
 					provider,
 					accounts,
-					here ? signedInOnly(own.registry) : undefined,
+					here ? signedInOnlyRegistry(own.registry) : undefined,
 				)
 			: remote.registry
 				? registryLoginChoices(provider, remote.registry)

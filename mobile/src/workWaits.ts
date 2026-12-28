@@ -204,11 +204,15 @@ function terminalWaitText(card: NeedsYouCard): string | undefined {
 		: t("home.needsYou.heldPrompts.other", { n: heldPrompts });
 }
 
-/** Whether a failed-turn card stopped on a usage or rate limit (#4724): the
- * timeline's own classification wins when present; otherwise the catalog's
- * `atLimit` presentation covers terminal agents and unloaded timelines. */
-function stoppedAtLimit(card: NeedsYouCard): boolean {
-	return card.failure ? card.failure.atLimit === true : card.view.displayState === "limit";
+/** Whether a usage or rate limit stopped the agent in error (#4724): its
+ * timeline's own reason decides where there is one. Otherwise its computer says
+ * so, and one that doesn't yet still says when the limit resets, while that is
+ * ahead (#4708). */
+export function stoppedAtLimit({ status, failure, view }: NeedsYouCard, nowMs = Date.now()): boolean {
+	if (failure) return failure.atLimit === true;
+	if (status.kind !== "error") return false;
+	if (view.displayState === "limit") return true;
+	return view.limitResetsAtMs !== undefined && view.limitResetsAtMs > nowMs;
 }
 
 /** What the row says its agent waits for, where it has no words of its own:
@@ -225,10 +229,13 @@ export function waitParts(card: NeedsYouCard): readonly TextPart[] {
 /** What stopped an agent in error, in its own chat's sentences: Dure's own
  * second sentence too, such as a cloud's, and never a provider's raw words,
  * which that chat shows. Where a computer offers a model, its group's sentence
- * comes first (#4621); otherwise `atLimit` on a terminal agent reads as a usage
- * limit when a reset is known and "Limit reached" alone without one (#4724). */
-function failureSentences({ failure, view }: NeedsYouCard, offered: HubModelOffer | undefined): readonly string[] {
-	const resets = offered || failure?.atLimit ? limitResetsText(view.limitResetsAtMs) : undefined;
+ * comes first (#4621). A terminal agent's computer sends no reason, but that a
+ * limit stopped it: a usage limit where its reset is known, and "Limit
+ * reached" alone without one (#4724). */
+function failureSentences(card: NeedsYouCard, offered: HubModelOffer | undefined): readonly string[] {
+	const { failure, view } = card;
+	const atLimit = stoppedAtLimit(card);
+	const resets = offered || atLimit ? limitResetsText(view.limitResetsAtMs) : undefined;
 	if (offered) {
 		return [t("agents.chat.turnFailure.groupLimit", { model: offered.group }), ...(resets ? [resets] : [])];
 	}
@@ -240,11 +247,8 @@ function failureSentences({ failure, view }: NeedsYouCard, offered: HubModelOffe
 			...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : []),
 		];
 	}
-	if (view.displayState === "limit") {
-		const resets = limitResetsText(view.limitResetsAtMs);
-		return resets
-			? [t(presentTurnFailure("usage_limit").copy), resets]
-			: [t(AGENT_STATUS_MARK.limit.labelKey)];
+	if (atLimit) {
+		return resets ? [t(presentTurnFailure("usage_limit").copy), resets] : [t(AGENT_STATUS_MARK.limit.labelKey)];
 	}
 	const chat = view.row.source.kind === "hub" && view.row.source.session.agent_chat === true;
 	return [t(chat ? "home.needsYou.error" : presentTurnFailure("provider_error").copy)];
@@ -267,7 +271,7 @@ export function renderFailureRow(
 	const answer = chatAnswers[key];
 	const press = actions.modelOffer?.(card);
 	const offered = press && card.view.goOnWithModel;
-	const atLimit = stoppedAtLimit(card) || offered !== undefined;
+	const atLimit = offered !== undefined || stoppedAtLimit(card);
 	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : "failed"}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);

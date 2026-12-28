@@ -483,6 +483,11 @@ describe("media capture scenarios", () => {
     expect(validateScenario(invalid)).toContain(
       "headlessSpawn.worktree must match the dedicated worktree contract",
     );
+    const missingPlan = structuredClone(scenario);
+    delete missingPlan.fixture.headlessSpawn.request.worktreePlan;
+    expect(validateScenario(missingPlan)).toContain(
+      "headlessSpawn.worktree must match the dedicated worktree contract",
+    );
   });
 
   it("records a joined 202 receipt, successful saga, and visible pane per surface", () => {
@@ -522,8 +527,7 @@ describe("media capture scenarios", () => {
       ],
       receipts: { [receiptId]: receipt },
       runtimeSessionId: "agent-created",
-      worktreeCommands: [],
-      worktreeCreations: [],
+      worktreeProvisions: [],
       worktreeStatusReads: [],
     };
     expect(
@@ -545,7 +549,7 @@ describe("media capture scenarios", () => {
     ).toThrow("must be exactly-once");
   });
 
-  it("joins worktree planning, creation, journal, git status, and pane evidence", () => {
+  it("joins worktree provisioning, journal, git status, and pane evidence", () => {
     const receiptId = "sp_media_worktree";
     const path = "/workspace/dure/.worktrees/isolation-audit";
     const branch = "agent/isolation-audit";
@@ -567,7 +571,16 @@ describe("media capture scenarios", () => {
         {
           step: "worktree",
           status: "ok",
-          detail: { path, branch },
+          detail: {
+            intent: {
+              path,
+              branch,
+              agentName: "isolation-audit",
+              mode: "planned",
+            },
+            worktree: { path, branch },
+            disposition: "created",
+          },
           artifacts: [
             {
               kind: "worktree",
@@ -609,23 +622,12 @@ describe("media capture scenarios", () => {
       ],
       receipts: { [receiptId]: receipt },
       runtimeSessionId: "agent-created",
-      worktreeCommands: [
-        { repo: "/workspace/dure", name: "isolation-audit", path, branch },
-      ],
-      worktreeCreations: [
+      worktreeProvisions: [
         {
           repo: "/workspace/dure",
-          name: "isolation-audit",
+          action: "create-new-branch",
           path,
           branch,
-          outcome: "created",
-        },
-        {
-          repo: "/workspace/dure",
-          name: "isolation-audit",
-          path,
-          branch,
-          outcome: "reused",
         },
       ],
       worktreeStatusReads: [{ path, status: gitStatus }],
@@ -645,7 +647,7 @@ describe("media capture scenarios", () => {
       },
     });
     const mismatched = structuredClone(diagnostics);
-    mismatched.worktreeCreations[0].path =
+    mismatched.worktreeProvisions[0].path =
       "/workspace/dure/.worktrees/wrong";
     expect(() =>
       captureInteractionEvidence({ png: { headlessSpawn: mismatched } }),
@@ -1600,6 +1602,165 @@ describe("media capture scenarios", () => {
           }),
         }),
       ]),
+    });
+  });
+
+  it("provisions worktree-launch via provision_worktree and drops retired worktree commands", async () => {
+    const mockSource = await readFile(
+      resolve(repoRoot, "tools/media-capture/tauri-mock.js"),
+      "utf8",
+    );
+    const scenario = structuredClone(scenarioById("worktree-launch"));
+    const { receiptId, request, worktree } = scenario.fixture.headlessSpawn;
+    const window = {
+      __DURE_MEDIA_CAPTURE_CONFIG__: {
+        terminalSurfaceSelectors: TERMINAL_SURFACE_SELECTORS,
+        fixture: scenario.fixture,
+      },
+    };
+    vm.runInNewContext(mockSource, {
+      TextDecoder,
+      TextEncoder,
+      atob,
+      btoa,
+      structuredClone,
+      window,
+    });
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const mock = window.__DURE_MEDIA_CAPTURE_MOCK__;
+
+    await expect(
+      invoke("worktree_command", {
+        repo: worktree.repo,
+        name: worktree.name,
+        from: null,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      invoke("create_worktree", {
+        repo: worktree.repo,
+        name: worktree.name,
+        from: null,
+      }),
+    ).resolves.toBeNull();
+
+    mock.beginHeadlessSpawn({
+      desktopId: "desk-launch",
+      terminalSessionId: "terminal-source",
+    });
+    await expect(invoke("list_dir", { path: worktree.path })).rejects.toThrow(
+      `No such file or directory: ${worktree.path}`,
+    );
+    const plan = {
+      repo: worktree.repo,
+      branch: request.worktreePlan.branch,
+      worktreePath: request.worktreePlan.worktreePath,
+      action: request.worktreePlan.action,
+      baseRef: null,
+    };
+    await expect(
+      invoke("provision_worktree", {
+        plan: { ...plan, branch: "agent/other" },
+      }),
+    ).rejects.toThrow("media worktree provision call does not match its plan");
+    await expect(invoke("provision_worktree", { plan })).resolves.toEqual({
+      branch: worktree.branch,
+      path: worktree.path,
+    });
+    await expect(invoke("provision_worktree", { plan })).rejects.toThrow(
+      "media worktree provision call does not match its plan",
+    );
+    await expect(invoke("list_dir", { path: worktree.path })).resolves.toEqual(
+      [],
+    );
+
+    const agentId = "agent-created";
+    const panelId = `agent:${agentId}`;
+    await invoke("hmux_managed_create_advance_v1", {
+      request: {
+        sessionId: agentId,
+        workspaceId: "workspace-worktree",
+        command: "codex",
+      },
+    });
+    for (const event of [
+      { event: "step_started", step: "preflight" },
+      { event: "step_succeeded", step: "preflight", detail: null },
+      { event: "step_started", step: "worktree" },
+      {
+        event: "artifact_created",
+        step: "worktree",
+        artifact: {
+          kind: "worktree",
+          id: worktree.path,
+          branch: worktree.branch,
+          disposition: "created",
+        },
+      },
+      {
+        event: "step_succeeded",
+        step: "worktree",
+        detail: {
+          intent: {
+            path: worktree.path,
+            branch: worktree.branch,
+            agentName: worktree.name,
+            mode: "planned",
+          },
+          worktree: { path: worktree.path, branch: worktree.branch },
+          disposition: "created",
+        },
+      },
+      { event: "step_started", step: "pane" },
+      {
+        event: "artifact_created",
+        step: "pane",
+        artifact: { kind: "agent_registration", id: agentId },
+      },
+      {
+        event: "artifact_created",
+        step: "pane",
+        artifact: { kind: "pane", id: panelId },
+      },
+      { event: "step_succeeded", step: "pane" },
+      { event: "step_started", step: "runtime_session" },
+      {
+        event: "step_succeeded",
+        step: "runtime_session",
+        detail: { sessionId: agentId },
+      },
+      { event: "step_started", step: "provider_exec" },
+      { event: "step_succeeded", step: "provider_exec" },
+      { event: "step_skipped", step: "prompt_delivery" },
+      { event: "saga_finished", state: "succeeded" },
+    ]) {
+      await invoke("spawn_journal_append", { receiptId, event });
+    }
+    const gitStatus = await invoke("git_status", { path: worktree.path });
+    mock.completeHeadlessSpawn({
+      agentId,
+      branch: worktree.branch,
+      desktopId: "desk-launch",
+      gitStatus,
+      panelId,
+      receiptId,
+      sessionId: agentId,
+      terminalSessionId: "terminal-source",
+      worktreePath: worktree.path,
+    });
+    expect(
+      captureInteractionEvidence({ png: mock.diagnostics() }),
+    ).toMatchObject({
+      headlessSpawn: {
+        png: {
+          receiptId,
+          worktree: {
+            branch: worktree.branch,
+            ownership: "created_by_request",
+            path: worktree.path,
+          },
+        },
+      },
     });
   });
 
