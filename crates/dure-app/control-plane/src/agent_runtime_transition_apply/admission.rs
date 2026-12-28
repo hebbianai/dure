@@ -1035,7 +1035,11 @@ pub(super) async fn load_or_admit_with_activation(
         stopped_turn
     })
     .going_on_with_another_model(at_rest.goes_on());
-    let intent = super::session_settings::with_recorded_chat_selection(state, intent).await;
+    // Boxed, as it reads the conversation: every apply holds this frame.
+    let intent = Box::pin(super::session_settings::with_recorded_chat_selection(
+        state, intent,
+    ))
+    .await;
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
