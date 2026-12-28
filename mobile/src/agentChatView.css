@@ -407,7 +407,6 @@
   justify-content: center;
   column-gap: 0.8em;
   overflow: hidden;
-  word-break: keep-all;
 }
 
 .agent-chat-screen__context {
