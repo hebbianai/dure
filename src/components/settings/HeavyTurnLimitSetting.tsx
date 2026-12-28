@@ -196,6 +196,9 @@ export function HeavyTurnLimitSetting({
 					{t("settings.agents.heavyTurns.busyNote")}
 				</p>
 			)}
+			<p className="text-xs text-muted-foreground">
+				{t("settings.agents.heavyTurns.priorityNote")}
+			</p>
 			{failedLimit !== undefined && (
 				<div className="flex flex-wrap items-center gap-3">
 					<ErrorText>{t("settings.agents.heavyTurns.failed")}</ErrorText>

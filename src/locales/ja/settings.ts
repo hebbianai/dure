@@ -133,6 +133,7 @@ export const settings: Record<string, string> = {
 	"settings.agents.heavyTurns.autoCount": "自動 ({count})",
 	"settings.agents.heavyTurns.limit": "上限",
 	"settings.agents.heavyTurns.busyNote": "このコンピューターの負荷が高い間は 1 件に制限されます。",
+	"settings.agents.heavyTurns.priorityNote": "エージェントのコマンドは自分のアプリより低い優先度で実行されます。",
 	"settings.agents.heavyTurns.failed": "重いコマンドの上限を更新できませんでした。",
 	"environments.title": "VM 環境",
 	"settings.backends.title": "バックエンド",

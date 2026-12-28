@@ -133,6 +133,7 @@ export const settings: Record<string, string> = {
 	"settings.agents.heavyTurns.autoCount": "Auto ({count})",
 	"settings.agents.heavyTurns.limit": "Límite",
 	"settings.agents.heavyTurns.busyNote": "Limitado a 1 mientras este equipo esté ocupado.",
+	"settings.agents.heavyTurns.priorityNote": "Los comandos de los agentes se ejecutan con menor prioridad que tus propias aplicaciones.",
 	"settings.agents.heavyTurns.failed": "No se pudo actualizar el límite de comandos pesados.",
 	"environments.title": "Entornos VM",
 	"settings.backends.title": "Backends",

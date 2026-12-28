@@ -18,6 +18,18 @@ use uuid::Uuid;
 
 pub(crate) const SUBCOMMAND: &str = "internal-managed-provider-launch-gate";
 
+/// Lower scheduling priority for managed agent sessions so the person's own
+/// apps and standalone terminals stay responsive (#4860).
+const MANAGED_AGENT_NICE: libc::c_int = 10;
+
+#[cfg(target_os = "macos")]
+const MACOS_TASKPOLICY: &str = "/usr/sbin/taskpolicy";
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
+}
+
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(debug_assertions)]
 const RELEASE_OBSERVED_MARKER_ENV: &str =
@@ -55,7 +67,8 @@ impl ManagedProviderLaunchGate {
         provider_program: &Path,
         provider_args: &[String],
     ) -> io::Result<CommandBuilder> {
-        let mut command = CommandBuilder::new(std::env::current_exe()?);
+        let current_exe = std::env::current_exe()?;
+        let mut command = gate_command(&current_exe);
         command.arg(SUBCOMMAND);
         command.arg(host_process.process_id.to_string());
         command.arg(&host_process.start_marker);
@@ -286,7 +299,99 @@ fn await_release_and_exec(
     pause_after_release_observed_for_test()?;
     artifacts.remove();
     let _pipe = input.map(private_input::Receiver::finish).transpose()?;
+    lower_managed_priority();
     Err(provider.exec())
+}
+
+/// Starts the managed launch gate through macOS `taskpolicy` utility CPU and
+/// disk QoS (never `PRIO_DARWIN_BG`, which pins to efficiency cores and
+/// throttles idle CPU). Because `taskpolicy` execs `hmux-runtime` in place
+/// before the gate arms, the direct `provider.exec()` after release inherits
+/// utility QoS without wrapping the provider or breaking exec-failure reporting.
+fn gate_command(current_exe: &Path) -> CommandBuilder {
+    #[cfg(target_os = "macos")]
+    if is_executable_regular_file(Path::new(MACOS_TASKPOLICY)) {
+        let mut command = CommandBuilder::new(MACOS_TASKPOLICY);
+        command.args(["-c", "utility", "-d", "utility", "--"]);
+        command.arg(current_exe);
+        return command;
+    }
+    CommandBuilder::new(current_exe)
+}
+
+#[cfg(target_os = "macos")]
+fn is_executable_regular_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        // SAFETY: `cpath` is a NUL-terminated path string that outlives `access`.
+        .is_ok_and(|cpath| unsafe { libc::access(cpath.as_ptr(), libc::X_OK) } == 0)
+}
+
+fn lowered_nice_target(current: libc::c_int) -> Option<libc::c_int> {
+    (current < MANAGED_AGENT_NICE).then_some(MANAGED_AGENT_NICE)
+}
+
+fn current_process_nice() -> Option<libc::c_int> {
+    #[cfg(target_os = "linux")]
+    let errno_ptr = unsafe { libc::__errno_location() };
+    #[cfg(target_os = "macos")]
+    let errno_ptr = unsafe { libc::__error() };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    // SAFETY: `errno_ptr` points to this thread's errno slot; `getpriority`
+    // queries only the calling process (who = 0).
+    unsafe {
+        *errno_ptr = 0;
+        let nice = libc::getpriority(libc::PRIO_PROCESS as _, 0);
+        (*errno_ptr == 0).then_some(nice)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    None
+}
+
+/// Lowers a managed agent's CPU and disk priority before exec so the person's
+/// own apps and standalone terminals come first (#4860). Never raises an
+/// already-lowered nice value, and treats OS refusals as non-fatal.
+fn lower_managed_priority() {
+    let target_nice = match current_process_nice() {
+        Some(current) => lowered_nice_target(current),
+        None => Some(MANAGED_AGENT_NICE),
+    };
+    if let Some(nice) = target_nice {
+        // SAFETY: `setpriority` targets only this single-threaded child process.
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS as _, 0, nice);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    // Best-effort I/O class, lowest priority (7): yields disk bandwidth to
+    // normal-priority (4) apps without starving on an active disk.
+    // SAFETY: `ioprio_set` targets only this process (who = 0).
+    unsafe {
+        const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+        const IOPRIO_CLASS_BE: libc::c_long = 2;
+        const IOPRIO_CLASS_SHIFT: libc::c_long = 13;
+        const IOPRIO_BEST_EFFORT_LOWEST: libc::c_long = 7;
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            IOPRIO_WHO_PROCESS,
+            0 as libc::c_long,
+            (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | IOPRIO_BEST_EFFORT_LOWEST,
+        );
+    }
+    #[cfg(target_os = "macos")]
+    // Disk I/O utility tier fallback in case `/usr/sbin/taskpolicy` was absent.
+    // SAFETY: `setiopolicy_np` targets only this process.
+    unsafe {
+        const IOPOL_TYPE_DISK: libc::c_int = 0;
+        const IOPOL_SCOPE_PROCESS: libc::c_int = 0;
+        const IOPOL_UTILITY: libc::c_int = 4;
+        setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_UTILITY);
+    }
 }
 
 fn default_sighup() -> io::Result<()> {
@@ -376,5 +481,37 @@ mod tests {
 
         gate.release_after_checkpoint(Duration::from_millis(50))
             .expect("an empty status proves exec succeeded without a second liveness authority");
+    }
+
+    #[test]
+    fn lowered_nice_never_raises_an_already_lowered_process() {
+        assert_eq!(lowered_nice_target(-5), Some(MANAGED_AGENT_NICE));
+        assert_eq!(lowered_nice_target(0), Some(MANAGED_AGENT_NICE));
+        assert_eq!(lowered_nice_target(9), Some(MANAGED_AGENT_NICE));
+        assert_eq!(lowered_nice_target(10), None);
+        assert_eq!(lowered_nice_target(15), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_launch_gate_wraps_itself_with_taskpolicy_utility() {
+        let command = gate_command(Path::new("/fixture/hmux-runtime"));
+        let argv: Vec<&std::ffi::OsStr> = command.get_argv().iter().map(|s| s.as_os_str()).collect();
+        if is_executable_regular_file(Path::new(MACOS_TASKPOLICY)) {
+            assert_eq!(
+                argv,
+                [
+                    std::ffi::OsStr::new(MACOS_TASKPOLICY),
+                    std::ffi::OsStr::new("-c"),
+                    std::ffi::OsStr::new("utility"),
+                    std::ffi::OsStr::new("-d"),
+                    std::ffi::OsStr::new("utility"),
+                    std::ffi::OsStr::new("--"),
+                    std::ffi::OsStr::new("/fixture/hmux-runtime"),
+                ]
+            );
+        } else {
+            assert_eq!(argv, [std::ffi::OsStr::new("/fixture/hmux-runtime")]);
+        }
     }
 }

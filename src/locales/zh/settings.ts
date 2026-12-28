@@ -133,6 +133,7 @@ export const settings: Record<string, string> = {
 	"settings.agents.heavyTurns.autoCount": "自动 ({count})",
 	"settings.agents.heavyTurns.limit": "限制",
 	"settings.agents.heavyTurns.busyNote": "此电脑繁忙时上限临时降为 1。",
+	"settings.agents.heavyTurns.priorityNote": "智能体的命令会以低于您自己应用的优先级运行。",
 	"settings.agents.heavyTurns.failed": "无法更新繁重命令限制。",
 	"environments.title": "VM 环境",
 	"settings.backends.title": "后端",
