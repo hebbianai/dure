@@ -37,6 +37,7 @@ it("types through the Host while the pane shows no terminal", async () => {
 			workspaceId: "w",
 			text: "make test",
 			submit: true,
+			automated: true,
 		}),
 	);
 });

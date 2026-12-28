@@ -46,10 +46,12 @@ use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
 };
 
+mod dure_tools;
 mod history;
 mod projection;
 #[cfg(test)]
 mod tests;
+use dure_tools::DureTools;
 use projection::*;
 
 /// What a `session/load` replays before its answer, at most.
@@ -128,7 +130,14 @@ pub(crate) async fn attach<S>(
 where
     S: AgentTimelineStore + 'static,
 {
-    attach_inner(binding, endpoint, cwd, login, settings, service)
+    // An attach that only stops the agent gives it nothing.
+    let tools = async {
+        match login {
+            AttachLogin::Serves { .. } => DureTools::installed(binding.provider_id.as_str()).await,
+            AttachLogin::StopsOnly { .. } => None,
+        }
+    };
+    attach_inner(binding, endpoint, cwd, login, settings, service, tools)
         .await
         .map_err(|error| {
             StructuredProviderRuntimeErrorV1::new(
@@ -146,6 +155,7 @@ async fn attach_inner<S>(
     login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
+    tools: impl Future<Output = Option<DureTools>> + Send,
 ) -> Result<AttachedProviderConnection, Error>
 where
     S: AgentTimelineStore + 'static,
@@ -154,21 +164,24 @@ where
         .await
         .map_err(agent_error)?;
     let early = incoming.collect_early(&client, MAX_REPLAY_BYTES);
-    client
-        .request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {
-                    "fs": {"readTextFile": false, "writeTextFile": false},
-                    "terminal": false,
-                },
-                "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
-            }),
-        )
-        .await
-        .map_err(agent_error)?;
-    let opening = json!({"cwd": cwd, "mcpServers": []});
+    let initialize = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+            },
+            "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
+        }),
+    );
+    let (_, tools) = tokio::try_join!(async { initialize.await.map_err(agent_error) }, async {
+        Ok(tools.await)
+    },)?;
+    let mut opening = json!({"cwd": cwd, "mcpServers": []});
+    if let Some(tools) = tools {
+        tools.give_to(&mut opening, &binding.agent_id, service.backend_home());
+    }
     let (session, opened, replayed_through) = match &binding.provider_conversation_ref {
         Some(session) => {
             let mut load = opening;

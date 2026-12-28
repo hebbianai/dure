@@ -121,6 +121,15 @@ fn unconfirmed_steer(row: &AgentTimelineRowV1, prompt: &AgentClientMessageIdV1) 
         && of.is_some_and(|of| of != prompt)
 }
 
+/// Whether `row` says that the provider has the message `prompt` after all,
+/// where its start had been left unconfirmed: Dure does not give that message
+/// again by itself either.
+fn confirmed_start(row: &AgentTimelineRowV1, prompt: &AgentClientMessageIdV1) -> bool {
+    matches!(&row.item.body, AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, .. }
+        if namespace == "dure.delivery" && kind == "confirmed")
+        && row.item.client_message_id.as_ref() == Some(prompt)
+}
+
 /// What the turn its runtime's replacement cut at a failure row held, where
 /// its rows show all of it and nothing but its messages.
 struct CutTurnMessages<'a> {
@@ -196,6 +205,7 @@ impl<'a> CutTurnMessages<'a> {
                     let refused = row.item.client_message_id.as_ref()?;
                     turn.messages.retain(|(id, _)| *id != refused);
                 }
+                _ if confirmed_start(row, prompt) => return None,
                 _ if unconfirmed_steer(row, prompt) || no_work(row, Some(prompt)) => {}
                 _ => return None,
             }
