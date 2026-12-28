@@ -638,7 +638,7 @@ async fn claude_same_account_different_organization_stays_outside_group() {
         .unwrap()
         .clone();
     let now = now_ms().unwrap();
-    refuse_at_limit(&state, &resent, 10, now, now + 3_600_000).await;
+    refuse_at_limit(&state, &resent, 1, now, now + 3_600_000).await;
 
     assert_eq!(
         crate::agent_recovery::advance(&state, &agent_id).await,
@@ -795,7 +795,7 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
         .unwrap()
         .clone();
     let now = now_ms().unwrap();
-    refuse_at_limit(&state, &resent, 10, now, now + 3_600_000).await;
+    refuse_at_limit(&state, &resent, 1, now, now + 3_600_000).await;
 
     assert_eq!(
         crate::agent_recovery::advance(&state, &agent_id).await,
