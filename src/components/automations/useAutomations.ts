@@ -43,7 +43,7 @@ export function useAutomations() {
 	const [error, setError] = useState<string>();
 	const [revision, refresh] = useState(0);
 	const pro = useInterfaceMode() === "pro";
-	const [notes, setNotes] = useState(NO_NOTES);
+	const [notes, setNotes] = useState<{ snapshot: ScheduleSnapshot; values: ScheduleNotes }>();
 	// Changes when a question about a folder came or was answered, which can
 	// pause a schedule.
 	const questions = useFailedStarts((state) => state.questions);
@@ -90,7 +90,7 @@ export function useAutomations() {
 		if (!snapshot) return;
 		let current = true;
 		void readScheduleNotes(client, snapshot).then((read) => {
-			if (current) setNotes(read);
+			if (current) setNotes({ snapshot, values: read });
 		});
 		return () => {
 			current = false;
@@ -102,7 +102,7 @@ export function useAutomations() {
 		graphs: catalog?.graphs,
 		graphError: catalog?.graphError,
 		snapshot,
-		notes,
+		notes: notes && notes.snapshot === snapshot ? notes.values : NO_NOTES,
 		loading,
 		error,
 		pro,

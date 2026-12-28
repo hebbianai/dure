@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ScheduleAccounts } from "@/components/automations/ScheduleStatus";
 import { Alert } from "@/components/ui/alert";
 import { SafeMarkdown } from "@/components/common/SafeMarkdown";
 import { EmptyHint, LoadingRow } from "@/components/common/StatusBlocks";
@@ -12,7 +13,7 @@ import {
 	scheduleErrorMessage,
 	withoutReport,
 } from "@/lib/automations/scheduleContract";
-import { type TurnedOff, turnsOff } from "@/lib/automations/scheduleNotes";
+import { type ScheduleNote, turnsOff } from "@/lib/automations/scheduleNotes";
 import { t } from "@/lib/i18n";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { ScheduleClient } from "@/lib/ipc/dureSchedule";
@@ -24,7 +25,7 @@ export function AutomationRuns({
 	scheduleId,
 	initialSelection,
 	agentGoneStep,
-	turnedOff,
+	note,
 }: {
 	client: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
@@ -36,8 +37,10 @@ export function AutomationRuns({
 	/** What turned the schedule off, where one of its runs did. Runs opens on
 	 * that run: later ones, such as the prompts merged into one that still
 	 * waited, are listed above it. */
-	turnedOff?: TurnedOff;
+	note?: ScheduleNote;
 }) {
+	const turnedOff =
+		note?.kind === "not_trusted" || note?.kind === "agent_gone" ? note.kind : undefined;
 	const [runs, setRuns] = useState<ScheduleOccurrence[]>([]);
 	const [selected, setSelected] = useState(initialSelection);
 	const [report, setReport] =
@@ -74,7 +77,7 @@ export function AutomationRuns({
 			: undefined;
 	return (
 		<section
-			className="grid min-h-[340px] min-w-0 gap-0 md:grid-cols-[230px_minmax(0,1fr)]"
+			className="grid min-h-[340px] min-w-0 gap-0 wrap-anywhere md:grid-cols-[230px_minmax(0,1fr)]"
 			aria-label={t("automations.runs")}
 		>
 			<div className="min-w-0 border-b border-border p-3 md:border-r md:border-b-0">
@@ -137,6 +140,14 @@ export function AutomationRuns({
 							<h3 className="text-sm font-medium">
 								{occurrenceStatus(report.occurrence)}
 							</h3>
+							{!report.occurrence.run?.completed &&
+								(note?.kind !== "automatic" || note.reason !== report.occurrence.blockedReason) && (
+									<ScheduleAccounts
+										reason={report.occurrence.blockedReason}
+										profileId={authority.profileId}
+										providerId={report.occurrence.runtime?.session?.providerId}
+									/>
+								)}
 							<p className="text-xs text-muted-foreground">
 								{t("automations.runRevision", {
 									revision: report.occurrence.scheduleRevision,

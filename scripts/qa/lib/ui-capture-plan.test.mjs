@@ -64,6 +64,17 @@ describe("ui:capture arguments", () => {
   });
 });
 
+it("shows schedule pauses and their runs in both languages, widths and themes", () => {
+  for (const [name, width] of [["schedule-pauses", 1000], ["schedule-pauses-narrow", 360]]) {
+    const fixture = UI_CAPTURE_FIXTURES[name];
+    expect(fixture?.viewport.width).toBe(width);
+    expect(uiCaptureViews(fixture)).toEqual(
+      ["schedules", "schedules-ko", "runs", "runs-ko"]
+        .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+    );
+  }
+});
+
 describe("ui:capture fixtures", () => {
   it("shows the context ring and its tooltip in wide and narrow Chats", () => {
     for (const width of [760, 320]) {

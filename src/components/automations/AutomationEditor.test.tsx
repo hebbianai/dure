@@ -16,6 +16,7 @@ import { setLang, t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { createScheduleClient } from "@/lib/ipc/dureSchedule";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { chooseSelectValue } from "@/test/select";
@@ -474,6 +475,100 @@ describe("AutomationEditor", () => {
 				await screen.findByText(t("automations.agentPrompt.replace")),
 			).toBeTruthy();
 		});
+	});
+
+	it("offers Accounts for a blocked run and keeps a run without a blocker unchanged", async () => {
+		const run = {
+			schemaVersion: 2,
+			scheduleId: existing.scheduleId,
+			scheduleRevision: existing.revision,
+			trigger: { kind: "scheduled", scheduledForMs: 50 },
+			idempotencyKey: "due-1",
+			operationId: "op-1",
+			launchState: "started",
+			createdAtMs: 50,
+			updatedAtMs: 51,
+		};
+		const { client } = fixture({
+			runs: [{ ...run, idempotencyKey: "due-2", operationId: "op-2", blockedReason: "usage_limit" }, run],
+		});
+		render(
+			<AutomationEditor
+				client={client}
+				authority={authority}
+				schedule={existing}
+				pro={false}
+				onSaved={vi.fn()}
+				onClose={vi.fn()}
+			/>,
+		);
+		const accounts = { name: t("agents.chat.recovery.manageAccounts") };
+		await screen.findByRole("heading", { name: "Usage limit reached" });
+		expect(screen.getByRole("button", { name: /Usage limit reached/ })).toBeTruthy();
+		expect(screen.getByRole("button", accounts)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: /awaiting report/i }));
+		await screen.findByRole("heading", { name: t("automations.awaitingReport") });
+		expect(screen.queryByRole("button", accounts)).toBeNull();
+	});
+
+	it("opens Accounts for the paused schedule and never saves the pause as an edit", async () => {
+		const { client, invokeCommand } = fixture();
+		const onSaved = vi.fn();
+		const open = vi.fn();
+		const stop = onOpenSettings(open);
+		const autoPause = { reason: "sign_in", atMs: Date.now() - 300_000 };
+		try {
+			render(
+				<AutomationEditor
+					client={client}
+					authority={authority}
+					schedule={{ ...existing, enabled: false, autoPause }}
+					note={{ kind: "automatic", ...autoPause }}
+					pro
+					onSaved={onSaved}
+					onClose={vi.fn()}
+				/>,
+			);
+			expect(screen.getByText(/Dure paused/).textContent).toContain("5m ago");
+			fireEvent.click(screen.getByRole("button", { name: t("agents.chat.recovery.manageAccounts") }));
+			expect(open).toHaveBeenCalledWith("accounts", { server: "local", provider: "claude" });
+			fireEvent.change(screen.getByLabelText(t("automations.name")), { target: { value: "Morning review" } });
+			fireEvent.click(screen.getByRole("button", { name: "Save" }));
+			await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+			const body = invokeCommand.mock.calls.find(([, args]) => args.operation === "schedule.put")?.[1].body;
+			expect(body).toMatchObject({ name: "Morning review", enabled: false });
+			expect(screen.getByText(/Dure paused/).textContent).toContain("5m ago");
+			expect(body).not.toHaveProperty("autoPause");
+		} finally {
+			stop();
+		}
+	});
+
+	it("clears the automatic pause on resume and keeps a later manual pause plain", async () => {
+		const { client } = fixture();
+		const autoPause = { reason: "usage_limit", atMs: 1 };
+		render(
+			<AutomationEditor
+				client={client}
+				authority={authority}
+				schedule={{ ...existing, enabled: false, autoPause }}
+				note={{ kind: "automatic", ...autoPause }}
+				pro={false}
+				onSaved={vi.fn()}
+				onClose={vi.fn()}
+			/>,
+		);
+		expect(screen.getByText(/Dure paused/)).toBeTruthy();
+		await screen.findByText(t("automations.noRuns"));
+		const accounts = { name: t("agents.chat.recovery.manageAccounts") };
+		expect(screen.getByRole("button", accounts)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("automations.resume") }));
+		await screen.findByText(t("automations.active"));
+		expect(screen.queryByRole("button", accounts)).toBeNull();
+		expect(screen.queryByText(/Dure paused/)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("automations.pause") }));
+		await screen.findByText(t("automations.paused"));
+		expect(screen.queryByText(/Dure paused/)).toBeNull();
 	});
 
 	it("resumes a schedule the person paused", async () => {

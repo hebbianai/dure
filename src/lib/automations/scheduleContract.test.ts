@@ -60,6 +60,49 @@ function startDraft(value: unknown) {
 }
 
 describe("schedule contracts", () => {
+	it("uses the recorded blocker even when the runtime could not be read", () => {
+		const run = { ...occurrence, trigger: { kind: "scheduled", scheduledForMs: 0 } };
+		for (const [blockedReason, key] of [
+			["no_turn", "automations.blocked.noTurn"],
+			["sign_in", "agents.status.signedOut"],
+			["usage_limit", "work.conversations.failed.usageLimit"],
+			["question", "agents.update.state.attention"],
+			["folder_trust", "automations.folderWaits"],
+			["start_failed", "automations.startFailed"],
+			["later_reason", "automations.blocked.unknown"],
+		]) {
+			expect(occurrenceStatus(parseOccurrence({ ...run, blockedReason }))).toBe(t(key));
+			expect(t(key)).not.toBe(key);
+		}
+		const runtime = {
+			state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native",
+			conversation: { activity: "waiting", attention: "input_required" },
+		};
+		expect(occurrenceStatus(parseOccurrence({ ...run, runtime, blockedReason: "usage_limit" })))
+			.toBe(t("work.conversations.failed.usageLimit"));
+		runtime.conversation.attention = "approval_required";
+		expect(occurrenceStatus(parseOccurrence({ ...run, runtime, blockedReason: "question" })))
+			.toBe(t("agents.status.approvalRequired"));
+		expect(occurrenceStatus(parseOccurrence(run))).toBe(t("automations.awaitingReport"));
+		const refused = parseOccurrence({
+			...run, launchState: "failed", errorCode: "agent_spawn_folder_not_trusted",
+			blockedReason: "folder_trust",
+		});
+		expect(occurrenceStatus(refused)).toBe(t("automations.folderNotTrusted"));
+		const login = parseOccurrence({ ...refused, errorCode: "login_failed", blockedReason: "sign_in" });
+		expect(occurrenceStatus(login)).toBe(t("agents.status.signedOut"));
+		expect(saysWhyNotStarted(login)).toBe(true);
+	});
+
+	it("rejects malformed progress and keeps pause data out of the draft", () => {
+		const paused = { ...schedule, enabled: false, autoPause: { reason: "sign_in", atMs: 1 } };
+		expect(parseSchedule(paused).autoPause).toEqual(paused.autoPause);
+		expect(startDraft(paused)).not.toHaveProperty("autoPause");
+		for (const atMs of [-1, 0.5, "1", 9e15])
+			expect(() => parseSchedule({ ...paused, autoPause: { reason: "question", atMs } })).toThrow();
+		expect(() => parseOccurrence({ ...occurrence, blockedReason: 42 })).toThrow();
+	});
+
 	it("folds the runs skipped behind one question into a line (#3460)", () => {
 		const run = (idempotencyKey: string, errorCode?: string) =>
 			parseOccurrence({

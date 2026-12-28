@@ -1,9 +1,37 @@
 import { useScheduleAgent } from "@/components/automations/useScheduleAgent";
 import { FilePath } from "@/components/common/FilePath";
-import type { AutomationSchedule } from "@/lib/automations/scheduleContract";
-import type { ScheduleNote } from "@/lib/automations/scheduleNotes";
+import { Button } from "@/components/ui/button";
+import { accountProviders } from "@/lib/agents/providers";
+import { type AutomationSchedule, automaticPauseText } from "@/lib/automations/scheduleContract";
+import { automaticPause, type ScheduleNote } from "@/lib/automations/scheduleNotes";
 import { t } from "@/lib/i18n";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { visiblePath } from "@/lib/ui/visibleText";
+
+/** The list row is itself a button. Only the editor and run detail offer links. */
+export function ScheduleAccounts({
+	reason,
+	profileId,
+	providerId,
+}: {
+	reason?: string;
+	profileId: string;
+	providerId?: string;
+}) {
+	if (reason !== "sign_in" && reason !== "usage_limit") return null;
+	const provider = accountProviders().find((id) => id === providerId);
+	return (
+		<Button
+			size="xs"
+			variant="link"
+			wrap
+			onClick={() => openSettingsPage("accounts", { server: profileId, provider })}
+		>
+			{t("agents.chat.recovery.manageAccounts")}
+		</Button>
+	);
+}
 
 /** Whether a schedule runs, waits for the person's answer about a folder, or
  *  is paused, and which agent one that sends its prompt to an agent that
@@ -11,9 +39,9 @@ import { visiblePath } from "@/lib/ui/visibleText";
 export function ScheduleStatus({
 	schedule,
 	profileId,
-	note,
+	note = automaticPause(schedule),
 }: {
-	schedule: Pick<AutomationSchedule, "enabled" | "agentPrompt">;
+	schedule: AutomationSchedule;
 	/** The backend that keeps the schedule. */
 	profileId: string;
 	note?: ScheduleNote;
@@ -22,12 +50,19 @@ export function ScheduleStatus({
 		schedule.agentPrompt?.agentId,
 		profileId,
 	);
-	if (note?.kind === "waits")
+	if (note?.kind === "waits" || (!schedule.enabled && note?.kind === "automatic"))
 		return (
-			<>
-				<span className="text-status-warn">{t("automations.folderWaitsHere")}</span>{" "}
-				<FilePath path={visiblePath(note.folder)} />
-			</>
+			<span className="wrap-anywhere whitespace-normal">
+				{note.kind === "automatic" && (
+					<>{automaticPauseText(note.reason)} · {formatRelativeAge(note.atMs)}</>
+				)}
+				{note.folder && (
+					<span className="block">
+						<span className="text-status-warn">{t("automations.folderWaitsHere")}</span>{" "}
+						<FilePath path={visiblePath(note.folder)} />
+					</span>
+				)}
+			</span>
 		);
 	// What ended names the agent itself.
 	if (!schedule.enabled && note?.kind === "agent_gone" && agent !== undefined)

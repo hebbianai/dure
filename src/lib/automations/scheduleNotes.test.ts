@@ -41,6 +41,21 @@ describe("what a schedule's row says beside whether it is on", () => {
 		expect(turnedOffBy(schedule("a", false), [merged, run(100)])).toBeUndefined();
 	});
 
+	it("uses the recorded pause before inferring a cause from a run", async () => {
+		const autoPause = { reason: "sign_in", atMs: 90 };
+		const paused = { ...schedule("a", false), autoPause };
+		questions.mockResolvedValue([asks("a", "/work/one")]);
+		const occurrences = vi.fn(async () => [run(110, DECLINED), run(100, "schedule_agent_ended")]);
+		const notes = await readScheduleNotes({ occurrences }, snapshot([paused]));
+		expect(notes.get("a")).toEqual({ kind: "automatic", ...autoPause, folder: "/work/one" });
+		expect(occurrences).not.toHaveBeenCalled();
+		questions.mockResolvedValue([]);
+		const on = { ...paused, enabled: true };
+		expect((await readScheduleNotes({ occurrences }, snapshot([on]))).size).toBe(0);
+		const manual = schedule("a", false, 120);
+		expect((await readScheduleNotes({ occurrences }, snapshot([manual]))).size).toBe(0);
+	});
+
 	it("names the folder one waits for, and reads the runs of paused ones only", async () => {
 		questions.mockResolvedValue([asks("waits", "/work/one"), asks(null, "/work/two")]);
 		const occurrences = vi.fn(async () => [run(100, DECLINED)]);

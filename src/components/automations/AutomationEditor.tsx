@@ -6,7 +6,7 @@ import {
 	type AutomationStep,
 } from "@/components/automations/AutomationFlow";
 import { AutomationRuns } from "@/components/automations/AutomationRuns";
-import { ScheduleStatus } from "@/components/automations/ScheduleStatus";
+import { ScheduleAccounts, ScheduleStatus } from "@/components/automations/ScheduleStatus";
 import { useScheduleAgent } from "@/components/automations/useScheduleAgent";
 import {
 	readScheduleInteractionPreference,
@@ -33,7 +33,7 @@ import {
 	withScheduleInteractionPreference,
 } from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
-import type { ScheduleNote } from "@/lib/automations/scheduleNotes";
+import { automaticPause, type ScheduleNote } from "@/lib/automations/scheduleNotes";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type {
 	ScheduleClient,
@@ -86,7 +86,8 @@ export function AutomationEditor({
 		authority.profileId,
 	);
 	// The note is of the schedule as the list read it.
-	const standing = saved.revision === schedule.revision ? note : undefined;
+	const standing =
+		(saved.revision === schedule.revision ? note : undefined) ?? automaticPause(saved);
 	// How its agent stands while the schedule is off for that agent's end.
 	const gone =
 		standing?.kind === "agent_gone" && agent.state !== "runs"
@@ -139,7 +140,13 @@ export function AutomationEditor({
 		};
 		void action.perform(async () => {
 			const next = await client.put(intent, authority);
-			setSaved(next);
+			// A put receipt can omit progress. A paused edit keeps the original
+			// pause in the store, and switching on clears it.
+			setSaved(
+				!saved.enabled && !next.enabled && saved.autoPause && !next.autoPause
+					? { ...next, autoPause: saved.autoPause }
+					: next,
+			);
 			setDraft(scheduleDraft(next));
 			onSaved();
 		});
@@ -189,7 +196,7 @@ export function AutomationEditor({
 						<X />
 					</IconButton>
 				</header>
-				<div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3">
+				<div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
 					<Segmented
 						value={tab}
 						onChange={setTab}
@@ -200,12 +207,19 @@ export function AutomationEditor({
 							{ value: "runs", label: t("automations.runs") },
 						]}
 					/>
-					<span className="min-w-0 text-right text-xs text-muted-foreground">
+					<span className="min-w-0 text-xs text-muted-foreground sm:text-right">
 						<ScheduleStatus
 							schedule={saved}
 							profileId={authority.profileId}
 							note={standing}
 						/>
+						{standing?.kind === "automatic" && (
+							<ScheduleAccounts
+								reason={standing.reason}
+								profileId={authority.profileId}
+								providerId={saved.runTemplate?.providerId}
+							/>
+						)}
 					</span>
 				</div>
 				<div className="min-h-0 overflow-y-auto">
@@ -256,9 +270,7 @@ export function AutomationEditor({
 							agentGoneStep={
 								gone && t(AGENT_GONE_STEP[gone], { name: agent.name ?? "" })
 							}
-							turnedOff={
-								standing?.kind === "waits" ? undefined : standing?.kind
-							}
+							note={standing}
 						/>
 					)}
 				</div>

@@ -179,3 +179,34 @@ it("does not start a graph request after the view is retired", async () => {
 	);
 	expect(invoke).toHaveBeenCalledOnce();
 });
+
+it("drops an old automatic pause while the new manual pause's runs load", async () => {
+	const route = authority("first");
+	const pending = pendingResponse();
+	const schedule = {
+		schemaVersion: 1,
+		scheduleId: "daily",
+		name: "Review",
+		enabled: false,
+		expression: "0 9 * * *",
+		timezone: "UTC",
+		createdAtMs: 1,
+		runTemplate: { projectId: "atlas", providerId: "claude", prompt: "Review" },
+	};
+	let manual = false;
+	invoke.mockImplementation(async (_command, args) => {
+		if (args.operation === "schedule.occurrences") return pending.promise;
+		if (args.operation !== "schedule.list") return graphs(route);
+		const saved = manual
+			? { ...schedule, revision: 4, updatedAtMs: 4 }
+			: { ...schedule, revision: 2, updatedAtMs: 2, autoPause: { reason: "sign_in", atMs: 2 } };
+		return envelope(route, { schedules: [saved], complete: true });
+	});
+	const { result } = renderHook(() => useAutomations());
+	await waitFor(() => expect(result.current.notes.get("daily")?.kind).toBe("automatic"));
+	manual = true;
+	act(() => result.current.refresh());
+	await waitFor(() => expect(result.current.snapshot?.schedules[0].revision).toBe(4));
+	expect(result.current.notes.has("daily")).toBe(false);
+	await act(async () => pending.resolve(envelope(route, { occurrences: [] })));
+});

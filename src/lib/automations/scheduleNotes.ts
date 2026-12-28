@@ -1,7 +1,7 @@
 // What a schedule's row says beside whether it is on: the folder it waits for
 // an answer about (#3460), or what turned it off without the person pausing
-// it: their Don't trust, or the end of the agent it sends its prompt to
-// (#3508).
+// it: their Don't trust, the end of the agent it sends its prompt to
+// (#3508), or three scheduled runs without progress (#527).
 import {
 	AGENT_ENDED,
 	AGENT_NOT_FOUND,
@@ -16,6 +16,12 @@ export type TurnedOff = "not_trusted" | "agent_gone";
 
 export type ScheduleNote =
 	| { readonly kind: "waits"; readonly folder: string }
+	| {
+			readonly kind: "automatic";
+			readonly reason: string;
+			readonly atMs: number;
+			readonly folder?: string;
+	  }
 	| { readonly kind: TurnedOff };
 
 export type ScheduleNotes = ReadonlyMap<string, ScheduleNote>;
@@ -48,6 +54,13 @@ export function turnedOffBy(
 	return last && turnsOff(last);
 }
 
+/** The saved cause survives edits while paused. Resuming clears it. */
+export function automaticPause(schedule: AutomationSchedule): ScheduleNote | undefined {
+	if (schedule.enabled || !schedule.autoPause) return undefined;
+	const { reason, atMs } = schedule.autoPause;
+	return { kind: "automatic", reason, atMs };
+}
+
 async function waiting({ authority }: ScheduleSnapshot): Promise<ScheduleNotes> {
 	const notes = new Map<string, ScheduleNote>();
 	// Only this computer's backend asks through this app.
@@ -71,12 +84,22 @@ export async function readScheduleNotes(
 		...snapshot.schedules
 			.filter((schedule) => !schedule.enabled)
 			.map(async (schedule) => {
+				const pause = automaticPause(schedule);
+				if (pause) return [schedule.scheduleId, pause] as const;
 				const runs = await client.occurrences(schedule.scheduleId, snapshot.authority).catch(unread);
 				const kind = runs && turnedOffBy(schedule, runs);
 				return kind && ([schedule.scheduleId, { kind }] as const);
 			}),
 	]);
 	const notes = new Map<string, ScheduleNote>(paused.filter((note) => note !== undefined));
-	for (const [id, note] of waits ?? []) notes.set(id, note);
+	for (const [id, note] of waits ?? []) {
+		const pause = notes.get(id);
+		notes.set(
+			id,
+			pause?.kind === "automatic" && note.kind === "waits"
+				? { ...pause, folder: note.folder }
+				: note,
+		);
+	}
 	return notes;
 }

@@ -145,13 +145,15 @@ function backendWith({
 				message: "orchestration_method_unsupported",
 			};
 		const result =
-			args.operation === "schedule.list"
-				? { schedules, complete: true }
-				: {
-						apiVersion: "dure.orchestration/v1",
-						method: args.body.method,
-						receipt: { schemaVersion: 1, workflows },
-					};
+			args.operation === "agent_spawn.folder_questions"
+				? { questions: [] }
+				: args.operation === "schedule.list"
+					? { schedules, complete: true }
+					: {
+							apiVersion: "dure.orchestration/v1",
+							method: args.body.method,
+							receipt: { schemaVersion: 1, workflows },
+						};
 		return {
 			schemaVersion: 1,
 			backendId: local.backend.id,
@@ -200,6 +202,39 @@ it("shows only the schedules of a backend without the graph engine", async () =>
 	expect(screen.queryByRole("alert")).toBeNull();
 	expect(screen.queryByText(notice)).toBeNull();
 	expect(screen.queryByRole("button", { name: "New automation" })).toBeNull();
+});
+
+it("names the last blocker and the age of each automatic pause in its row", async () => {
+	const reasons = [
+		["no_turn", "10 minutes"],
+		["sign_in", "sign-in"],
+		["usage_limit", "usage limit"],
+		["question", "answer"],
+		["folder_trust", "folder"],
+		["start_failed", "start"],
+		["later_reason", "made no progress"],
+	];
+	const atMs = Date.now() - 300_000;
+	backendWith({
+		workflows: [],
+		schedules: reasons.map(([reason], i) => ({
+			schemaVersion: 1, scheduleId: `daily-${i}`, revision: 2, name: `Review ${i}`,
+			enabled: false, expression: "0 9 * * *", timezone: "UTC",
+			createdAtMs: 1, updatedAtMs: atMs, autoPause: { reason, atMs },
+			runTemplate: { projectId: "atlas", providerId: "claude", prompt: "Review" },
+		})),
+	});
+	render(<AutomationsPane />);
+	await screen.findAllByText(/Dure paused/);
+	for (const [i, [reason, words]] of reasons.entries()) {
+		const row = screen.getByRole("button", { name: new RegExp(`Review ${i}`) });
+		expect(row.textContent).toContain("Dure paused");
+		expect(row.textContent).toContain("three");
+		if (reason === "sign_in") expect(row.textContent).toContain("The last one needed a sign-in.");
+		expect(row.textContent).toContain(words);
+		expect(row.textContent).toContain("5m ago");
+		expect(row.textContent).not.toContain("later_reason");
+	}
 });
 
 it("says a stored graph goes in the next version and still opens it", async () => {

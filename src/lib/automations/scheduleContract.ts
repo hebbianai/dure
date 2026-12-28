@@ -56,6 +56,7 @@ interface ScheduleFacts {
 	timezone: string;
 	createdAtMs: number;
 	updatedAtMs: number;
+	autoPause?: { reason: string; atMs: number };
 	deletedAtMs?: number;
 }
 
@@ -74,6 +75,7 @@ export type AgentPromptDraft = Extract<
 >;
 
 export interface ScheduleOccurrence {
+	blockedReason?: string;
 	runtime?: ScheduleRuntime;
 	schemaVersion: 2;
 	scheduleId: string;
@@ -164,6 +166,7 @@ function validAgentPrompt(value: unknown): boolean {
 
 export function parseSchedule(value: unknown): AutomationSchedule {
 	const record = asRecord(value);
+	const pause = asRecord(record?.autoPause);
 	if (
 		record?.schemaVersion !== 1 ||
 		!text(record.scheduleId) ||
@@ -174,6 +177,8 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 		!text(record.timezone) ||
 		!integer(record.createdAtMs) ||
 		!integer(record.updatedAtMs) ||
+		(record.autoPause !== undefined &&
+			(!pause || !text(pause.reason) || !integer(pause.atMs) || pause.atMs > 8.64e15)) ||
 		(record.deletedAtMs !== undefined && !integer(record.deletedAtMs)) ||
 		!(record.agentPrompt === undefined
 			? validTemplate(record.runTemplate)
@@ -195,6 +200,8 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 		!text(record.idempotencyKey) ||
 		!integer(record.createdAtMs) ||
 		!integer(record.updatedAtMs) ||
+		(record.blockedReason !== undefined &&
+			(record.agentId !== undefined || !text(record.blockedReason))) ||
 		(record.runtime !== undefined && !isScheduleRuntime(record.runtime)) ||
 		!trigger ||
 		!(
@@ -275,7 +282,13 @@ function promptStatus({ launchState, errorCode, runtime }: ScheduleOccurrence): 
 
 /** Whether the run's status already says in words why it didn't start, or
  * why its prompt was not sent. */
-export function saysWhyNotStarted({ launchState, errorCode, agentId }: ScheduleOccurrence): boolean {
+export function saysWhyNotStarted({
+	launchState,
+	errorCode,
+	agentId,
+	blockedReason,
+}: ScheduleOccurrence): boolean {
+	if (blockedReason) return true;
 	const said = agentId === undefined ? START_FAILURES : PROMPT_FAILURES;
 	return launchState === "failed" && errorCode !== undefined && errorCode in said;
 }
@@ -292,14 +305,41 @@ export function withoutReport({ launchState, agentId }: ScheduleOccurrence): str
 	);
 }
 
+// The three runs can have different blockers. The pause names the last one.
+const BLOCKED: ReadonlyMap<string, { run: string; last: string }> = new Map([
+	["no_turn", { run: "automations.blocked.noTurn", last: "automations.autoPause.noTurn" }],
+	["sign_in", { run: "agents.status.signedOut", last: "automations.autoPause.signIn" }],
+	["usage_limit", { run: "work.conversations.failed.usageLimit", last: "automations.autoPause.usageLimit" }],
+	["question", { run: "agents.update.state.attention", last: "automations.autoPause.question" }],
+	["folder_trust", { run: "automations.folderWaits", last: "automations.autoPause.folderTrust" }],
+	["start_failed", { run: "automations.startFailed", last: "automations.autoPause.startFailed" }],
+]);
+
+export function automaticPauseText(reason: string): string {
+	const block = BLOCKED.get(reason);
+	return t("automations.autoPause", { last: block ? t(block.last) : "" }).trimEnd();
+}
+
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.agentId !== undefined) return promptStatus(occurrence);
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
-	if (occurrence.launchState === "failed")
-		return t(START_FAILURES[occurrence.errorCode ?? ""] ?? "automations.startFailed");
+	const { launchState, errorCode, blockedReason } = occurrence;
+	// A declined folder or a skipped run says more than "folder trust".
+	if (
+		launchState === "failed" &&
+		errorCode &&
+		typeof START_FAILURES[errorCode] === "string"
+	)
+		return t(START_FAILURES[errorCode]);
 	const status = scheduleRuntimeStatus(occurrence.runtime);
-	if (occurrence.launchState === "pending")
+	if (blockedReason) {
+		if (blockedReason === "question" && status === "approvalRequired")
+			return t("agents.status.approvalRequired");
+		return t(BLOCKED.get(blockedReason)?.run ?? "automations.blocked.unknown");
+	}
+	if (launchState === "failed") return t("automations.startFailed");
+	if (launchState === "pending")
 		return t(status === "folderWaits" ? "automations.folderWaits" : "automations.queued");
 	if (status) return t(`automations.${status}`);
 	return t("automations.awaitingReport");
