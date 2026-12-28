@@ -447,7 +447,6 @@ impl TerminalReplay {
         // an unseen paste here would stall the next sender for three seconds.
         if matches!(provider, Some(PasteEditor::Startup(_))) {
             self.sent_message = None;
-            self.line_view.startup.started = true;
             return;
         }
         if provider.is_some()

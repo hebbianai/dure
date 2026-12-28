@@ -1429,6 +1429,9 @@ impl TerminalReplay {
         {
             self.program_status.seen_without_agent(current_until);
         }
+        if self.current_agent_provider() != observation.agent {
+            self.line_view.startup = Default::default();
+        }
         self.launch_requires_editor = observation.requires_editor;
         self.agent_identity = Some(projection);
         Ok(changed)
@@ -2778,6 +2781,7 @@ impl TerminalReplay {
             self.forget_queued_prompts();
             self.turn_origin.clear_current();
         } else if agent_started {
+            self.line_view.startup = Default::default();
             if restarted_from_exit {
                 self.forget_exited_agents_brief();
             }

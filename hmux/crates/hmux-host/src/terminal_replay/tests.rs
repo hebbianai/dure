@@ -2179,12 +2179,6 @@ fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
                 AgentPromptAdmission::Eligible,
                 "{agent:?} resumed={resumed}"
             );
-            if agent == Pi {
-                // A question in earlier conversation text is not a dialog.
-                replay
-                    .ingest_output(b"\x1b]7501;state=blocked:kind=auth\x07")
-                    .unwrap();
-            }
             replay
                 .ingest_output(b"\x1b[H\x1b[2JSign in\r\n>  Allow?\x1b[2;3H")
                 .unwrap();

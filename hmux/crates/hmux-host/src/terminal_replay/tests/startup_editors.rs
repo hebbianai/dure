@@ -47,6 +47,148 @@ fn accepts(replay: &mut TerminalReplay) {
 const PROGRAMS: [&str; 4] = ["kimi", "oh-my-pi", "copilot", "pi"];
 
 #[test]
+fn an_answer_to_a_startup_question_is_not_a_prompt() {
+    for question in [
+        "\x1b]7501;state=blocked:kind=auth\x07Trust?",
+        "❯ 1. Yes\n  2. No",
+    ] {
+        let mut replay = ready_in_pane("copilot", 40, 15, false);
+        replay.observe_direct_agent_launch();
+        let now = Instant::now();
+        draw(&mut replay, question, (1, 1), now);
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+            .unwrap();
+        draw(&mut replay, "\x1b]7501;state=idle\x07starting", (1, 1), now);
+        assert!(replay.sender_editor_pending());
+    }
+}
+
+#[test]
+fn a_selected_choice_at_the_cursor_keeps_the_keys() {
+    let mut replay = ready_in_pane("copilot", 40, 15, false);
+    let now = Instant::now();
+    draw(&mut replay, "Trust?\n❯ 1. Yes\n  2. No", (2, 1), now);
+    replay.follow_startup_editor(now + Duration::from_secs(60));
+    assert!(replay.sender_editor_pending());
+    assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+}
+
+#[test]
+fn login_without_a_kimi_model_leaves_the_picker_to_the_person() {
+    let mut replay = ready_in_pane("kimi", 40, 15, false);
+    let now = Instant::now();
+    let rule = "─".repeat(38);
+    let footer = format!(" ~/project\n{:>39}", "context: 0%");
+    super::line_steps::types(&mut replay, "/login");
+    draw(
+        &mut replay,
+        &format!(" │ > /login{:>28}│\n ╰{rule}\n{footer}", ""),
+        (1, 12),
+        now,
+    );
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.sender_editor_pending());
+    let picker = format!(
+        " {rule}\n  Select a platform\n  ↑↓ navigate · Enter select · Esc c...\n\n   ❯ Kimi Code (kimi.com/code)\n     Kimi Code (kimi.ai/code)\n\n {rule}\n{footer}"
+    );
+    draw(&mut replay, &picker, (8, 40), now);
+    replay.follow_startup_editor(now + Duration::from_secs(60));
+    assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+    assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+}
+
+#[test]
+fn a_new_agent_does_not_inherit_a_shell_submit_or_the_previous_editor() {
+    let mut replay = ready_in_pane("pi", 40, 15, false);
+    let inspect = AgentIdentityObservation::process_inspection;
+    let pi = inspect(Some(AgentProvider::Pi));
+    replay.observe_agent_identity(pi.clone()).unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    replay.observe_agent_identity(pi).unwrap();
+    assert!(!replay.sender_editor_pending());
+    replay
+        .observe_agent_identity(inspect(Some(AgentProvider::Copilot)))
+        .unwrap();
+    assert!(replay.sender_editor_pending());
+    replay.observe_agent_identity(inspect(None)).unwrap();
+    super::line_steps::types(&mut replay, "kimi");
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.sender_editor_pending());
+    replay
+        .observe_agent_identity(inspect(Some(AgentProvider::Kimi)))
+        .unwrap();
+    assert!(replay.sender_editor_pending());
+}
+
+#[test]
+fn agent_start_resets_an_early_submit_even_with_the_same_identity() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(
+            AgentProvider::Kimi,
+        ))
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    assert!(replay.sender_editor_pending());
+}
+
+#[test]
+fn animation_does_not_restart_the_loading_or_unknown_wait() {
+    let rule = "─".repeat(40);
+    for (agent, layout, cursor, seconds) in [
+        (
+            "kimi",
+            "\n\n  ⠋ Preparing Kimi Code…".to_owned(),
+            (15, 1),
+            15,
+        ),
+        (
+            "copilot",
+            format!("{rule}\n❯\n{rule}\n ● Loading: 3 skills"),
+            (2, 3),
+            15,
+        ),
+        (
+            "copilot",
+            format!("{rule}\n❯ [file]\n{rule}\n ● Loading:"),
+            (2, 10),
+            15,
+        ),
+        ("pi", "⠋ Custom layout".to_owned(), (1, 1), 3),
+    ] {
+        let mut replay = ready_in_pane(agent, 40, 15, false);
+        let now = Instant::now();
+        draw(&mut replay, &layout, cursor, now);
+        let end = now + Duration::from_secs(seconds);
+        draw(
+            &mut replay,
+            &layout.replace('⠋', "⠹").replace('●', "◎"),
+            cursor,
+            end - Duration::from_millis(1),
+        );
+        assert!(replay.sender_editor_pending(), "{agent}");
+        replay.follow_startup_editor(end);
+        accepts(&mut replay);
+    }
+}
+
+#[test]
 fn a_persons_first_submit_ends_startup_even_without_provider_events() {
     for provider in PROGRAMS {
         for write in [SubmitWrite::OrdinaryText, SubmitWrite::OrdinaryEnter] {
@@ -273,11 +415,23 @@ fn kimi_needs_a_model_before_the_first_byte() {
             replay.hold_fresh_prompt(AgentPromptKey::of(b"one")),
             FreshPromptHold::Unavailable
         );
-        // The directory can appear before the budget, including on a
-        // narrow pane. A directory by itself never proves a model.
+        // A custom footer may omit the model or put the directory first.
         draw(&mut replay, &screen(" ~/project"), cursor, now);
-        replay.follow_startup_editor(now + Duration::from_secs(10));
         pending(&replay);
+        replay.follow_startup_editor(now + Duration::from_secs(3));
+        accepts(&mut replay);
+        for counter in ["usage 0%", "context: 0%", "context: 0% (0/125k)"] {
+            let mut replay = ready_in_pane("kimi", w, h, false);
+            let custom = format!(
+                " ~/project  model-a\n{counter:>width$}",
+                width = usize::from(w - 1)
+            );
+            draw(&mut replay, &screen(&custom), cursor, now);
+            pending(&replay);
+            replay.follow_startup_editor(now + Duration::from_secs(3));
+            accepts(&mut replay);
+        }
+        let mut replay = ready_in_pane("kimi", w, h, false);
         draw(&mut replay, &screen(" model-a  ~/project"), cursor, now);
         assert!(!replay.sender_editor_pending());
         draw(&mut replay, &screen(&missing), cursor, now);
@@ -318,8 +472,10 @@ fn omp_waits_for_live_usage_even_if_the_first_bar_names_the_model() {
         let mut replay = ready_in_pane("oh-my-pi", w, h, false);
         let now = Instant::now();
         draw(&mut replay, "\n╰─", (2, 4), now);
-        replay.follow_startup_editor(now + Duration::from_secs(60));
         pending(&replay);
+        replay.follow_startup_editor(now + Duration::from_secs(3));
+        accepts(&mut replay);
+        let mut replay = ready_in_pane("oh-my-pi", w, h, false);
         draw(&mut replay, &format!("{top}\n{empty}"), (2, 4), now);
         pending(&replay);
         draw(
@@ -457,6 +613,17 @@ fn pi_first_paint_has_the_editor_and_model_before_the_submit_handler() {
         );
         replay.follow_startup_editor(now + Duration::from_secs(60));
         pending(&replay);
+        draw(
+            &mut replay,
+            &rows(header, "", "0.0%/0 (auto)", "model-a"),
+            cursor,
+            now,
+        );
+        replay.follow_startup_editor(now + Duration::from_secs(2));
+        pending(&replay);
+        replay.follow_startup_editor(now + Duration::from_secs(3));
+        accepts(&mut replay);
+        let mut replay = ready_in_pane("pi", w, h, false);
         draw(&mut replay, &configured("", ""), cursor, now);
         pending(&replay);
         draw(

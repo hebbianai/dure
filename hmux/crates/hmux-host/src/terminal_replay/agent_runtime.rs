@@ -1680,6 +1680,16 @@ impl TerminalReplay {
                 }
             }
         }
+        if matches!(
+            submitted,
+            SubmittedInput::Prompt | SubmittedInput::QueuedPrompt
+        ) && (!matches!(
+            write,
+            SubmitWrite::OrdinaryEnter | SubmitWrite::AdmittedEnter
+        ) || self.has_unsubmitted_controller_draft())
+        {
+            self.note_startup_submit();
+        }
         let pressed_at = self.enter_reached_line(write);
         self.record_turn_origin_submit(write, submitted, person_override);
         self.follow_sent_message(
