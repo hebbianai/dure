@@ -154,7 +154,7 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     for (const flags of [[], ["--confirm-restart"]]) {
       const report = await f.resume("--agent", "lead", ...flags);
       expect(result(report)).toMatchObject({ ok: false, supersededBy: f.runtime.supersededBy,
-        error: { code: "run_superseded" } });
+        error: { code: "conversation_session_running" } });
       expect(formatRunsCommand(report)).toContain("New lead [current]");
       expect(formatRunsCommand(report)).not.toContain("--confirm-restart");
       expect(JSON.stringify(report)).not.toContain("--confirm-restart");

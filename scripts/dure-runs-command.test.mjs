@@ -1282,7 +1282,7 @@ describe("Run account switching", () => {
     expect(json.ok).toBe(action === "show");
     expect(json.supersededBy).toEqual(holder);
     if (action !== "show") {
-      expect(json.error.code).toBe("run_superseded");
+      expect(json.error.code).toBe("conversation_session_running");
       expect(runsCommandExitCode(report)).toBe(2);
     }
     expect(json).not.toHaveProperty("turnModel");

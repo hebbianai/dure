@@ -28,7 +28,7 @@ export function supersededRefusal(observation) {
   const supersededBy = namedAgent(observation.supersededBy);
   return supersededBy && { ok: false, state: "refused", supersededBy,
     // Refusal harm (repeat): resuming or switching a superseded run record starts a second live agent on the same provider conversation.
-    error: { code: "run_superseded", message: supersededMessage(supersededBy) } };
+    error: { code: "conversation_session_running", message: supersededMessage(supersededBy) } };
 }
 
 /**
