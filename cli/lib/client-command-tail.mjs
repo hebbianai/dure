@@ -75,6 +75,11 @@ export function readCommandTail(args, { values, flags, optionLabel, maxTargets =
       continue;
     }
     if (argument.startsWith("-")) {
+      // The app knows a server by its SSH host, not by a backend's profile.
+      if (argument.split("=", 1)[0] === "--backend" && values.has("--host")) {
+        throw invalidRequest(`${optionLabel} takes a server's host ID, not its backend profile: --host HOST_ID. ` +
+          "dure client host add prints it.");
+      }
       throw invalidRequest(`Unsupported ${optionLabel} option: ${argument}`);
     }
     if (targets.length >= maxTargets) {
