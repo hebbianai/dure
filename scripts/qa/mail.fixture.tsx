@@ -14,16 +14,21 @@ document.documentElement.lang = lang;
 const studio = { id: "studio", scopeId: "personal", rootId: "desk", repositoryId: "art" };
 const garden = { id: "garden", scopeId: "personal", rootId: "home", repositoryId: "trees" };
 const work = { id: "a".repeat(32), name: "Work", address: "work@example.org", projects: scene === "empty" ? [] : [studio], needsSignIn: false, temporary: false, removing: false, unsaved: scene === "recovery" };
+const issuesHost = "mcp.example.com";
+const tracker = { ...work, service: "issues", id: "c".repeat(32), name: "Orchard", address: "Orchard",
+	projects: scene === "tracker" ? [] : [garden], needsSignIn: scene === "expired", renewalPending: scene === "renewal" };
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const invoke = bridge.invoke.bind(bridge);
 bridge.invoke = async (command, args = {}) => {
 	if (command === "mail_connections") return {
-		connections: scene === "setup" ? [] : [
+		issuesHost,
+		connections: scene === "setup" ? [] : scene === "connect" ? [work] :
+			["tracker", "expired", "renewal"].includes(scene) ? [work, tracker] : [
 			work,
 			{ id: "b".repeat(32), name: "Private", address: "private@example.org", projects: scene === "empty" ? [] : [garden], needsSignIn: true, temporary: false, removing: scene === "empty" || scene === "recovery" },
 		],
 	};
-	if (command === "mail_disconnect" && scene === "recovery") return { connections: [work], missingSignIn: true };
+	if (command === "mail_disconnect" && scene === "recovery") return { issuesHost, connections: [work], missingSignIn: true };
 	if (command === "mail_projects") return {
 		complete: true, projects: scene === "empty" ? [] : [{ project: studio, name: "Studio" }, { project: garden, name: "Garden" }],
 	};

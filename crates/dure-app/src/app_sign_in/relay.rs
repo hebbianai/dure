@@ -8,6 +8,23 @@ use std::collections::BTreeSet;
 
 pub const REGISTER: &str = "apps.relay";
 pub const CAPABILITY: &str = "apps.relay.v1";
+pub const ISSUES_CAPABILITY: &str = "apps.issues.v1";
+pub const MAX_MAIL_ACCOUNTS: usize = 64;
+pub const MAX_ISSUE_ACCOUNTS: usize = 1;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ServiceV1 {
+    #[default]
+    Mail,
+    Issues,
+}
+
+impl ServiceV1 {
+    pub fn is_mail(&self) -> bool {
+        *self == Self::Mail
+    }
+}
 
 /// The backend's durable home and the registered folder and repository.
 /// Profile names, process generations and slugs alone may all be reused.
@@ -23,6 +40,9 @@ pub struct ProjectV1 {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GrantV1 {
+    // Original mail-only peers reject unknown fields.
+    #[serde(default, skip_serializing_if = "ServiceV1::is_mail")]
+    pub service: ServiceV1,
     pub connection_id: ConnectionIdV1,
     pub account: String,
     pub projects: BTreeSet<ProjectV1>,
@@ -48,6 +68,25 @@ pub struct QueryV1 {
 pub enum ActionV1 {
     Read(String),
     Search(String),
+    GetIssue(String),
+    SearchIssues(String),
+}
+
+impl ActionV1 {
+    pub fn service(&self) -> ServiceV1 {
+        match self {
+            Self::Read(_) | Self::Search(_) => ServiceV1::Mail,
+            Self::GetIssue(_) | Self::SearchIssues(_) => ServiceV1::Issues,
+        }
+    }
+}
+
+pub fn valid_issue_id(id: &str) -> bool {
+    (1..=128).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
+pub fn valid_search(query: &str) -> bool {
+    !query.trim().is_empty() && query.len() <= 1024 && !query.contains(char::is_control)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,10 +106,43 @@ pub struct MessageV1 {
     pub text: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssueV1 {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub date: String,
+    pub text: String,
+}
+
 pub const MAX_MESSAGES: usize = 100;
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 pub const MAX_HEADER_BYTES: usize = 4096;
 pub const MAX_THREADS: usize = 20;
+
+pub fn issues_fit(issues: &[IssueV1]) -> bool {
+    let mut remaining = MAX_MESSAGE_BYTES;
+    issues.len() <= MAX_THREADS
+        && issues.iter().all(|issue| {
+            let headers = [&issue.title, &issue.author, &issue.date];
+            valid_issue_id(&issue.id)
+                && headers
+                    .iter()
+                    .all(|s| !s.trim().is_empty() && s.len() <= MAX_HEADER_BYTES)
+                && headers
+                    .into_iter()
+                    .chain([&issue.id, &issue.text])
+                    .all(|s| {
+                        if s.len() > remaining {
+                            return false;
+                        }
+                        remaining -= s.len();
+                        let lower = s.to_ascii_lowercase();
+                        !lower.contains("https://") && !lower.contains("http://")
+                    })
+        })
+}
 
 /// Headers and text share the thread's original byte allowance.
 pub fn messages_fit(messages: &[MessageV1]) -> bool {
@@ -93,4 +165,5 @@ pub enum AnswerV1 {
     TooLong,
     Messages(Vec<MessageV1>),
     Threads(Vec<ThreadV1>),
+    Issues(Vec<IssueV1>),
 }

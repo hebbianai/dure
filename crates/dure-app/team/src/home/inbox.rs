@@ -172,6 +172,9 @@ pub(super) fn known_in(
 /// let it through, and the origin it carries if so.
 pub(super) fn screen(facts: &dyn HomeFacts, deliver: &Deliver) -> Result<TeamOrigin, HomeRefusal> {
     let delivery = &deliver.delivery;
+    if !delivery.valid_update() {
+        return Err(HomeRefusal::InvalidUpdate);
+    }
     let agent = known_in(facts, &delivery.agent, &deliver.organization)?;
     // The name a backend gives an agent is not proof of which agent a host
     // means: the principal is.
@@ -224,7 +227,7 @@ pub(super) fn inbox_item(deliver: &Deliver, origin: &TeamOrigin) -> InboxItem {
         organization: deliver.organization.clone(),
         conversation: delivery.conversation.clone(),
         thread: delivery.thread,
-        body: delivery.body.clone(),
+        body: delivery.words(&delivery.body),
         sender: delivery.sender.clone(),
         by_owner: origin.by_owner,
     }

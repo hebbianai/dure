@@ -50,10 +50,11 @@ function address(value: unknown): value is string {
 		!/^[-]|[\s\p{Cc}]/u.test(value)
 	);
 }
-function absolutePath(value: unknown): value is string {
+function absolutePath(value: unknown, local = false): value is string {
 	return (
 		nonEmptyString(value) &&
-		value.startsWith("/") &&
+		(value.startsWith("/") ||
+			(local && /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/u.test(value))) &&
 		value.length <= 4096 &&
 		!/[\p{Cc}]/u.test(value)
 	);
@@ -88,7 +89,7 @@ export function parseEnvironment(value: unknown): WorkspaceEnvironment | null {
 		!/^env-[0-9a-f]{64}$/u.test(record.id) ||
 		!positiveInteger(record.revision) ||
 		!nonEmptyString(record.name) ||
-		!absolutePath(record.projectPath) ||
+		!absolutePath(record.projectPath, true) ||
 		!nonEmptyString(record.recipeId) ||
 		!nonEmptyString(record.recipeName) ||
 		!isStatus(record.status) ||

@@ -406,3 +406,14 @@ test("doctor prints the exact recipe and field path from a newer backend, and ke
   assert.equal(older.ok, false);
   assert.match(older.output[0], /^✗ recipes — environment_recipe_invalid: dure\.environments\.json breaks the recipe contract/);
 });
+
+test("environment commands keep Windows paths and explain a missing Git for Windows", async () => {
+  const project = "C:\\My Project";
+  assert.equal(parseEnvironmentCommand(["recipes", "--project", project], "win32").body.projectPath, project);
+  assert.throws(() => parseEnvironmentCommand(["recipes", "--project", project], "linux"));
+  assert.throws(() => parseEnvironmentCommand(["recipes", "--project", "C:relative"], "win32"));
+  const code = "environment_git_for_windows_missing";
+  const result = await doctor(["--provision"], fakeBackend({ refuse: { create: code } }));
+  assert.equal(result.ok, false);
+  assert.match(result.lines.join("\n"), /Git for Windows is missing, so install it to run this command\./u);
+});
