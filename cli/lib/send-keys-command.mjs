@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { listedAgentBackend } from "./backend-query-context.mjs";
+import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { currentAgentSessionSuccessor, successorNote } from "./agent-current-session.mjs";
 import { unlistedTerminal } from "./agent-terminal.mjs";
@@ -73,7 +74,8 @@ restart it to guard them.
 Requires a local managed terminal and a current Hmux CLI. An Agent needs no pane or
 client registration: its name, its ID or its Session ID, as dure ls prints them, finds it.
 --workspace selects an exact Session directly, independent of registry names.
-SSH, structured chat input, and standalone terminals are not supported.
+For a remote terminal, run dure tui --backend ID and select the agent to type there.
+Structured chat input and standalone terminals are not supported.
 The Host encodes keys using the terminal's current keyboard mode.
 Up to 64 ordered keys; only a batch that is one guarded write is atomic. JSON reports
 delivery only, including a completed prefix on failure. Uncertain keys are never
@@ -198,11 +200,17 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel, resolveBacke
   try {
     guard = extractKeysDraftGuard(args);
     parsed = parseArgs({ args: guard.remaining, allowPositionals: true,
-      options: { json: { type: "boolean" }, workspace: { type: "string" } } });
+      options: { json: { type: "boolean" }, workspace: { type: "string" }, backend: { type: "string" } } });
   } catch (error) { return failure("invalid_arguments", error.message); }
   const [typed, ...keys] = parsed.positionals;
   if (!typed || keys.length < 1 || keys.length > 64 || parsed.values.workspace?.trim() === "") {
     return failure("invalid_arguments", "Specify one recipient and 1..64 keys. See dure send-keys --help.");
+  }
+  if (parsed.values.backend !== undefined) {
+    const profile = parsed.values.backend;
+    if (!isDureBackendProfileIdV1(profile)) return failure("invalid_arguments", "Invalid backend profile ID.");
+    return failure("unsupported_target", "dure send-keys only writes to local terminals. " +
+      `To type there yourself, run dure tui --backend ${profile} and select the agent.`);
   }
   // A Session and workspace as `dure ls` shows them, by their beginnings.
   const registry = parsed.values.workspace === undefined ? loadRegistry() : undefined;

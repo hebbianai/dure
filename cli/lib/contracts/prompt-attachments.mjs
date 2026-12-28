@@ -57,8 +57,16 @@ export function isShownImageFile(fileName) {
  * (#3633): a copy of
  * `crates/dure-app/src/agent_timeline/cut_notice_message.rs`. A turn that
  * held one message has words of its own; in the others a line of Dure's
- * stands between two messages. */
+ * stands between two messages. The words before one message until #4937
+ * stay, for the conversations that hold them: they named the message that
+ * started the turn, and the one left of a turn may have joined it. */
 const CUT_NOTICES = [
+	{
+		before:
+			"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on this message, so here it is again:\n\n",
+		after:
+			"\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.",
+	},
 	{
 		before:
 			"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n",

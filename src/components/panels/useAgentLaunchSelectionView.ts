@@ -13,6 +13,7 @@ import type {
 	AgentRuntimeLaunchSelectionView,
 	AgentRuntimeLaunchSwitchOptions,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { agentChangeWaits } from "@/lib/agents/agentRuntimeAtRest";
 import {
 	applyWaitingChangeNow,
 	removeFromWaitingChange,
@@ -132,6 +133,7 @@ export function useAgentLaunchSelectionView(
 				}
 			: undefined,
 	);
+	const restartWaiting = !pending && agentChangeWaits(agent);
 	const waiting = {
 		agentId,
 		...(backendProfileId === undefined ? {} : { backendProfileId }),
@@ -144,6 +146,7 @@ export function useAgentLaunchSelectionView(
 					applyPendingNow: () => applyWaitingChangeNow(waiting),
 				}
 			: {}),
+		...(restartWaiting ? { restartWaiting: true as const } : {}),
 		ownerKey: agent ? agentRuntimePaneActionOwnerKey(agent) : undefined,
 		...(paneId === undefined ? {} : { paneId }),
 		...(launchState.loaded

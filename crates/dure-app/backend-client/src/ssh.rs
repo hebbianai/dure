@@ -71,7 +71,11 @@ pub fn ssh_arguments(
             port: endpoint_port,
         } => arguments.extend([
             "-W".into(),
-            format!("{endpoint_host}:{endpoint_port}"),
+            if endpoint_host.contains(':') {
+                format!("[{endpoint_host}]:{endpoint_port}")
+            } else {
+                format!("{endpoint_host}:{endpoint_port}")
+            },
             "--".into(),
             host.clone(),
         ]),

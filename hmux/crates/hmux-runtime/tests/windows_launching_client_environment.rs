@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 const FIXTURE_ROOT: &str = "HMUX_CLIENT_ENVIRONMENT_FIXTURE_ROOT";
 const FIXTURE_MODE: &str = "HMUX_CLIENT_ENVIRONMENT_FIXTURE_MODE";
-const MARKERS: [&str; 9] = [
+const MARKERS: [&str; 10] = [
     "ClaudeCode",
     "Claude_Code_Entrypoint",
     "Claude_Code_Child_Session",
@@ -26,6 +26,7 @@ const MARKERS: [&str; 9] = [
     "Claude_Code_Messaging_Token",
     "Codex_Session_Id",
     "Codex_Thread_Id",
+    "Qwen_Code",
 ];
 const CONFIGURATION: [(&str, &str); 6] = [
     ("Claude_Code_Oauth_Token", "synthetic-auth"),

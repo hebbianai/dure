@@ -144,6 +144,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "browser.profile_recovery.v1",
     },
+    // Accounts of other providers an agent goes on with at a limit (#2857);
+    // such a backend has the two below too. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("goOnWith").is_some(),
+        capability: "account_recovery.go_on_with.v1",
+    },
     // A backend with recovery groups also has account recovery and
     // continuing after a reset.
     BodyCapability {
@@ -1446,6 +1453,14 @@ mod tests {
                 &serde_json::json!({"continueAfterReset": true, "groups": []})
             ),
             Some("account_recovery.boundary.v1")
+        );
+        // Going on with another provider is newer than both.
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"continueAfterReset": true, "groups": [], "goOnWith": []})
+            ),
+            Some("account_recovery.go_on_with.v1")
         );
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {

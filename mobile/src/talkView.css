@@ -332,12 +332,25 @@
   color: var(--muted-foreground);
 }
 
+/* What Dure offers: the agent waits for nothing, so no colour of a wait. */
+.talk__asks > .talk-ask--offer {
+  border-color: var(--border);
+  background: none;
+  color: var(--foreground);
+}
+
+.talk-ask--offer > .needs-you__problem {
+  margin-top: 4px;
+  color: var(--error);
+}
+
 /* The same line for one that stands still until the person writes to it. */
 .talk__asks > .talk-ask--untold {
   color: var(--foreground);
 }
 
 .talk-ask__why > p,
+.talk-ask--offer > p,
 .talk-ask--goes-on > p {
   margin: 0;
 }
@@ -357,6 +370,7 @@
   color: var(--status-blocked);
 }
 
+.talk-ask--goes-on .talk-ask__why > .needs-you__ask,
 .talk-ask--unconfirmed .talk-ask__why > .needs-you__ask {
   color: var(--foreground);
 }

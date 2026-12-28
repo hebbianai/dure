@@ -20,9 +20,8 @@ import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
-import { ownerOnly } from "./owner-file.mjs";
-import { lstatSync, readFileSync } from "node:fs";
-import { localReply } from "./backend-local-reply.mjs";
+import { readFileSync } from "node:fs";
+import { gatewayArguments, localReply, ownerOnlySocket } from "./backend-local-reply.mjs";
 import { isAbsolute } from "node:path";
 import { isReadable } from "node:stream";
 import { TextDecoder } from "node:util";
@@ -244,22 +243,28 @@ export function createBackendTransportRequest(
     requiredCapabilities = [],
     scopeId,
     inputOrigin,
+    connection,
   },
 ) {
   validateProfile(profile);
+  const persistent = connection !== undefined;
   if (
     !validToken(requestId) || !validToken(operation) || !record(body) ||
     !Array.isArray(requiredCapabilities) ||
     (scopeId !== undefined && !validToken(scopeId)) ||
-    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities)))
+    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities))) ||
+    (persistent && (!record(connection) || Object.keys(connection).length !== 1 || connection.mode !== "persistent_v1"))
   ) {
     fail("backend_transport_invalid_request");
   }
+  const withScope = scopeId === undefined || requiredCapabilities.includes("backend.scope.v1")
+    ? requiredCapabilities
+    : [...requiredCapabilities, "backend.scope.v1"];
   const required = normalizeRequiredCapabilities(
     profile,
-    scopeId === undefined || requiredCapabilities.includes("backend.scope.v1")
-      ? requiredCapabilities
-      : [...requiredCapabilities, "backend.scope.v1"],
+    persistent && !withScope.includes("backend.connection.persistent")
+      ? [...withScope, "backend.connection.persistent"]
+      : withScope,
   );
   const request = {
     schemaVersion: BACKEND_TRANSPORT_SCHEMA_VERSION,
@@ -268,6 +273,7 @@ export function createBackendTransportRequest(
     requestId,
     operation,
     ...(inputOrigin === undefined ? {} : { inputOrigin }),
+    ...(persistent ? { connection: { mode: "persistent_v1" } } : {}),
     expected: {
       backendId: profile.expected.backendId,
       generation: profile.expected.generation,
@@ -579,10 +585,6 @@ export function buildSshStdinShellArgv(
   return buildSshCommandArgv(profile, resolvedReferences, SSH_STDIN_SHELL, options);
 }
 
-function gatewayArguments(path, generation) {
-  return ["gateway", "--socket-hex", Buffer.from(path, "utf8").toString("hex"), "--expected-generation", generation];
-}
-
 export function buildBackendSshArgv(
   profile,
   resolvedReferences,
@@ -611,7 +613,7 @@ export function buildBackendSshArgv(
 }
 
 export async function exchangeLocalBackendRequest(endpoint, input, {
-  connect, clearResponse = false, deadlineMs, lstat = lstatSync, platform = process.platform,
+  connect, clearResponse = false, deadlineMs, lstat, platform = process.platform,
   maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES, signal, generation,
   environment = process.env, spawnProcess, onStdout,
 }) {
@@ -655,17 +657,6 @@ export async function exchangeLocalBackendRequest(endpoint, input, {
       finish("unavailable");
     }
   });
-}
-
-function ownerOnlySocket(pathname, lstat) {
-  const expectedUid = process.geteuid?.();
-  if (!Number.isSafeInteger(expectedUid)) return false;
-  try {
-    const metadata = lstat(pathname);
-    return !metadata.isSymbolicLink() && metadata.isSocket() && ownerOnly(metadata, process.platform, expectedUid);
-  } catch {
-    return false;
-  }
 }
 
 export function exchangeSshBackendRequest(
