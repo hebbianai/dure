@@ -16,6 +16,7 @@ import {
   hubKnowing,
   mergeLayouts,
   routesForRow,
+  sessionOrigin,
   type ListingInput,
   type UnifiedRow,
   type HubSessions,
@@ -26,6 +27,7 @@ import { type HeldAccounts, heldRowKey, type Holder } from "./hostAccounts";
 import { homeRows, openRequests } from "./homeProjection";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import type { HubLayout, HubProbeSession } from "./ipc";
+import { attachFailureFor, withAttachResult } from "./sessionInfo";
 import { agentOnScreen } from "./seenResults";
 import type { RemoteSession } from "./sessions";
 
@@ -323,6 +325,20 @@ describe("a computer's rows on a full Host's account", () => {
       in: view.desktopName,
       on: view.hostLabel,
     }));
+
+  it("moves a refusal with its row when the Host answers late and clears it through either route", () => {
+    const computer = laptop([onBox("s-1")]);
+    const initial = { census: [], hubs: [computer], held, layout: noLayout };
+    const opened = homeRows(initial).rows[0].row;
+    const failures = withAttachResult([], initial, sessionOrigin(opened.source), "s-1", { detail: "Busy", atUnixMs: 1 });
+    const local = { ...laptop([session("s-1")]), hubId: "other" };
+    const current = { ...initial, hubs: [computer, host(true, [session("s-1")]), local] };
+    const rows = homeRows(current).rows.map(({ row }) => row);
+    const own = rows.find((row) => row.source.holder)!;
+    expect(attachFailureFor(failures, current, own)?.detail).toBe("Busy");
+    expect(attachFailureFor(failures, current, rows.find((row) => !row.source.holder)!)).toBeUndefined();
+    expect(withAttachResult(failures, current, sessionOrigin(own.source), "s-1")).toEqual([]);
+  });
 
   it("keeps both menus when one computer lists two servers with the same session ID", () => {
     const other = { hubId: "SHA256:other", label: "Other" };

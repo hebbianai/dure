@@ -151,8 +151,8 @@ import {
   type AttachFailures,
   sessionInfoFacts,
   sessionInfoText,
-  withAttachFailure,
-  withoutAttachFailure,
+  attachFailureFor,
+  withAttachResult,
 } from "./sessionInfo";
 import { renderSessionInfoSheet } from "./sessionInfoView";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
@@ -715,7 +715,7 @@ export function startApp(root: HTMLElement): () => void {
     panel: "none",
     tray: keyTray.load(),
     computersSheet: false,
-    attachFailures: {},
+    attachFailures: [],
     homeApprovals: {},
     lastConversation: loadLastConversation(),
   };
@@ -2096,7 +2096,7 @@ export function startApp(root: HTMLElement): () => void {
       row,
       relayed: routesForRow(listing, row.key)[0]?.session,
       seat: listing.layout.placements[row.key],
-      failure: state.attachFailures[row.key],
+      failure: attachFailureFor(state.attachFailures, listing, row),
       now: Date.now(),
     });
     const close = nativeBack.bind(() => setState({ rowInfo: undefined }));
@@ -2262,9 +2262,9 @@ export function startApp(root: HTMLElement): () => void {
   });
 
   /** Remember why this session's attach was refused, for its info sheet. */
-  function noteAttachFailure(key: string, detail: string | undefined): void {
+  function noteAttachFailure(source: SessionSource, session: RemoteSession, detail: string | undefined): void {
     if (detail === undefined || detail.trim() === "") return;
-    writeState({ attachFailures: withAttachFailure(state.attachFailures, key, detail, Date.now()) });
+    writeState({ attachFailures: withAttachResult(state.attachFailures, homeListing(), source, session.session_id, { detail, atUnixMs: Date.now() }) });
   }
 
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
@@ -2453,7 +2453,7 @@ export function startApp(root: HTMLElement): () => void {
           ? t("terminal.inputUnconfirmed") : undefined,
         terminalUnavailable: undefined,
         // A watch-only attach leaves the refusal that made it one in place.
-        ...(writable ? { attachFailures: withoutAttachFailure(state.attachFailures, currentRowKey(homeListing(), source, session.session_id)) } : {}),
+        ...(writable ? { attachFailures: withAttachResult(state.attachFailures, homeListing(), source, session.session_id) } : {}),
         screen: {
           kind: "terminal",
           source,
@@ -2471,7 +2471,7 @@ export function startApp(root: HTMLElement): () => void {
       }
       const reason = source.kind === "hub" ? hubTerminalFailure(error) : undefined;
       const detail = reason?.detail ?? describeError(error);
-      noteAttachFailure(currentRowKey(homeListing(), source, session.session_id), reason?.diagnostic ?? detail);
+      noteAttachFailure(source, session, reason?.diagnostic ?? detail);
       const tryWatching = writable && !reason?.sameForObserver;
       if (!tryWatching || source.kind === "ssh") {
         if (reason) setState({ banner: undefined, screen: { kind: "terminal-failed", source, session, returnTo, detail } });
@@ -2538,7 +2538,7 @@ export function startApp(root: HTMLElement): () => void {
           if (resolution.state !== "resolved") {
             const banner = resolution.state === "pending"
               ? t("terminal.reconnect.rehostPending") : t("이 세션에 닿을 수 있는 경로가 없습니다");
-            noteAttachFailure(currentRowKey(homeListing(), source, session.session_id), banner);
+            noteAttachFailure(source, session, banner);
             setState({ banner });
             return;
           }
@@ -2554,7 +2554,7 @@ export function startApp(root: HTMLElement): () => void {
       if (isCurrent()) {
         const banner = isCommandError(error) && error.code === "hmux_protocol_version_unsupported"
           ? t("terminal.reconnect.updateRequired") : describeError(error);
-        noteAttachFailure(currentRowKey(homeListing(), source, session.session_id), banner);
+        noteAttachFailure(source, session, banner);
         setState({ banner });
       }
     } finally {

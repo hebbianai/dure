@@ -15,7 +15,7 @@ import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { cloudAnswers } from "./cloudChanges";
-import { type hubSessionOrigin, rowKey } from "./allSessions";
+import { currentRowKey, type hubSessionOrigin, rowKey } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { goesOn } from "./goesOn";
@@ -203,7 +203,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
         ? () => deps.removeAgent?.({
             hubId: source.id,
             agentId: offers.presentation?.agentId ?? session.session_id,
-            rowKey: rowKey(session.session_id, source.holder),
+            rowKey: deps.asks ? currentRowKey(deps.asks.listing(), source, session.session_id) : rowKey(session.session_id, source.holder),
             title: sessionTitle(session),
           })
         : undefined;

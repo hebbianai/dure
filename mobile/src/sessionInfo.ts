@@ -18,7 +18,7 @@
 
 import { accountSummaryText } from "./accountSwitch";
 import { recoveryText } from "./agentRowText";
-import type { UnifiedRow } from "./allSessions";
+import { currentRowKey, type ListingInput, type SessionSource, type UnifiedRow } from "./allSessions";
 import { t } from "./i18n";
 import type { HubPlacement, HubProbeSession } from "./ipc";
 import { relativeTime } from "./relativeTime";
@@ -31,22 +31,36 @@ interface AttachFailure {
   readonly atUnixMs: number;
 }
 
-export type AttachFailures = Readonly<Record<string, AttachFailure>>;
+/** A Host can answer after an attach. Keep the endpoint so its refusal
+ * follows the same row when the listing learns the Host's key. */
+export type AttachFailures = readonly (AttachFailure & {
+  readonly source: SessionSource;
+  readonly sessionId: string;
+})[];
 
-export function withAttachFailure(
+export function attachFailureFor(
   failures: AttachFailures,
-  rowKey: string,
-  detail: string,
-  atUnixMs: number,
-): AttachFailures {
-  return { ...failures, [rowKey]: { detail, atUnixMs } };
+  input: ListingInput,
+  row: Pick<UnifiedRow, "sessionId" | "key">,
+): AttachFailure | undefined {
+  return failures.find(({ sessionId, source }) =>
+    sessionId === row.sessionId && currentRowKey(input, source, sessionId) === row.key);
 }
 
-/** A controlling attach succeeded, so the earlier refusal no longer describes this session. */
-export function withoutAttachFailure(failures: AttachFailures, rowKey: string): AttachFailures {
-  if (!(rowKey in failures)) return failures;
-  const { [rowKey]: _cleared, ...rest } = failures;
-  return rest;
+/** A controlling attach clears the last refusal through any route to the row. */
+export function withAttachResult(
+  failures: AttachFailures,
+  input: ListingInput,
+  source: SessionSource,
+  sessionId: string,
+  failure?: AttachFailure,
+): AttachFailures {
+  if (!failure && !failures.length) return failures;
+  const key = currentRowKey(input, source, sessionId);
+  const rest = failures.filter((entry) =>
+    entry.sessionId !== sessionId || currentRowKey(input, entry.source, sessionId) !== key);
+  if (failure) return [{ source, sessionId, ...failure }, ...rest];
+  return rest.length === failures.length ? failures : rest;
 }
 
 type SessionInfoFactId =

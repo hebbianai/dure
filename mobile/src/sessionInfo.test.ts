@@ -8,8 +8,8 @@ import {
   type SessionInfoFact,
   sessionInfoFacts,
   sessionInfoText,
-  withAttachFailure,
-  withoutAttachFailure,
+  attachFailureFor,
+  withAttachResult,
 } from "./sessionInfo";
 import type { RemoteSession } from "./sessions";
 
@@ -179,8 +179,8 @@ describe("sessionInfoFacts", () => {
 
   it("ends with the last refused attach and how long ago it was", () => {
     const hubs = [laptop([hubSession("refused")])];
-    const failures = withAttachFailure({}, "refused", "Another client controls this Hmux session (hmux_controller_conflict)", NOW - 120_000);
-    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "refused"), failure: failures.refused, now: NOW });
+    const failure = { detail: "Another client controls this Hmux session (hmux_controller_conflict)", atUnixMs: NOW - 120_000 };
+    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "refused"), failure, now: NOW });
 
     const last = facts[facts.length - 1];
     expect(last?.id).toBe("lastError");
@@ -193,11 +193,14 @@ describe("sessionInfoFacts", () => {
 
 describe("attach failures", () => {
   it("replaces a session's reason and clears it once a controlling attach succeeds", () => {
-    const first = withAttachFailure({}, "s-1", "first", 1);
-    const second = withAttachFailure(first, "s-1", "second", 2);
-    expect(second["s-1"]).toEqual({ detail: "second", atUnixMs: 2 });
-    expect(withoutAttachFailure(second, "s-1")).toEqual({});
-    expect(withoutAttachFailure(first, "other")).toBe(first);
+    const input = { census: [], hubs: [] };
+    const source = { kind: "ssh", id: "build", label: "Build" } as const;
+    const first = withAttachResult([], input, source, "s-1", { detail: "first", atUnixMs: 1 });
+    const second = withAttachResult(first, input, source, "s-1", { detail: "second", atUnixMs: 2 });
+    expect(second).toHaveLength(1);
+    expect(attachFailureFor(second, input, { key: "s-1", sessionId: "s-1" })).toMatchObject({ detail: "second", atUnixMs: 2 });
+    expect(withAttachResult(second, input, source, "s-1")).toEqual([]);
+    expect(withAttachResult(first, input, source, "other")).toBe(first);
   });
 });
 
