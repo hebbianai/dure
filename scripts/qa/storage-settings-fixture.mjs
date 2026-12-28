@@ -38,6 +38,7 @@ export function fillBuildOutput(seed, checkout, gib) {
 export const RUN_WORKTREES = [
 	{ project: "app", name: "fix-login", gib: 1.5, state: "merged" },
 	{ project: "app", name: "search-index", gib: 3, state: "in_use" },
+	{ project: "app", name: "local-env", gib: 0.5, state: "ignored_files" },
 	{ project: "dure", name: "feedback-1210", gib: 32, state: "merged" },
 	{ project: "dure", name: "feedback-1201", gib: 19, state: "merged" },
 	{ project: "dure", name: "roadmap-1189", gib: 16, state: "no_session" },
@@ -48,6 +49,7 @@ export const RUN_WORKTREES = [
 	{ project: "dure", name: "roadmap-1238", gib: 25, state: "in_use" },
 	{ project: "dure", name: "feedback-1230", gib: 12, state: "in_use" },
 	{ project: "dure", name: "roadmap-1176", gib: 9.75, state: "dirty" },
+	{ project: "dure", name: "qa-traces", gib: 3.5, state: "ignored_files" },
 	{ project: "dure", name: "cleanup-889", gib: 2.75, state: "locked" },
 	{ project: "dure", name: "lead-bench", gib: 1.5, state: "contains_checkout" },
 	{ project: "tools", name: "lint-rules", gib: 1, state: "no_session" },

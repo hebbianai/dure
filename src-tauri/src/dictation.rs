@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use dure_dictation::{
-    AudioSource, Dictation, DictationError, Ended, Engine, Fetch, Meter, ModelStore, Stop,
-    WhisperEngine,
+    AudioSource, Dictation, DictationError, DictationFault, Ended, Engine, Fetch, Meter,
+    ModelStore, Stop, WhisperEngine,
 };
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -46,12 +46,18 @@ fn home() -> Result<std::path::PathBuf, String> {
     Ok(root.join("dictation"))
 }
 
+fn record_fault(fault: DictationFault, count: u32) {
+    crate::dictation_diagnostics::record_fault(fault, count);
+}
+
 #[cfg(not(target_os = "macos"))]
 fn microphone<R: Runtime>(
     _: &AppHandle<R>,
     _: &std::path::Path,
 ) -> Result<Box<dyn AudioSource>, String> {
-    Ok(Box::new(dure_dictation::Microphone))
+    Ok(Box::new(dure_dictation::Microphone::with_fault_sink(
+        Arc::new(record_fault),
+    )))
 }
 
 /// macOS counts every program in Dure's terminals as Dure, so Dure itself
@@ -71,10 +77,10 @@ fn microphone<R: Runtime>(
     } else {
         bundled
     };
-    Ok(Box::new(dure_dictation::helper::HelperMicrophone::new(
-        carried,
-        home.join("helper"),
-    )))
+    Ok(Box::new(
+        dure_dictation::helper::HelperMicrophone::new(carried, home.join("helper"))
+            .with_fault_sink(Arc::new(record_fault)),
+    ))
 }
 
 #[derive(Default)]
@@ -183,9 +189,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The code a client shows words for; the detail goes to the log only.
+/// The code a client shows words for; the detail goes to stderr and the
+/// closed fault kind goes to the diagnostics journal (never sound or text).
 fn refused(error: DictationError) -> String {
     eprintln!("[dictation] {error}");
+    // `RecordingFailed` was already recorded by `Heard::fail` with the exact
+    // stream or helper fault kind when the stop happened.
+    if !matches!(error, DictationError::RecordingFailed(_)) {
+        if let Some(fault) = DictationFault::from_error(&error) {
+            record_fault(fault, 1);
+        }
+    }
     error.code().to_string()
 }
 
@@ -381,6 +395,9 @@ pub(crate) async fn dictation_model_download<R: Runtime>(app: AppHandle<R>) -> R
                 });
                 if let Err(error) = result {
                     eprintln!("[dictation] {error}");
+                    if let Some(fault) = DictationFault::from_error(&error) {
+                        record_fault(fault, 1);
+                    }
                     *lock(&download.failure) = Some(error.code());
                 }
                 *lock(&download.running) = false;

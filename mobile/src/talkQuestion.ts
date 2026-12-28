@@ -142,6 +142,8 @@ export function createTalkQuestions(options: TalkQuestionsOptions): TalkQuestion
 		redraw(card);
 		const one = options.send(card.message.seq, value, sent.clientId).then((told) => {
 			card.busy = false;
+			// A read may already have settled the question and cleared this attempt.
+			if (draft.sent !== sent) return;
 			if (told === "done") draft.taken = true;
 			else {
 				// Not sent at all: only an earlier try can have arrived.

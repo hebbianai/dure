@@ -196,7 +196,19 @@ export function withCodexCheck(
 	login: RegisteredLoginUsage | null,
 	nowSec: number,
 ): ProviderUsage {
-	if (!login) return usage;
+	const unreset = (limit: ReturnType<typeof loginGeneralLimits>) => ({
+		...(limit.resetsAt != null && limit.resetsAt <= nowSec && { usedPercent: null, resetsAt: null }),
+		...(limit.weeklyResetsAt != null && limit.weeklyResetsAt <= nowSec && {
+			usedPercentWeekly: null,
+			weeklyResetsAt: null,
+		}),
+	});
+	const logged = () => ({
+		...usage,
+		...unreset(usage),
+		rateLimits: (usage.rateLimits ?? []).map((limit) => ({ ...limit, ...unreset(limit) })),
+	});
+	if (!login) return logged();
 	const general = loginGeneralLimits(login, nowSec);
 	// A limit is known by its place: its identifier is not served.
 	const rateLimits = login.separateLimits.flatMap((limit, index) => {
@@ -218,7 +230,7 @@ export function withCodexCheck(
 		general.usedPercent != null ||
 		general.usedPercentWeekly != null ||
 		rateLimits.length > 0;
-	return read ? { ...usage, ...general, rateLimits } : usage;
+	return read ? { ...usage, ...general, rateLimits } : logged();
 }
 
 /** A login's limits beside the two over every model that are current at

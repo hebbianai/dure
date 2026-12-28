@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useWorkSignIn, WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
+import { startFailureDetails } from "@/lib/agents/startStepFailure";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import type { useWorkNew } from "./useWorkNew";
@@ -54,9 +56,11 @@ function New({ hostId = null, inWork = true, cause = missing }: { hostId?: strin
 		choices: { provider: "kimi", hostId },
 		activeSpaceId: "space-1",
 	} as unknown as ReturnType<typeof useWorkNew>;
+	const details = startFailureDetails(cause);
+	const failure = details ? { text: quickDispatchFailureMessage(cause, hostId ? "Build box" : null), details } : undefined;
 	return (
 		<WorkSignInPlace.Provider value={inWork ? setup.open : null}>
-			<WorkNewRecovery state={state} cause={cause} onInstalled={installed} />
+			<WorkNewRecovery state={state} cause={cause} failure={failure} onInstalled={installed} />
 			<WorkSignInPanel signIn={setup} behind={false} />
 		</WorkSignInPlace.Provider>
 	);
@@ -71,6 +75,13 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.resetAllMocks();
+});
+
+it("keeps the refused check in the details beside the installer", () => {
+	const { container } = render(<New />);
+	expect(container.textContent).not.toContain("provider_executable_unavailable");
+	fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+	expect(container.querySelector("pre")?.textContent).toBe("agent_spawn_provider_preflight_failed\nprovider_executable_unavailable");
 });
 
 it("installs a missing CLI beside New, and the start can be tried again once it worked (#4173)", async () => {
