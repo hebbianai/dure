@@ -35,7 +35,8 @@ pub struct ChildResultNoticeV1 {
     /// from the queue by a person.
     pub heard: Option<String>,
     /// The newest finished turn the parent heard, which a wait the child's
-    /// terminal raises after it does not replace.
+    /// terminal raises after it does not replace. Before the first one, the
+    /// loss of the first prompt it heard, so that is told once.
     pub heard_turn: Option<String>,
     /// The outcome that waits in the parent's queued notice.
     pub pending: Option<ChildResultPendingNoticeV1>,
@@ -71,9 +72,7 @@ impl ChildResultNoticeV1 {
         let Some(pending) = self.pending.take() else {
             return;
         };
-        if pending.outcome == ChildOutcomeV1::TurnCompleted {
-            self.heard_turn = Some(pending.marker.clone());
-        }
+        self.keep_heard(&pending.marker, pending.outcome);
         self.heard = Some(pending.marker.clone());
         self.heard_part = Some(pending);
     }
@@ -84,11 +83,15 @@ impl ChildResultNoticeV1 {
     /// another child's notice never brings it back (#2425).
     pub fn hear_without_notice(&mut self, marker: String, outcome: ChildOutcomeV1) {
         self.pending = None;
-        if outcome == ChildOutcomeV1::TurnCompleted {
-            self.heard_turn = Some(marker.clone());
-        }
+        self.keep_heard(&marker, outcome);
         self.heard = Some(marker);
         self.heard_part = None;
+    }
+
+    fn keep_heard(&mut self, marker: &str, outcome: ChildOutcomeV1) {
+        if outcome == ChildOutcomeV1::TurnCompleted || marker.starts_with("first_prompt:") {
+            self.heard_turn = Some(marker.to_owned());
+        }
     }
 
     /// The outcome one of these notices gave the parent was dropped before
