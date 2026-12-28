@@ -998,11 +998,11 @@ impl super::TerminalReplay {
                 return None;
             }
             line.drain(..start);
+            // stableComposerColumns excludes the transcript gutter.
+            // Its scrollbar can outlive the row the composer replaced.
+            line.truncate(width);
             while line.last() == Some(&RowCell::Blank) {
                 line.pop();
-            }
-            if line.len() > width {
-                return None;
             }
         }
         if !visible {

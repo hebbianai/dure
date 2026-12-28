@@ -504,13 +504,15 @@ impl TerminalReplay {
                 sent.expected = Some(ExpectedPaste::Exact(label));
             }
             sent.paused = provider.is_some() && line.is_none();
-            // Without synchronized output, Ink can still be painting the
-            // Hermes hint over the old suggestion. A mismatch holds the
-            // line but can only replace a paste we have already seen.
-            // A key still spends the Enter. The first match starts its
-            // own settle interval, even after a long partial redraw.
-            let replaced = line == Some(MessageLine::Different)
-                && (sent.shown || !matches!(sent.expected, Some(ExpectedPaste::Hermes { .. })));
+            // A PTY read can end midway through a redraw, even after a
+            // match. Keep the original writer's reservation until its
+            // deadline. Only a fresh, settled match permits its Enter.
+            // OpenClaude already received Enter, so a clear after any
+            // occupied line ends recovery. Keep its bound label across
+            // redraws but revoke a claim until that same label settles.
+            let deferred = matches!(sent.enter, HostEnter::Deferred { .. });
+            let occupied = line == Some(MessageLine::Different) && !deferred;
+            let replaced = occupied && provider != Some(PasteEditor::OpenClaude);
             if provider.is_some() && (sent.line != line || reading) {
                 sent.stands_since = None;
                 if replaced || (line == Some(MessageLine::Empty) && (sent.shown || reading)) {
@@ -521,7 +523,7 @@ impl TerminalReplay {
             }
             sent.line = line;
             sent.reading = reading;
-            sent.shown |= replaced || matches!(line, Some(MessageLine::Text { .. }));
+            sent.shown |= occupied || matches!(line, Some(MessageLine::Text { .. }));
             sent.stands_since = match line {
                 Some(MessageLine::Text { .. } | MessageLine::Different) => {
                     sent.stands_since.or(Some(now))
