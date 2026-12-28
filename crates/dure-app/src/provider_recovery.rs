@@ -241,30 +241,32 @@ pub fn outside_group_refusal(target_name: &str, source_name: &str) -> String {
     format!("{target_name} isn't in a group with {source_name}.")
 }
 
+/// One side (source or target) of a cross-provider move boundary check.
+#[derive(Clone, Copy, Debug)]
+pub struct CrossProviderMoveSideV1<'a> {
+    pub policy: Option<&'a ProviderRecoveryPolicyV1>,
+    pub registered: &'a [ProviderCredentialProfileV1],
+    pub identities: &'a ProviderRecoveryAccountIdentitiesV1,
+    pub login: ProviderRecoveryLoginV1<'a>,
+}
+
 /// Whether an automatic move across two providers is allowed: a login named
 /// in a recovery group of its own provider shares agents only within that
 /// group (which never spans providers); otherwise `organizations_share`
 /// decides.
 #[must_use]
 pub fn cross_provider_move_boundary(
-    source_policy: Option<&ProviderRecoveryPolicyV1>,
-    source_registered: &[ProviderCredentialProfileV1],
-    source_identities: &ProviderRecoveryAccountIdentitiesV1,
-    source: ProviderRecoveryLoginV1<'_>,
-    target_policy: Option<&ProviderRecoveryPolicyV1>,
-    target_registered: &[ProviderCredentialProfileV1],
-    target_identities: &ProviderRecoveryAccountIdentitiesV1,
-    target: ProviderRecoveryLoginV1<'_>,
+    source: CrossProviderMoveSideV1<'_>,
+    target: CrossProviderMoveSideV1<'_>,
 ) -> RecoveryMoveBoundaryV1 {
-    if source_policy
-        .is_some_and(|policy| policy.in_group(source.login, source_registered, source_identities))
-        || target_policy.is_some_and(|policy| {
-            policy.in_group(target.login, target_registered, target_identities)
-        })
-    {
+    if source.policy.is_some_and(|policy| {
+        policy.in_group(source.login.login, source.registered, source.identities)
+    }) || target.policy.is_some_and(|policy| {
+        policy.in_group(target.login.login, target.registered, target.identities)
+    }) {
         return RecoveryMoveBoundaryV1::OutsideGroup;
     }
-    if organizations_share(source.organization, target.organization) {
+    if organizations_share(source.login.organization, target.login.organization) {
         RecoveryMoveBoundaryV1::Allowed
     } else {
         RecoveryMoveBoundaryV1::OtherOrganization
@@ -1140,57 +1142,69 @@ mod tests {
         // Cross-provider moves refuse whenever either side is in a group.
         assert_eq!(
             cross_provider_move_boundary(
-                Some(&grouped),
-                &registered,
-                &no_identities,
-                ProviderRecoveryLoginV1 {
-                    login: &alias_a,
-                    organization: Some(&personal_a),
+                CrossProviderMoveSideV1 {
+                    policy: Some(&grouped),
+                    registered: &registered,
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &alias_a,
+                        organization: Some(&personal_a),
+                    },
                 },
-                None,
-                &[],
-                &no_identities,
-                ProviderRecoveryLoginV1 {
-                    login: &login_c,
-                    organization: Some(&personal_b),
-                },
-            ),
-            OutsideGroup
-        );
-        assert_eq!(
-            cross_provider_move_boundary(
-                None,
-                &[],
-                &no_identities,
-                ProviderRecoveryLoginV1 {
-                    login: &login_c,
-                    organization: Some(&personal_b),
-                },
-                Some(&grouped),
-                &registered,
-                &no_identities,
-                ProviderRecoveryLoginV1 {
-                    login: &alias_a,
-                    organization: Some(&personal_a),
+                CrossProviderMoveSideV1 {
+                    policy: None,
+                    registered: &[],
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &login_c,
+                        organization: Some(&personal_b),
+                    },
                 },
             ),
             OutsideGroup
         );
         assert_eq!(
             cross_provider_move_boundary(
-                None,
-                &[],
-                &no_identities,
-                ProviderRecoveryLoginV1 {
-                    login: &login_c,
-                    organization: Some(&personal_a),
+                CrossProviderMoveSideV1 {
+                    policy: None,
+                    registered: &[],
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &login_c,
+                        organization: Some(&personal_b),
+                    },
                 },
-                None,
-                &[],
-                &no_identities,
-                ProviderRecoveryLoginV1 {
-                    login: &login_b,
-                    organization: Some(&personal_b),
+                CrossProviderMoveSideV1 {
+                    policy: Some(&grouped),
+                    registered: &registered,
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &alias_a,
+                        organization: Some(&personal_a),
+                    },
+                },
+            ),
+            OutsideGroup
+        );
+        assert_eq!(
+            cross_provider_move_boundary(
+                CrossProviderMoveSideV1 {
+                    policy: None,
+                    registered: &[],
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &login_c,
+                        organization: Some(&personal_a),
+                    },
+                },
+                CrossProviderMoveSideV1 {
+                    policy: None,
+                    registered: &[],
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &login_b,
+                        organization: Some(&personal_b),
+                    },
                 },
             ),
             Allowed
@@ -1269,19 +1283,23 @@ mod tests {
             );
             assert_eq!(
                 cross_provider_move_boundary(
-                    Some(&grouped),
-                    &registered_with_a2,
-                    &identities,
-                    ProviderRecoveryLoginV1 {
-                        login: same_as_a,
-                        organization: Some(&personal_a),
+                    CrossProviderMoveSideV1 {
+                        policy: Some(&grouped),
+                        registered: &registered_with_a2,
+                        identities: &identities,
+                        login: ProviderRecoveryLoginV1 {
+                            login: same_as_a,
+                            organization: Some(&personal_a),
+                        },
                     },
-                    None,
-                    &[],
-                    &no_identities,
-                    ProviderRecoveryLoginV1 {
-                        login: &login_c,
-                        organization: Some(&personal_b),
+                    CrossProviderMoveSideV1 {
+                        policy: None,
+                        registered: &[],
+                        identities: &no_identities,
+                        login: ProviderRecoveryLoginV1 {
+                            login: &login_c,
+                            organization: Some(&personal_b),
+                        },
                     },
                 ),
                 OutsideGroup

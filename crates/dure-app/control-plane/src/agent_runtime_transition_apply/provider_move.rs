@@ -133,23 +133,27 @@ pub(super) async fn admit(
         );
     }
     match dure_app::cross_provider_move_boundary(
-        source_policy.as_ref(),
-        &source_registered,
-        &source_identities,
-        dure_app::ProviderRecoveryLoginV1 {
-            login: &source.execution_profile,
-            organization: source_obs
-                .as_ref()
-                .and_then(|obs| obs.organization.as_ref()),
+        dure_app::CrossProviderMoveSideV1 {
+            policy: source_policy.as_ref(),
+            registered: &source_registered,
+            identities: &source_identities,
+            login: dure_app::ProviderRecoveryLoginV1 {
+                login: &source.execution_profile,
+                organization: source_obs
+                    .as_ref()
+                    .and_then(|obs| obs.organization.as_ref()),
+            },
         },
-        target_policy.as_ref(),
-        &target_registered,
-        &target_identities,
-        dure_app::ProviderRecoveryLoginV1 {
-            login: target_execution_profile,
-            organization: target_obs
-                .as_ref()
-                .and_then(|obs| obs.organization.as_ref()),
+        dure_app::CrossProviderMoveSideV1 {
+            policy: target_policy.as_ref(),
+            registered: &target_registered,
+            identities: &target_identities,
+            login: dure_app::ProviderRecoveryLoginV1 {
+                login: target_execution_profile,
+                organization: target_obs
+                    .as_ref()
+                    .and_then(|obs| obs.organization.as_ref()),
+            },
         },
     ) {
         dure_app::RecoveryMoveBoundaryV1::Allowed => {}
