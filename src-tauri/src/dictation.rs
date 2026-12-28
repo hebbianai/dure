@@ -427,7 +427,7 @@ pub(crate) async fn dictation_start<R: Runtime>(
         .ok_or_else(|| refused(DictationError::AlreadyRecording))?;
     let opening = (webview.label() == crate::quick_message::QUICK_MESSAGE_LABEL).then(|| {
         let may_prompt = !state.permission_answered.load(Ordering::Relaxed);
-        crate::quick_message::dictation_opening(&app, may_prompt)
+        crate::quick_message::dictation_opening(&app, may_prompt, Arc::clone(&stop))
     });
     let state_of = app.clone();
     let started = aside(app.clone(), move |dictation| {

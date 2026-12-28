@@ -6,7 +6,7 @@
 //! window and calls none of the full windows' commands.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -202,10 +202,8 @@ impl QuickMessage {
     /// macOS: the person is in the box or has left it; its page is told.
     #[cfg(all(target_os = "macos", not(test)))]
     fn person_is<R: Runtime>(&self, app: &AppHandle<R>, in_box: bool) {
-        if in_box {
-            lock(&self.dictation_panel).clear_deferred();
-        }
         self.away.store(!in_box, Ordering::SeqCst);
+        lock(&self.dictation_panel).clear_deferred();
         if let Err(error) = app.emit_to(QUICK_MESSAGE_LABEL, IN_BOX_EVENT, InBox { in_box }) {
             eprintln!("[quick-message] the box's page was not told where the person is: {error}");
         }
@@ -266,7 +264,7 @@ fn came_to_the_front<R: Runtime>(app: &AppHandle<R>, who: Option<(panel::Owner, 
         panel::Came::Left => person_left(app),
         panel::Came::Back => person_back(app),
         panel::Came::Stays if helper_came => {
-            if lock(&state.dictation_panel).helper_came() {
+            if state.has_keys(|| false) && lock(&state.dictation_panel).helper_came() {
                 if let Ok(Some(quick)) = state.window(app) {
                     if quick.is_visible().unwrap_or(false) {
                         unfloat(&quick);
@@ -329,7 +327,7 @@ struct DictationOpenAction {
     float: bool,
     take_keys: bool,
     clear_away: bool,
-    emit_in_box: Option<bool>,
+    emit_deferred_leave: bool,
 }
 
 /// The active `dictation_start` turn for the box's current showing on macOS.
@@ -440,18 +438,25 @@ impl DictationPanel {
         if !visible {
             return DictationOpenAction::default();
         }
-        let reclaim_keys = answered && (active.may_prompt || active.prompt_seen);
-        if away && !reclaim_keys {
+        if away {
+            if answered && active.deferred_leave {
+                return DictationOpenAction {
+                    float: active.unfloated,
+                    take_keys: true,
+                    clear_away: true,
+                    emit_deferred_leave: false,
+                };
+            }
             return DictationOpenAction {
-                emit_in_box: active.deferred_leave.then_some(false),
+                emit_deferred_leave: active.deferred_leave,
                 ..DictationOpenAction::default()
             };
         }
         DictationOpenAction {
             float: active.unfloated,
-            take_keys: active.unfloated || away,
-            clear_away: away,
-            emit_in_box: (away && !active.deferred_leave).then_some(true),
+            take_keys: active.unfloated,
+            clear_away: false,
+            emit_deferred_leave: false,
         }
     }
 }
@@ -469,23 +474,30 @@ pub(crate) struct DictationOpening<R: Runtime> {
 
 /// Marks dictation as opening from the box. When `may_prompt` is true on
 /// macOS, drops `always_on_top` so the system microphone permission alert is
-/// not hidden behind the floating panel.
+/// not hidden behind the floating panel. Skips registration if `stop` is
+/// already stopped or the box is no longer visible.
 pub(crate) fn dictation_opening<R: Runtime>(
     app: &AppHandle<R>,
     may_prompt: bool,
+    stop: Arc<dure_dictation::Stop>,
 ) -> DictationOpening<R> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
         let handle = app.clone();
         let entered = on_main(app, move || {
+            if stop.stopped() {
+                return None;
+            }
             let state = handle.try_state::<QuickMessage>()?;
+            let Ok(Some(quick)) = state.window(&handle) else {
+                return None;
+            };
+            if !quick.is_visible().unwrap_or(false) {
+                return None;
+            }
             let (id, should_unfloat) = lock(&state.dictation_panel).begin(may_prompt);
             if should_unfloat {
-                if let Ok(Some(quick)) = state.window(&handle) {
-                    if quick.is_visible().unwrap_or(false) {
-                        unfloat(&quick);
-                    }
-                }
+                unfloat(&quick);
             }
             Some(id)
         });
@@ -502,7 +514,7 @@ pub(crate) fn dictation_opening<R: Runtime>(
     }
     #[cfg(not(all(target_os = "macos", not(test))))]
     {
-        let _ = (app, may_prompt);
+        let _ = (app, may_prompt, stop);
         DictationOpening {
             _runtime: std::marker::PhantomData,
         }
@@ -556,6 +568,9 @@ fn finish_dictation_opening<R: Runtime>(app: &AppHandle<R>, id: u64, answered: b
     );
     let away = state.away.load(Ordering::SeqCst);
     let action = lock(&state.dictation_panel).finish(id, visible, away, answered);
+    if action.clear_away {
+        state.away.store(false, Ordering::SeqCst);
+    }
     if action.float || action.take_keys {
         if let Ok(Some(quick)) = state.window(app) {
             if action.float {
@@ -568,11 +583,8 @@ fn finish_dictation_opening<R: Runtime>(app: &AppHandle<R>, id: u64, answered: b
             }
         }
     }
-    if action.clear_away {
-        state.away.store(false, Ordering::SeqCst);
-    }
-    if let Some(in_box) = action.emit_in_box {
-        state.person_is(app, in_box);
+    if action.emit_deferred_leave {
+        state.person_is(app, false);
     }
 }
 
@@ -602,7 +614,7 @@ fn person_touched<R: Runtime>(app: &AppHandle<R>, window: *mut std::ffi::c_void,
         }
         return;
     }
-    if pressed && !state.away.load(Ordering::SeqCst) {
+    if pressed && state.has_keys(|| false) {
         let other_window = app.webview_windows().into_iter().any(|(label, other)| {
             label != QUICK_MESSAGE_LABEL && other.ns_window().is_ok_and(|own| own == window)
         });
@@ -812,15 +824,25 @@ fn hide<R: Runtime>(
 fn off_screen<R: Runtime>(quick: &WebviewWindow<R>) -> Result<(), String> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        if let Some(state) = quick.app_handle().try_state::<QuickMessage>() {
-            lock(&state.dictation_panel).reset();
-        }
         let shown = quick.clone();
         on_main(quick.app_handle(), move || panel::close_files(&shown))??;
     }
     quick.hide().map_err(unavailable)?;
     // Nobody sees its microphone button any more.
     crate::dictation::end_recording_of(quick.app_handle(), quick.label());
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let shown = quick.clone();
+        let handle = quick.app_handle().clone();
+        let _ = on_main(quick.app_handle(), move || {
+            if shown.is_visible().unwrap_or(false) {
+                return;
+            }
+            if let Some(state) = handle.try_state::<QuickMessage>() {
+                lock(&state.dictation_panel).reset();
+            }
+        });
+    }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Err(error) = quick
         .app_handle()
@@ -1387,8 +1409,16 @@ fn show<R: Runtime>(
         eprintln!("[quick-message] the box shows on one workspace: {error}");
     }
     #[cfg(all(target_os = "macos", not(test)))]
-    if !lock(&state.dictation_panel).defers_leave() {
-        float(&quick);
+    {
+        let should_float = if !quick.is_visible().unwrap_or(false) {
+            lock(&state.dictation_panel).reset();
+            true
+        } else {
+            !lock(&state.dictation_panel).defers_leave()
+        };
+        if should_float {
+            float(&quick);
+        }
     }
     // Last before it shows: what the person types elsewhere meanwhile is newer.
     #[cfg(all(target_os = "linux", not(test)))]
@@ -1744,7 +1774,7 @@ mod tests {
                 float: true,
                 take_keys: true,
                 clear_away: true,
-                emit_in_box: None,
+                emit_deferred_leave: false,
             }
         );
         assert!(!panel.defers_leave());
@@ -1762,9 +1792,27 @@ mod tests {
                 float: false,
                 take_keys: false,
                 clear_away: false,
-                emit_in_box: Some(false),
+                emit_deferred_leave: true,
             }
         );
+
+        // First press where the person explicitly clicked another Dure window
+        // (`person_is(false)` already emitted `in-box(false)` and cleared deferred_leave):
+        // even when `dictation_start` settles with `answered = true`, finish must NOT
+        // reclaim keys, re-float, clear `away`, or emit again.
+        let mut panel = DictationPanel::default();
+        let (t1, unfloat) = panel.begin(true);
+        assert!(unfloat);
+        assert!(!panel.on_person_left());
+        panel.clear_deferred();
+        assert_eq!(panel.finish(t1, true, true, true), none);
+
+        // Explicit click on another Dure window before any `person_left` fired:
+        // `away = true, deferred_leave = false`; settling with `answered = true` is a no-op.
+        let mut panel = DictationPanel::default();
+        let (t1, unfloat) = panel.begin(true);
+        assert!(unfloat);
+        assert_eq!(panel.finish(t1, true, true, true), none);
 
         // Subsequent press (may_prompt = false, no helper): never unfloats, emits
         // `in-box(false)` immediately if the person leaves, and never steals keys back.
@@ -1789,7 +1837,7 @@ mod tests {
                 float: true,
                 take_keys: true,
                 clear_away: true,
-                emit_in_box: None,
+                emit_deferred_leave: false,
             }
         );
 
@@ -1806,7 +1854,7 @@ mod tests {
                 float: true,
                 take_keys: true,
                 clear_away: true,
-                emit_in_box: None,
+                emit_deferred_leave: false,
             }
         );
         assert_eq!(panel.finish(t1, true, true, false), none);
@@ -1825,7 +1873,7 @@ mod tests {
                 float: true,
                 take_keys: true,
                 clear_away: true,
-                emit_in_box: None,
+                emit_deferred_leave: false,
             }
         );
 
@@ -1854,7 +1902,7 @@ mod tests {
                 float: true,
                 take_keys: true,
                 clear_away: false,
-                emit_in_box: None,
+                emit_deferred_leave: false,
             }
         );
     }
