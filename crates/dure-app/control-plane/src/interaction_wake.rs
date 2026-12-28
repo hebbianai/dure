@@ -488,7 +488,7 @@ pub(crate) async fn recorded_limit_reset(
         .await
         .ok()??;
     let conversation =
-        crate::agent_runtime_transition_apply::native_source_conversation(owner, observed);
+        crate::agent_runtime_transition_apply::terminal_conversation(state, &selection).await;
     let model = crate::agent_runtime_transition_apply::running_model(
         state,
         &selection,
