@@ -277,6 +277,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       release_sha: ${{ steps.version.outputs.release_sha }}
+      linux_manifests: ${{ steps.launcher.outputs.manifests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -302,6 +303,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG_KEY: ${{ secrets.RELEASE_TAG_KEY }}
         run: node ../scripts/release-public.mjs version "$RUNNER_TEMP/release-candidate"
+      - name: Check whether the tagged launcher accepts a detached signature
+        id: launcher
+        if: vars.DURE_RELEASE_LINUX == 'true'
+        run: |
+          launcher=cli/lib/dure-cli-channel-launcher.mjs
+          if [ -f "$launcher" ] && grep -Fq '"install.json.sig"' "$launcher"; then
+            echo 'manifests=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Request exact-tag public CI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -597,13 +606,82 @@ jobs:
       artifact-prefix: linux-packages-${{ needs.version.outputs.tag }}
       telemetry: true
       published-host-tools: true
+      signed-manifests: ${{ needs.version.outputs.linux_manifests == 'true' }}
       # As the macOS build, a release of main starts from the compiled
       # dependencies of the last one and keeps its own.
       release-dependencies: ${{ needs.source.outputs.release_of_main == 'true' }}
 
-  # Only this protected job and the macOS build receive the updater key. It
-  # builds nothing: it signs the hosted packages, checks every signature against
-  # the tag's public key and keeps packages and signatures for the draft.
+  # Run alongside the desktop builds. They upload just the staged program
+  # and manifest before compiling the app and take back only signatures.
+  linux-manifests:
+    needs: [source, version]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    if: >-
+      always() && !cancelled() && needs.version.result == 'success' &&
+      vars.DURE_RELEASE_LINUX == 'true' && needs.version.outputs.linux_manifests == 'true'
+    runs-on: ubuntu-24.04
+    environment: macos-release
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - &linux-state
+        name: Isolate release tool state
+        working-directory: ${{ github.workspace }}
+        run: echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/dure-node-cache" >> "$GITHUB_ENV"
+      - &linux-control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &linux-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.release_sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - &linux-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - &linux-version
+        name: Check immutable version state
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: node ../scripts/verify-release-state.mjs "$TAG"
+      - &linux-pnpm
+        name: Enable the pinned package manager
+        run: node ../scripts/ci-prepare-pnpm.mjs
+      - &linux-cli
+        name: Install the pinned Tauri CLI
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Take this architecture’s staged Linux backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ../scripts/linux-release-packages.mjs take "$RUNNER_TEMP" "${{ matrix.arch }}"
+      - name: Sign the Linux install manifests
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node ../scripts/linux-release-packages.mjs manifest "$RUNNER_TEMP" "$RUNNER_TEMP/signatures" "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages-${{ needs.version.outputs.tag }}-signature-${{ matrix.arch }}
+          path: ${{ runner.temp }}/signatures
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # Sign the finished packages only after checking their embedded signatures.
   linux-sign:
     needs: [source, version, linux-packages]
     if: >-
@@ -620,31 +698,13 @@ jobs:
       run:
         working-directory: source
     steps:
-      - name: Isolate release tool state
-        working-directory: ${{ github.workspace }}
-        run: echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/dure-node-cache" >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.version.outputs.release_sha }}
-          path: source
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Check immutable version state
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: node ../scripts/verify-release-state.mjs "$TAG"
-      - name: Enable the pinned package manager
-        run: node ../scripts/ci-prepare-pnpm.mjs
-      - name: Install the pinned Tauri CLI
-        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - *linux-state
+      - *linux-control
+      - *linux-source
+      - *linux-node
+      - *linux-version
+      - *linux-pnpm
+      - *linux-cli
       # One stalled download once used the job's whole two hours (v0.2.70,
       # #836). Both architectures download in parallel, about 3 minutes when
       # healthy, within 10 minutes and with one retry, which rewrites any
@@ -674,15 +734,19 @@ jobs:
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          if [ ! -f src-tauri/tauri.host-tools.conf.json ]; then
-            echo "This source's packages carry the programs; nothing to check."
+          if [ ! -f src-tauri/tauri.host-tools.conf.json ] && [ "${{ needs.version.outputs.linux_manifests }}" != true ]; then
             exit 0
           fi
           if ! command -v unsquashfs >/dev/null; then
             sh ../scripts/ci-apt-update.sh
             sudo apt-get install -y --no-install-recommends squashfs-tools
           fi
-          node ../scripts/host-tools.mjs check-appimages "$RUNNER_TEMP/linux-packages" "${TAG#v}"
+          if [ "${{ needs.version.outputs.linux_manifests }}" = true ]; then
+            node ../scripts/linux-release-packages.mjs check "$RUNNER_TEMP/linux-packages"
+          fi
+          if [ -f src-tauri/tauri.host-tools.conf.json ]; then
+            node ../scripts/host-tools.mjs check-appimages "$RUNNER_TEMP/linux-packages" "${TAG#v}"
+          fi
       - name: Sign the Linux packages
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -807,7 +871,7 @@ jobs:
   # every step is bounded below the job timeout and cannot fail the job. Its
   # own wait for a Linux runner can delay the run's completion by that long.
   queue-wait:
-    needs: [source, candidate, verification, host-preflight, version, build, launch, launch-report, linux-packages, linux-sign, draft]
+    needs: [source, candidate, verification, host-preflight, version, build, launch, launch-report, linux-packages, linux-manifests, linux-sign, draft]
     if: always() && github.repository == 'hebbianai/dure'
     continue-on-error: true
     runs-on: ubuntu-24.04

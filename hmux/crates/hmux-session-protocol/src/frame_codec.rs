@@ -647,6 +647,7 @@ mod tests {
                 capability_token: "secret-capability-token".into(),
                 authorization_proof_reference: Some("secret-proof-reference".into()),
                 initial_snapshot_profile: Some(crate::ScreenSnapshotProfile::ViewportOnly),
+                input_actor: None,
             }),
         };
 

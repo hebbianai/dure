@@ -202,6 +202,18 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         Ok(())
     }
 
+    /// Read-only inspection of own entries in `directory` that block shared
+    /// provider links (`credential_overlay_wrong_type` or
+    /// `credential_overlay_wrong_target`). Returns `None` when none block or
+    /// the folder cannot be inspected (#3530).
+    fn blocked_links(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        None
+    }
+
     /// Where the providers' own folders are.
     fn platform_home(&self) -> Option<&Path> {
         None
@@ -452,6 +464,19 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             .map_err(|error| {
                 ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
             })
+    }
+
+    fn blocked_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        let home = self.platform_home()?;
+        dure_provider_profile::inspect_provider_profile_blocked_links(
+            provider_id.as_str(),
+            home,
+            directory,
+        )
     }
 
     fn prepare(
@@ -941,6 +966,19 @@ pub(crate) fn account_folder_environment(
         .collect();
     ProviderStateEnvironment::from_mutations(values, removals)
         .map_err(|_| ProviderCredentialProfileErrorV1::Unavailable)
+}
+
+/// One registered account whose folder holds conflicting own entries where
+/// Dure links shared provider state, served by `provider_recovery.get` (#3530).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BlockedProfileV1 {
+    #[serde(flatten)]
+    pub(crate) profile: ProviderCredentialProfileV1,
+    pub(crate) check: &'static str,
+    pub(crate) entries: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) more: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1600,6 +1638,42 @@ where
                 .check_links(provider_id, &profile.directory.canonical_path)?;
         }
         Ok(())
+    }
+
+    /// Registered accounts whose folder already holds conflicting own entries
+    /// where Dure links shared provider state, for `provider_recovery.get` to
+    /// disclose before a client suggests interrupting work (#3530). Unreadable
+    /// or missing folders stay out of the list so unknown status never blocks.
+    pub(crate) async fn blocked_profiles(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+    ) -> Vec<BlockedProfileV1> {
+        let mut blocked = Vec::new();
+        for profile in registered {
+            let execution = AgentExecutionProfileV1::CredentialReference {
+                reference_id: profile.reference_id.clone(),
+                credential_generation: Some(profile.credential_generation.clone()),
+            };
+            let Ok(Some(observed)) = self
+                .inspect_registration(provider_id, &execution, AccountLookup::Registered)
+                .await
+            else {
+                continue;
+            };
+            if let Some(conflict) = self
+                .launch_preparer
+                .blocked_links(provider_id, &observed.directory.canonical_path)
+            {
+                blocked.push(BlockedProfileV1 {
+                    profile: profile.clone(),
+                    check: conflict.check,
+                    entries: conflict.entries,
+                    more: (conflict.more > 0).then_some(conflict.more),
+                });
+            }
+        }
+        blocked
     }
 
     /// Resolve a public execution profile into a private, generation-fenced
@@ -3748,8 +3822,8 @@ mod tests {
         // what to move, and even the longest list passes the public check.
         fs::remove_file(&credential).unwrap();
         fs::create_dir_all(profile_path.join("projects/own")).unwrap();
-        let move_out = "where Dure links the shared ones from the provider's home; move them out \
-                        of the folder and try again";
+        let move_out = "where Dure links the shared ones from the provider's home; leave them \
+                        intact; use another account or add a new one";
         assert_eq!(
             failure("acc-profile-a", profile.credential_generation.clone()).await,
             format!(

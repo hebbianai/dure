@@ -178,6 +178,7 @@ afterEach(() => {
 	dispose?.();
 	document.dispatchEvent(new Event("selectionchange"));
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
 
@@ -352,9 +353,7 @@ it("refits without replacing the attachment, reader, focused IME or history draf
 
 it("refreshes a visible sidebar without disturbing terminal input or composition", async () => {
 	vi.useFakeTimers();
-	vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
-		return (this.classList.contains("workspace__list") ? [{}] : []) as unknown as DOMRectList;
-	});
+	vi.stubGlobal("innerWidth", 840);
 	const terminal = await openTerminal();
 	const box = pick<HTMLTextAreaElement>(".tray__box");
 	box.focus();

@@ -15,23 +15,29 @@ export function localRepositoryProjects(projects: readonly Project[]): Project[]
 	return projects.filter((project) => project.kind === "local" && project.isRepo);
 }
 
-/** Why a worktree the product created is kept. */
-export type WorktreeReclaimHold =
+/** Known reasons a worktree the product created is kept. */
+type KnownWorktreeReclaimHold =
 	| "in_use"
 	| "locked"
 	| "contains_checkout"
 	| "dirty"
 	| "detached_unreachable"
+	| "ignored_files"
 	| "unavailable";
 
-const HOLDS: readonly WorktreeReclaimHold[] = [
-	"in_use",
-	"locked",
-	"contains_checkout",
-	"dirty",
-	"detached_unreachable",
-	"unavailable",
-];
+/** Why a worktree the product created is kept. Unknown non-empty strings are
+ *  preserved so an app that doesn't know a newer reason still reads the answer
+ *  and keeps the worktree. */
+export type WorktreeReclaimHold = KnownWorktreeReclaimHold | (string & {});
+
+/** Non-regenerable Git-ignored entries that keep a worktree from plain
+ *  removal: the first few paths to show the person, how many more exist, and
+ *  a digest over all kept entries so opt-in removal only deletes what was shown. */
+export interface WorktreeIgnoredFiles {
+	entries: string[];
+	more: number;
+	digest?: string;
+}
 
 export interface WorktreeReclaimCandidate {
 	instance: GitCheckoutInstanceV1;
@@ -39,8 +45,11 @@ export interface WorktreeReclaimCandidate {
 	branch: string | null;
 	/** null when it may be removed. */
 	hold: WorktreeReclaimHold | null;
-	/** Bytes removal frees; measured only for a removable worktree. */
+	/** Bytes removal frees; measured for removable worktrees and those held
+	 *  only for ignored files. */
 	sizeBytes: number | null;
+	/** Present when hold is "ignored_files". */
+	ignoredFiles?: WorktreeIgnoredFiles;
 }
 
 export interface WorktreeReclaimScan {
@@ -50,7 +59,11 @@ export interface WorktreeReclaimScan {
 
 export type WorktreeReclaimOutcome =
 	| { outcome: "removed"; freedBytes: number }
-	| { outcome: "kept"; hold: WorktreeReclaimHold }
+	| {
+			outcome: "kept";
+			hold: WorktreeReclaimHold;
+			ignoredFiles?: WorktreeIgnoredFiles;
+	  }
 	| { outcome: "failed"; code: string; message: string };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -60,11 +73,35 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 
 function isHold(value: unknown): value is WorktreeReclaimHold {
-	return HOLDS.includes(value as WorktreeReclaimHold);
+	return typeof value === "string" && value.length > 0;
 }
 
 function isByteCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseIgnoredFiles(value: unknown): WorktreeIgnoredFiles | undefined {
+	if (value === undefined || value === null) return undefined;
+	const parsed = record(value);
+	if (
+		!parsed ||
+		!Array.isArray(parsed.entries) ||
+		!parsed.entries.every(
+			(entry): entry is string => typeof entry === "string" && entry.length > 0,
+		) ||
+		!isByteCount(parsed.more) ||
+		!(
+			parsed.digest === undefined ||
+			(typeof parsed.digest === "string" && parsed.digest.length > 0)
+		)
+	) {
+		throw new Error("Invalid worktree ignored files");
+	}
+	return {
+		entries: parsed.entries,
+		more: parsed.more,
+		...(parsed.digest !== undefined ? { digest: parsed.digest } : {}),
+	};
 }
 
 function parseCandidate(value: unknown): WorktreeReclaimCandidate {
@@ -78,11 +115,13 @@ function parseCandidate(value: unknown): WorktreeReclaimCandidate {
 	) {
 		throw new Error("Invalid worktree reclaim candidate");
 	}
+	const ignoredFiles = parseIgnoredFiles(candidate.ignoredFiles);
 	return {
 		instance: candidate.instance,
 		branch: candidate.branch,
 		hold: candidate.hold,
 		sizeBytes: candidate.sizeBytes,
+		...(ignoredFiles ? { ignoredFiles } : {}),
 	};
 }
 
@@ -108,7 +147,12 @@ function parseOutcome(value: unknown): WorktreeReclaimOutcome {
 		return { outcome: "removed", freedBytes: outcome.freedBytes };
 	}
 	if (outcome?.outcome === "kept" && isHold(outcome.hold)) {
-		return { outcome: "kept", hold: outcome.hold };
+		const ignoredFiles = parseIgnoredFiles(outcome.ignoredFiles);
+		return {
+			outcome: "kept",
+			hold: outcome.hold,
+			...(ignoredFiles ? { ignoredFiles } : {}),
+		};
 	}
 	if (
 		outcome?.outcome === "failed" &&
@@ -154,6 +198,19 @@ export function removableBytes(scan: WorktreeReclaimScan): number {
 	);
 }
 
+export function ignoredFilesWorktrees(
+	scan: WorktreeReclaimScan,
+): WorktreeReclaimCandidate[] {
+	return scan.checkouts.filter((checkout) => checkout.hold === "ignored_files");
+}
+
+export function ignoredFilesBytes(scan: WorktreeReclaimScan): number {
+	return ignoredFilesWorktrees(scan).reduce(
+		(total, checkout) => total + (checkout.sizeBytes ?? 0),
+		0,
+	);
+}
+
 /** A checkout's path under the repository root when it lies there
  *  (`.worktrees/name`), otherwise its full path. */
 export function worktreeDisplayPath(repositoryPath: string, path: string): string {
@@ -168,7 +225,11 @@ export interface WorktreeReclaimSummary {
 	removed: number;
 	freedBytes: number;
 	/** Each worktree that changed since it was offered, with its reason. */
-	kept: { instance: GitCheckoutInstanceV1; hold: WorktreeReclaimHold }[];
+	kept: {
+		instance: GitCheckoutInstanceV1;
+		hold: WorktreeReclaimHold;
+		ignoredFiles?: WorktreeIgnoredFiles;
+	}[];
 	failed: { instance: GitCheckoutInstanceV1; message: string }[];
 }
 
@@ -188,7 +249,11 @@ export function summarizeWorktreeReclaim(
 			summary.removed += 1;
 			summary.freedBytes += outcome.freedBytes;
 		} else if (outcome.outcome === "kept") {
-			summary.kept.push({ instance, hold: outcome.hold });
+			summary.kept.push({
+				instance,
+				hold: outcome.hold,
+				...(outcome.ignoredFiles ? { ignoredFiles: outcome.ignoredFiles } : {}),
+			});
 		} else {
 			summary.failed.push({ instance, message: outcome.message });
 		}
