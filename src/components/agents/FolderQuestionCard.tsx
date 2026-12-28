@@ -2,10 +2,11 @@ import { FolderKey } from "lucide-react";
 import { Fragment, useCallback, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
-import { useFolderQuestionNames } from "@/components/agents/useFolderQuestionNames";
+import { useFolderQuestionNames, useServerName } from "@/components/agents/useFolderQuestionNames";
 import { CornerNotice } from "@/components/common/CornerNotice";
 import { FilePath } from "@/components/common/FilePath";
 import { KeepWhole } from "@/components/common/KeepWhole";
+import { ConfirmServerButton, ServerIdExplanation, useServerIds } from "@/components/common/ServerIds";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import {
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { t } from "@/lib/i18n";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
+import { backendIdNotice } from "@/lib/ipc/serverIds";
 import { refusalDetails, unpinnedServerLine } from "@/lib/settings/serverPhones";
 import { showErrorToast, showToast } from "@/lib/toast";
 import { visiblePath } from "@/lib/ui/visibleText";
@@ -75,7 +77,11 @@ function FolderQuestionCard({
 }) {
 	const setBusy = (busy: boolean) => onProgress({ busy });
 	const setTaken = (taken: boolean) => onProgress({ taken });
-	const { answers, pressHandlers } = useHeldAnswers(undefined, taken);
+	const server = question.accountGone ? undefined : question.server;
+	const { notices, readAgain } = useServerIds(server, !!server);
+	const notice = backendIdNotice(notices, server);
+	const other = useServerName(notice?.sharedWith ?? undefined);
+	const { answers, pressHandlers } = useHeldAnswers(undefined, [taken, notice]);
 	const titleId = useId();
 	const effectId = useId();
 	const pausesId = useId();
@@ -103,10 +109,10 @@ function FolderQuestionCard({
 		} catch (error) {
 			// Replaced or not by now, the next Trust says.
 			setTaken(false);
-			showErrorToast(
-				(names.server && unpinnedServerLine(error, names.server)) ||
-					t("agents.folderTrust.failed", { error: refusalDetails(error) }),
-			);
+			const hint = names.server && unpinnedServerLine(error, names.server);
+			// The first attempt can be the one that records the server's ID.
+			if (hint && backendIdNotice(await readAgain(), server)) return;
+			showErrorToast(hint || t("agents.folderTrust.failed", { error: refusalDetails(error) }));
 		} finally {
 			setBusy(false);
 		}
@@ -163,10 +169,21 @@ function FolderQuestionCard({
 			</p>
 			<p
 				id={effectId}
-				className={cn("mt-3 text-sm", taken ? "text-status-warn" : "text-muted-foreground")}
+				className={cn("mt-3 text-sm", taken || notice ? "text-status-warn" : "text-muted-foreground")}
 			>
 				{question.accountGone ? (
 					t("agents.folderTrust.goneEffect")
+				) : notice ? (
+					<ServerIdExplanation
+						notice={notice}
+						other={other}
+						first={names.server && (
+							<KeepWhole
+								text={t("agents.folderTrust.confirmServer", { server: names.server })}
+								name={names.server}
+							/>
+						)}
+					/>
 				) : (
 					<KeepWhole
 						text={
@@ -190,7 +207,7 @@ function FolderQuestionCard({
 					</p>
 				)}
 				{/* New buttons for the new question: neither starts out with the focus. */}
-				{taken ? (
+				{taken && !notice ? (
 					<Fragment key="replace">
 						<Button
 							type="button"
@@ -233,7 +250,16 @@ function FolderQuestionCard({
 									: "agents.folderTrust.dontTrust",
 							)}
 						</Button>
-						{!question.accountGone && (
+						{notice && names.server ? (
+							<ConfirmServerButton
+								variant="default"
+								notice={notice}
+								server={names.server}
+								answers={answers}
+								disabled={busy}
+								onAnswered={readAgain}
+							/>
+						) : !question.accountGone && (
 							<Button
 								type="button"
 								size="sm"

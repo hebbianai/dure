@@ -2883,6 +2883,7 @@ mod native {
             resume_at_ms,
             repairs_passing_fault: false,
             fault_cause: None,
+            native_failure: Some(record.native_failure.clone()),
         };
         assert_eq!(store.agent_recovery_waits().await.unwrap(), vec![wait]);
         deliver(&store, &record.attempt_id).await;
@@ -3278,6 +3279,7 @@ mod native {
                 resume_at_ms,
                 repairs_passing_fault: false,
                 fault_cause: None,
+                native_failure: Some(record.native_failure.clone()),
             }]
         );
 
@@ -4674,6 +4676,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
             resume_at_ms,
             repairs_passing_fault: false,
             fault_cause: None,
+            native_failure: None,
         }]
     );
     // Once due, the same account resends the failed turn.

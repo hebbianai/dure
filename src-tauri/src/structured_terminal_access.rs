@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-/// How often a pane nobody can see gets a new picture.
+/// How often a hidden pane gets a picture from a Host without state-only delivery.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How often one of the panes on screen that nobody works in does. The
@@ -164,8 +164,8 @@ pub(crate) enum RequestedTerminalSurfaceAccess {
     /// delivers its first frame, which says where its events begin, and after
     /// it every record but the frames.
     Alerts,
-    /// Keeps the picture of a pane nobody can see: a read-only attachment
-    /// that delivers the newest frame once per interval.
+    /// Follows a hidden pane without pictures. Older Hosts and gateways
+    /// deliver a read-only viewport at the hidden frame interval.
     Hidden,
     ReadOnly,
     Writer,
@@ -178,18 +178,28 @@ impl RequestedTerminalSurfaceAccess {
         capabilities: &[String],
     ) -> Option<hmux_client::ConnectionOptions> {
         use hmux_session_protocol::{
-            AGENT_RUNTIME_STATE_ONLY_CAPABILITY, PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
-            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+            AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+            PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
+            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY, WORKING_DIRECTORY_FRAME_CAPABILITY,
         };
-        (self == Self::Semantic
+        (matches!(self, Self::Semantic | Self::Hidden)
             && capabilities
                 .iter()
                 .any(|c| c == AGENT_RUNTIME_STATE_ONLY_CAPABILITY))
         .then(|| {
-            hmux_client::ConnectionOptions::runtime_state_only().with_optional_capabilities(&[
+            let mut projections = vec![
                 PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
                 PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
-            ])
+            ];
+            if self == Self::Hidden {
+                // Keep the same session facts the pane gets from a viewport.
+                projections.extend([
+                    AGENT_IDENTITY_PROJECTION_CAPABILITY,
+                    WORKING_DIRECTORY_FRAME_CAPABILITY,
+                ]);
+            }
+            hmux_client::ConnectionOptions::runtime_state_only()
+                .with_optional_capabilities(&projections)
         })
     }
 
@@ -244,7 +254,7 @@ impl RequestedTerminalSurfaceAccess {
         }
     }
 
-    /// What reaches the WebView named `webview` through this access.
+    /// What a viewport stream forwards to the WebView for this access.
     pub(crate) fn delivery(self, webview: &str) -> StructuredTerminalDelivery {
         match self {
             Self::Semantic => StructuredTerminalDelivery::Control,
@@ -263,6 +273,17 @@ pub(crate) enum AttachedStream {
 }
 
 impl AttachedStream {
+    pub(crate) fn delivery(
+        &self,
+        access: RequestedTerminalSurfaceAccess,
+        webview: &str,
+    ) -> StructuredTerminalDelivery {
+        match self {
+            Self::RuntimeState(_) => StructuredTerminalDelivery::Control,
+            Self::Viewport(_) => access.delivery(webview),
+        }
+    }
+
     pub(crate) fn position(&self) -> (String, u64, u64) {
         match self {
             Self::Viewport(view) => {
@@ -391,6 +412,13 @@ impl StructuredTerminalDelivery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmux_session_protocol::transport::memory::MemoryEndpoint;
+    use hmux_session_protocol::{FrameBody, FrameCodec, FrameLimits, WireFrame};
+
+    use hmux_session_protocol::{
+        AGENT_RUNTIME_STATE_CAPABILITY, AGENT_RUNTIME_STATE_ONLY_CAPABILITY, PROTOCOL_V1,
+        PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+    };
 
     const fn ms(value: u64) -> Duration {
         Duration::from_millis(value)
@@ -403,13 +431,167 @@ mod tests {
     }
 
     #[test]
-    fn only_semantic_access_requests_state_only_from_an_advertising_host() {
+    fn semantic_and_hidden_access_request_state_only_from_an_advertising_host() {
         use RequestedTerminalSurfaceAccess::*;
         let capabilities = ["agent_runtime_state_only_v1".to_owned()];
-        assert!(Semantic.runtime_state_options(&capabilities).is_some());
-        assert!(Semantic.runtime_state_options(&[]).is_none());
-        for access in [ReadOnly, Alerts, Hidden, Writer] {
+        for access in [Semantic, Hidden] {
+            assert!(access.runtime_state_options(&capabilities).is_some());
+            assert!(access.runtime_state_options(&[]).is_none());
+        }
+        for access in [ReadOnly, Alerts, Writer] {
             assert!(access.runtime_state_options(&capabilities).is_none());
+        }
+    }
+
+    fn send(host: &mut MemoryEndpoint, frame_id: u64, body: FrameBody) {
+        use hmux_client::transport::FrameWriter;
+        let frame = WireFrame {
+            protocol_version: PROTOCOL_V1,
+            frame_id,
+            body,
+        };
+        let codec = FrameCodec::new(FrameLimits::default());
+        host.write_frame(&codec.encode(&frame).unwrap()).unwrap();
+    }
+
+    // Local managed Hosts (Unix and Windows) and the SSH gateway all confirm
+    // the catalog's offer in this handshake. An older gateway can omit it.
+    fn connect_hidden(
+        advertised: &[String],
+        selected: &[&str],
+    ) -> (Option<LocalConnection>, MemoryEndpoint) {
+        use hmux_client::transport::{AttachedTransport, FrameReader, TransportInterrupt};
+        use hmux_session_protocol::{
+            AuthorizationPosture, Hello, HelloAck, LifecycleState, ProcessProof, SessionFence,
+        };
+
+        #[derive(Debug)]
+        struct Noop;
+        impl TransportInterrupt for Noop {
+            fn interrupt(&self) {}
+        }
+
+        let (reader, mut host) = MemoryEndpoint::pair();
+        let (writer, mut requests) = MemoryEndpoint::pair();
+        let transport =
+            AttachedTransport::relayed(Box::new(reader), Box::new(writer), Arc::new(Noop));
+        let fence = SessionFence {
+            workspace_id: "workspace".into(),
+            session_id: "session".into(),
+            runner_principal: "runner".into(),
+            runner_instance: "instance".into(),
+            channel_epoch: 1,
+            host_instance_id: "host".into(),
+            terminal_epoch: "epoch".into(),
+        };
+        let ack = HelloAck {
+            selected_version: PROTOCOL_V1,
+            selected_capabilities: selected.iter().copied().map(str::to_owned).collect(),
+            actual_fence: fence.clone(),
+            host_build_version: "test".into(),
+            lifecycle: LifecycleState::Observing,
+            host_process: ProcessProof {
+                process_id: 10,
+                start_marker: "host-start".into(),
+            },
+            provider_process: None,
+            earliest_retained_output_seq: 1,
+            current_output_seq: 1,
+            controller_generation: 1,
+            authorization_posture: AuthorizationPosture::StandaloneLocalOwner,
+        };
+        let connection = RequestedTerminalSurfaceAccess::Hidden
+            .connect_runtime_state(
+                advertised,
+                |options| {
+                    assert!(!advertised.is_empty(), "must skip the probe on an old Host");
+                    send(&mut host, 1, FrameBody::HelloAck(ack));
+                    LocalConnection::attach_over_transport(transport, fence, "test".into(), options)
+                },
+                |error| Some(error),
+            )
+            .unwrap();
+        if !advertised.is_empty() {
+            let codec = FrameCodec::new(FrameLimits::default());
+            let request = requests.read_frame(&codec).unwrap().unwrap();
+            let FrameBody::Hello(hello) = &request.frame().body else {
+                panic!("missing Hello")
+            };
+            assert!(hello.requests_runtime_state_only() && hello.valid_runtime_state_request());
+            let requested = &hello.requested_capabilities;
+            assert!(requested.iter().all(|c| Hello::runtime_state_capability(c)));
+            for capability in ["agent_identity_projection_v1", "working_directory_frame_v1"] {
+                assert!(requested.iter().any(|c| c == capability));
+            }
+        }
+        (connection, host)
+    }
+
+    #[test]
+    fn hidden_uses_the_same_paced_viewport_for_an_old_host_or_gateway() {
+        let capable = [AGENT_RUNTIME_STATE_ONLY_CAPABILITY.to_owned()];
+        for advertised in [&[][..], &capable[..]] {
+            let (connection, _) = connect_hidden(advertised, &[AGENT_RUNTIME_STATE_CAPABILITY]);
+            assert!(connection.is_none());
+            let access = RequestedTerminalSurfaceAccess::Hidden;
+            assert_eq!(access.surface_access(), TerminalSurfaceAccess::ReadOnly);
+            let StructuredTerminalDelivery::Viewport(pace) = access.delivery("fallback") else {
+                panic!("expected a hidden viewport");
+            };
+            assert_eq!(pace.due_at(ms(1000)), ms(2000));
+        }
+    }
+
+    #[test]
+    fn hidden_receives_state_identity_and_exit_without_a_terminal_seed_or_viewport() {
+        use hmux_session_protocol::{
+            Exit, ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+        };
+        let capabilities = [
+            AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+            AGENT_RUNTIME_STATE_CAPABILITY,
+            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+        ];
+        let (connection, mut host) =
+            connect_hidden(&capabilities.map(str::to_owned), &capabilities);
+        let connection = connection.expect("state-only connection");
+        let fence = connection.hello_ack().actual_fence.clone();
+        assert!(connection.initial_terminal_state().is_none());
+        assert!(connection.initial_snapshot().is_none());
+        let mut stream = AttachedStream::RuntimeState(Box::new(connection));
+        assert_eq!(stream.position(), ("epoch".into(), 1, 0));
+        let delivery = stream.delivery(RequestedTerminalSurfaceAccess::Hidden, "hidden");
+        assert!(matches!(delivery, StructuredTerminalDelivery::Control));
+        let records = [
+            FrameBody::AgentRuntimeState(
+                serde_json::from_value(serde_json::json!({
+                    "terminal_epoch": "epoch", "revision": "1", "observed_through_output_seq": "50",
+                    "lifecycle": "running", "activity": "working", "attention": "none",
+                    "source": "provider_event"
+                }))
+                .unwrap(),
+            ),
+            FrameBody::ProviderConversationIdentity(ProviderConversationIdentityProjection {
+                fence,
+                revision: 1,
+                observed_through_output_seq: 51,
+                provider_id: "codex".into(),
+                conversation_id: "conversation".into(),
+                source: ProviderConversationIdentitySource::ProviderEvent,
+            }),
+            FrameBody::Exit(Exit {
+                final_output_seq: 100,
+                exit_code: Some(3),
+                platform_status: None,
+                reason: "done".into(),
+            }),
+        ];
+        for (id, record) in (2..).zip(records) {
+            send(&mut host, id, record.clone());
+            let ConnectionRecord::Control(body) = delivery.read(&mut stream).unwrap() else {
+                panic!("a hidden observer received a terminal frame");
+            };
+            assert_eq!(*body, record);
         }
     }
 

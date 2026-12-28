@@ -1,7 +1,7 @@
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { isDureSlugV1 } from "./contracts/protocol-identity.mjs";
+import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
@@ -95,22 +95,22 @@ export async function collectProjectCommand({
   verbose = false,
 } = {}) {
   const startedAt = Date.now();
-  const invalid =
-    !["list", "register", "show"].includes(action) ||
-    (["register", "show"].includes(action) && !isDureSlugV1(projectId)) ||
-    (action === "register" &&
-      (!validProjectPath(projectPath) || !boundedText(displayName, 256))) ||
-    !Number.isSafeInteger(deadlineMs) ||
-    deadlineMs < 1 ||
-    deadlineMs > (action === "list" ? maxListDeadlineMs : MAX_PROJECT_COMMAND_DEADLINE_MS);
-  if (invalid) {
-    return errorReport(
-      action,
-      "backend_projects_request_invalid",
-      Date.now(),
-      0,
-      { deadlineMs: DEFAULT_PROJECT_COMMAND_DEADLINE_MS },
-    );
+  const maxDeadlineMs = action === "list" ? maxListDeadlineMs : MAX_PROJECT_COMMAND_DEADLINE_MS;
+  // What is wrong with the command's own input, so that the next try is right.
+  // A name that selected no project reaches `show` as typed.
+  const problem = !["list", "register", "show"].includes(action) ? "Unknown project command."
+    : action === "register" && !isDureSlugV1(projectId) ? `A project ID is ${DURE_SLUG_RULE}.`
+    : action === "show" && !isDureSlugV1(projectId)
+      ? `${JSON.stringify(projectId ?? "")} is not a project ID, and no project of that name was found. dure projects list shows the projects there are.`
+    : action === "register" && !validProjectPath(projectPath)
+      ? "The project's folder (--path, or the current directory) must be an absolute path on the selected backend: at most 4,096 bytes, without control characters."
+    : action === "register" && !boundedText(displayName, 256) ? "--name takes 1 to 256 bytes on one line, without control characters."
+    : !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > maxDeadlineMs
+      ? `--deadline-ms is a whole number from 1 to ${maxDeadlineMs}.`
+      : null;
+  if (problem) {
+    return errorReport(action, "backend_projects_request_invalid", Date.now(), 0,
+      { deadlineMs: DEFAULT_PROJECT_COMMAND_DEADLINE_MS, message: problem });
   }
   const profile = backend?.profile;
   if (backend?.error || !profile) {
@@ -205,7 +205,8 @@ export function projectCommandExitCode(report) {
 
 export function formatProjectCommand(report) {
   if (report.kind === "dure.projects.error") {
-    // A project that several fit (project-selector.mjs) is refused with each one.
+    // A project that several fit (project-selector.mjs) is refused with each one,
+    // and the command's own input with what it takes.
     if (report.error.code === "backend_projects_request_invalid" && report.error.message) return report.error.message;
     return `Dure projects unavailable: ${report.error.remoteCode ?? report.error.code}` +
       (report.error.message ? `\n${report.error.message}` : "");

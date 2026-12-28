@@ -4222,7 +4222,7 @@ mod tests {
     #[test]
     fn catalog_answer_clock_reaches_the_phone_only_when_sent() {
         let catalog = catalog_with_a_chat_agent();
-        let older = serde_json::to_value(probe_of(&catalog)).unwrap();
+        let mut older = serde_json::to_value(probe_of(&catalog)).unwrap();
         assert!(older.get("now_unix_ms").is_none());
         let mut wire = serde_json::to_value(catalog).unwrap();
         wire["now_unix_ms"] = serde_json::json!(1_750_000_000_000_u64);
@@ -4230,6 +4230,15 @@ mod tests {
         let mut shown = serde_json::to_value(probe_of(&newer)).unwrap();
         assert_eq!(shown["now_unix_ms"].take(), 1_750_000_000_000_u64);
         shown.as_object_mut().unwrap().remove("now_unix_ms");
+        // The host label revision is one counter for the whole process, and
+        // tests running beside this one rename hosts and move it on between
+        // the two descriptions; it is not what the catalog's clock changes.
+        for description in [&mut older, &mut shown] {
+            description
+                .as_object_mut()
+                .unwrap()
+                .remove("host_labels_revision");
+        }
         assert_eq!(shown, older);
     }
 
