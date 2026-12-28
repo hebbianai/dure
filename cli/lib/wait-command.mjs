@@ -185,7 +185,12 @@ async function runTarget(selector, scope) {
   const run = await agentRun(selector, scope);
   if (!run) return {};
   const conversation = await observeRun({ backend, operationId: run.operationId, deadlineMs });
-  if (conversation) return { run, conversation, target: { agentId: run.agentId, operationId: run.operationId } };
+  if (conversation) {
+    const target = { agentId: run.agentId, operationId: run.operationId };
+    // Resolving the agent already saw a snapshot. A turn can finish before the next read.
+    if (conversation.state === "observed") pinConversation(target, conversation);
+    return { run, conversation, target };
+  }
   const { observation } = await inspectAgentRuntime({ backend, requestBackend, deadlineMs }, run.agentId).catch(() => ({}));
   const current = agentRuntimeTerminalSession(observation);
   const session = current ?? run;
@@ -290,6 +295,12 @@ async function listRunsWithin({ backend, cursor, selector, deadlineMs }) {
   } catch (error) {
     return { error: { code: error.code ?? "wait_observation_failed", message: error.message } };
   }
+}
+
+function pinConversation(target, conversation) {
+  target.interactionSessionId = conversation.interactionSessionId;
+  target.timelineEpoch = conversation.timelineEpoch;
+  target.afterTurnSequence = conversation.turnCompletedSequence;
 }
 
 /** A finished turn after the one the wait started from. The position only
@@ -608,9 +619,7 @@ export async function collectWait(options, {
           if (target.interactionSessionId !== undefined &&
               (target.interactionSessionId !== conversation.interactionSessionId ||
                 target.timelineEpoch !== conversation.timelineEpoch)) return result("unknown", 2, "wait_generation_changed", "The agent's conversation was replaced. The old response is not completed by a replacement.");
-          target.interactionSessionId ??= conversation.interactionSessionId;
-          target.timelineEpoch ??= conversation.timelineEpoch;
-          if (target.afterTurnSequence === undefined) target.afterTurnSequence = conversation.turnCompletedSequence;
+          if (target.interactionSessionId === undefined) pinConversation(target, conversation);
           observation = conversation;
           if (turnAdvanced(conversation.turnCompletedSequence, target.afterTurnSequence)) return result("completed", 0);
           if (conversation.attention !== "none") return result("unknown", 2, "wait_response_attention_required", "The agent requests attention; inspect its input, approval or error before continuing.");
