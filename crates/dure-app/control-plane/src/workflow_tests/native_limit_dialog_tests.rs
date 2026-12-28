@@ -289,6 +289,40 @@ impl Claude {
     }
 }
 
+#[tokio::test]
+async fn a_typed_limit_waits_for_the_selected_models_full_week() {
+    let mut claude = claude().await;
+    claude.recover(false, true).await;
+    let now = now_ms().unwrap() / 1000;
+    let week = now + 22 * 3600;
+    fs::write(
+        claude.home.join("claude-usage-snapshots.json"),
+        json!({"schemaVersion": 1, "snapshots": [{
+            "credentialId": "account-a", "capturedAt": now - 60, "attemptedAt": now - 60,
+            "windows": [
+                {"id": "five_hour", "kind": "fiveHour", "usedPercent": 80, "resetsAt": now + 3600},
+                {"id": "seven_day", "kind": "weekly", "usedPercent": 57, "resetsAt": week},
+                {"id": "seven_day_fable", "kind": "modelWeekly", "model": "Fable", "usedPercent": 100, "resetsAt": week}
+            ]
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut failure = crate::host_pass::tests::usage_limit("attention-3");
+    failure["turn_failure"] = "rate_limit".into();
+    claude.record(&[limit_message("Fable")]);
+    claude.show(failure);
+    let hold = claude.advance().await.unwrap();
+    let AgentRecoveryHoldV1::WaitsUntil(resume) = hold else {
+        panic!("expected a wait for Fable's reset: {hold:?}");
+    };
+    assert!(
+        (week * 1000 + 60_000..=week * 1000 + 180_000).contains(&resume),
+        "resumes at {resume}, Fable resets at {}",
+        week * 1000
+    );
+}
+
 /// Claude's limit dialog at a used-up Fable window is the limit: the owner
 /// takes the dialog's episode to an attempt that moves the Agent and never
 /// waits for the reset in that terminal, even where continuing after a reset
