@@ -360,7 +360,7 @@ impl<S: Vault> Accounts<S> {
 
     pub fn save_renewal(&mut self, id: &ConnectionIdV1) -> Result<()> {
         let mut row = self.find(id)?.clone();
-        if row.removing || row.unsaved || row.needs_sign_in {
+        if row.unsaved || (row.needs_sign_in && !row.removing) {
             return Ok(());
         }
         if let Some(token) = row.renewal.take() {

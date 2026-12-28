@@ -403,6 +403,10 @@ fn disconnect_during_renewal_revokes_the_new_token_without_restoring_access() {
     book.renew(&id, rotated()).unwrap();
     assert!(!book.find(&id).unwrap().active());
     book.save_restrictions(&id).unwrap();
+    book.save_renewal(&id).unwrap();
+    // An inconclusive revocation followed by a restart still needs the new grant.
+    let mut book = Accounts::open(book.store).unwrap();
+    assert!(!book.find(&id).unwrap().active());
     assert_eq!(book.revocation(&id).unwrap().unwrap(), rotated().token);
     book.finish_removal(&id).unwrap();
     assert_eq!(book.store.tokens.borrow().len(), 1);

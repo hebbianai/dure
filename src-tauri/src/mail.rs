@@ -249,6 +249,19 @@ pub(crate) async fn mail_connect(
 }
 
 fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<()> {
+    if let Some(id) = previous {
+        // An expired access token can still have a valid refresh grant.
+        // Keep the old row for retry until the service confirms revocation.
+        let _guard = RENEWAL.lock().map_err(|_| STORAGE)?;
+        let token = with_accounts(app, |book| {
+            let row = book.find(id)?;
+            if row.service != Service::Issues || !row.needs_sign_in || row.removing {
+                return Err("unavailable");
+            }
+            book.token(id)
+        })?;
+        oauth::revoke_issues(&token).map_err(reason)?;
+    }
     let auth = oauth::connect_issues(app).map_err(reason)?;
     let issued = auth.token.clone();
     let result = with_accounts(app, |book| {
@@ -310,7 +323,10 @@ pub(crate) async fn mail_project(
     settings(app, webview, move |app| {
         with_accounts(app, |book| {
             let row = book.find(&id)?;
-            if row.removing || row.unsaved {
+            if row.removing
+                || row.unsaved
+                || (allow && row.service == Service::Issues && row.needs_sign_in)
+            {
                 return Err(STORAGE);
             }
             if allow {
