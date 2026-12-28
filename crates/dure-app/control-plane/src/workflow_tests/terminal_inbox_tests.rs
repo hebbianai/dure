@@ -435,7 +435,16 @@ async fn deleting_while_typing_keeps_the_confirmation_without_a_notice() {
         .message_deliveries(dm.clone(), vec![1])
         .await
         .unwrap();
-    assert_eq!(deliveries[0].state, DeliveryState::Taken);
+    assert_eq!(deliveries.len(), 1);
+    assert!(deliveries[0].retracted(), "{deliveries:?}");
+    assert_eq!(deliveries[0].state, DeliveryState::Pending);
+    let previous = deliveries[0]
+        .update
+        .as_ref()
+        .and_then(|update| update.previous.clone())
+        .expect("retraction points to the typed original");
+    let original = opened.delivery_by_id(previous).await.unwrap().unwrap();
+    assert_eq!(original.state, DeliveryState::Taken);
     let page = query(&state, None, &latest(&dm)).await.unwrap();
     let message = &page["answer"]["with"]["messages"][0];
     assert!(message["deletedAtMs"].is_number(), "{page}");

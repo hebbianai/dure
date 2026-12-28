@@ -828,7 +828,7 @@ async fn team_retraction_waits_for_chat_to_take_the_queued_message() {
     let chat = &listed.chat;
     listed.write("queued").await;
     let waiting = chat.queue().await;
-    listed.delete(listed.newest().await).await;
+    listed.delete_only(listed.newest().await).await;
     assert_eq!(chat.queue().await, waiting);
     assert_eq!(listed.says().await, [false; 3]);
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
