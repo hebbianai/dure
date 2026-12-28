@@ -888,6 +888,159 @@ fn held_folder_is_removed(still_waits: bool) {
     );
 }
 
+// The lab's ssh alone sees this directory as its login account's home
+// (support/login_home.c). Setting HOME alone wouldn't move OpenSSH's defaults.
+#[cfg(target_os = "linux")]
+mod login {
+    use super::*;
+
+    fn dial(lab: &Lab, auto: bool, port: u16) -> Result<Vec<u8>, String> {
+        let root = lab.dure_home(&[Saved {
+            id: "login",
+            host: "127.0.0.1",
+            port,
+            pinned_key: &lab.machine.host_key,
+            alias: None,
+        }]);
+        if auto {
+            let path = root.join("backend-profiles.json");
+            let mut catalog: Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            catalog["profiles"][0]["auth"] = json!({"kind":"ssh_agent"});
+            std::fs::write(path, catalog.to_string()).unwrap();
+        } else {
+            // Only this untrusted key may be offered, even beside a working default.
+            std::fs::copy(lab.path("other_key"), root.join("login.key")).unwrap();
+        }
+        let config = RuntimeConfig {
+            ssh_command: lab.path("login-ssh"),
+            ..RuntimeConfig::default()
+        };
+        lab.on_connection_with(&root, "login", &config, async |connection| {
+            connection
+                .exchange(
+                    b"{}\n",
+                    tokio::time::Instant::now() + Duration::from_secs(10),
+                )
+                .await
+                .map_err(|error| {
+                    assert_eq!(error.code, "backend_transport_ssh_failed");
+                    error.message
+                })
+        })
+    }
+
+    fn client() -> Lab {
+        let lab = Lab::start();
+        assert!(
+            Command::new("sh")
+                .arg("tests/support/login_home.sh")
+                .arg(lab.directory.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::create_dir(lab.path(".ssh")).unwrap();
+        keygen(&lab.path("other_key"));
+        lab
+    }
+
+    #[test]
+    fn auto_uses_the_agent_then_default_keys() {
+        for (agent, default) in [
+            (Some("client_key"), false),
+            (None, true),
+            (Some("other_key"), true),
+        ] {
+            let lab = client();
+            if let Some(key) = agent {
+                std::fs::copy(lab.path(key), lab.path("agent_key")).unwrap();
+            }
+            if default {
+                std::fs::copy(lab.path("client_key"), lab.path(".ssh/id_ed25519")).unwrap();
+            }
+            assert_eq!(
+                dial(&lab, true, lab.machine.port).as_deref(),
+                Ok(BACKEND_ANSWER)
+            );
+            if agent.is_some() && default {
+                let log = std::fs::read_to_string(&lab.machine.log).unwrap();
+                assert!(log.contains("Failed publickey"));
+            }
+        }
+    }
+
+    #[test]
+    fn auto_explains_refused_and_locked_keys_without_printing_diagnostics() {
+        for key in [None, Some("other_key"), Some("client_key")] {
+            let lab = client();
+            let default = lab.path(".ssh/id_ed25519");
+            if let Some(name) = key {
+                std::fs::copy(lab.path(name), &default).unwrap();
+                if name == "client_key" {
+                    assert!(
+                        Command::new("ssh-keygen")
+                            .args(["-q", "-p", "-P", "", "-N", "locked", "-f"])
+                            .arg(&default)
+                            .output()
+                            .unwrap()
+                            .status
+                            .success()
+                    );
+                }
+            }
+            let message = dial(&lab, true, lab.machine.port).unwrap_err();
+            assert!(message.contains("default keys in ~/.ssh"), "{message}");
+            assert!(message.contains("passphrase") && message.contains("ssh-add"));
+            assert!(message.contains("Key file") && !message.contains("/tmp/"));
+        }
+    }
+
+    #[test]
+    fn max_auth_tries_is_a_login_refusal_before_the_working_default() {
+        let mut lab = client();
+        lab.machine = Machine::start(lab.directory.path(), "limited", "MaxAuthTries 1\n");
+        std::fs::copy(lab.path("other_key"), lab.path("agent_key")).unwrap();
+        std::fs::copy(lab.path("client_key"), lab.path(".ssh/id_ed25519")).unwrap();
+        let message = dial(&lab, true, lab.machine.port).unwrap_err();
+        assert!(
+            std::fs::read_to_string(&lab.machine.log)
+                .unwrap()
+                .contains("maximum authentication attempts")
+        );
+        assert!(message.contains("Key file"), "{message}");
+    }
+
+    #[test]
+    fn key_file_never_tries_a_working_default() {
+        let lab = client();
+        std::fs::copy(lab.path("client_key"), lab.path(".ssh/id_ed25519")).unwrap();
+        let message = dial(&lab, false, lab.machine.port).unwrap_err();
+        assert!(
+            message.contains("Key file") && !message.contains("default keys"),
+            "{message}"
+        );
+        assert!(lab.machine.logins().is_empty());
+        assert!(
+            std::fs::read_to_string(&lab.machine.log)
+                .unwrap()
+                .contains("Failed publickey")
+        );
+    }
+
+    #[test]
+    fn an_unreachable_server_is_still_a_connection_failure() {
+        let lab = client();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let message = dial(&lab, true, port).unwrap_err();
+        assert_eq!(message, "the SSH backend connection ended unexpectedly");
+    }
+}
+
 #[test]
 fn a_profile_without_an_alias_is_unchanged() {
     let lab = Lab::start();

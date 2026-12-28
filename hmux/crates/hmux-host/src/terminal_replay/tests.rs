@@ -11,6 +11,7 @@ mod draft_guard_scope;
 mod draft_resolution;
 mod dropped_prompt;
 mod emptied_line;
+mod gemini;
 mod held_brief;
 mod held_prompts;
 mod hooks_only_provider;

@@ -36,9 +36,10 @@
 //! a sender's guarded write waits (`input_reserved_for_person`), and a fresh
 //! brief waits as for a dialog (`agent_prompt_admission`): an Enter would
 //! answer for the person. An Enter the person presses there answers it, as for
-//! a dialog, and the program's rest settles it. There is no time bound, and the
-//! draft guard's refusal guidance says why.
-use super::TerminalReplay;
+//! a dialog, and the program's rest settles it. Gemini can disable all
+//! hooks after launch. Its settled editor or a bounded wait for an unknown
+//! layout it has drawn can also end the hold (see `follow_startup_editor`).
+use super::{AgentProvider, TerminalReplay};
 use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource, ProgramStatusState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -97,6 +98,8 @@ impl StartObstacle {
 /// A start the runtime expects its provider to report.
 #[derive(Clone)]
 pub struct ExpectedStart {
+    /// The provider named by this launch before process inspection or a hook.
+    pub provider: Option<AgentProvider>,
     pub ends: StartEnd,
     /// Reads what stands in the way now.
     pub obstacle: Arc<dyn Fn() -> StartObstacle + Send + Sync>,
@@ -124,6 +127,10 @@ pub(super) struct StartHold {
 }
 
 impl StartHold {
+    pub(super) fn provider(&self) -> Option<AgentProvider> {
+        self.expected.as_ref()?.provider
+    }
+
     fn due(&self, now: Instant) -> bool {
         self.silent_for(self.obstacle.grace(), now)
     }
@@ -158,7 +165,7 @@ impl StartHold {
             .is_some_and(|expected| expected.ends == StartEnd::ProgramStatusOrReport)
     }
 
-    fn end(&mut self) {
+    pub(super) fn end(&mut self) {
         *self = Self::default();
     }
 }

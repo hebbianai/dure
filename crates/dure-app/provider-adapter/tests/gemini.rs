@@ -34,7 +34,7 @@ fn gemini_auto_edit_preserves_exact_resume_and_prompt_without_bypassing_shell_ap
 fn publish_gemini_conformance_launches() {
     let output = std::env::var("DURE_QA_GEMINI_PLANS").expect("fixture-owned output path");
     let provider = ProviderIdV1::new("gemini").unwrap();
-    let model = "gemini-3.5-flash";
+    let model = "gemini-3.8-flash";
     let mut plans = serde_json::Map::new();
     for (name, permission, conversation, prompt) in [
         (

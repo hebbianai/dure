@@ -19,6 +19,12 @@
 //! does Claude Code (`ProgramStatusAdapter::silenced`, #4750), and a line
 //! whose prompt no rule closes, which the Host cannot tell from other text.
 //!
+//! Gemini CLI 0.74.1 has no such status. Its identity and its exact editor
+//! showing the submitted text or its single-paste label together take its
+//! place (#5026). Both require a known empty editor before the write.
+//! An empty editor with a queued message still holds senders: Gemini
+//! would combine two into one request.
+//!
 //! The line is read as the program draws, and only once a frame is complete
 //! (`synchronized_update`): half of one would show neither the message nor an
 //! empty prompt.
@@ -28,7 +34,8 @@
 //!
 //! While the message stands, it holds other senders back as a person's unsent
 //! text does: also after the Host's Enter, and once a key left it to the
-//! person.
+//! person. Gemini bounds this wait for the very same message once its
+//! Enter is spent. A different draft still belongs to the person.
 //!
 //! Before the message shows, nothing on the screen says what became of it, and
 //! another one written then would not stay a message of its own (#4546).
@@ -48,15 +55,27 @@
 //! text, which their draft holds.
 use std::time::{Duration, Instant};
 
-use super::agent_runtime::SubmitWrite;
+use super::agent_runtime::{InputAcknowledgement, SubmitWrite};
 use super::held_prompts::AgentPromptKey;
-use super::line_reading::{LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting};
+use super::line_reading::{
+    GeminiEditor, LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting,
+};
 use super::{TerminalReplay, TerminalReplayError, unix_ms_now};
 use crate::local_protocol::{AgentRuntimeStateProjection, ProgramStatusState};
 
 /// How long the message must have stood at the prompt before the Host takes
 /// its Enter for one the program dropped.
 pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
+
+/// Gemini drops the same-write Enter even for ordinary text. In a PTY the
+/// complete redraw took 5–33 ms (457–471 ms with the reader stopped for
+/// 450 ms). Count from that frame, allowing five of Gemini's 30 ms newline
+/// windows. An Enter then cleared the editor in 5–23 ms in both runs.
+const GEMINI_SETTLE: Duration = Duration::from_millis(150);
+
+/// After the last possible Enter, allow the same grace as for a message
+/// the program has not drawn yet. Only unchanged rows qualify.
+const GEMINI_SPENT_HOLD: Duration = UNSEEN_MESSAGE_HOLD;
 
 /// How long the prompt must have shown empty before the program has surely
 /// taken the message. Claude Code read two pictures of 18 MB in about 1 s.
@@ -74,8 +93,15 @@ pub(super) const UNSEEN_MESSAGE_HOLD: Duration = Duration::from_secs(3);
 const LEFT_MESSAGE_WAITS: Duration = LEFT_MESSAGE_SETTLE.saturating_mul(3);
 
 /// The last message a sender submitted, until the program has taken it.
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SentMessage {
+    /// Only the text to compare, discarded as soon as the Enter is spent.
+    gemini_text: Option<Box<str>>,
+    /// The last complete rows that matched. Once spent, this key alone
+    /// distinguishes the same text from another draft.
+    gemini_key: Option<AgentPromptKey>,
+    /// A finished frame hid the editor, possibly before even the first
+    /// draw. Its absence is not the unseen-message timeout.
+    gemini_paused: bool,
     /// The prompt it was typed at, if a rule closes it there.
     typed_at: Option<PromptFrame>,
     /// What its prompt showed in the last complete frame drawn since, if that
@@ -111,8 +137,49 @@ enum HostEnter {
     /// The working program takes this message into its own queue. Only
     /// the guarded queue key may follow this Enter.
     Queued { at: Instant },
+    /// Spent over a known Gemini draft. The hold on those rows is bounded.
+    SpentHolding { at: Instant },
     /// Written, or a key left the message to the person.
     Spent,
+}
+
+// Gemini 0.74.1 normalizes line endings, counts lines (including a
+// trailing empty one) before UTF-16 units, and numbers duplicate labels
+// starting at " #2". An empty editor can only receive the first label.
+fn gemini_expected(text: &str) -> Option<Box<str>> {
+    if text.trim_start().starts_with('/') {
+        return None;
+    }
+    // Count the normalized paste in place. Only short text needs a copy.
+    let pairs = text.matches("\r\n").count();
+    let lines = text.split(['\r', '\n']).count() - pairs;
+    let expected = if lines > 5 {
+        format!("[Pasted Text: {lines} lines]")
+    } else {
+        let chars = text.encode_utf16().count() - pairs;
+        if chars > 500 {
+            format!("[Pasted Text: {chars} chars]")
+        } else {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        }
+    };
+    Some(expected.into_boxed_str())
+}
+
+impl SentMessage {
+    fn spent_hold_over(&self, now: Instant) -> bool {
+        matches!(self.enter, HostEnter::SpentHolding { at }
+            if now.saturating_duration_since(at) >= GEMINI_SPENT_HOLD)
+    }
+
+    fn spend_enter(&mut self, now: Instant) {
+        if self.gemini_key.is_none() {
+            self.enter = HostEnter::Spent;
+        } else if self.gemini_text.is_some() {
+            self.enter = HostEnter::SpentHolding { at: now };
+        }
+        self.gemini_text = None;
+    }
 }
 
 impl TerminalReplay {
@@ -123,7 +190,25 @@ impl TerminalReplay {
         &mut self,
         write: SubmitWrite,
         typed_at: Option<&LineAnchor>,
+        text: Option<&str>,
     ) {
+        // An answer goes to the dialog. The Host's own Enter also keeps
+        // following the original rows until Gemini clears or changes them.
+        let gemini = self.is_gemini();
+        if gemini && let Some(sent) = &mut self.sent_message {
+            if sent.gemini_paused
+                && matches!(
+                    write,
+                    SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText
+                )
+            {
+                return;
+            }
+            if write == SubmitWrite::Resubmit {
+                sent.spend_enter(Instant::now());
+                return;
+            }
+        }
         // An Enter alone on an empty line sends nothing to wait for. A message
         // the program still reads may yet need the Host's Enter.
         let sends_text =
@@ -142,7 +227,22 @@ impl TerminalReplay {
                 return;
             }
         };
+        // An unknown Gemini layout has no line to follow. Leave the write
+        // alone, including the next sender's ordinary admission.
+        if gemini && write != SubmitWrite::Resubmit && !self.at_available_gemini_editor() {
+            return;
+        }
+        let gemini_text = text
+            .filter(|_| {
+                gemini
+                    && matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief)
+                    && !self.has_unsubmitted_controller_draft()
+            })
+            .and_then(gemini_expected);
         self.sent_message = Some(SentMessage {
+            gemini_text,
+            gemini_key: None,
+            gemini_paused: false,
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
             stands_since: None,
@@ -158,16 +258,24 @@ impl TerminalReplay {
         });
     }
 
-    /// A key reached the program: the Host writes no Enter for the message. At
-    /// a prompt that shows empty, or only a hint, the text that follows is the
-    /// person's, not the message, so the Host stops following it. So is a
-    /// queued message that key brings back to edit.
+    /// A key reaching the editor spends the Host's Enter. When the last
+    /// complete frame hid Gemini's editor, the dialog took the key instead.
+    /// A key over an empty prompt can recall a queued message for editing.
     pub(super) fn leave_sent_message_to_person(&mut self) {
         self.sent_message
             .take_if(|sent| matches!(sent.line, Some(MessageLine::Empty | MessageLine::Hint)));
-        if let Some(sent) = &mut self.sent_message {
-            sent.enter = HostEnter::Spent;
+        if let Some(sent) = &mut self.sent_message
+            && !sent.gemini_paused
+        {
+            sent.spend_enter(Instant::now());
         }
+    }
+
+    pub(super) fn released_gemini_draft(&self, editor: &GeminiEditor) -> bool {
+        self.sent_message.as_ref().is_some_and(|sent| {
+            sent.enter == HostEnter::Spent
+                && sent.gemini_key.is_some_and(|key| editor.key() == Some(key))
+        })
     }
 
     /// Reads the line the message was typed at from what the program drew by
@@ -179,21 +287,61 @@ impl TerminalReplay {
         let Some(sent) = &self.sent_message else {
             return;
         };
-        let line = self.cursor_row().ok().and_then(|row| {
-            self.line_view
-                .message_line(&row, sent.typed_at.as_ref(), |above| {
-                    self.terminal.row_cells(above).ok()
-                })
-        });
+        let gemini = self.is_gemini();
+        let mut key = sent.gemini_key;
+        let line = if gemini {
+            self.gemini_editor().map(|editor| {
+                if sent.gemini_text.is_none() && key.is_some() && key == editor.key() {
+                    return MessageLine::Text { command: false };
+                }
+                let line = editor.line(sent.gemini_text.as_deref());
+                key = match line {
+                    MessageLine::Text { .. } => editor.key(),
+                    _ => None,
+                };
+                line
+            })
+        } else {
+            self.cursor_row().ok().and_then(|row| {
+                self.line_view
+                    .message_line(&row, sent.typed_at.as_ref(), |above| {
+                        self.terminal.row_cells(above).ok()
+                    })
+            })
+        };
+        // Ink can finish a clear and a transcript frame before restoring
+        // the editor. A missing line interrupts the settle interval and
+        // revokes a claim, but tells us nothing about the submitted text.
         let reading = matches!(line, Some(MessageLine::Empty | MessageLine::Hint))
-            && !sent.shown
-            && self.pasting_below_prompt();
+            && if gemini {
+                self.gemini_queued()
+            } else {
+                !sent.shown && self.pasting_below_prompt()
+            };
         if let Some(sent) = &mut self.sent_message {
+            sent.gemini_key = key;
+            sent.gemini_paused = gemini && line.is_none();
+            if gemini && (sent.line != line || reading) {
+                sent.stands_since = None;
+                if line == Some(MessageLine::Different)
+                    || (line == Some(MessageLine::Empty) && (sent.shown || reading))
+                {
+                    sent.spend_enter(now);
+                } else if matches!(sent.enter, HostEnter::Claimed { .. }) {
+                    sent.enter = HostEnter::Unwritten;
+                }
+            }
             sent.line = line;
             sent.reading = reading;
-            sent.shown |= matches!(line, Some(MessageLine::Text { .. }));
+            sent.shown |= matches!(
+                line,
+                Some(MessageLine::Text { .. } | MessageLine::Different)
+            );
             sent.stands_since = match line {
-                Some(MessageLine::Text { .. }) => sent.stands_since.or(Some(now)),
+                _ if sent.gemini_key.is_some() && sent.enter == HostEnter::Spent => None,
+                Some(MessageLine::Text { .. } | MessageLine::Different) => {
+                    sent.stands_since.or(Some(now))
+                }
                 Some(MessageLine::Empty | MessageLine::Hint) | None => None,
             };
         }
@@ -211,10 +359,43 @@ impl TerminalReplay {
         })
     }
 
+    /// A report may acknowledge the message even before its first draw.
+    /// While the editor is hidden, a report can be about the dialog.
+    /// An empty editor, a different draft or a key at the editor ends the wait.
+    pub(super) fn forget_taken_gemini_message(&mut self, now: Instant) {
+        if self
+            .sent_message
+            .as_ref()
+            .is_some_and(|sent| sent.gemini_text.is_some() && !sent.shown && !sent.gemini_paused)
+            && !self.sent_message_untaken(now)
+        {
+            self.sent_message = None;
+        }
+    }
+
     /// Stops following a message whose prompt has shown empty long enough,
     /// looking once per periodic tick.
     pub(super) fn settle_sent_message(&mut self, now: Instant) {
+        self.forget_taken_gemini_message(now);
         if let Some(sent) = &mut self.sent_message {
+            if sent.gemini_text.is_some()
+                && sent
+                    .stands_since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= LEFT_MESSAGE_WAITS)
+            {
+                sent.spend_enter(now);
+            }
+            if sent.spent_hold_over(now)
+                && sent.stands_since.is_some()
+                && !self.synchronized_update.is_open()
+            {
+                // No turn took the unchanged draft within the grace.
+                // Release both the line and its pending submit.
+                sent.enter = HostEnter::Spent;
+                sent.stands_since = None;
+                self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
+                return;
+            }
             let empty = sent.line == Some(MessageLine::Empty) && !sent.reading;
             if sent.empty_looks.seen_for(empty, MESSAGE_TAKEN, now) {
                 self.sent_message = None;
@@ -244,13 +425,14 @@ impl TerminalReplay {
             });
             let gone =
                 sent.shown && matches!(sent.line, Some(MessageLine::Empty | MessageLine::Hint));
-            sent.stands_since.is_some()
+            (sent.stands_since.is_some()
+                && (self.synchronized_update.is_open() || !sent.spent_hold_over(now)))
                 || sent.reading
                 || (!(gone || taken_up)
                     && sent.sent_at.is_some_and(|sent_at| {
                         now.saturating_duration_since(sent_at) < UNSEEN_MESSAGE_HOLD
                     })
-                    && self.line_view.shows_messages(sent.typed_at.as_ref()))
+                    && (self.is_gemini() || self.line_view.shows_messages(sent.typed_at.as_ref())))
         })
     }
 
@@ -295,13 +477,20 @@ impl TerminalReplay {
     /// Claims the Host's own Enter for a message left on the line, if it is
     /// due.
     pub(super) fn claim_left_message(&mut self, now: Instant) -> bool {
-        let settled = |since: Instant| now.saturating_duration_since(since) >= LEFT_MESSAGE_SETTLE;
+        let wait = if self.is_gemini() {
+            GEMINI_SETTLE
+        } else {
+            LEFT_MESSAGE_SETTLE
+        };
+        let settled = |since: Instant| now.saturating_duration_since(since) >= wait;
         let due = self.sent_message.as_ref().is_some_and(|sent| {
             sent.stands_since.is_some_and(settled)
                 && match sent.enter {
                     HostEnter::Unwritten => true,
                     HostEnter::Claimed { at } => settled(at),
-                    HostEnter::Queued { .. } | HostEnter::Spent => false,
+                    HostEnter::Queued { .. }
+                    | HostEnter::SpentHolding { .. }
+                    | HostEnter::Spent => false,
                 }
         }) && self.left_message_takes_enter();
         if let Some(sent) = self.sent_message.as_mut().filter(|_| due) {
@@ -320,11 +509,16 @@ impl TerminalReplay {
 
     /// Whether an Enter written now would submit the message and nothing else.
     fn left_message_takes_enter(&self) -> bool {
-        self.program_speaks_status()
+        let Some(sent) = &self.sent_message else {
+            return false;
+        };
+        let message = Some(MessageLine::Text { command: false });
+        sent.line == message
             && self.enter_reaches_agents_line()
-            && self
-                .sent_message
-                .as_ref()
-                .is_some_and(|sent| sent.line == Some(MessageLine::Text { command: false }))
+            && if self.is_gemini() {
+                self.gemini_line(sent.gemini_text.as_deref()) == message
+            } else {
+                sent.gemini_text.is_none() && self.program_speaks_status()
+            }
     }
 }

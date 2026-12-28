@@ -317,6 +317,24 @@ pub(crate) struct WrittenPrefix<'a> {
     pub(crate) completes_frame: bool,
 }
 
+impl WrittenPrefix<'_> {
+    /// Only a single complete text-and-Enter write can be compared with a
+    /// whole editor. Never identify a message by a partial write or by the
+    /// scanner's bounded draft preview.
+    fn submitted_text(&self) -> Option<&str> {
+        if self.continues_frame || !self.completes_frame {
+            return None;
+        }
+        let body = self.bytes.strip_suffix(b"\r")?;
+        let text = if let Some(paste) = body.strip_prefix(PASTE_START) {
+            paste.strip_suffix(PASTE_END)?
+        } else {
+            body
+        };
+        std::str::from_utf8(text).ok()
+    }
+}
+
 /// Applies the semantic effects of one accepted draft-capable PTY prefix of
 /// input `admission` let through, decided on a `read` of the program's
 /// status. Unix and Windows call this for complete and partial writes while
@@ -367,7 +385,7 @@ pub(crate) fn fold_written_input_prefix(
         // A startup answer can arrive as one write (send-keys Down Enter).
         // Let the Host settle it exactly as it does separate keypresses.
         let mut carries_text = scan.text_before_submit;
-        if matches!(admission, InputAdmission::Ordinary)
+        let text = if matches!(admission, InputAdmission::Ordinary)
             && !host.has_agent_runtime_state()
             && !scan.submitted_edits.is_empty()
         {
@@ -375,12 +393,21 @@ pub(crate) fn fold_written_input_prefix(
                 host.record_controller_draft_edit(fence, edit, read)?;
             }
             carries_text = false;
-        }
-        host.record_controller_submit_with_origin(
+            None
+        } else if matches!(
+            scan.submitted_edits.as_slice(),
+            [ControllerDraftEdit::Inserted(_)]
+        ) {
+            prefix.submitted_text()
+        } else {
+            None
+        };
+        host.record_written_submit(
             fence,
             admission.submit_write(carries_text),
             read,
             person_override,
+            text,
         )?
     } else {
         if scan.edits.is_empty() {
@@ -405,6 +432,45 @@ mod tests {
 
     fn text(text: &str) -> ControllerDraftEdit {
         ControllerDraftEdit::inserted(text)
+    }
+
+    #[test]
+    fn only_a_whole_submitted_write_identifies_the_message() {
+        let text = format!("{}\nlast", "한".repeat(220));
+        let paste = format!("\x1b[200~{text}\x1b[201~\r");
+        let whole = WrittenPrefix {
+            bytes: paste.as_bytes(),
+            continues_frame: false,
+            completes_frame: true,
+        };
+        assert_eq!(whole.submitted_text(), Some(text.as_str()));
+        assert_eq!(
+            WrittenPrefix {
+                continues_frame: true,
+                ..whole
+            }
+            .submitted_text(),
+            None
+        );
+        assert_eq!(
+            WrittenPrefix {
+                completes_frame: false,
+                ..whole
+            }
+            .submitted_text(),
+            None
+        );
+        assert_eq!(
+            WrittenPrefix {
+                bytes: b"plain\r",
+                ..whole
+            }
+            .submitted_text(),
+            Some("plain")
+        );
+        for bytes in [b"\x1b[200~open\r".as_slice(), b"\xff\r", b"no submit"] {
+            assert_eq!(WrittenPrefix { bytes, ..whole }.submitted_text(), None);
+        }
     }
 
     #[test]

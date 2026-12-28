@@ -530,6 +530,18 @@ impl SessionHost {
         read: ProgramStatusRead,
         person_override: Option<bool>,
     ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
+        self.record_written_submit(expected_fence, write, read, person_override, None)
+    }
+
+    /// The exact text, if known, accompanies the accepted write only.
+    pub fn record_written_submit(
+        &mut self,
+        expected_fence: &SessionFence,
+        write: SubmitWrite,
+        read: ProgramStatusRead,
+        person_override: Option<bool>,
+        text: Option<&str>,
+    ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
         };
@@ -537,7 +549,7 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay
-            .record_controller_submit_with_origin(write, read, person_override)
+            .record_written_submit(write, read, person_override, text)
             .map_err(SessionHostError::from)
     }
 }
