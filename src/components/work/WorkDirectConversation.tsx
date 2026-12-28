@@ -62,7 +62,7 @@ import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkS
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
 import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
-import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useFirstDraftInConversation, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -767,6 +767,7 @@ function DirectTimeline({
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
 	const recipient = row.direct && partyAgentId(row.direct);
+	useFirstDraftInConversation(profile, recipient, key);
 	const offer = actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);

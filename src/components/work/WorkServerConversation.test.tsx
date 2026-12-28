@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createDirectConversations, type DirectConversations } from "@/lib/team/direct/directConversations";
 import type { TeamParty } from "@/lib/team/teamModel";
 import { READ_DEADLINE_MS } from "@/lib/work/conversationWait";
@@ -18,6 +19,7 @@ import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { pastedPicture } from "@/test/webkitPaste";
 
 const held = vi.hoisted(() => ({} as { list: DirectConversations }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({
@@ -228,6 +230,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	useComposerDrafts.setState(useComposerDrafts.getInitialState());
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
@@ -357,6 +360,29 @@ describe("a saved Work conversation outside the first page (#4415)", () => {
 	afterEach(() => {
 		localStorage.clear();
 		useStore.setState({ agents, pinnedPanes });
+	});
+
+	it("keeps unsent words and files in the box when the agent writes first", async () => {
+		const there = server();
+		there.status.mockResolvedValueOnce({ says: "empty" }).mockResolvedValue({ ...OPEN, files: true });
+		useStore.setState({ agents: [{ ...app, provider: "gemini" }] });
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(0);
+		render(<SelectedAgent id={app.id} />);
+		const composer = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Reviewer" }));
+		fireEvent.change(composer(), { target: { value: "Check the examples too" } });
+		fireEvent.paste(composer(), pastedPicture());
+		await pass(0);
+		expect(composer()).toHaveProperty("value", "Check the examples too");
+		expect(screen.getByText("image.png")).toBeTruthy();
+		await pass(10_000);
+		await pass(2_000);
+		expect(messages()[0]).toContain("Deployed the install page.");
+		expect.soft(composer()).toHaveProperty("value", "Check the examples too");
+		expect.soft(screen.queryByText("image.png")).toBeTruthy();
+		expect(there.commands.every((op) => (op as { do: string }).do === "mark_read")).toBe(true);
+		stop();
 	});
 
 	it("finds an existing pinned conversation on page five only on the selected backend", async () => {
