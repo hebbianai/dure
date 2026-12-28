@@ -449,6 +449,19 @@ describe("agent spawn query contract", () => {
         "agent\tcodex-1", "account\tprovider_default", `session\t${value.plan.launch.sessionId}`]);
     });
 
+    it("includes --backend and dure runs open when remote background registration fails (#5008)", () => {
+      const value = succeededNativeReceipt();
+      const remoteReport = { ...applied(value), source: { profileId: "build-box" } };
+      const lines = formatAgentRun(remoteReport, {
+        presentation: { state: "headless", reason: "agent_caller" },
+        registration: { state: "failed", error: { code: "client_backend_host_unmapped" } },
+      }).split("\n");
+      expect(lines).toContain(
+        "registration\tfailed (client_backend_host_unmapped); inspect with dure runs show 01234567 --backend build-box, " +
+        "or open with dure runs open 01234567 --backend build-box --space <space-id>",
+      );
+    });
+
     it("names a Session and a parent that have other random parts, short", () => {
       const value = succeededNativeReceipt();
       value.plan.launch.sessionId = "runtime-native-4ab3cdef0000000000000000000000ff";

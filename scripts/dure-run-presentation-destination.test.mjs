@@ -398,6 +398,81 @@ describe("native Run background registration", () => {
       descriptor:{port:42,token:"fixture",capabilities:["agent.run_background_v1"]},fetchImpl});
     expect(result).toEqual({ state: "failed", error: { code: "client_response_invalid" } });
   });
+  it("registers an SSH chat Run in the background with its app Host and recorded local parent (#5008)", async () => {
+    const receipt = succeededStructuredReceipt();
+    const fetchImpl = vi.fn(async (url, init) => {
+      const body = JSON.parse(init.body);
+      expect(String(url)).toContain("/agent/present");
+      expect(body).toMatchObject({
+        presentation: "background",
+        agentId: receipt.plan.agentId,
+        backendProfileId: "build-box",
+        source: "ssh",
+        hostId: "build-box",
+        appHostId: "host-build",
+        remote: { host: "build.example.test", port: 22, user: "dev" },
+        parent: { agentId: "agent-lead-here" },
+        windowLabel: "main",
+      });
+      return new Response(JSON.stringify({ ok: true,
+        agent: { agentId: body.agentId, interactionSessionId: body.interactionSessionId } }));
+    });
+    const result = await registerAgentRunInBackground({
+      report: { kind: "dure.agent_spawn.apply", receipt },
+      profile: { id: "build-box", transport: { kind: "ssh", host: "build.example.test", port: 22, user: "dev" } },
+      projectPath: "/srv/repo",
+      localParent: { agentId: "agent-lead-here" },
+      loadLinks: () => new Map([["build-box", { hostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dev" } }]]),
+      descriptor: {
+        port: 42,
+        token: "fixture",
+        capabilities: [RUN_BACKGROUND_CAPABILITY, RUN_PARENT_AGENT_PRESENTATION_CAPABILITY],
+        capabilityFeatures: { [RUN_BACKGROUND_CAPABILITY]: [APP_HOST_TARGET_FEATURE] },
+      },
+      fetchImpl,
+    });
+    expect(result).toEqual({
+      state: "registered",
+      agentId: receipt.plan.agentId,
+      interactionSessionId: expect.any(String),
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+  it("registers an SSH terminal Run in the background with its app Host and recorded local parent (#5008)", async () => {
+    const receipt = succeededNativeReceipt();
+    const fetchImpl = vi.fn(async (url, init) => {
+      const body = JSON.parse(init.body);
+      expect(String(url)).toContain("/agent/run-background");
+      expect(body).toMatchObject({
+        agentId: receipt.plan.agentId,
+        backendProfileId: "build-box",
+        source: "ssh",
+        hostId: "build-box",
+        appHostId: "host-build",
+        remote: { host: "build.example.test", port: 22, user: "dev" },
+        parent: { agentId: "agent-lead-here" },
+      });
+      expect(body).not.toHaveProperty("spaceId");
+      expect(body).not.toHaveProperty("windowLabel");
+      return new Response(JSON.stringify({ ok: true, agent: { agentId: body.agentId, sessionId: body.sessionId } }));
+    });
+    const result = await registerAgentRunInBackground({
+      report: { kind: "dure.agent_spawn.apply", receipt },
+      profile: { id: "build-box", transport: { kind: "ssh", host: "build.example.test", port: 22, user: "dev" } },
+      projectPath: "/srv/repo",
+      localParent: { agentId: "agent-lead-here" },
+      loadLinks: () => new Map([["build-box", { hostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dev" } }]]),
+      descriptor: {
+        port: 42,
+        token: "fixture",
+        capabilities: [RUN_BACKGROUND_CAPABILITY, RUN_PARENT_AGENT_PRESENTATION_CAPABILITY],
+        capabilityFeatures: { [RUN_BACKGROUND_CAPABILITY]: [APP_HOST_TARGET_FEATURE] },
+      },
+      fetchImpl,
+    });
+    expect(result).toMatchObject({ state: "registered", agentId: receipt.plan.agentId });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
   it("keeps headless no-client and remote launches independent of local registration", async () => {
     const fetchImpl=vi.fn();
     expect(await registerAgentRunInBackground({profile:{transport:{kind:"ssh"}},descriptor:{capabilities:["agent.run_background_v1"]},fetchImpl})).toBeUndefined();
