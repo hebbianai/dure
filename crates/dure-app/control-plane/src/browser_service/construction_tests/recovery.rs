@@ -15,18 +15,14 @@ async fn recovery_reclaims_closed_failed_create_slots_before_reopening_profile()
         .address_for(fixture.service.root.durable())
         .unwrap()
         .join("browser-profiles");
-    std::fs::create_dir(&native).unwrap();
-    std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&native).unwrap();
     let root = native.join(format!("{:x}", Sha256::digest(id.as_bytes())));
-    std::fs::create_dir(&root).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&root).unwrap();
     let claim = root.join("native-claim.json");
-    std::fs::write(
+    crate::fixture_files::write_private(
         &claim,
         json!({"schemaVersion":1,"profileId":id,"instanceId":"legacy-owner"}).to_string(),
-    )
-    .unwrap();
-    std::fs::set_permissions(&claim, std::fs::Permissions::from_mode(0o600)).unwrap();
+    );
     let evidence: Result<(), BackendDispatchError> = async {
         for index in 0..8 {
             let error = fixture.service.dispatch(&fixture.store, &json!({"kind":"create","operation_id":format!("recovery:blocked-{index}"),"profile_id":id})).await.unwrap_err();

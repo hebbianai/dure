@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::ops::Deref;
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -153,13 +154,11 @@ async fn a_new_organization_has_a_new_id_and_an_owner_only_directory() {
     for organization in [&first, &second] {
         assert!(organization.as_str().starts_with("org-"), "{organization}");
         let directory = hosted(dure_home.path()).join(organization.as_str());
-        let mode = fs::metadata(&directory).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{organization}");
+        crate::fixture_files::assert_private_directory(&directory);
         assert!(directory.join("team.sqlite3").is_file());
     }
     for parent in [dure_home.path().join("team"), hosted(dure_home.path())] {
-        let mode = fs::metadata(&parent).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{}", parent.display());
+        crate::fixture_files::assert_private_directory(&parent);
     }
     host.close().await;
 }
@@ -295,12 +294,7 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
 
     let team_home = hosted(dure_home.path());
     let impostor = OrgId::new(format!("org-{}", "1f".repeat(16))).unwrap();
-    fs::create_dir(team_home.join(impostor.as_str())).unwrap();
-    fs::set_permissions(
-        team_home.join(impostor.as_str()),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    dure_private_files::create_private_directory(&team_home.join(impostor.as_str())).unwrap();
     fs::copy(
         team_home.join(harbor.as_str()).join("team.sqlite3"),
         team_home.join(impostor.as_str()).join("team.sqlite3"),
@@ -338,26 +332,31 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
 #[tokio::test]
 async fn a_directory_others_can_read_or_a_link_is_refused() {
     let dure_home = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
     let elsewhere = tempfile::tempdir().unwrap();
     let first = host(dure_home.path(), fixed(NOW)).await;
     let open = organization(&first).await;
     let shared = organization(&first).await;
+    #[cfg(unix)]
     let moved = organization(&first).await;
     first.close().await;
     drop(first);
 
     let team_home = hosted(dure_home.path());
-    fs::set_permissions(
-        team_home.join(shared.as_str()),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    let target = elsewhere.path().join(moved.as_str());
-    fs::rename(team_home.join(moved.as_str()), &target).unwrap();
-    symlink(&target, team_home.join(moved.as_str())).unwrap();
+    crate::fixture_files::share_directory(&team_home.join(shared.as_str()));
+    #[cfg(unix)]
+    {
+        let target = elsewhere.path().join(moved.as_str());
+        fs::rename(team_home.join(moved.as_str()), &target).unwrap();
+        symlink(&target, team_home.join(moved.as_str())).unwrap();
+    }
 
     let host = host(dure_home.path(), fixed(NOW)).await;
-    for refused in [&shared, &moved] {
+    for refused in [
+        &shared,
+        #[cfg(unix)]
+        &moved,
+    ] {
         let answer = host.ask(refused, proven(), &[], conversations()).await;
         assert!(
             matches!(answer, Err(TeamHostError::Unavailable(_))),
@@ -380,11 +379,7 @@ async fn a_team_home_others_can_read_serves_nothing() {
     let organization = organization(&first).await;
     first.close().await;
     drop(first);
-    fs::set_permissions(
-        dure_home.path().join("team"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    crate::fixture_files::share_directory(&dure_home.path().join("team"));
 
     let host = host(dure_home.path(), fixed(NOW)).await;
     assert!(matches!(
@@ -471,10 +466,8 @@ async fn an_organization_that_could_not_be_opened_is_opened_when_next_asked_for(
 async fn what_the_app_keeps_as_a_member_is_no_hosted_organization() {
     let dure_home = tempfile::tempdir().unwrap();
     let team_home = dure_home.path().join("team");
-    for (name, mode) in [("", 0o700), ("organizations", 0o700), ("qa-keys", 0o700)] {
-        let directory = team_home.join(name);
-        fs::create_dir_all(&directory).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
+    for name in ["organizations", "qa-keys"] {
+        dure_private_files::create_private_folders(&team_home.join(name)).unwrap();
     }
     fs::write(team_home.join("organizations").join("record"), b"kept").unwrap();
 
@@ -527,9 +520,7 @@ fn only_an_id_this_host_makes_is_looked_for() {
     assert!(!super::home::minted(&spelled));
     assert!(!super::home::minted(&named));
     // Made by hand, as any program of the owner's could.
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(hosted(dure_home.path()).join(named.as_str()))
+    dure_private_files::create_private_directory(&hosted(dure_home.path()).join(named.as_str()))
         .unwrap();
     assert!(home.make(&named).is_err());
     for other in [&spelled, &named] {
@@ -581,7 +572,7 @@ async fn a_delete_that_stopped_half_way_leaves_nothing_to_open() {
     ));
     // One left while this host runs goes when it next lists.
     let later = hosted(dure_home.path()).join(".deleted-org-later-00");
-    fs::DirBuilder::new().mode(0o700).create(&later).unwrap();
+    dure_private_files::create_private_directory(&later).unwrap();
     fs::write(later.join("team.sqlite3"), b"kept").unwrap();
     assert!(next.list().await.unwrap().is_empty());
     assert!(
@@ -1335,7 +1326,10 @@ async fn a_watch_goes_on_from_its_cursor_after_the_host_restarts() {
     let key = fs::symlink_metadata(cursor_key(dure_home.path())).unwrap();
     assert!(key.is_file());
     assert_eq!(key.len(), 32);
+    #[cfg(unix)]
     assert_eq!(key.permissions().mode() & 0o777, 0o600);
+    #[cfg(windows)]
+    dure_private_files::assert_owner_regular_file(&cursor_key(dure_home.path())).unwrap();
     again.close().await;
 }
 
@@ -1346,13 +1340,14 @@ async fn a_watch_goes_on_from_its_cursor_after_the_host_restarts() {
 #[tokio::test]
 async fn a_cursor_key_that_does_not_read_is_replaced() {
     type Spoil = fn(&Path, &Path);
-    let spoils: [(&str, Spoil); 6] = [
+    let spoils: &[(&str, Spoil)] = &[
         ("empty", |key, _| fs::write(key, b"").unwrap()),
         ("short", |key, _| fs::write(key, [7_u8; 31]).unwrap()),
         ("long", |key, _| fs::write(key, [7_u8; 33]).unwrap()),
         ("open to others", |key, _| {
-            fs::set_permissions(key, fs::Permissions::from_mode(0o644)).unwrap();
+            dure_backend_client::test_support::for_everyone(key);
         }),
+        #[cfg(unix)]
         ("a link", |key, aside| {
             fs::copy(key, aside).unwrap();
             fs::remove_file(key).unwrap();
@@ -1363,7 +1358,7 @@ async fn a_cursor_key_that_does_not_read_is_replaced() {
             fs::create_dir(key).unwrap();
         }),
     ];
-    for (how, spoil) in spoils {
+    for &(how, spoil) in spoils {
         let dure_home = tempfile::tempdir().unwrap();
         let aside = dure_home.path().join("aside");
         let first = host(dure_home.path(), fixed(NOW)).await;
@@ -1401,7 +1396,10 @@ async fn a_cursor_key_that_does_not_read_is_replaced() {
         );
         let metadata = fs::symlink_metadata(&key).unwrap();
         assert!(metadata.is_file(), "{how}");
+        #[cfg(unix)]
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{how}");
+        #[cfg(windows)]
+        dure_private_files::assert_owner_regular_file(&key).unwrap();
         let after = fs::read(&key).unwrap();
         assert_eq!(after.len(), 32, "{how}");
         assert_ne!(after, before, "{how}: a new key");
