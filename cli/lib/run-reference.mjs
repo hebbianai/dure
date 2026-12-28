@@ -1,8 +1,35 @@
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { nameOrShortId, shortId } from "./short-id.mjs";
 
 const whole = (id) => id;
+
+/** The public fields of an Agent named by the backend, including one that
+ * continues another Agent's conversation. A name alone cannot select it. */
+export function namedAgent(value) {
+  if (!isDureDomainIdV1(value?.agentId)) return undefined;
+  const { agentId, name } = value;
+  return { agentId, name: typeof name === "string" && name.trim() && !/\p{Cc}/u.test(name) ? name : agentId };
+}
+
+export const holderLabel = ({ agentId, name }) => name === agentId ? agentId : `${name} [${agentId}]`;
+
+export const supersededMessage = (holder) =>
+  `This run is superseded. Agent ${holderLabel(holder)} now runs this conversation.`;
+
+export const openHolder = (holder, { backendId }) =>
+  `Open: ${runCommandLine({ selector: holder.agentId, backendId }, "open")} --space <space-id>`;
+
+export const formatSupersededRefusal = (report, reference) =>
+  withAgentId([`${reference.name}: ${report.error.message}`, openHolder(report.supersededBy, reference)], reference).join("\n");
+
+export function supersededRefusal(observation) {
+  const supersededBy = namedAgent(observation.supersededBy);
+  return supersededBy && { ok: false, state: "refused", supersededBy,
+    // Refusal harm (repeat): resuming or switching a superseded run record starts a second live agent on the same provider conversation.
+    error: { code: "conversation_session_running", message: supersededMessage(supersededBy) } };
+}
 
 /**
  * How `dure runs` text names the Agent a command selected. Reports keep exact

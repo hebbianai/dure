@@ -147,11 +147,29 @@ pub(crate) fn resolve_on_path(
     Err(reason.error())
 }
 
+/// The `present` keys to remove: inherited client identity plus settings
+/// reserved by the SDK host.
+/// Authentication and provider configuration retain their existing authority;
+/// the SDK host supplies its own reserved settings after this boundary.
+pub(crate) fn outer_claude_session_environment<'a>(
+    present: impl Iterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    const RESERVED: [&str; 4] = [
+        "CLAUDE_AGENT_SDK_VERSION",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+        "DISABLE_AUTOUPDATER",
+    ];
+    hmux_runtime_contract::launching_client_session_env_keys(present)
+        .into_iter()
+        .chain(RESERVED.map(String::from))
+        .collect()
+}
+
 /// The variables of its own environment this backend keeps from the providers
 /// it runs: its session's and Hmux's.
 fn withheld_from_providers(names: &[String]) -> BTreeSet<String> {
-    let mut withheld =
-        crate::claude_structured_runtime::outer_claude_session_environment(names.iter());
+    let mut withheld = outer_claude_session_environment(names.iter());
     withheld.extend(
         names
             .iter()

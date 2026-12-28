@@ -113,6 +113,12 @@ describe("demo backend", () => {
     await expect(set({ kind: "a_later_kind" })).resolves.toMatchObject({ applied: false });
   });
 
+  it("has no context for a demo computer without Chat agents", async () => {
+    await expect(demoInvoke("hub_agent_chat_context", { id: STUDIO_HUB_ID })).resolves.toEqual({
+      code: "agent_not_found",
+    });
+  });
+
   it("refuses commands it does not know by name", async () => {
     await expect(demoInvoke("no_such_command")).rejects.toMatchObject({ code: "demo_unsupported" });
   });

@@ -78,14 +78,14 @@ function liveness(id, sessions, resting, cloud) {
   return sessions.complete && cloud && !cloud.has(id) ? false : null;
 }
 
-const rank = (agent) => agent.running === null ? 1 : agent.running ? 0 : 2;
+const rank = (agent) => agent.supersededBy ? 3 : agent.running === null ? 1 : agent.running ? 0 : 2;
 const byActivity = (a, b) => rank(a) - rank(b) || (b.latestTurnAtMs ?? -1) - (a.latestTurnAtMs ?? -1);
 
 /** Enrich only the agents of accounts list, leaving login order, aliases
  * and the shared recovery summary intact. */
 export async function listAccountAgents(listings, { backend, requestBackend, runningOnly, now, sessions }) {
   const ids = new Set(listings.flatMap(({ accounts }) => accounts.flatMap(({ agents }) =>
-    (agents ?? []).map(({ agentId }) => agentId))));
+    (agents ?? []).filter((agent) => !agent.supersededBy).map(({ agentId }) => agentId))));
   const live = Array.from(sessions?.live?.values() ?? []).filter(({ agentId }) => ids.has(agentId));
   const others = runningOnly ? [] : Array.from(ids).filter((id) => !sessions?.live?.has(id)).map((agentId) => ({ agentId }));
 
@@ -103,6 +103,9 @@ export async function listAccountAgents(listings, { backend, requestBackend, run
     for (const account of accounts) {
       if (!account.agents?.length) continue;
       account.agents = account.agents.map((agent) => {
+        if (agent.supersededBy) {
+          return { ...agent, running: false, latestTurnAtMs: null, latestTurnAgeMs: null, model: null };
+        }
         const running = liveness(agent.agentId, sessions, resting, cloud);
         if (running === null) unknown.add(agent.agentId);
         const turn = turns.get(agent.agentId);
