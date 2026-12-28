@@ -194,6 +194,7 @@ was removed, or with --new-agent. If an Agent in the same folder ended without a
 recording its conversation, as in a reboot, it may be that one, so it is named and
 nothing starts without --new-agent; --agent says that it is that one. A backend that
 can't say which Agent has it starts a new one, and the preview and stderr say so.
+--name accepts plain words in any language, as rename does.
 --name, or a --project, --path or --worktree that isn't the Agent's own, needs
 --new-agent while an Agent has the conversation. The new Agent's receipt then names the
 dure stop AGENT --keep that ends the earlier one (continuation.stopEarlier in --json).
@@ -439,7 +440,7 @@ export async function collectRunsCommand({
   };
   if (opts.conversation !== undefined) {
     return collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
-      requestBackend, register, currentDirectory, loadRegistry, environment, native: { command, run, settle }, wait: { now, pause, signal } });
+      requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native: { command, run, settle }, wait: { now, pause, signal } });
   }
   if (action === "parent") {
     const selectors = opts.rest.slice(1);
@@ -658,7 +659,7 @@ export async function collectRunsCommand({
 const NO_AGENT = "none";
 
 async function collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
-  requestBackend, register, currentDirectory, loadRegistry, environment, native, wait }) {
+  requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native, wait }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
@@ -771,7 +772,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
         agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
       earlierAgents: opts.newAgent ? (except) => earlierHolders({ ...asked, backend, requestBackend, native, except }) : undefined,
       projectId: project.projectId, projectPath, worktreePath,
-      agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
+      agentName: opts.name, environment, loadRegistry, callerBackend, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
     }));

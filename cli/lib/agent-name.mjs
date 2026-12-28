@@ -41,7 +41,10 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
     return { error: { code: error.details.code, message: refusal(called) } };
   }
   const result = response.result;
-  if (result?.schemaVersion !== 1 || typeof result.name !== "string" || typeof result.changed !== "boolean") {
+  // A retry can find the initial name already kept but the Agent still
+  // unregistered. There is no public name to read back until it starts.
+  const pending = initial && result?.changed === false && result.name === null;
+  if (result?.schemaVersion !== 1 || (!pending && typeof result.name !== "string") || typeof result.changed !== "boolean") {
     throw Object.assign(new Error("The backend returned an invalid rename."), { code: "runs_response_invalid" });
   }
   return { name: result.name, changed: result.changed };

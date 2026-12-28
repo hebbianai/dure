@@ -6518,6 +6518,84 @@ describe("Resume from a provider conversation ID", () => {
     expect(unnamed.conversationResume.continuation.apply).not.toContain("--name");
   });
 
+  const displayName = "문서 (검토)";
+  function namedResume({ previewState, rename } = {}) {
+    const f = conversationFixture({ previewState });
+    f.backend.profile.expected.capabilities.push("agent_name.v1");
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_name.set") return rename?.() ??
+        { result: { schemaVersion: 1, name: displayName, changed: true } };
+      const response = await answer(profile, request);
+      if (request.operation === "agent_spawn.preview") f.planned.plan.request.agentName = request.body.agentName;
+      response.result.receipt.plan.request.agentName = f.planned.plan.request.agentName;
+      return response;
+    });
+    return { ...f, environment: {}, errorOutput: vi.fn(), opts: { ...f.opts, newAgent: true, name: displayName } };
+  }
+
+  it("keeps a display name in any language when resuming as a new Agent", async () => {
+    const f = namedResume();
+    const preview = await collectRunsCommand(f);
+    expect(preview).toMatchObject({ ok: true, conversationResume: { agentName: displayName } });
+    expect(operations(f)).toEqual(["agent_spawn.preview"]);
+    expect(formatRunsCommand(preview)).toContain(`--name '${displayName}'`);
+    const opts = parseRunsOptions(preview.conversationResume.continuation.apply.slice(1));
+    const applied = await collectRunsCommand({ ...f, opts });
+    expect(applied).toMatchObject({ ok: true, conversationResume: { state: "completed", agentName: displayName } });
+    expect(operations(f)).toEqual(["agent_spawn.preview", "agent_spawn.preview", "agent_name.set", "agent_spawn.apply"]);
+    const [first, second, naming] = f.requestBackend.mock.calls.map(([, request]) => request.body);
+    expect(first.agentName).toMatch(/^claude-resume-[a-f0-9]+$/u);
+    expect(second.agentName).toBe(first.agentName);
+    expect(naming).toEqual({ schemaVersion: 1, agentId: f.planned.plan.agentId, name: displayName, initial: true });
+  });
+
+  it("retries an initial name kept before registration, and leaves a completed Agent alone", async () => {
+    const f = namedResume({ rename: () => ({ result: { schemaVersion: 1, name: null, changed: false } }) });
+    const confirm = (target) => collectRunsCommand({ ...target, opts: { ...target.opts, confirmRestart: true } });
+    expect(await confirm(f)).toMatchObject({ ok: true, conversationResume: { agentName: displayName } });
+    expect(operations(f)).toEqual(["agent_spawn.preview", "agent_name.set", "agent_spawn.apply"]);
+    const done = namedResume({ previewState: "succeeded" });
+    expect(await confirm(done)).toMatchObject({ ok: true });
+    expect(operations(done)).toEqual(["agent_spawn.preview"]);
+  });
+
+  it("does not launch under a generated handle when the backend cannot name a planned Agent", async () => {
+    const f = namedResume({ rename: () => {
+      throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_name_agent_not_found" } });
+    } });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report.ok).toBe(false);
+    expect(formatRunsCommand(report)).toContain("--name");
+    expect(operations(f)).toEqual(["agent_spawn.preview", "agent_name.set"]);
+  });
+
+  it("keeps names starting with a dash as one option and binds a different name to a different handle", async () => {
+    const f = namedResume();
+    const first = await collectRunsCommand({ ...f, opts: { ...f.opts, name: "--test" } });
+    expect(parseRunsOptions(first.conversationResume.continuation.apply.slice(1)).name).toBe("--test");
+    await collectRunsCommand(f);
+    const [one, two] = f.requestBackend.mock.calls.map(([, request]) => request.body);
+    expect(one.agentName).not.toBe(two.agentName);
+  });
+
+  it.each(["  ", "a\nb", "a\u001bb"])("refuses an empty or unsafe --name before preview (%j)", async (name) => {
+    const f = namedResume();
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name } });
+    expect(report.ok).toBe(false);
+    expect(report.error.message).toContain("--name");
+    expect(operations(f)).toEqual([]);
+  });
+
+  it("explains --name on a backend without display names before planning", async () => {
+    const f = conversationFixture();
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name: displayName, newAgent: true } });
+    expect(report.ok).toBe(false);
+    expect(formatRunsCommand(report)).toContain("--name");
+    expect(report.error.message).toContain("1 to 64 lowercase");
+    expect(operations(f)).toEqual([]);
+  });
+
   it("confirmed resume applies that plan once and prints the new Agent and Session", async () => {
     const f = conversationFixture();
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
