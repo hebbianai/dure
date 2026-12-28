@@ -391,7 +391,7 @@ fn installed_antigravity_plugin_runs_native_relay_without_starting_node() {
         "selected server must replace the relay process via exec with the same PID"
     );
 
-    // 5. Damaged selection payload fails with exit 1 rather than pretending to be empty.
+    // 6. Damaged selection payload fails with exit 1 rather than pretending to be empty.
     let (code, answers, stderr) = talk(
         &command,
         &args,
