@@ -3018,17 +3018,37 @@ async fn the_notice_of_a_cut_leaves_out_a_message_deleted_while_its_turn_held_it
 async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
     let notice = |messages: &[&str]| dure_app::cut_notice_with_messages(messages);
     let (taken, steered) = ("what is left to do?", "and is the build green?");
-    for (deleted, left) in [
+    let later = "and the tests?";
+    for (third, deleted, left) in [
         (
+            false,
             vec!["message-steered"],
-            Some(("message-taken-queued", taken)),
+            Some(("message-taken-queued", vec![taken])),
         ),
         (
+            false,
             vec!["message-taken"],
-            Some(("message-steered-queued", steered)),
+            Some(("message-steered-queued", vec![steered])),
         ),
-        (vec!["message-steered", "message-taken"], None),
-        (vec!["message-taken", "message-steered"], None),
+        (false, vec!["message-steered", "message-taken"], None),
+        (false, vec!["message-taken", "message-steered"], None),
+        // With a third message the notice still holds two: the same input
+        // while the first is left, and the next one's once it is gone.
+        (
+            true,
+            vec!["message-steered"],
+            Some(("message-taken-queued", vec![taken, later])),
+        ),
+        (
+            true,
+            vec!["message-taken"],
+            Some(("message-steered-queued", vec![steered, later])),
+        ),
+        (
+            true,
+            vec!["message-steered", "message-taken"],
+            Some(("message-later-queued", vec![later])),
+        ),
     ] {
         let (_root, state, binding, runtime, mut loops) = headless_chat_fixture(false).await;
         // Nothing starts what waits by itself: each step of the
@@ -3059,6 +3079,21 @@ async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
 
         provider_takes_a_message(&state, &binding, true).await;
         provider_takes_a_steered_message(&state, &binding, true).await;
+        if third {
+            let steer = dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-taken").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-later").unwrap(),
+                input: later.into(),
+                requested_at_ms: binding.updated_at_ms + 3,
+            };
+            let person = Some(dure_app::AgentInputOriginV1::Person);
+            let joined = state.store.record_agent_steer_intent(&steer, person);
+            joined.await.unwrap();
+            provider_acknowledges(&state, steer).await;
+        }
         provider_ends(&state, &binding, false).await;
         // A step asks for the relaunch that cuts the turn, and one after it
         // queues the notice of the cut.
@@ -3094,16 +3129,16 @@ async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
         }
 
         told.expect("the notice of the cut was never queued");
+        let mut all = vec![taken, steered];
+        all.extend(third.then_some(later));
         assert_eq!(
             whole,
-            [(
-                "message-taken-queued".to_string(),
-                notice(&[taken, steered])
-            )]
+            [("message-taken-queued".to_string(), notice(&all))],
+            "{deleted:?}"
         );
         let left: Vec<_> = left
             .into_iter()
-            .map(|(id, message)| (id.to_string(), notice(&[message])))
+            .map(|(id, messages)| (id.to_string(), notice(&messages)))
             .collect();
         assert_eq!(waiting, left, "{deleted:?}");
         let (ids, texts): (Vec<_>, Vec<_>) = left.into_iter().unzip();

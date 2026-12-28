@@ -415,6 +415,84 @@ impl crate::SqliteDomainStore {
         }
         tx.commit().await.map_err(failed)
     }
+
+    /// Gives the notice of a cut turn that waits as `waiting` the words it
+    /// has without a message its sender deleted since (#5005): `left` is the
+    /// second ID of the first message that is left, and what the notice says
+    /// with those alone. Under another ID than `waiting` it takes that
+    /// input's place in the queue, and `waiting` is left withdrawn, as the
+    /// message it was the copy of is.
+    ///
+    /// False where nothing waits as `waiting` with the words `read` any
+    /// more, a turn has it, or input is kept under the new ID: nothing
+    /// changes then.
+    pub async fn reword_waiting_agent_input(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        waiting: &AgentClientMessageIdV1,
+        read: &str,
+        left: (&AgentClientMessageIdV1, &str),
+        at_ms: i64,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let failed = |error| map_sqlx("reword_waiting_agent_input", error);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(failed)?;
+        let Some(binding) = binding_on(&mut tx, session).await? else {
+            return Ok(false);
+        };
+        let kept = receipt_on(&mut tx, session, waiting).await?;
+        let Some(kept) = kept.filter(|kept| {
+            kept.state == AgentQueuedTurnStateV1::Queued && kept.intent.input == read
+        }) else {
+            return Ok(false);
+        };
+        if turn_effect_on(&mut tx, session, waiting).await?.is_some() {
+            return Ok(false);
+        }
+        let (id, text) = left;
+        let intent = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new(id.as_str())
+                .map_err(|error| corrupt_identifier("reworded turn_id", error))?,
+            client_message_id: id.clone(),
+            input: text.to_owned(),
+            ..kept.intent.clone()
+        };
+        if id == waiting {
+            // The same input says less: no row of the conversation changes.
+            let record = AgentQueuedTurnRecordV1 { intent, ..kept };
+            sqlx::query(
+                "UPDATE agent_queued_turns SET record_json = ?3 \
+                 WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+            )
+            .bind(session.as_str())
+            .bind(waiting.as_str())
+            .bind(
+                serde_json::to_string(&record)
+                    .map_err(|error| serialization("queued agent input", error))?,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        } else {
+            if receipt_on(&mut tx, session, id).await?.is_some()
+                || turn_effect_on(&mut tx, session, id).await?.is_some()
+            {
+                return Ok(false);
+            }
+            let Some(place) = queue_place_on(&mut tx, session, waiting).await? else {
+                return Ok(false);
+            };
+            let canceled = AgentQueuedTurnStateV1::Canceled;
+            record_state_on(&mut tx, &binding, &kept.intent, canceled, at_ms).await?;
+            queue_at_on(&mut tx, &binding, &intent, place, at_ms).await?;
+            copy_origin_on(&mut tx, &kept.intent, &intent).await?;
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
 }
 
 /// Whether the input that would wait again for `message` is withdrawn: its

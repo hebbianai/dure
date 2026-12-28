@@ -517,9 +517,9 @@ pub(crate) async fn withdraw(
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
 /// input, and leaves such a copy. Typed text and a Session's inbox are past
-/// taking back. So is the notice of a cut turn that gives several messages
-/// again: it is one input, under the second ID of the first, and the others'
-/// words stay with it.
+/// taking back. The notice of a cut turn that gives several messages again
+/// is one input: it goes on with the words of the others
+/// ([`crate::agent_conversation::continuation::cut_turn::leave_out_withdrawn`]).
 ///
 /// What a turn took is past taking back too, but a turn that ends without
 /// reading it, or whose provider refuses it, gives it back. It is left
@@ -560,18 +560,34 @@ pub(crate) async fn withdraw_all(
             while let Some(of) = dure_app::refused_steer_original_id(first) {
                 first = of;
             }
-            if first != original && !dure_app::is_edited_input_of(first, original) {
-                continue;
-            }
+            let own = |id: &str| id == original || dure_app::is_edited_input_of(id, original);
+            // Under a second ID waits the copy of one message, or the notice
+            // of a cut turn that gives several again as one input, whichever
+            // of them it waits under: that goes on with the others (#5005).
+            let mut emptied = false;
             if first != id {
                 let kept = store.inspect_agent_input(&session, &input.client_message_id);
-                let kept = kept.await.map_err(|_| "agent_queue_store_failed")?;
-                let alone = kept.is_some_and(|kept| {
-                    dure_app::cut_notice_messages(&kept.intent().input).len() < 2
-                });
-                if !alone {
+                let Some(kept) = kept.await.map_err(|_| "agent_queue_store_failed")? else {
                     continue;
+                };
+                let text = kept.intent().input.as_str();
+                if dure_app::cut_notice_messages(text).len() >= 2 {
+                    let waiting = &input.client_message_id;
+                    let left =
+                        crate::agent_conversation::continuation::cut_turn::leave_out_withdrawn(
+                            state, &session, waiting, text, own,
+                        );
+                    match left.await {
+                        Ok(none_left) => emptied = none_left,
+                        Err(code) => done = Err(code.into()),
+                    }
+                    if !emptied {
+                        continue;
+                    }
                 }
+            }
+            if !own(first) && !emptied {
+                continue;
             }
             let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
                 schema_version: 1,

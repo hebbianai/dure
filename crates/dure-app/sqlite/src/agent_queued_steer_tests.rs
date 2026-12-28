@@ -665,3 +665,117 @@ async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_dele
         );
     }
 }
+
+/// The notice of a cut turn that waits goes on with other words once the
+/// sender of one of its messages deleted that message (#5005). While its
+/// first message is left it is the same input in the same place, and no row
+/// of the conversation changes. Once the first is gone it takes the second ID
+/// of the next, in the place the notice had, ahead of what was queued behind
+/// it, and the ID it had is left withdrawn. Nothing changes where it holds
+/// other words than were read, where input is kept under the new ID, and
+/// once a turn has it.
+#[tokio::test]
+async fn the_notice_of_a_cut_that_waits_takes_other_words_in_its_place() {
+    let message = queued_input(1);
+    let (first, next, last) = (message.input.as_str(), "and one more", "and a last one");
+    let again =
+        |of: &str| AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(of)).unwrap();
+    let notice = |messages: &[&str]| dure_app::cut_notice_with_messages(messages);
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("reworded-notice.sqlite")).await;
+    let session = &message.interaction_session_id;
+    let waiting = again(message.client_message_id.as_str());
+    let whole = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new(waiting.as_str()).unwrap(),
+        client_message_id: waiting.clone(),
+        input: notice(&[first, next, last]),
+        ..message.clone()
+    };
+    store.enqueue_agent_turn(&whole, None).await.unwrap();
+    let behind = queued_input(2);
+    store.enqueue_agent_turn(&behind, None).await.unwrap();
+    let waits = async || {
+        let mut waits = Vec::new();
+        for input in tail(&store).await.queued_inputs.inputs {
+            let kept = store.inspect_agent_input(session, &input.client_message_id);
+            let kept = kept.await.unwrap().unwrap();
+            waits.push((
+                input.client_message_id.to_string(),
+                kept.intent().input.clone(),
+            ));
+        }
+        waits
+    };
+    let behind = (behind.client_message_id.to_string(), behind.input.clone());
+    let rows = tail(&store).await.rows;
+
+    // Other words than it holds were read: it stays as it is.
+    let shorter = notice(&[first, last]);
+    let reworded = store
+        .reword_waiting_agent_input(session, &waiting, &shorter, (&waiting, first), 130)
+        .await;
+    assert!(!reworded.unwrap());
+    assert_eq!(
+        waits().await,
+        [(waiting.to_string(), whole.input.clone()), behind.clone()]
+    );
+
+    // The second message is deleted: the same input, with the others.
+    let reworded = store
+        .reword_waiting_agent_input(
+            session,
+            &waiting,
+            &whole.input,
+            (&waiting, shorter.as_str()),
+            130,
+        )
+        .await;
+    assert!(reworded.unwrap());
+    assert_eq!(
+        waits().await,
+        [(waiting.to_string(), shorter.clone()), behind.clone()]
+    );
+    assert_eq!(tail(&store).await.rows, rows, "no row changes");
+
+    // Input is kept under the ID it would take: it stays as it is.
+    let kept = AgentClientMessageIdV1::new(behind.0.as_str()).unwrap();
+    let reworded = store
+        .reword_waiting_agent_input(session, &waiting, &shorter, (&kept, last), 135)
+        .await;
+    assert!(!reworded.unwrap());
+    assert_eq!(
+        waits().await,
+        [(waiting.to_string(), shorter.clone()), behind.clone()]
+    );
+
+    // The first is deleted: the last alone, under its own second ID, in the
+    // notice's place.
+    let moved = again("joined-message");
+    let alone = notice(&[last]);
+    let reworded = store
+        .reword_waiting_agent_input(session, &waiting, &shorter, (&moved, alone.as_str()), 140)
+        .await;
+    assert!(reworded.unwrap());
+    assert_eq!(
+        waits().await,
+        [(moved.to_string(), alone.clone()), behind.clone()]
+    );
+    let old = store.inspect_agent_input(session, &waiting).await.unwrap();
+    assert!(matches!(
+        old,
+        Some(AgentInputReceiptV1::Queued { receipt })
+            if receipt.state == AgentQueuedTurnStateV1::Canceled
+    ));
+
+    // A provider is being given it: past changing.
+    let held = store
+        .prepare_queued_agent_turn_with_admission(session, &message.runtime, 150, true, None)
+        .await;
+    held.unwrap().expect("the provider is given the notice");
+    let reworded = store
+        .reword_waiting_agent_input(session, &moved, &alone, (&moved, first), 151)
+        .await;
+    assert!(!reworded.unwrap());
+    let kept = store.inspect_agent_input(session, &moved).await.unwrap();
+    assert_eq!(kept.unwrap().intent().input, alone);
+}
