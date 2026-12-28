@@ -2526,6 +2526,7 @@ async fn agent_spawn_preview_failure(
     // repository changes.
     if code == "agent_spawn_project_not_found"
         || code == workspace_git::AGENT_SPAWN_WORKTREE_BRANCH_EXISTS
+        || code == agent_spawn_preview::SETUP_NEEDS_GIT_FOR_WINDOWS
     {
         return BackendDispatchError::terminal(&code);
     }

@@ -12,17 +12,33 @@ use std::process::Command;
 
 use dure_provider_adapter::managed_environment::{INHERITED_LAUNCH_KEYS, WindowsLaunch};
 use dure_provider_adapter::program_files::starting;
+use hebbian_bounded_process::command_shell;
 use hebbian_bounded_process::windows_job::WindowsJob;
 use tokio::signal::windows::{ctrl_break, ctrl_c};
 
 /// Runs the agent that `arguments` name to its end and returns its exit code.
+/// A setup command runs first, and when it fails its exit code is returned
+/// and the agent doesn't start.
 ///
 /// # Errors
 ///
-/// The arguments are not a launch, or the agent doesn't start.
+/// The arguments are not a launch, Git for Windows is missing for the setup
+/// command, or a program doesn't start.
 pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
     let launch = WindowsLaunch::parse(arguments)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a managed launch"))?;
+    if let Some(script) = launch.setup {
+        let shell = command_shell::resolve(&std::env::current_dir()?, "").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Git for Windows is missing, and the setup command needs it",
+            )
+        })?;
+        let status = run_in_this_console(&mut shell.command(script))?;
+        if status != 0 {
+            return Ok(status);
+        }
+    }
     run_in_this_console(&mut command(&launch)?)
 }
 
