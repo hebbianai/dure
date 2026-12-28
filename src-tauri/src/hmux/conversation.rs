@@ -533,6 +533,7 @@ mod tests {
         use hmux_client::{
             ManagedCreateRequest, ManagedRehostRecipe, ManagedRehostSourceRecipe, PermissionMode,
             MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
         };
         use std::fs;
         use std::path::Path;
@@ -561,6 +562,10 @@ mod tests {
                 vec!["claude".into(), "--resume".into(), "conv-1".into()],
                 24,
                 80,
+            )
+            .unwrap()
+            .with_required_managed_stop_request_version(
+                MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
             )
             .unwrap()
             .with_managed_rehost_recipe(
