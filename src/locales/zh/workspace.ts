@@ -53,6 +53,7 @@ export const workspace: Record<string, string> = {
 	"workspace.paneMenu.hideHint": "保留在 Spaces",
 	"workspace.externalOpen.failed": "无法打开工作区：{error}",
 	"workspace.popout.returnHint": "将窗格还原到原位置并关闭窗口",
+	"workspace.popout.returnPanesToSpace": "将 {count} 个窗格还原到 {space}",
 	"workspace.agentWindow.viewSession": "在大窗口中查看 {provider} 会话",
 	"workspace.externalOpen.opened": "已在 {target} 中打开工作区",
 	"workspace.externalOpen.fileOpened": "已在 {target} 中打开文件",

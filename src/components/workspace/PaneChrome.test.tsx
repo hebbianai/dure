@@ -2849,4 +2849,91 @@ describe("popout Return action in pane header", () => {
     expect(parentPointerDown).not.toHaveBeenCalled();
     expect(parentClick).not.toHaveBeenCalled();
   });
+
+  it("shows one Return per popout window in the top-left pane and names the count and target Space when split", async () => {
+    const previousDesktopId = workspaceRuntimeMocks.desktopId;
+    workspaceRuntimeMocks.desktopId = "popout-1";
+    useStore.setState({
+      spaces: [
+        { id: "main-1", name: "Main" },
+        { id: "popout-1", name: "cmd.exe", kind: "popout", originSpaceId: "main-1" },
+      ],
+    });
+    const onReturn = vi.fn();
+    const roleStore = new TerminalPresentationRoleStore();
+    let dock!: DockviewApi;
+
+    try {
+      render(
+        <WorkspaceRuntimeProvider
+          desktopId="popout-1"
+          active
+          presentationRoleStore={roleStore}
+          commitLayout={() => true}
+          returnPopoutWindow={onReturn}
+        >
+          <DockviewReact
+            components={{ content: () => null }}
+            defaultTabComponent={PaneChrome}
+            onReady={({ api }) => {
+              dock = api;
+            }}
+          />
+        </WorkspaceRuntimeProvider>,
+      );
+
+      act(() => {
+        dock.layout(900, 600);
+        dock.addPanel({ id: "term:first", component: "content" });
+        dock.addPanel({
+          id: "term:second",
+          component: "content",
+          position: { referencePanel: "term:first", direction: "right" },
+        });
+      });
+
+      const first = dock.getPanel("term:first")!;
+      const second = dock.getPanel("term:second")!;
+
+      const firstReturn = within(first.group.element).getByRole("button", {
+        name: t("workspace.popout.returnAction"),
+      });
+      expect(
+        within(second.group.element).queryByRole("button", {
+          name: t("workspace.popout.returnAction"),
+        }),
+      ).toBeNull();
+      expect(await hoverHint(firstReturn)).toBe(
+        t("workspace.popout.returnPanesToSpace", { count: 2, space: "Main" }),
+      );
+
+      // Maximizing the second pane moves the window's single Return onto it.
+      act(() => {
+        second.api.maximize();
+      });
+      const maximizedReturn = within(second.group.element).getByRole("button", {
+        name: t("workspace.popout.returnAction"),
+      });
+      expect(
+        within(first.group.element).queryByRole("button", {
+          name: t("workspace.popout.returnAction"),
+        }),
+      ).toBeNull();
+      expect(await hoverHint(maximizedReturn)).toBe(
+        t("workspace.popout.returnPanesToSpace", { count: 2, space: "Main" }),
+      );
+
+      // Restoring and closing the second pane reverts to the single-pane tooltip.
+      act(() => {
+        dock.exitMaximizedGroup();
+        second.api.close();
+      });
+      const singleReturn = within(first.group.element).getByRole("button", {
+        name: t("workspace.popout.returnAction"),
+      });
+      expect(await hoverHint(singleReturn)).toBe(t("workspace.popout.returnHint"));
+    } finally {
+      workspaceRuntimeMocks.desktopId = previousDesktopId;
+    }
+  });
 });

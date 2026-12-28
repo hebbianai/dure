@@ -53,6 +53,7 @@ export const workspace: Record<string, string> = {
 	"workspace.paneMenu.hideHint": "Permanece em Spaces",
 	"workspace.externalOpen.failed": "Não foi possível abrir o workspace: {error}",
 	"workspace.popout.returnHint": "Retornar os painéis à posição original e fechar",
+	"workspace.popout.returnPanesToSpace": "Retornar {count} painéis para {space}",
 	"workspace.agentWindow.viewSession": "Ver a sessão do {provider} em uma janela grande",
 	"workspace.externalOpen.opened": "Workspace aberto em {target}",
 	"workspace.externalOpen.fileOpened": "Arquivo aberto em {target}",

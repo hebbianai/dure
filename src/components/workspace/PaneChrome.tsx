@@ -118,6 +118,7 @@ import {
   type PaneParams,
   usePaneChromeState,
 } from "@/components/workspace/usePaneChromeState";
+import { usePopoutReturnCount } from "@/components/workspace/usePopoutReturnCount";
 import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 
 /** The agent's glyph slot — AgentActivityGlyph: the provider logo with its
@@ -150,6 +151,11 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
   const desktopId = useWorkspaceRuntimeDesktopId();
   const commitWorkspaceLayout = useWorkspaceDurableLayoutCommit();
   const returnPopoutWindow = useWorkspacePopoutReturn();
+  const returnPopoutCount = usePopoutReturnCount(
+    returnPopoutWindow !== undefined,
+    props.api.id,
+    props.containerApi,
+  );
   const id = props.api.id;
   const component = props.api.component;
   const paneRuntimeId = hmuxPaneHealthId(desktopId, props.api.id);
@@ -190,6 +196,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     projects,
     sshHosts,
     desktopKind,
+    popoutReturnSpaceName,
     spaces,
     project,
     liveCwd,
@@ -218,7 +225,16 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     desktopId,
     paneRuntimeId,
     includeSwitchCandidates: paneMenuOpen || paneContextMenuOpen,
+    includePopoutReturnTarget: returnPopoutCount !== null && returnPopoutCount > 1,
   });
+  const returnPopoutSpace = popoutReturnSpaceName?.trim();
+  const returnPopoutHint =
+    returnPopoutCount !== null && returnPopoutCount > 1 && returnPopoutSpace
+      ? t("workspace.popout.returnPanesToSpace", {
+          count: returnPopoutCount,
+          space: returnPopoutSpace,
+        })
+      : t("workspace.popout.returnHint");
   const paneActionParams: PaneParams | undefined = component === "agent"
     ? {
         agentId: agent?.id,
@@ -697,8 +713,8 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
           had a hand's width of air (owner report 2026-09-13). The ⋯ menu
           carries whatever is folded, and close never folds. */}
       <div data-pane-actions="" className="flex shrink-0 items-center gap-1 pl-2">
-        {returnPopoutWindow && (
-          <Titled title={t("workspace.popout.returnHint")}>
+        {returnPopoutWindow && returnPopoutCount !== null && (
+          <Titled title={returnPopoutHint}>
             <button
               type="button"
               aria-label={t("workspace.popout.returnAction")}
