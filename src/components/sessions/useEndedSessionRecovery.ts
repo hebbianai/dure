@@ -8,6 +8,7 @@ import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
 import { serverSignInTarget } from "@/lib/agents/serverSignIn";
 import {
 	managedAgentAwaitsFirstStart,
+	remoteAgentStartsFreshHere,
 	startAgentFirstSessionInPane,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
 import {
@@ -43,12 +44,9 @@ export interface EndedSessionSurface {
 	readonly close: () => void;
 }
 
-/** The one Resume of an ended Agent, with or without its pane: one whose
- * session was never created starts, as does one that stopped at its provider's
- * sign-in before it had a conversation (#4173), a Chat runs its own Resume, which has no
- * terminal session to bring back (#3631), and any other resumes its exact
- * conversation. Every Resume outside the pane runs it: the end bar, a
- * conversation's About, its Work row and the line above its box (#3407). */
+/** Resume with or without a pane. A never-created session, a sign-in
+ * exit before a conversation, or an app-managed SSH session without one
+ * starts fresh. Chat and existing conversations keep their own identity. */
 export function resumeEndedAgent(
 	agent: Agent,
 	panelId = `agent:${agent.id}`,
@@ -57,7 +55,10 @@ export function resumeEndedAgent(
 		return startAgentFirstSessionInPane(agent.id, panelId);
 	const chat = chatProfileOf(agent);
 	if (chat) return resumeAgentChat(agent.id, chat);
-	if (!managedConversationId(agent) && exitedAtSignIn(useStore.getState(), agent))
+	if (
+		remoteAgentStartsFreshHere(agent) ||
+		(!managedConversationId(agent) && exitedAtSignIn(useStore.getState(), agent))
+	)
 		return recoverExitedManagedConversationPane({ agentId: agent.id, panelId, target: { kind: "fresh" } });
 	return recoverManagedConversationPane(
 		agent.id,

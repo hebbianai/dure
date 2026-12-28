@@ -8,8 +8,6 @@ import { emitTo } from "@tauri-apps/api/event";
 import {
   currentMonitor,
   getCurrentWindow,
-  type Effect,
-  type EffectState,
 } from "@tauri-apps/api/window";
 import { setShellGlass, setTrafficLightDrop } from "@/lib/ipc";
 import { presentationWindowGeometry } from "@/lib/workspace/window/presentationWindowGeometry";
@@ -258,20 +256,6 @@ export const useTrafficLightMetrics = create<{
   right: null,
   setRight: (right) => set((state) => (state.right === right ? state : { right })),
 }));
-
-export const GLASS_WINDOW_NATIVE_OPTIONS = {
-  // macOS가 비활성 창을 활성화하는 첫 클릭도 WKWebView에 전달한다. 이 값이
-  // 없으면 첫 클릭은 창만 key 상태로 만들고 xterm은 두 번째 클릭을 기다린다.
-  acceptFirstMouse: true,
-  // 웹뷰가 투명해야 그 뒤의 effect view가 보인다. 이걸 끄면 WKWebView가 불투명
-  // 배경을 칠해 유리가 통째로 가려진다.
-  transparent: true,
-  windowEffects: {
-    effects: ["menu" as Effect],
-    state: "active" as EffectState,
-    radius: SHELL_CORNER_RADIUS,
-  },
-};
 
 /** 앱의 전체 창을 하나 더 연다(VSCode "새 창"). 같은 UI·같은 데스크탑 목록을
  *  공유하되, 이 창은 지정된 데스크탑을 활성으로 시작한다. 각 창의 활성

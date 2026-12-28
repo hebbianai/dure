@@ -370,7 +370,13 @@ pub(super) async fn annotate(
         .filter(|message| {
             message.author == opened.person
                 && message.deleted_at_ms.is_none()
-                && message.seq > reply.answered
+                && page
+                    .receipts
+                    .iter()
+                    .find(|receipt| receipt.seq == message.seq)
+                    .map_or(message.seq > reply.answered, |receipt| {
+                        receipt.status != dure_team::host::MessageStatus::Answered
+                    })
         })
         .collect();
     if unanswered.is_empty() {
@@ -382,12 +388,23 @@ pub(super) async fn annotate(
         return Ok(());
     }
 
-    let explicit = state.phone_hub.personal_progress.get_unanswered(
-        &opened.organization,
-        &conversation,
-        reply.agent.as_str(),
-        reply.answered,
-    );
+    let explicit = state
+        .phone_hub
+        .personal_progress
+        .get_unanswered(
+            &opened.organization,
+            &conversation,
+            reply.agent.as_str(),
+            unanswered[0].seq.saturating_sub(1),
+        )
+        .filter(|entry| {
+            unanswered.iter().any(|message| {
+                message.seq <= entry.through_seq
+                    && message
+                        .edited_at_ms
+                        .is_none_or(|at| at <= entry.updated_at_ms)
+            })
+        });
     let seqs: Vec<u64> = unanswered.iter().map(|message| message.seq).collect();
     let deliveries = opened
         .message_deliveries(conversation.clone(), seqs)
@@ -464,7 +481,11 @@ async fn read_active_person_turn_progress(
         .filter(|delivery| delivery.agent.as_str() == agent)
         .map(|delivery| mention_ids(&opened.organization, &delivery.id).input_id)
         .collect();
-    if let Some(initial_id) = initial_chat_input_id(state, &agent_id, unanswered).await {
+    if deliveries
+        .iter()
+        .any(|delivery| crate::agent_start::is_note_delivery(&delivery.id))
+        && let Some(initial_id) = initial_chat_input_id(state, &agent_id, unanswered).await
+    {
         input_ids.push(initial_id);
     }
 

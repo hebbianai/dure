@@ -2882,3 +2882,101 @@ async fn late_work_start_refusal() {
 async fn late_work_start_lost() {
     late_work_start(false, true).await;
 }
+
+#[tokio::test]
+async fn revising_a_launched_first_prompt_uses_the_route_and_rejects_its_old_answer() {
+    use dure_team::host::Command;
+    for delete in [false, true] {
+        let start = TerminalStart::held().await;
+        let (opened, home) = personal_ops::opened(&start.state, None).await.unwrap();
+        let conversation: dure_team::id::ResourceId =
+            serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+        team_personal_tests::command(
+            &start.state,
+            None,
+            &Command::Edit {
+                conversation: conversation.clone(),
+                seq: 1,
+                body: "Write  release notes".into(),
+                signed: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(start.delivery().await, DeliveryState::Held);
+        let change = if delete {
+            Command::Delete {
+                conversation: conversation.clone(),
+                seq: 1,
+                signed: None,
+            }
+        } else {
+            Command::Edit {
+                conversation: conversation.clone(),
+                seq: 1,
+                body: "Write new notes".into(),
+                signed: None,
+            }
+        };
+        team_personal_tests::command(&start.state, None, &change)
+            .await
+            .unwrap();
+        let current = opened
+            .message_deliveries(conversation, vec![1])
+            .await
+            .unwrap();
+        assert_eq!(current[0].state, DeliveryState::Pending);
+        assert_eq!(current[0].retracted(), delete);
+        assert!(crate::agent_start::is_note_delivery(
+            current[0]
+                .update
+                .as_ref()
+                .unwrap()
+                .previous
+                .as_ref()
+                .unwrap()
+        ));
+        let run = recorded(&start.state, "terminal-start").await;
+        let before = start.deliverer.requests().len();
+        *start.deliverer.outcomes.lock().unwrap() = [DeliveryOutcome::Succeed].into();
+        start.turns(&[("Write release notes", Some("Old answer"))]);
+        start.report("waiting", "none", 1);
+        start.pass().await;
+        start.pass().await;
+        assert_eq!(start.deliverer.requests().len(), before + 1);
+        assert_eq!(start.delivery().await, DeliveryState::Taken);
+        assert!(
+            !answer(
+                &start.state,
+                &opened,
+                &home,
+                &run.plan.agent_id,
+                &first_turn(&run)
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(start.page().await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_first_prompt_edit_does_not_settle_the_launch() {
+    let start = TerminalStart::held().await;
+    let conversation =
+        serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+    let result = team_personal_tests::command(
+        &start.state,
+        None,
+        &dure_team::host::Command::Edit {
+            conversation,
+            seq: 1,
+            body: String::new(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(result.get("reply").is_none(), "{result}");
+    assert_eq!(start.delivery().await, DeliveryState::Held);
+}

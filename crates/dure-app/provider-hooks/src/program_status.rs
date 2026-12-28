@@ -84,6 +84,45 @@ pub fn menu_row(provider: &str) -> Option<&'static str> {
     (provider == "antigravity").then_some("Keyboard: ")
 }
 
+/// How the menus begin that agy (1.6.4) opens by itself at a usage limit.
+const LIMIT_MENU_TITLES: [&str; 3] = [
+    "Quota limit reached",
+    "Out of AI credits",
+    "Upgrade to keep going",
+];
+
+/// A menu the provider's program draws below its prompt ([`menu_row`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenMenu {
+    /// One the program opened by itself at a usage limit. Escape closes it,
+    /// and the agent stays stopped at its prompt.
+    AtLimit,
+    /// One the person may have opened, or whose title the screen cuts off.
+    Other,
+}
+
+/// The menu `screen` shows open.
+#[must_use]
+pub fn open_menu(provider: &str, screen: &str) -> Option<OpenMenu> {
+    let last_row = menu_row(provider)?;
+    let below_prompt = || {
+        screen
+            .lines()
+            .rev()
+            .take_while(|row| !row.starts_with("───"))
+    };
+    if !below_prompt().any(|row| row.starts_with(last_row)) {
+        return None;
+    }
+    let at_limit =
+        below_prompt().any(|row| LIMIT_MENU_TITLES.iter().any(|title| row.starts_with(title)));
+    Some(if at_limit {
+        OpenMenu::AtLimit
+    } else {
+        OpenMenu::Other
+    })
+}
+
 /// agy accepts successive messages while a command runs, but reports no
 /// new provider step until the command returns. Only the durable Work
 /// sender opts into this queue.
@@ -135,6 +174,32 @@ mod tests {
     fn only_agy_draws_a_known_row_under_its_menus() {
         assert_eq!(menu_row("antigravity"), Some("Keyboard: "));
         assert_eq!(menu_row("claude"), None);
+    }
+
+    #[test]
+    fn only_the_menu_agy_opens_at_a_limit_is_one_of_a_limit() {
+        let rule = "─".repeat(80);
+        let open = |provider: &str, above: &str, below: &str| {
+            open_menu(provider, &format!("{above}\n{rule}\n>\n{rule}\n{below}\n"))
+        };
+        let keys = "Keyboard: ↑/↓ Navigate  enter Select  esc Close";
+        for title in LIMIT_MENU_TITLES {
+            let menu =
+                format!("Antigravity CLI\n{title}  (Google AI Ultra)\n> Add AI credits\n{keys}");
+            assert_eq!(open("antigravity", "", &menu), Some(OpenMenu::AtLimit));
+            assert_eq!(open("claude", "", &menu), None);
+            // An answer that quotes it stands above the prompt.
+            assert_eq!(open("antigravity", &menu, "? for shortcuts"), None);
+            assert_eq!(open("antigravity", "", title), None);
+        }
+        // A pane too short for the title says nothing of a limit.
+        for menu in ["Switch Model\n> Gemini 4 Neon", "> Add AI credits"] {
+            let menu = format!("{menu}\n{keys}");
+            assert_eq!(
+                open("antigravity", "Quota limit reached", &menu),
+                Some(OpenMenu::Other)
+            );
+        }
     }
 
     /// What agy says while it works or asks ends nothing, nor does its error,

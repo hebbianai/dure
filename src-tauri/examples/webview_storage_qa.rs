@@ -77,7 +77,7 @@ fn main() {
             .invoke_handler(tauri::generate_handler![
                 report_window,
                 storage_probe::storage_snapshot,
-                storage_probe::storage_native_peer,
+                storage_probe::storage_peer,
             ])
             .build())
         .invoke_handler(tauri::generate_handler![webview_storage::webview_storage_options])

@@ -1,0 +1,711 @@
+//! Read-only inventory of durable Agent/Project/Conversation facts for
+//! conversation storage measurement and protection (#4898).
+//!
+//! Reads only structural metadata from Dure's SQLite store — never provider
+//! transcript files or message contents.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dure_app::{DomainStoreErrorV1, OperationIdV1};
+use sqlx::{AssertSqlSafe, Row};
+
+use crate::SqliteDomainStore;
+use crate::agent_recovery::UNFINISHED as UNFINISHED_RECOVERY;
+use crate::agent_runtime_close::{EFFECTIVE_CLOSE, transition_follows_close_on};
+use crate::agent_runtime_transition::ACTIVE_TRANSITION;
+use crate::error::map_sqlx;
+
+/// Durable facts from the control-plane store used to attribute provider
+/// conversation files to registered projects and protect conversations still
+/// needed by living/resting agents, schedules, or unfinished handovers.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConversationStorageInventoryV1 {
+    /// Every recorded workspace and checkout root path per `project_id`,
+    /// including historical worktrees whose folders have already been removed.
+    pub project_roots: BTreeMap<String, Vec<String>>,
+    /// Known `(provider_id, conversation_id) -> project_id` associations across
+    /// active and historical managed agents.
+    pub conversation_projects: BTreeMap<(String, String), String>,
+    /// Conversations `(provider_id, conversation_id)` that must never be
+    /// counted as old or offered for removal: living agents, resting agents,
+    /// agents targeted by schedules, and agents with unfinished handovers,
+    /// transitions, recoveries, or at-rest changes.
+    pub protected_conversations: BTreeSet<(String, String)>,
+}
+
+impl SqliteDomainStore {
+    pub async fn conversation_storage_inventory(
+        &self,
+    ) -> Result<ConversationStorageInventoryV1, DomainStoreErrorV1> {
+        let mut inventory = ConversationStorageInventoryV1::default();
+
+        // 1. Project roots: workspaces + historical spawn checkout paths.
+        let workspace_rows = sqlx::query(
+            r#"
+            SELECT project_id, root_path FROM workspaces
+            UNION
+            SELECT w.project_id,
+                   json_extract(r.receipt_json, '$.checkoutRegistration.instance.canonicalPath')
+            FROM agent_spawn_receipts AS r
+            JOIN agents AS a ON a.agent_id = json_extract(r.receipt_json, '$.plan.agentId')
+            JOIN workspaces AS w ON w.workspace_id = a.workspace_id
+            WHERE json_extract(r.receipt_json, '$.checkoutRegistration.instance.canonicalPath') IS NOT NULL
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("conversation_storage_project_roots", error))?;
+        for row in workspace_rows {
+            let project_id: String = row.get(0);
+            let root_path: String = row.get(1);
+            let roots = inventory.project_roots.entry(project_id).or_default();
+            if !roots.contains(&root_path) {
+                roots.push(root_path);
+            }
+        }
+
+        // 2. Non-superseded active transitions (resting / mid-transition):
+        //    reuses `ACTIVE_TRANSITION`, `EFFECTIVE_CLOSE`, and
+        //    `transition_follows_close_on` so a stopped/removed-after-rest
+        //    agent whose effective stopped close supersedes the transition is
+        //    not permanently protected.
+        let candidate_transitions_sql = format!(
+            r#"
+            SELECT t.operation_id,
+                   t.agent_id,
+                   (
+                       SELECT closes.operation_id
+                       FROM agent_runtime_selections AS selections
+                       JOIN agent_runtime_closes AS closes
+                         ON {EFFECTIVE_CLOSE} AND closes.state = 'stopped'
+                       WHERE selections.agent_id = t.agent_id
+                       LIMIT 1
+                   ) AS stopped_close_op_id
+            FROM agent_runtime_transitions AS t
+            WHERE {ACTIVE_TRANSITION}
+              AND t.agent_id NOT IN (
+                  SELECT agent_id FROM agent_runtime_closes
+                  WHERE json_extract(removal_json, '$.completedAtMs') IS NOT NULL
+              )
+            "#
+        );
+        let candidate_transitions = sqlx::query(AssertSqlSafe(candidate_transitions_sql))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("conversation_storage_active_transitions", error))?;
+
+        let mut active_transition_op_ids: BTreeSet<String> = BTreeSet::new();
+        let mut protected_agent_ids: BTreeSet<String> = BTreeSet::new();
+        if !candidate_transitions.is_empty() {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("conversation_storage_transition_lineage", error))?;
+            for row in candidate_transitions {
+                let transition_op_id: String = row.get(0);
+                let agent_id: String = row.get(1);
+                let stopped_close_op_id: Option<String> = row.get(2);
+                let still_active = match stopped_close_op_id {
+                    None => true,
+                    Some(close_op_id) => match (
+                        OperationIdV1::new(transition_op_id.clone()),
+                        OperationIdV1::new(close_op_id),
+                    ) {
+                        (Ok(t_op), Ok(c_op)) => {
+                            transition_follows_close_on(&mut connection, &t_op, &c_op).await?
+                        }
+                        // Fail safe if a stored operation ID is malformed.
+                        _ => true,
+                    },
+                };
+                if still_active {
+                    active_transition_op_ids.insert(transition_op_id);
+                    protected_agent_ids.insert(agent_id);
+                }
+            }
+        }
+
+        // 3. Remaining protected agent IDs: living agents, active handovers,
+        //    unfinished recoveries, pending at-rest changes, non-deleted
+        //    schedules, and pending schedule occurrences.
+        let protected_agents_sql = format!(
+            r#"
+            -- Living agents: open selection with no effective stopped close
+            SELECT selections.agent_id
+            FROM agent_runtime_selections AS selections
+            WHERE NOT EXISTS (
+                SELECT 1 FROM agent_runtime_closes AS closes
+                WHERE {EFFECTIVE_CLOSE} AND closes.state = 'stopped'
+            )
+            AND selections.agent_id NOT IN (
+                SELECT agent_id FROM agent_runtime_closes
+                WHERE json_extract(removal_json, '$.completedAtMs') IS NOT NULL
+            )
+            UNION
+            -- Unfinished compaction / handover
+            SELECT agent_id
+            FROM agent_context_actions
+            WHERE active = 1
+            UNION
+            -- Unfinished recovery (canonical predicate: unstopped and not yet admitted/delivered)
+            SELECT agent_id
+            FROM agent_recoveries
+            WHERE {UNFINISHED_RECOVERY}
+            UNION
+            -- Pending at-rest runtime change
+            SELECT agent_id
+            FROM agent_runtime_at_rest_changes
+            UNION
+            -- Non-deleted schedules targeting an existing agent
+            SELECT json_extract(run_template_json, '$.agentPrompt.agentId')
+            FROM schedules
+            WHERE deleted_at_ms IS NULL
+              AND json_extract(run_template_json, '$.agentPrompt.agentId') IS NOT NULL
+            UNION
+            -- Pending schedule occurrences not yet started for an existing agent
+            SELECT json_extract(run_template_json, '$.agentPrompt.agentId')
+            FROM schedule_occurrences
+            WHERE state = 'pending'
+              AND json_extract(run_template_json, '$.agentPrompt.agentId') IS NOT NULL
+            "#
+        );
+        protected_agent_ids.extend(
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(protected_agents_sql))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|error| map_sqlx("conversation_storage_protected_agents", error))?,
+        );
+
+        // 3. All `(agent_id, project_id, provider_id, conversation_id)` records
+        //    across current bindings, chat sessions, transitions, closes,
+        //    spawns, and active context handovers.
+        let conversation_rows = sqlx::query(
+            r#"
+            WITH agent_conversations(agent_id, provider_id, conversation_id) AS (
+                SELECT s.agent_id,
+                       s.provider_id,
+                       CASE s.interaction_profile
+                           WHEN 'native_cli' THEN b.provider_conversation_id
+                           ELSE i.provider_conversation_ref
+                       END
+                FROM agent_runtime_selections AS s
+                LEFT JOIN session_bindings AS b ON b.agent_id = s.agent_id
+                LEFT JOIN agent_interaction_sessions AS i ON i.agent_id = s.agent_id
+                UNION ALL
+                SELECT b.agent_id, a.provider_id, b.provider_conversation_id
+                FROM session_bindings AS b
+                JOIN agents AS a ON a.agent_id = b.agent_id
+                UNION ALL
+                SELECT i.agent_id, i.provider_id, i.provider_conversation_ref
+                FROM agent_interaction_sessions AS i
+                UNION ALL
+                SELECT t.agent_id,
+                       json_extract(t.record_json, '$.intent.source.providerId'),
+                       COALESCE(
+                           json_extract(t.record_json, '$.intent.sourceAuthority.authority.binding.providerConversationId'),
+                           json_extract(t.record_json, '$.intent.sourceAuthority.binding.providerConversationRef'),
+                           json_extract(t.record_json, '$.intent.providerConversationRef')
+                       )
+                FROM agent_runtime_transitions AS t
+                UNION ALL
+                SELECT t.agent_id,
+                       COALESCE(
+                           json_extract(t.record_json, '$.intent.targetProviderId'),
+                           json_extract(t.record_json, '$.intent.source.providerId')
+                       ),
+                       COALESCE(
+                           json_extract(t.record_json, '$.targetAuthority.authority.binding.providerConversationId'),
+                           json_extract(t.record_json, '$.targetAuthority.binding.providerConversationRef'),
+                           CASE
+                               WHEN json_extract(t.record_json, '$.intent.targetProviderId') IS NULL
+                               THEN json_extract(t.record_json, '$.intent.providerConversationRef')
+                           END
+                       )
+                FROM agent_runtime_transitions AS t
+                UNION ALL
+                SELECT c.agent_id,
+                       json_extract(c.record_json, '$.intent.source.providerId'),
+                       COALESCE(
+                           json_extract(c.record_json, '$.intent.sourceAuthority.authority.binding.providerConversationId'),
+                           json_extract(c.record_json, '$.intent.sourceAuthority.binding.providerConversationRef'),
+                           json_extract(c.record_json, '$.intent.providerConversationRef')
+                       )
+                FROM agent_runtime_closes AS c
+                UNION ALL
+                SELECT json_extract(r.receipt_json, '$.plan.agentId'),
+                       json_extract(r.receipt_json, '$.plan.request.providerId'),
+                       json_extract(r.receipt_json, '$.plan.request.providerConversationRef')
+                FROM agent_spawn_receipts AS r
+                UNION ALL
+                SELECT ctx.agent_id,
+                       COALESCE(s.provider_id, a.provider_id),
+                       json_extract(ctx.record_json, '$.conversation')
+                FROM agent_context_actions AS ctx
+                JOIN agents AS a ON a.agent_id = ctx.agent_id
+                LEFT JOIN agent_runtime_selections AS s ON s.agent_id = ctx.agent_id
+            )
+            SELECT DISTINCT ac.agent_id, w.project_id, ac.provider_id, ac.conversation_id
+            FROM agent_conversations AS ac
+            JOIN agents AS a ON a.agent_id = ac.agent_id
+            JOIN workspaces AS w ON w.workspace_id = a.workspace_id
+            WHERE ac.provider_id IS NOT NULL
+              AND ac.conversation_id IS NOT NULL
+              AND ac.conversation_id != ''
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("conversation_storage_conversations", error))?;
+
+        for row in conversation_rows {
+            let agent_id: String = row.get(0);
+            let project_id: String = row.get(1);
+            let provider_id: String = row.get(2);
+            let conversation_id: String = row.get(3);
+            let key = (provider_id, conversation_id);
+            inventory
+                .conversation_projects
+                .entry(key.clone())
+                .or_insert(project_id);
+            if protected_agent_ids.contains(&agent_id) {
+                inventory.protected_conversations.insert(key);
+            }
+        }
+
+        // Also protect any non-superseded active transition or active handover
+        // conversation whose agent row may no longer be joined or whose
+        // provider came from the record.
+        let extra_protected_sql = format!(
+            r#"
+            SELECT t.operation_id,
+                   json_extract(t.record_json, '$.intent.source.providerId'),
+                   COALESCE(
+                       json_extract(t.record_json, '$.intent.sourceAuthority.authority.binding.providerConversationId'),
+                       json_extract(t.record_json, '$.intent.sourceAuthority.binding.providerConversationRef'),
+                       json_extract(t.record_json, '$.intent.providerConversationRef')
+                   )
+            FROM agent_runtime_transitions AS t
+            WHERE {ACTIVE_TRANSITION}
+            UNION
+            SELECT t.operation_id,
+                   COALESCE(
+                       json_extract(t.record_json, '$.intent.targetProviderId'),
+                       json_extract(t.record_json, '$.intent.source.providerId')
+                   ),
+                   COALESCE(
+                       json_extract(t.record_json, '$.targetAuthority.authority.binding.providerConversationId'),
+                       json_extract(t.record_json, '$.targetAuthority.binding.providerConversationRef'),
+                       CASE
+                           WHEN json_extract(t.record_json, '$.intent.targetProviderId') IS NULL
+                           THEN json_extract(t.record_json, '$.intent.providerConversationRef')
+                       END
+                   )
+            FROM agent_runtime_transitions AS t
+            WHERE {ACTIVE_TRANSITION}
+            UNION
+            SELECT NULL,
+                   COALESCE(s.provider_id, a.provider_id),
+                   json_extract(ctx.record_json, '$.conversation')
+            FROM agent_context_actions AS ctx
+            JOIN agents AS a ON a.agent_id = ctx.agent_id
+            LEFT JOIN agent_runtime_selections AS s ON s.agent_id = ctx.agent_id
+            WHERE ctx.active = 1
+            "#
+        );
+        let extra_protected = sqlx::query(AssertSqlSafe(extra_protected_sql))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("conversation_storage_extra_protected", error))?;
+        for row in extra_protected {
+            let transition_op_id: Option<String> = row.get(0);
+            if let Some(op_id) = transition_op_id
+                && !active_transition_op_ids.contains(&op_id)
+            {
+                continue;
+            }
+            let provider_id: Option<String> = row.get(1);
+            let conversation_id: Option<String> = row.get(2);
+            if let (Some(provider_id), Some(conversation_id)) = (provider_id, conversation_id)
+                && !conversation_id.is_empty()
+            {
+                inventory
+                    .protected_conversations
+                    .insert((provider_id, conversation_id));
+            }
+        }
+
+        Ok(inventory)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dure_app::{
+        AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRecordV1,
+        AgentRuntimeSelectionV1, AgentRuntimeTransitionStore, DomainStore, ProjectIdV1,
+        ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1, ScheduleAgentPromptV1,
+        ScheduleIdV1, SchedulePutRequestV1, ScheduleTargetV1, SessionBindingRecordV1,
+        WorkspaceIdV1, WorkspaceRecordV1,
+    };
+
+    use crate::SqliteDomainStore;
+
+    async fn setup_store() -> (tempfile::TempDir, SqliteDomainStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: ProjectIdV1::new("app").unwrap(),
+                root_path: "/work/app".into(),
+                display_name: "App".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: WorkspaceIdV1::new("ws-1").unwrap(),
+                project_id: ProjectIdV1::new("app").unwrap(),
+                root_path: "/work/app/.worktrees/wt-1".into(),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        (dir, store)
+    }
+
+    async fn seed_native_agent(
+        store: &SqliteDomainStore,
+        agent_id: &str,
+        provider: &str,
+        conversation_id: &str,
+    ) {
+        let id = AgentIdV1::new(agent_id).unwrap();
+        let provider_id = ProviderIdV1::new(provider).unwrap();
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: id.clone(),
+                workspace_id: WorkspaceIdV1::new("ws-1").unwrap(),
+                provider_id: provider_id.clone(),
+                display_name: agent_id.into(),
+                created_at_ms: 10,
+                updated_at_ms: 10,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_session_binding(&SessionBindingRecordV1 {
+                agent_id: id.clone(),
+                runtime_kind_id: dure_app::RuntimeKindIdV1::new("hmux").unwrap(),
+                session_id: format!("session-{agent_id}"),
+                provider_conversation_id: Some(conversation_id.into()),
+                credential_reference_id: None,
+                binding_generation: 1,
+                bound_at_ms: 10,
+            })
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: id,
+                provider_id,
+                interaction_profile: AgentInteractionProfileV1::NativeCli,
+                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                permission_mode: ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 10,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn mark_stopped(store: &SqliteDomainStore, agent_id: &str, provider: &str, conv: &str) {
+        let record_json = serde_json::json!({
+            "intent": {
+                "source": { "providerId": provider, "revision": 1 },
+                "sourceAuthority": { "authority": { "binding": { "providerConversationId": conv } } },
+                "providerConversationRef": conv
+            }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, journal_revision, record_json, created_at_ms, updated_at_ms) \
+             VALUES (?1, ?2, ?3, 'stopped', 2, ?4, 20, 20)",
+        )
+        .bind(format!("close-{agent_id}"))
+        .bind(format!("close-key-{agent_id}"))
+        .bind(agent_id)
+        .bind(record_json)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn inventory_maps_roots_and_protects_living_resting_scheduled_and_handover_conversations()
+    {
+        let (_dir, store) = setup_store().await;
+
+        seed_native_agent(&store, "agent-living", "claude", "conv-living").await;
+        seed_native_agent(&store, "agent-ended", "codex", "conv-ended").await;
+        mark_stopped(&store, "agent-ended", "codex", "conv-ended").await;
+
+        // A truly resting agent has an active `source_stopped` transition and
+        // NO effective close superseding it.
+        seed_native_agent(&store, "agent-resting", "claude", "conv-resting").await;
+        let resting_json = serde_json::json!({
+            "intent": {
+                "source": { "providerId": "claude", "revision": 1 },
+                "sourceAuthority": { "authority": { "binding": { "providerConversationId": "conv-resting" } } },
+                "providerConversationRef": "conv-resting"
+            },
+            "deferredTarget": { "state": "waiting" }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, state, journal_revision, record_json, created_at_ms, updated_at_ms) \
+             VALUES ('tr-rest', 'tr-rest-key', 'agent-resting', 'source_stopped', 1, ?1, 30, 30)",
+        )
+        .bind(resting_json)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        // An agent that rested and was later stopped has BOTH an old
+        // `source_stopped` transition AND an effective stopped close that is
+        // NOT a predecessor of the transition: it is Closed, not protected.
+        seed_native_agent(
+            &store,
+            "agent-stopped-after-rest",
+            "claude",
+            "conv-stopped-after-rest",
+        )
+        .await;
+        let old_rest_json = serde_json::json!({
+            "intent": {
+                "source": { "providerId": "claude", "revision": 1 },
+                "sourceAuthority": { "authority": { "binding": { "providerConversationId": "conv-stopped-after-rest" } } },
+                "providerConversationRef": "conv-stopped-after-rest"
+            },
+            "deferredTarget": { "state": "waiting" }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, state, journal_revision, record_json, created_at_ms, updated_at_ms) \
+             VALUES ('tr-old-rest', 'tr-old-rest-key', 'agent-stopped-after-rest', 'source_stopped', 1, ?1, 30, 30)",
+        )
+        .bind(old_rest_json)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        mark_stopped(
+            &store,
+            "agent-stopped-after-rest",
+            "claude",
+            "conv-stopped-after-rest",
+        )
+        .await;
+
+        // An agent resumed AFTER a close has a transition whose
+        // `predecessorOperationId` names the effective close: it IS protected.
+        seed_native_agent(
+            &store,
+            "agent-resumed-after-close",
+            "claude",
+            "conv-resumed",
+        )
+        .await;
+        mark_stopped(
+            &store,
+            "agent-resumed-after-close",
+            "claude",
+            "conv-resumed",
+        )
+        .await;
+        let resumed_json = serde_json::json!({
+            "predecessorOperationId": "close-agent-resumed-after-close",
+            "intent": {
+                "source": { "providerId": "claude", "revision": 1 },
+                "sourceAuthority": { "authority": { "binding": { "providerConversationId": "conv-resumed" } } },
+                "providerConversationRef": "conv-resumed"
+            }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, state, journal_revision, record_json, created_at_ms, updated_at_ms) \
+             VALUES ('tr-resume', 'tr-resume-key', 'agent-resumed-after-close', 'admitted', 1, ?1, 35, 35)",
+        )
+        .bind(resumed_json)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        seed_native_agent(&store, "agent-scheduled", "claude", "conv-scheduled").await;
+        mark_stopped(&store, "agent-scheduled", "claude", "conv-scheduled").await;
+        store
+            .put_schedule(
+                &SchedulePutRequestV1 {
+                    schema_version: 1,
+                    idempotency_key: "sched-put-1".into(),
+                    schedule_id: ScheduleIdV1::new("sched-1").unwrap(),
+                    expected_revision: 0,
+                    name: "Check in".into(),
+                    enabled: true,
+                    expression: "0 9 * * *".into(),
+                    timezone: "UTC".into(),
+                    target: ScheduleTargetV1::AgentPrompt(ScheduleAgentPromptV1 {
+                        agent_id: AgentIdV1::new("agent-scheduled").unwrap(),
+                        prompt: "Status?".into(),
+                    }),
+                },
+                40,
+            )
+            .await
+            .unwrap();
+
+        seed_native_agent(&store, "agent-handover", "claude", "conv-handover-current").await;
+        mark_stopped(&store, "agent-handover", "claude", "conv-handover-current").await;
+        let ctx_json = serde_json::json!({
+            "conversation": "conv-handover-old"
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO agent_context_actions (agent_id, input_id, asked_at_ms, active, record_json) \
+             VALUES ('agent-handover', 'in-1', 50, 1, ?1)",
+        )
+        .bind(ctx_json)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        // An ended agent with a finished (delivered) recovery and a finished
+        // ('started') occurrence of a deleted schedule must NOT stay protected.
+        seed_native_agent(&store, "agent-finished", "codex", "conv-finished").await;
+        mark_stopped(&store, "agent-finished", "codex", "conv-finished").await;
+        let finished_recovery = serde_json::json!({
+            "continuation": { "state": "delivered" }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO agent_recoveries (attempt_id, agent_id, record_json) \
+             VALUES ('rec-done', 'agent-finished', ?1)",
+        )
+        .bind(finished_recovery)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        let deleted_template = serde_json::json!({
+            "agentPrompt": { "agentId": "agent-finished", "prompt": "Old check" }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO schedules (schedule_id, schema_version, revision, name, enabled, expression, timezone, run_template_json, created_at_ms, updated_at_ms, deleted_at_ms) \
+             VALUES ('sched-del', 1, 1, 'Deleted', 0, '0 9 * * *', 'UTC', ?1, 10, 20, 25)",
+        )
+        .bind(&deleted_template)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO schedule_occurrences (idempotency_key, schedule_id, scheduled_for_ms, schema_version, schedule_revision, run_template_json, state, operation_id, created_at_ms, updated_at_ms) \
+             VALUES ('occ-done', 'sched-del', 60000, 1, 1, ?1, 'started', 'op-done', 15, 16)",
+        )
+        .bind(&deleted_template)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        // A pending occurrence protects its agent even if the schedule was deleted.
+        seed_native_agent(&store, "agent-pending-occ", "codex", "conv-pending-occ").await;
+        mark_stopped(&store, "agent-pending-occ", "codex", "conv-pending-occ").await;
+        let pending_template = serde_json::json!({
+            "agentPrompt": { "agentId": "agent-pending-occ", "prompt": "Queued" }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO schedule_occurrences (idempotency_key, schedule_id, scheduled_for_ms, schema_version, schedule_revision, run_template_json, state, created_at_ms, updated_at_ms) \
+             VALUES ('occ-pending', 'sched-del', 120000, 1, 1, ?1, 'pending', 15, 16)",
+        )
+        .bind(&pending_template)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        let inventory = store.conversation_storage_inventory().await.unwrap();
+        assert_eq!(
+            inventory.project_roots.get("app"),
+            Some(&vec!["/work/app/.worktrees/wt-1".to_owned()])
+        );
+        assert_eq!(
+            inventory
+                .conversation_projects
+                .get(&("codex".into(), "conv-ended".into()))
+                .map(String::as_str),
+            Some("app")
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-living".into()))
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-resting".into()))
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-scheduled".into()))
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-handover-current".into()))
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-handover-old".into()))
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("codex".into(), "conv-pending-occ".into()))
+        );
+        assert!(
+            inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-resumed".into())),
+            "a transition whose predecessorOperationId follows an effective close stays protected"
+        );
+        assert!(
+            !inventory
+                .protected_conversations
+                .contains(&("claude".into(), "conv-stopped-after-rest".into())),
+            "an agent stopped after resting is closed and must not stay protected forever"
+        );
+        assert!(
+            !inventory
+                .protected_conversations
+                .contains(&("codex".into(), "conv-ended".into())),
+            "a stopped agent without rest, schedule, or handover is not protected"
+        );
+        assert!(
+            !inventory
+                .protected_conversations
+                .contains(&("codex".into(), "conv-finished".into())),
+            "a finished recovery and started occurrence of a deleted schedule do not protect an ended agent"
+        );
+    }
+}

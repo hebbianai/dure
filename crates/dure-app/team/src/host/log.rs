@@ -209,6 +209,7 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         | Change::Alert(_)
         | Change::SetManagers { .. }
         | Change::AddDelivery(_)
+        | Change::ReviseDelivery(_)
         | Change::SettleDelivery { .. }
         | Change::SetLimit { .. }
         | Change::Count { .. }
