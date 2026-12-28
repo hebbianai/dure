@@ -166,6 +166,48 @@ fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
 }
 
 #[test]
+fn reclaim_keeps_the_whole_checkout_when_a_directory_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repository = Repository::new();
+    let checkout = repository.finished_checkout("unreadable");
+    let candidate = offered(&repository, "unreadable");
+    assert_eq!(candidate.hold, None);
+
+    fs::write(checkout.join(".gitignore"), "target/\n").unwrap();
+    git(&checkout, &["add", ".gitignore"]);
+    git(&checkout, &["commit", "-m", "ignore build output"]);
+    let nested = checkout.join("target/private");
+    fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "-b", "main"]);
+    let permissions = fs::metadata(&nested).unwrap().permissions();
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&nested).is_ok() {
+        // Privileged test runners can still read a mode-000 directory.
+        fs::set_permissions(&nested, permissions).unwrap();
+        return;
+    }
+    let scanned = offered(&repository, "unreadable");
+    let outcome = reclaim_checkout(&repository.root, &candidate.instance, &[], &[]);
+    fs::set_permissions(&nested, permissions).unwrap();
+
+    assert!(
+        checkout.join("tracked.txt").exists(),
+        "a partial removal lost a tracked file: {outcome:?}"
+    );
+    assert_eq!(scanned.hold, Some(GitCheckoutReclaimHold::Unavailable));
+    assert_eq!(scanned.size_bytes, None);
+    assert_eq!(
+        outcome,
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::Unavailable,
+            ignored_files: None,
+        }
+    );
+    assert!(nested.join(".git").is_dir());
+}
+
+#[test]
 fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
     let repository = Repository::new();
     let outer = repository.finished_checkout("outer");
