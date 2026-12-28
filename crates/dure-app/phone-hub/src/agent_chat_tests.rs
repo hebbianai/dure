@@ -1159,6 +1159,7 @@ fn details_leaves_a_finished_answer_for_this_phone_but_viewing_chat_quiets_it() 
         agent_id: "agent-1".into(),
         before: None,
         limit: Some(60),
+        person_views: None,
     };
     let answer = details_reply(hub.ask(details_request(BOX_ID, "agent-1")));
     assert!(quiet().is_empty());
@@ -1361,6 +1362,7 @@ fn context_usage_is_absent_for_a_released_phone_asking_for_sixty_rows() {
         agent_id: "agent-1".into(),
         before: None,
         limit: Some(60),
+        person_views: None,
     };
     let frame = answer_request(
         Some(&chats(&backend)),
