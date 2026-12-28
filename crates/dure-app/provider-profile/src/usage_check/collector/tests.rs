@@ -286,9 +286,10 @@ async fn an_agents_unexplained_error_is_checked_soon_and_agents_share_it() {
         std::fs::remove_file(&hold).unwrap();
         read(7).await;
     };
+    let signals = [accounts.signals()];
     tokio::time::timeout(Duration::from_secs(20), async {
         tokio::select! {
-            () = accounts.run(&[accounts.signals()]) => unreachable!("runs on"),
+            () = accounts.run(&signals) => unreachable!("runs on"),
             () = steps => {}
         }
     })
