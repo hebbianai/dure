@@ -457,7 +457,8 @@ export function QuickMessageBox({
 				action={
 					<ChatComposerSendButton
 						label={t("agents.chat.send")}
-						disabled={readOnly || waits || holds || (!mirror.body.trim() && chips.length === 0)}
+						disabled={readOnly || waits || holds}
+						empty={!mirror.body.trim() && chips.length === 0}
 					/>
 				}
 			/>

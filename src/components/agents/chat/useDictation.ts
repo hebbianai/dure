@@ -1,6 +1,6 @@
 // The composer's dictation wiring: which step dictation is at, and the
 // calls that move it on. What reads the speech is the provider's business.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
 	type DictationProvider,
 	type DictationStatus,
@@ -165,7 +165,7 @@ export function useDictation({
 		});
 	}, [provider, run, finish, release]);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!held || locked) return;
 		setHeld("");
 		deliver.current(held);
@@ -176,6 +176,7 @@ export function useDictation({
 	}, [provider, failed]);
 
 	const cancel = useCallback(() => {
+		setHeld("");
 		if (current.current === "asking") setPhase("idle");
 		leave.current?.();
 		release();
@@ -198,8 +199,12 @@ export function useDictation({
 	useEffect(() => {
 		if (phase !== "downloading" && phase !== "listening") return;
 		let live = true;
+		let pending = false;
 		const read = async () => {
-			const next = await provider.status().catch(() => null);
+			if (pending) return;
+			pending = true;
+			const next = await provider.status(turn.current || undefined).catch(() => null);
+			pending = false;
 			// Its words may be on their way to being read since this was asked.
 			if (!live || !next || (phase === "listening" && !turn.current)) return;
 			setStatus(next);
@@ -240,8 +245,8 @@ export function useDictation({
 	}, [release]);
 
 	const open = phase === "opening" || phase === "listening";
-	const cancellable = open || phase === "reading";
-	return { available: provider.available(), phase, open, cancellable, slow, status, toggle, download, cancel };
+	const cancellable = open || phase === "reading" || !!held;
+	return { available: provider.available(), phase: held ? "reading" : phase, open, cancellable, slow, status, toggle, download, cancel };
 }
 
 /** Its own among all composers of all windows. */

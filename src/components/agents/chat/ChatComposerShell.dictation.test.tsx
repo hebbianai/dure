@@ -7,6 +7,7 @@ import { t } from "@/lib/i18n";
 
 const ipc = vi.hoisted(() => ({
 	recording: null as number | null,
+	words: null as { settled: string; provisional: string } | null,
 	ended: null as "full" | "gone" | null,
 	calls: [] as string[],
 	/** What the reading waits for. */
@@ -14,7 +15,8 @@ const ipc = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/ipc/dictation", () => ({
-	dictationStatus: async () => ({
+	dictationStatus: async (turn?: number) => ({
+		words: turn === ipc.recording ? ipc.words : null,
 		model: "ready",
 		modelBytes: 1,
 		onGraphicsChip: true,
@@ -41,14 +43,15 @@ vi.mock("@/lib/ipc/dictation", () => ({
 	},
 }));
 
-function Composer({ onKeyDown }: { onKeyDown?: () => void }) {
+function Composer({ onKeyDown, sent }: { onKeyDown?: () => void; sent?: (draft: string) => void }) {
 	const [draft, setDraft] = useState("");
 	return (
 		<ChatComposerShell
 			floating
-			onSubmit={() => {}}
+			onSubmit={() => sent?.(draft)}
+			header={<span>notes.pdf</span>}
 			input={{ value: draft, onValueChange: setDraft, onKeyDown }}
-			action={<ChatComposerSendButton disabled={false} />}
+			action={<ChatComposerSendButton disabled={false} empty={!draft} />}
 		/>
 	);
 }
@@ -66,6 +69,7 @@ describe("the composer's microphone", () => {
 		vi.useFakeTimers();
 		ipc.recording = null;
 		ipc.ended = null;
+		ipc.words = null;
 		ipc.calls = [];
 		ipc.read = Promise.resolve();
 	});
@@ -79,6 +83,90 @@ describe("the composer's microphone", () => {
 	it("is not in a page with no app behind it", () => {
 		render(<Composer />);
 		expect(microphone()).toBeNull();
+	});
+
+	it("replaces the guess at the cursor, announces only new settled phrases and keeps the attachment", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		fireEvent.change(draft(), { target: { value: "먼저 다음" } });
+		draft().setSelectionRange(2, 2);
+		ipc.words = { settled: "", provisional: "미리" };
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(draft().value).toBe("먼저 미리 다음");
+		expect(screen.getByText(" 미리", { exact: false }).classList.contains("text-muted-foreground")).toBe(true);
+		expect(screen.getAllByRole("status").some((el) => el.textContent?.includes("미리"))).toBe(false);
+		draft().setSelectionRange(0, 0);
+		ipc.words = { settled: "테스트", provisional: "돌려" };
+		await act(async () => vi.advanceTimersByTimeAsync(120));
+		expect(draft().value).toBe("먼저 테스트 돌려 다음");
+		expect(draft().selectionStart).toBe(0);
+		expect(screen.getAllByRole("status").some((el) => el.textContent === "테스트")).toBe(true);
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(draft().value).toBe("먼저 테스트 돌려줘 다음");
+		expect(draft().selectionStart).toBe(0);
+		expect(screen.getByText("notes.pdf")).toBeTruthy();
+	});
+
+	it("removes only the dictation when Escape interrupts a requested send", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		render(<Composer sent={sent} />);
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		ipc.words = { settled: "테스트", provisional: "돌려" };
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.change(draft(), { target: { value: "테스트 돌려 keep" } });
+		fireEvent.keyDown(draft(), { key: "Enter" });
+		await settle();
+		expect(ipc.calls).toEqual(["start", "finish"]);
+		fireEvent.keyDown(draft(), { key: "Escape" });
+		await settle();
+		finish();
+		await settle();
+		expect(sent).not.toHaveBeenCalled();
+		expect(draft().value).toBe(" keep");
+		expect(screen.getByText("notes.pdf")).toBeTruthy();
+	});
+
+	it("sends once through the latest draft after the last words, even from an empty draft", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		render(<Composer sent={sent} />);
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		const send = screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		expect(send.disabled).toBe(true);
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(send.disabled).toBe(false);
+		fireEvent.click(send);
+		fireEvent.keyDown(draft(), { key: "Enter" });
+		await settle();
+		expect(ipc.calls).toEqual(["start", "finish"]);
+		expect(sent).not.toHaveBeenCalled();
+		fireEvent.change(draft(), { target: { value: "please" } });
+		finish();
+		await settle();
+		expect(sent.mock.calls).toEqual([["please 테스트 돌려줘"]]);
+	});
+
+	it("defers new guesses while the input method composes", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.compositionStart(draft());
+		fireEvent.change(draft(), { target: { value: "말" } });
+		ipc.words = { settled: "", provisional: "테스트" };
+		await act(async () => vi.advanceTimersByTimeAsync(120));
+		expect(draft().value).toBe("말");
+		fireEvent.keyDown(draft(), { key: "Escape", isComposing: true });
+		fireEvent.compositionEnd(draft());
+		await settle();
+		expect(draft().value).toBe("말 테스트");
 	});
 
 	it("adds what was said to what was typed while it listened", async () => {

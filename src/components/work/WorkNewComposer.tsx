@@ -826,11 +826,8 @@ function NewComposer({
 										? t("common.retry")
 										: undefined
 						}
-						disabled={
-							cannotStart ||
-							draft.sending ||
-							(!shown.body.trim() && !shown.files.length)
-						}
+						disabled={cannotStart || draft.sending}
+						empty={!shown.body.trim() && !shown.files.length}
 					/>
 				}
 			/>

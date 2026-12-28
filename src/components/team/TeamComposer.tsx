@@ -513,7 +513,7 @@ export function MessageComposer({
 				</>
 			}
 			action={
-				<ChatComposerSendButton disabled={sending || (!draft.trim() && files.length === 0)} />
+				<ChatComposerSendButton disabled={sending} empty={!draft.trim() && files.length === 0} />
 			}
 		/>
 	);

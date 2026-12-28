@@ -123,7 +123,8 @@ export function NativeAgentChatComposer({
 		current,
 		attachmentError,
 		setAttachmentError,
-		sendable,
+		canSend,
+		empty,
 	} = send;
 	const draft = chatDraft.draft.text;
 	const attachments = usePromptAttachments({
@@ -195,7 +196,7 @@ export function NativeAgentChatComposer({
 										type="button"
 										size="xs"
 										variant="outline"
-										disabled={!sendable}
+										disabled={!canSend || empty}
 										onClick={() => void submit()}
 									>
 										{t("common.retry")}
@@ -284,7 +285,7 @@ export function NativeAgentChatComposer({
 					)}
 				</>
 			}
-			action={<ChatComposerSendButton disabled={!sendable} />}
+			action={<ChatComposerSendButton disabled={!canSend} empty={empty} />}
 		/>
 	);
 }

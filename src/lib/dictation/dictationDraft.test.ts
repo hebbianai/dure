@@ -1,0 +1,37 @@
+import { describe, expect, it } from "vitest";
+import { discardDictation, draftText, editDictation, followDictation, typedDraft, typedText } from "./dictationDraft";
+
+const caret = (at: number) => ({ start: at, end: at });
+
+describe("speech in a draft", () => {
+	it("replaces a guess at the original cursor even after a move, then follows the new cursor", () => {
+		const first = followDictation(typedDraft("🚲 south"), { settled: "", provisional: "east" }, caret(2));
+		expect(draftText(first.draft.parts)).toBe("🚲 east south");
+		expect(first.selection).toEqual(caret(7));
+		const settled = followDictation(first.draft, { settled: "west", provisional: "" }, caret(0));
+		expect(draftText(settled.draft.parts)).toBe("🚲 west south");
+		expect(settled.selection).toEqual(caret(0));
+		const next = followDictation(settled.draft, { settled: "west north", provisional: "" }, caret(0));
+		expect(draftText(next.draft.parts)).toBe("north 🚲 west south");
+		expect(next.added).toBe("north");
+		expect(typedText(next.draft.parts)).toBe("🚲 south");
+	});
+
+	it("keeps typed edits on both sides and inside the dictated words on Escape", () => {
+		const first = followDictation(typedDraft("a b"), { settled: "one", provisional: "two" }, caret(1));
+		const typed = editDictation(first.draft, "a o!ne two b", 4);
+		const more = editDictation(typed, "a o!ne two bc", 13);
+		expect(typedText(more.parts)).toBe("a! bc");
+		expect(discardDictation(more, { start: 4, end: 13 })).toEqual({ start: 2, end: 5 });
+		const last = followDictation(more, { settled: "one three", provisional: "" }, caret(13));
+		expect(draftText(last.draft.parts)).toBe("a o!ne three bc");
+	});
+
+	it("uses the caret to disambiguate an identical typed copy and a deletion", () => {
+		const first = followDictation(typedDraft(""), { settled: "go", provisional: "" }, caret(0));
+		const typed = editDictation(first.draft, "gogo", 2);
+		const erased = editDictation(typed, "go", 2);
+		expect(typedText(erased.parts)).toBe("go");
+		expect(draftText(followDictation(erased, { settled: "go", provisional: "" }, caret(2)).draft.parts)).toBe("go");
+	});
+});
