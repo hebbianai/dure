@@ -141,7 +141,7 @@ async fn missed_word_to_continue_shows_and_can_be_sent_again() {
         retry.operation = "agent_runtime.native.input".into();
         retry.expected.required_capabilities.clear();
         retry.body = json!({"schemaVersion": 1, "agentId": "coordinator-1",
-            "expectedSelectionRevision": 2, "expectedTerminalEpoch": "worker-terminal",
+            "expectedSelectionRevision": 2, "expectedTerminalEpoch": "switched-terminal",
             "retryScheduleNoticeRevision": receipt["turnNotice"]["revision"]});
         dispatch(&state, &retry).await.unwrap();
         assert_eq!(
