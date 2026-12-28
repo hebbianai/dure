@@ -492,27 +492,119 @@ async fn a_conversation_back_from_a_terminal_adds_only_the_turns_that_ran_there(
     }
 }
 
-/// A history past the bound shows its newest turns behind a boundary.
-#[test]
-fn a_long_history_opens_with_its_newest_turns() {
-    let turns = MAX_AGENT_HISTORY_ITEMS_V1 / 4 + 10;
-    let replay: Vec<Value> = (0..turns)
-        .flat_map(|turn| {
-            [
-                prompted(&format!("Prompt {turn}")),
-                reply(&format!("step-{turn}"), "Done"),
-            ]
+/// What an attach adds to `rows` for `replay`, in words.
+fn added(replay: &[Value], rows: &[AgentTimelineRowV1]) -> Vec<String> {
+    let timeline = HydratedTimeline {
+        rows: rows.to_vec(),
+        ..HydratedTimeline::default()
+    };
+    replayed(replay, &timeline)
+        .iter()
+        .filter_map(|row| match &row.body {
+            AgentTimelineItemBodyV1::Message { markdown, .. } => Some(markdown.clone()),
+            _ => None,
         })
-        .map(|shown| update(&shown)["params"].clone())
-        .collect();
-    let empty = HydratedTimeline::default();
-    let rows = history::missing_rows(SESSION, replay.iter(), &empty, 1).unwrap();
-    assert!(rows.len() <= MAX_AGENT_HISTORY_ITEMS_V1, "{}", rows.len());
-    assert_eq!(rows[0].body, AgentTimelineItemBodyV1::history_window(None));
-    let newest = format!("Prompt {}", turns - 1);
-    assert!(rows.iter().any(
-        |row| matches!(&row.body, AgentTimelineItemBodyV1::Message { markdown, .. } if *markdown == newest)
-    ));
+        .collect()
+}
+
+fn replayed(replay: &[Value], timeline: &HydratedTimeline) -> Vec<AgentTimelineItemDraftV1> {
+    let replay: Vec<Value> = replay.iter().map(|u| update(u)["params"].clone()).collect();
+    let agent = AgentIdV1::new("agent-1").unwrap();
+    history::missing_rows(SESSION, &agent, replay.iter(), timeline, 1).unwrap()
+}
+
+/// Row `sequence` of the timeline, in Chat turn `turn`.
+fn held(sequence: i64, turn: &str, body: AgentTimelineItemBodyV1) -> AgentTimelineRowV1 {
+    let context = TurnContext {
+        turn_id: AgentTurnIdV1::new(turn).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(turn).unwrap(),
+    };
+    let key = format!("row:{sequence}");
+    row_at(
+        sequence,
+        item(SESSION, &key, Some(&context), body, 1).unwrap(),
+    )
+}
+
+fn row_at(sequence: i64, item: AgentTimelineItemDraftV1) -> AgentTimelineRowV1 {
+    let epoch = AgentTimelineEpochV1::new("epoch-1").unwrap();
+    AgentTimelineRowV1 {
+        cursor: AgentTimelineCursorV1 { epoch, sequence },
+        item,
+    }
+}
+
+fn sent(text: &str) -> AgentTimelineItemBodyV1 {
+    AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::User,
+        markdown: text.into(),
+    }
+}
+
+/// Chat turns that left no reply are known by what Dure sent, in order,
+/// however the timeline's pages were read.
+#[test]
+fn a_chat_turn_without_a_reply_is_known_by_its_prompt() {
+    let goal = AgentTimelineItemBodyV1::GoalContinuation {
+        objective: "Ship it".into(),
+        goal_revision: 3,
+    };
+    let agent = AgentIdV1::new("agent-1").unwrap();
+    let goal_input = crate::agent_goal::continuation_input(&agent, 3, "Ship it");
+    let replay = [
+        prompted("continue"),
+        prompted(&goal_input),
+        failure("step-2", "Busy"),
+        prompted("fix X"),
+        reply("step-4", "Fixed"),
+        prompted("continue"),
+        reply("step-6", "Went on"),
+    ];
+    // The newest page first.
+    let rows = [held(9, "goal", goal), held(1, "first", sent("continue"))];
+    let terminal = ["fix X", "Fixed", "continue", "Went on"];
+    assert_eq!(added(&replay, &rows), terminal);
+}
+
+/// agy replays a stopped prompt with nothing after it: it is a turn of its
+/// own, not the start of the next one.
+#[test]
+fn a_stopped_prompt_stays_apart_from_the_next() {
+    let replay = [
+        prompted("Stopped"),
+        prompted("Next"),
+        reply("step-2", "Done"),
+    ];
+    let rows = [held(1, "stopped", sent("Stopped"))];
+    assert_eq!(added(&replay, &rows), ["Next", "Done"]);
+    let first = replayed(&replay[..1], &HydratedTimeline::default());
+    let imported: Vec<_> = (1..).zip(first).map(|(at, row)| row_at(at, row)).collect();
+    assert_eq!(added(&replay, &imported), ["Next", "Done"]);
+}
+
+/// A message the agent never received, sent again in a terminal, ran there.
+#[test]
+fn a_lost_prompt_hides_no_turn_with_the_same_words() {
+    let lost = AgentTimelineItemBodyV1::Error {
+        code: "provider_error".into(),
+        message: LOST_WORDS.into(),
+    };
+    let rows = [held(1, "lost", sent("Go")), held(2, "lost", lost)];
+    let replay = [prompted("Go"), reply("step-1", "Gone")];
+    assert_eq!(added(&replay, &rows), ["Go", "Gone"]);
+}
+
+/// The next attach goes on with an import that was cut off inside a turn, and
+/// adds nothing to a whole one. A NUL stops neither.
+#[test]
+fn an_import_that_was_cut_off_goes_on() {
+    let replay = [prompted("G\0o"), reply("step-1", "Go\0ne")];
+    let rows = replayed(&replay, &HydratedTimeline::default());
+    let all: Vec<_> = (1..).zip(rows).map(|(at, row)| row_at(at, row)).collect();
+    assert_eq!(added(&replay, &all), Vec::<String>::new());
+    let words = ["G\u{FFFD}o", "Go\u{FFFD}ne"];
+    assert_eq!(added(&replay, &all[..2]), words);
+    assert!(history::is_replayed(all[0].item.turn_id.as_ref().unwrap()));
 }
 
 /// The message agy 1.6.4 ends a failed turn with, whole in one chunk.

@@ -125,12 +125,10 @@ pub(crate) async fn settle_stopped(
     Ok(true)
 }
 
-fn continuation_input(goal: &AgentGoalRecordV1) -> String {
+/// What the agent is sent to go on with its goal.
+pub(crate) fn continuation_input(agent: &AgentIdV1, revision: u64, objective: &str) -> String {
     format!(
         "Dure is continuing the explicit goal for agent {agent}, revision {revision}. This is an automatic continuation, not a new human message.\n\nUpper goal supplied by the user:\n{objective}\n\nContinue toward that goal using the current conversation and available tools. Inspect authoritative current work and newly discovered problems, choose the next useful action within the goal, and explain the choice and evidence in the conversation. Do not require a human to select every next task. Compatible directions from all teammates have equal standing; ask only about actual missing information or conflicting directions, and keep independent work moving. Existing permissions and decisions remain in effect. A failed tool action is a result to assess, not a reason to replay it blindly.\n\nUse agent_goal_get and agent_goal_put (or dure goal) to inspect and update this goal. Keep it active while useful work remains. Pause when the goal truly needs human input or a later observation; do not repeatedly ask the same question. Mark it complete only after verifying the full requested outcome. Goal updates require the latest revision so an older conclusion cannot replace a teammate's changed objective. Report actual progress and material limitations naturally; this control text does not need to be repeated.",
-        agent = goal.agent_id,
-        revision = goal.revision,
-        objective = goal.objective
     )
 }
 
@@ -187,7 +185,7 @@ pub(crate) async fn advance(
             turn_id: AgentTurnIdV1::new(key.clone()).map_err(|_| "agent_goal_request_invalid")?,
             client_message_id: AgentClientMessageIdV1::new(key)
                 .map_err(|_| "agent_goal_request_invalid")?,
-            input: continuation_input(goal),
+            input: continuation_input(&goal.agent_id, goal.revision, &goal.objective),
             requested_at_ms: now_ms().map_err(|_| "agent_goal_clock_unavailable")?,
         },
     };

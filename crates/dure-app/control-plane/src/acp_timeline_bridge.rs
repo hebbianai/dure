@@ -194,7 +194,9 @@ where
     let reported = apply_settings(&client, &session, &opened, settings).await?;
     let journal = ProviderTimelineJournal::new(Arc::clone(&service), binding).await?;
     let existing = journal.existing_rows().await?;
-    let active = existing.active_turn.as_ref().map(|turn| TurnContext {
+    let active = existing.active_turn.as_ref();
+    let active = active.filter(|turn| !history::is_replayed(&turn.turn_id));
+    let active = active.map(|turn| TurnContext {
         turn_id: turn.turn_id.clone(),
         client_message_id: turn.client_message_id.clone(),
     });
@@ -244,7 +246,8 @@ where
                 event.sequence <= replayed_through && event.method == "session/update"
             });
             let replay = replay.map(|event| &event.params);
-            let rows = history::missing_rows(&session, replay, &existing, now_ms()?)?;
+            let rows =
+                history::missing_rows(&session, &binding.agent_id, replay, &existing, now_ms()?)?;
             bridge.journal.append_once(rows).await?;
         }
         // Only a turn that reached the agent ran while nobody listened.
@@ -428,11 +431,13 @@ async fn prompt_status(
     })
 }
 
+const LOST_WORDS: &str = "The agent never received this message. Send it again.";
+
 /// How a turn whose prompt never reached the agent ends.
 fn lost() -> JsonRpcSocketClientError {
     JsonRpcSocketClientError {
         code: "prompt_lost".into(),
-        detail: "The agent never received this message. Send it again.".into(),
+        detail: LOST_WORDS.into(),
     }
 }
 
