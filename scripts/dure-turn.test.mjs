@@ -508,6 +508,10 @@ describe("dure turn end-to-end", () => {
 
       expect(await secondPromise).toBe(0);
       expect(secondRan).toBe(true);
+      const waitReleased = Date.now() + 3_000;
+      while (fixture.running.length > 0 && Date.now() < waitReleased) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
       expect(fixture.running).toHaveLength(0);
     } finally {
       await fixture.close();
