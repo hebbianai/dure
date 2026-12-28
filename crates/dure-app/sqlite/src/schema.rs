@@ -2130,6 +2130,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
+    crate::agent_hand_offs::CREATE,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -2270,6 +2271,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_consents::CREATE_PROMPT_PAUSE,
     crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
     crate::agent_spawn::ADD_LAUNCH_FEATURES,
+    crate::agent_spawn::ADD_STARTED_BY_AGENT,
     crate::client_link_consents::CREATE_CLIENT,
     crate::client_link_delivery::CREATE_ALL[0],
     crate::client_link_delivery::CREATE_ALL[1],
@@ -4306,6 +4308,36 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     113,
                     &[crate::pull_request_events::CREATE_REVIEW_STARTS],
                     "migrate_v112_to_v113",
+                )
+                .await?;
+            }
+            113 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    113,
+                    114,
+                    &[crate::agent_hand_offs::CREATE],
+                    "migrate_v113_to_v114",
+                )
+                .await?;
+            }
+            114 => {
+                let statements: &[&str] =
+                    if table_column_exists(pool, "agent_spawn_events", "started_by_agent").await? {
+                        &[]
+                    } else {
+                        &[crate::agent_spawn::ADD_STARTED_BY_AGENT]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    114,
+                    115,
+                    statements,
+                    "migrate_v114_to_v115",
                 )
                 .await?;
             }

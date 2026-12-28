@@ -162,7 +162,7 @@ describe("a message the person wrote in Work", () => {
 // shown once, which `src/lib/agents/chat/showInputOnce.test.ts` reads.
 describe("a message Dure's notice of a cut turn gives again", () => {
   const notice = (message) =>
-    `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n${message}\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.`;
+    `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on this message, so here it is again:\n\n${message}\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.`;
 
   it("reads as the message alone, with the files it names", () => {
     expect(withoutCutNotice(notice("Run the tests."))).toBe("Run the tests.");
@@ -170,6 +170,14 @@ describe("a message Dure's notice of a cut turn gives again", () => {
     const split = splitPromptAttachments(notice(buildPromptWithAttachments("Compare these.", paths)));
     expect(split.body).toBe("Compare these.");
     expect(split.attachments.map(({ path }) => path)).toEqual(paths);
+  });
+
+  // Conversations hold the words Dure wrote before one message until #4937.
+  it("reads the words written before as the message alone too", () => {
+    const before =
+      "Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\nRun the tests.\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.";
+    expect(withoutCutNotice(before)).toBe("Run the tests.");
+    expect(cutNoticeMessages(before)).toEqual(["Run the tests."]);
   });
 
   const notices = (messages) =>

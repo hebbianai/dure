@@ -9,7 +9,7 @@ import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSea
 import { readerMessageUnconfirmed, recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
-import type { Provider } from "@/types";
+import { type Agent, type Provider, PROVIDERS } from "@/types";
 
 /** What the list needs of one of the app's agents. */
 export interface ListAgent {
@@ -186,14 +186,15 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 /** What the app shows of a row's agent, for search to read. */
 export interface RowAgentWords {
 	name?: string;
+	agent?: Pick<Agent, "name" | "branch" | "worktreePath" | "provider">;
 	project?: string;
 	/** What was said in its conversation is searched by itself (#3270), so
 	 * its newest words find no row. */
 	messagesSearched?: boolean;
 }
 
-/** The rows that hold `query`, in their order: in the agent's name or
- * project, the name its conversation gives it, or the newest words said
+/** The rows that hold `query`, in their order: in the agent's names,
+ * provider, project, branch or checkout, or the newest words said
  * where messages are not searched by themselves.
  * It matches as Spaces search does (`spacesSearch.ts`). Nothing to search
  * for finds every row. */
@@ -205,10 +206,16 @@ export function findWorkConversations<A extends ListAgent, D extends ListDirect>
 	const normalized = normalizeSpacesQuery(query);
 	if (!normalized) return every;
 	return every.filter((each) => {
-		const { name, project, messagesSearched } = wordsOf(each);
+		const { name, agent, project, messagesSearched } = wordsOf(each);
 		const party = each.direct?.with.find((one) => one.kind === "agent");
+		const provider = agent?.provider ?? party?.provider;
 		return matchesSpacesQuery(normalized, [
 			workRowName(each, name || undefined),
+			agent?.name,
+			agent?.branch,
+			agent?.worktreePath,
+			provider,
+			provider && PROVIDERS[provider]?.label,
 			project,
 			party?.name,
 			messagesSearched ? undefined : each.direct?.newest.text,

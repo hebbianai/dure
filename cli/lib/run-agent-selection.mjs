@@ -731,7 +731,7 @@ async function callerProjectId(scope) {
 /** The Run that started the Agent this process runs for, as its backend
  * records it, or null when there is none; a backend that cannot say throws. */
 export async function callerRun(scope) {
-  const agentId = await callerAgentId(scope);
+  const agentId = scope.callerId ?? await callerAgentId(scope);
   if (!agentId) return null;
   const { page, error } = await listRunRecords({ ...scope, selector: agentId });
   if (error) throw Object.assign(new Error("The backend returned an invalid Run list."), { code: error.code });

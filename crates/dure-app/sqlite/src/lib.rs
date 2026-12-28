@@ -34,6 +34,8 @@ use sqlx::SqlitePool;
 mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goals;
+mod agent_hand_offs;
+pub use agent_hand_offs::{HandOff, HandOffRequest};
 mod agent_kept_awake;
 mod agent_last_starts;
 mod agent_lifecycle;
@@ -373,6 +375,7 @@ impl SqliteDomainStore {
         draft: AgentSpawnPlanIntentDraftV1,
         event_id: OperationEventIdV1,
         recorded_at_ms: i64,
+        started_by_agent: bool,
         admit: F,
     ) -> Result<AgentSpawnJournalReceiptV1, DomainStoreErrorV1>
     where
@@ -383,6 +386,7 @@ impl SqliteDomainStore {
             draft,
             event_id,
             recorded_at_ms,
+            started_by_agent,
             admit,
         )
         .await

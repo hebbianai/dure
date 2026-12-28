@@ -8,11 +8,13 @@ import type { Agent, Project } from "@/types";
  * route must never become a read of a same-named folder on this computer. */
 export function workReviewSource(agent?: Agent, project?: Project, direct?: DirectConversation) {
 	if (!agent?.worktreePath.trim() || !project?.isRepo || project.id !== agent.projectId) return;
-	if (direct?.kind !== "dm" || direct.with.length !== 1) return;
-	const party = direct.with[0];
-	if (party.kind !== "agent" || party.agentId !== agent.id || party.here === false) return;
-	const profile = agentManagerBackendProfileId(agent) ?? (project.kind === "local" ? "local" : undefined);
-	if (direct.source.profile !== profile) return;
+	if (direct) {
+		if (direct.kind !== "dm" || direct.with.length !== 1) return;
+		const party = direct.with[0];
+		if (party.kind !== "agent" || party.agentId !== agent.id || party.here === false) return;
+		const profile = agentManagerBackendProfileId(agent) ?? (project.kind === "local" ? "local" : undefined);
+		if (direct.source.profile !== profile) return;
+	}
 	const hostId = project.kind === "ssh" ? project.sshHostId : undefined;
 	if (project.kind === "ssh" && !hostId?.trim()) return;
 	const binding = agent.runtimeBinding;

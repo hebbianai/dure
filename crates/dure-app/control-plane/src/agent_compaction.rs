@@ -1,5 +1,6 @@
 //! One follow per running Claude conversation. Coalesce file writes and
 //! accepted inputs by agent, including conversations without an open view.
+pub(crate) mod hand_off;
 pub(crate) mod handover;
 mod messages;
 mod notice;
@@ -134,7 +135,9 @@ impl Episode {
         self.until = until;
         self.started = prior.started;
         self.key = format!("{}:{}", self.conversation, self.started);
-        self.record(prior.agent, prior.number, prior.outcome);
+        if !prior.hand_off {
+            self.record(prior.agent, prior.number, prior.outcome);
+        }
     }
 
     #[cfg(test)]
@@ -650,6 +653,7 @@ impl Track {
                 replay_from = replay_from.min(at - WINDOW);
                 prior.push(notice::Prior {
                     at,
+                    hand_off: false,
                     started: at,
                     agent: true,
                     number: 1,
@@ -676,7 +680,7 @@ impl Track {
             if cold {
                 // A receipt takes precedence over another attempt that the
                 // previous backend made later in the same episode.
-                prior.sort_by_key(|p| (matches!(p.outcome, Advice::Accepted), p.at));
+                prior.sort_by_key(|p| (p.hand_off, matches!(p.outcome, Advice::Accepted), p.at));
                 earlier.extend(times);
                 for receipt in prior {
                     self.episode.restore(receipt, &reader.stops, &earlier, now);
@@ -801,6 +805,17 @@ pub(super) async fn read(
         })
         .ok_or_else(|| BackendDispatchError::terminal("agent_runtime_inspect_request_invalid"))?;
     let id = &request.agent_id;
+    let mut answer = read_load(state, &request, now).await?;
+    hand_off::show(state, id, now, &mut answer).await?;
+    Ok(answer)
+}
+
+async fn read_load(
+    state: &ServiceState,
+    request: &Request,
+    now: i64,
+) -> Result<Value, BackendDispatchError> {
+    let id = &request.agent_id;
     let mut answer = json!({"schemaVersion":1});
     let handover::Shown { handover, messages } =
         handover::load(state, id, request.hide_episode.as_deref()).await?;
@@ -825,11 +840,11 @@ pub(super) async fn read(
     if track.live && track.episode.retry_after(now).is_none() && track.episode.needs_notice(now) {
         state.compactions.pending.mark(id, Change::Report);
     }
-    if let Some(key) = request.hide_episode
+    if let Some(key) = &request.hide_episode
         && track.episode.shows(now)
-        && track.episode.key == key
+        && &track.episode.key == key
     {
-        track.episode.hide(&key);
+        track.episode.hide(key);
         state.agent_runtime_changes.announce(id);
     }
     let local = track.live
