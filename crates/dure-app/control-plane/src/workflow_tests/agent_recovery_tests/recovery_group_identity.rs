@@ -176,9 +176,10 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
         .await
         .unwrap();
 
-    crate::agent_recovery::advance(&state2, &agent_id2)
-        .await
-        .unwrap();
+    assert_eq!(
+        crate::agent_recovery::advance(&state2, &agent_id2).await,
+        Err("agent_recovery_accounts_exhausted")
+    );
     let read = provider_recovery_api::invoke(
         &state2,
         "agent_recovery.read",
@@ -418,9 +419,10 @@ async fn unknown_provider_account_does_not_count_as_inside_recovery_group() {
         .await
         .unwrap();
 
-    crate::agent_recovery::advance(&state, &agent_id)
-        .await
-        .unwrap();
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_accounts_exhausted")
+    );
     let selection = state
         .store
         .agent_runtime_selection(&agent_id)
