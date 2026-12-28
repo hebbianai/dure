@@ -51,6 +51,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.excluded": "対象外のアカウントを使っているエージェントはそのまま同じアカウントを使います。",
 	"settings.recovery.continueAfterReset": "上限がリセットされたら続行",
 	"settings.recovery.continueAfterResetDescription": "許可されたアカウントがなく、プロバイダーが上限のリセット時刻を報告した場合、サーバーはリセットの数分後に同じリクエストを一度だけ続行します。Dureを閉じても続行されます。それでも上限に達している場合、会話はあなたを待ちます。",
+	"settings.recovery.goOnWithDescription": "ここのすべてのアカウントが上限に達すると、チャットエージェントが{provider}に移って続行し、そのことを1行で知らせます。",
 	"settings.recovery.server": "サーバー",
 	"settings.recovery.accounts": "許可するアカウントと順序",
 	"settings.recovery.runningAgents": "{count}件実行中 · {names}",
