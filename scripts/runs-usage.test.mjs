@@ -22,12 +22,21 @@ describe("a dure runs command that can't be read", () => {
   it.each([
     [["--json"], "dure runs needs an action: list, show, open, resume, switch-account, move, notify, recovery, keep-awake, "
       + "follow-pr, follow-checks, lifecycle, response, rename, handover, compact, parent."],
-    [["restart", "worker"], "dure runs has no restart. To start a stopped agent again: dure runs resume AGENT --confirm-restart."],
-    [["stop", "worker"], "dure runs has no stop. To stop an agent: dure stop AGENT."],
+    [["restart", "worker"], "dure runs has no restart. To start an agent again with its conversation: "
+      + "dure runs resume AGENT previews, and --confirm-restart does it."],
+    // A plain `dure stop` removes the agent, so the advice names the form that keeps it.
+    [["stop", "worker"], "dure runs has no stop. To end an agent's session and keep the agent: dure stop AGENT --keep."],
+    [["remove", "worker"], "dure runs has no remove. To remove an agent for good: dure remove AGENT. "
+      + "To end only its session: dure stop AGENT --keep."],
+    [["switch", "worker", "chat"], "dure runs has no switch. To change an agent's account: "
+      + "dure runs switch-account AGENT --account ACCOUNT. Between Chat and terminal: dure runtime switch AGENT_ID chat|terminal."],
+    [["toString", "worker"], "dure runs has no toString. Its actions: list, show, open, resume, switch-account, move, notify, "
+      + "recovery, keep-awake, follow-pr, follow-checks, lifecycle, response, rename, handover, compact, parent."],
     [["frobnicate", "worker"], "dure runs has no frobnicate. Its actions: list, show, open, resume, switch-account, move, notify, "
       + "recovery, keep-awake, follow-pr, follow-checks, lifecycle, response, rename, handover, compact, parent."],
     [["show"], "dure runs show needs an agent: its name, project/name or ID."],
     [["show", "worker", "other"], "dure runs show takes one agent, not 2."],
+    [["show", "work\ner"], "An agent's name or ID is 1 to 512 characters and has no control character."],
     [["list", "worker"], "dure runs list takes no agent: dure runs show AGENT shows one."],
     [["list", "--cursor", "not a cursor"], "--cursor takes the nextCursor that dure runs list --json printed."],
     [["open", "worker"], "dure runs open needs the Space for the pane: --space ID|NAME. dure spaces list prints both."],
@@ -43,6 +52,12 @@ describe("a dure runs command that can't be read", () => {
       "--conversation goes with dure runs resume and names no agent: dure runs resume --conversation ID --provider ID."],
     [["resume", "--conversation", "conversation-1", "--provider", "claude", "--cwd", "/srv/app"],
       "--cwd doesn't go with dure runs resume --conversation."],
+    [["resume", "--conversation", "conversation-1", "--provider", "claude", "--anyway"],
+      "--anyway doesn't go with dure runs resume --conversation."],
+    [["resume", "--conversation", "conversation-1", "--provider", "claude", "--new-agent", "--worktree", ""],
+      "--path and --worktree take a folder, not an empty word."],
+    [["resume", "worker", "--confirm-restart", "--share-conversations"],
+      "--share-conversations goes with --confirm-restart and --account, on switch-account or resume --conversation."],
     [["move", "worker"], "dure runs move needs the project to move to: --project PROJECT."],
     [["move", "worker", "--project", "api", "--path", "/srv/api"],
       "dure runs move takes a registered project, --project PROJECT, and no --path or --cwd."],
@@ -57,6 +72,11 @@ describe("a dure runs command that can't be read", () => {
       "--timeout takes 1 to 86400 seconds."],
     [["switch-account", "worker", "--account", "work", "--expected-operation-id", "operation-1"],
       "--expected-operation-id and --expected-revision go together, as in the command a switch returned."],
+    [["switch-account", "worker", "--account", "work", "--expected-operation-id", "operation-1", "--expected-revision", "0"],
+      "--expected-operation-id and --expected-revision take the operation's ID and its revision, as in the command a switch returned."],
+    // Both are right here, so the sentence is about what is missing.
+    [["switch-account", "worker", "--expected-operation-id", "operation-1", "--expected-revision", "3"],
+      "dure runs switch-account needs the account: --account ACCOUNT|default. dure accounts list shows them."],
     [["show", "worker", "--anyway"], "--anyway goes with dure runs switch-account."],
     [["show", "worker", "--confirm-restart"], "--confirm-restart goes with resume, switch-account and move."],
     [["notify", "worker", "loud"], 'dure runs notify takes all, attention or none, not "loud".'],
@@ -89,8 +109,7 @@ describe("a dure runs command that can't be read", () => {
     expect(RUNS_HELP.length).toBeGreaterThan(20 * message.length);
     // An action the help lists under another name, and one it doesn't have.
     expect(await said(["follow-checks", "worker", "maybe"])).toContain("  dure runs follow-pr <agent> [on|off]");
-    expect(await said(["restart", "worker"])).toBe("dure runs has no restart. To start a stopped agent again: "
-      + "dure runs resume AGENT --confirm-restart.\n\ndure runs --help has the rest.");
+    expect(await said(["frobnicate", "worker"])).toMatch(/^dure runs has no frobnicate\. Its actions: .*\.\n\ndure runs --help has the rest\.$/);
   });
 
   it("reads the options as the command keeps them too", () => {

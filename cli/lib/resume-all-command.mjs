@@ -79,19 +79,30 @@ const REFUSAL_SKIP_REASONS = {
   hmux_managed_rehost_source_changed: "source_changed",
 };
 
+const ONE_AGENT = "For one agent, dure runs resume AGENT previews and --confirm-restart does it.";
+
 /** What `dure resume` says of a command it can't read. */
 function resumeUsage({ rest }) {
-  const one = "For one agent: dure runs resume AGENT --confirm-restart.";
   return rest.length > 0
-    ? `dure resume restores every agent whose Host is gone and names none: dure resume --all. ${one}`
-    : `dure resume needs --all: it restores every agent whose Host is gone. ${one}`;
+    ? `dure resume restores every agent whose Host is gone and names none: dure resume --all. ${ONE_AGENT}`
+    : `dure resume needs --all: it restores every agent whose Host is gone. ${ONE_AGENT}`;
 }
 
 export function parseResumeOptions(args) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
-    all: { type: "boolean" }, "dry-run": { type: "boolean" }, "include-exited": { type: "boolean" },
-    backend: { type: "string" }, json: { type: "boolean" },
-  } });
+  let parsed;
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: {
+      all: { type: "boolean" }, "dry-run": { type: "boolean" }, "include-exited": { type: "boolean" },
+      backend: { type: "string" }, json: { type: "boolean" },
+    } });
+  } catch (error) {
+    // An option of `dure runs resume`, most often: say where it goes.
+    const option = /^Unknown option '(-[^']*)'/.exec(error.message)?.[1];
+    if (!option) throw error;
+    throw Object.assign(new Error(`dure resume takes no ${option}: with --all it restores every agent whose Host is gone. ${ONE_AGENT}`),
+      { code: "resume_request_invalid" });
+  }
+  const { values, positionals } = parsed;
   return { ...values, rest: positionals, dryRun: values["dry-run"], includeExited: values["include-exited"],
     backendSpecified: values.backend !== undefined };
 }

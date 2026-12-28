@@ -43,7 +43,7 @@ import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-r
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
-import { PARENT_OPTIONS, RUNS_ACTIONS, runsUsage, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
+import { PARENT_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
 
 export const RUNS_HELP = `Usage:
@@ -394,8 +394,6 @@ function exactRunRetry({ action, agentId, opts, backendId }) {
 // Actions whose optional third word sets a value.
 const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES,
   "keep-awake": KEEP_AWAKE_SWITCHES, "follow-pr": ["on", "off"], "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
-// What a person types to select one Agent or registered account: a name or ID.
-const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 
 /** Unwraps `backend_transport_remote_error` on a backend refusal so scripts
  * reading `.error.code` get the backend's typed refusal code (for example
