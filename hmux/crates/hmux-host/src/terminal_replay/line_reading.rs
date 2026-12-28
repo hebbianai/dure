@@ -1019,7 +1019,9 @@ impl super::TerminalReplay {
         }
         let cells = self.terminal.row_cells(row).ok()?;
         let [
-            RowCell::Text { text, faint: false },
+            RowCell::Text {
+                text, faint: false, ..
+            },
             RowCell::Blank,
             hint @ ..,
         ] = cells.as_slice()
@@ -1923,7 +1925,10 @@ fn hermes_prefix(cells: &[RowCell], styles: &[ProjectedStyle]) -> Option<usize> 
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'));
     let marker = if profile { end + 1 } else { 1 };
-    let Text { text, faint: false } = cells.get(marker)? else {
+    let Text {
+        text, faint: false, ..
+    } = cells.get(marker)?
+    else {
         return None;
     };
     if text == "$" {

@@ -408,7 +408,7 @@ pub(super) fn cline_edge_matches(text: &str, width: usize, lines: &[Vec<RowCell>
             .all(|(i, (line, row))| {
                 let visible = if i == 0 { row } else { &row[..width - 1] };
                 line.len() == visible.len() && line.iter().zip(visible).all(|(cell, byte)| {
-                    matches!(cell, RowCell::Text {text, faint: false} if text.as_bytes() == [*byte])
+                    matches!(cell, RowCell::Text { text, faint: false, .. } if text.as_bytes() == [*byte])
                 })
             })
 }
