@@ -62,8 +62,7 @@ import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkS
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
 import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
-import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
-import { useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
+import { WorkFirstDraftLeftover, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -768,8 +767,6 @@ function DirectTimeline({
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
 	const recipient = row.direct && partyAgentId(row.direct);
-	const firstPlace = recipient ? writeFirstPlace(profile, recipient) : undefined;
-	const hasFirstDraft = useComposerDrafts((state) => firstPlace !== undefined && state.drafts.has(firstPlace));
 	const offer = actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);
@@ -858,15 +855,6 @@ function DirectTimeline({
 					notice={notice || undefined}
 				/>
 			)}
-			{hasFirstDraft && recipient && (
-				<WorkWriteFirst
-					profile={profile}
-					agentId={recipient}
-					name={name}
-					fileContext={fileContext}
-					placement="transcript"
-				/>
-			)}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}
@@ -881,23 +869,26 @@ function DirectTimeline({
 					)}
 					{/* Its start ended with the person's answer: no message reaches it. */}
 					{!failedStart?.folderDeclined && (
-						<TeamComposer
-							key={String(key)}
-							conversation={key}
-							granted={granted}
-							extraControl={offer && recipient && (
-								<WorkGiveSecret
-									key={recipient}
-									prepare={() => offer(key, recipient)}
-									kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
-									refresh={() => void actions.refreshMessages?.(key)}
-								/>
-							)}
-							placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
-							focusRequested={focusRequested}
-							onFocusRequestHandled={focusHandled}
-							fileContext={fileContext}
-						/>
+						<>
+							<WorkFirstDraftLeftover profile={profile} agentId={recipient} name={name} fileContext={fileContext} />
+							<TeamComposer
+								key={String(key)}
+								conversation={key}
+								granted={granted}
+								extraControl={offer && recipient && (
+									<WorkGiveSecret
+										key={recipient}
+										prepare={() => offer(key, recipient)}
+										kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
+										refresh={() => void actions.refreshMessages?.(key)}
+									/>
+								)}
+								placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+								focusRequested={focusRequested}
+								onFocusRequestHandled={focusHandled}
+								fileContext={fileContext}
+							/>
+						</>
 					)}
 				</KeptClear>
 			)}

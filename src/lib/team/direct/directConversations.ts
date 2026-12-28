@@ -26,11 +26,16 @@ import { notServed } from "@/lib/team/client/reads";
 import type { TeamRecentPlace } from "@/lib/team/client/recentContract";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
-import { draftPlace, useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { firstMessageTime, newestIsReaders, recentAgent } from "@/lib/team/recentConversations";
-import { conversationKey, type TeamMessage, type TeamRecentConversation, type SecretSupport } from "@/lib/team/teamModel";
+import {
+	type ConversationKey,
+	conversationKey,
+	type SecretSupport,
+	type TeamMessage,
+	type TeamRecentConversation,
+} from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
 const PAGE = 50;
@@ -131,6 +136,9 @@ export interface DirectConversationsOptions {
 	personName: string;
 	/** A server has conversations with the person, which are in the list now. */
 	shown(profile: string): void;
+	/** Called once when a direct conversation with an agent is first listed on
+	 * a backend, after `getState()` includes it and before listeners run. */
+	onConversation?(listed: { profile: string; agentId: string; key: ConversationKey }): void;
 	/** Whether the window is seen: nothing is asked while nobody sees it. */
 	visibility?: PageVisibility;
 }
@@ -561,19 +569,6 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 				);
 			})
 			.sort((a, b) => b.newest.atMs - a.newest.atMs);
-		// Decide once when a conversation first appears: carry an unsent
-		// first-message draft into its empty box before Work or Quick Message
-		// renders, without ever pulling a leftover draft in later.
-		for (const row of rows) {
-			const organization = organizations.get(row.source.profile);
-			if (!organization) continue;
-			const key = conversationKey(organization, row.conversation);
-			if (seenConversations.has(key)) continue;
-			seenConversations.add(key);
-			const agentId = row.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
-			if (!agentId) continue;
-			useComposerDrafts.getState().move(writeFirstPlace(row.source.profile, agentId), draftPlace(key));
-		}
 		state = {
 			rows,
 			unread: rows.reduce((all, row) => all + row.unread, 0),
@@ -589,6 +584,21 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			}),
 			more: held.some(({ state, more }) => state === "ready" && more),
 		};
+		// Decide once when a conversation first appears on a backend, after
+		// `state` includes it and before listeners render Work or Quick Message.
+		if (options.onConversation) {
+			for (const row of rows) {
+				const organization = organizations.get(row.source.profile);
+				if (!organization) continue;
+				const key = conversationKey(organization, row.conversation);
+				const seenKey = `${row.source.profile}\n${key}`;
+				if (seenConversations.has(seenKey)) continue;
+				seenConversations.add(seenKey);
+				const agentId = row.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
+				if (!agentId) continue;
+				options.onConversation({ profile: row.source.profile, agentId, key });
+			}
+		}
 		for (const listener of listeners) listener();
 	};
 	const own: DirectConversationsOptions = {

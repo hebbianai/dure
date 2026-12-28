@@ -89,3 +89,15 @@ export const useComposerDrafts = create<ComposerDrafts>((set) => {
 /** The draft of one place, as it is now. */
 export const draftAt = (state: Pick<ComposerDrafts, "drafts">, place: DraftPlace): ComposerDraft =>
 	state.drafts.get(place) ?? EMPTY;
+
+/** Carries an unsent first-message draft into a newly-discovered conversation's
+ * empty composer box. */
+export const carryFirstDraft = ({
+	profile,
+	agentId,
+	key,
+}: {
+	profile: string;
+	agentId: string;
+	key: ConversationKey;
+}): void => useComposerDrafts.getState().move(writeFirstPlace(profile, agentId), draftPlace(key));

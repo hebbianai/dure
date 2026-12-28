@@ -11,7 +11,7 @@ import { t } from "@/lib/i18n";
 import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
-import { draftAt, draftPlace, useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
+import { carryFirstDraft, draftAt, draftPlace, useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
 import { createDirectConversations, type DirectConversations } from "@/lib/team/direct/directConversations";
 import { conversationKey, type TeamParty } from "@/lib/team/teamModel";
 import { READ_DEADLINE_MS } from "@/lib/work/conversationWait";
@@ -148,6 +148,7 @@ function listOf(there: ReturnType<typeof server>, here?: ReturnType<typeof serve
 		onKept: () => () => {},
 		personName: "You",
 		shown: () => {},
+		onConversation: carryFirstDraft,
 		visibility: { visible: () => true, onChange: () => () => {} },
 	});
 	held.list = list;
@@ -389,7 +390,7 @@ describe("a saved Work conversation outside the first page (#4415)", () => {
 		const there = server();
 		there.status.mockResolvedValueOnce({ says: "empty" }).mockResolvedValue({ ...OPEN, files: true });
 		useStore.setState({ agents: [{ ...app, provider: "gemini" }] });
-		const from = writeFirstPlace(PROFILE, app.id);
+		const from = writeFirstPlace("server-1", app.id);
 		const to = draftPlace(conversationKey("org-server", "cnv-docs"));
 		useComposerDrafts.getState().change(from, () => ({ body: "First box words" }));
 		useComposerDrafts.getState().change(to, () => ({ body: "Already in conversation" }));
@@ -416,7 +417,7 @@ describe("a saved Work conversation outside the first page (#4415)", () => {
 	it("carries an unsent first-message draft when the conversation appears even while Work is not mounted", async () => {
 		const there = server();
 		there.status.mockResolvedValueOnce({ says: "empty" }).mockResolvedValue(OPEN);
-		const from = writeFirstPlace(PROFILE, app.id);
+		const from = writeFirstPlace("server-1", app.id);
 		const to = draftPlace(conversationKey("org-server", "cnv-docs"));
 		useComposerDrafts.getState().change(from, () => ({ body: "Quick message draft" }));
 		const list = listOf(there);
