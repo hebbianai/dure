@@ -391,17 +391,16 @@ describe("ProjectStorageSection", () => {
 
 		render(<ProjectStorageSection />);
 		expect(
-			await screen.findByText(
-				"1 finished worktree takes 12GB. Remove merged ones automatically a day after last use?",
-			),
+			await screen.findByText("1 finished worktree takes 12GB."),
 		).toBeTruthy();
 
-		// Dismissing hides the one-time offer without enabling the switch.
+		// Dismissing hides the one-time offer fact line without enabling the switch.
 		fireEvent.click(screen.getByRole("button", { name: "Not now" }));
 		await waitFor(() => {
 			expect(mocks.dismissAutoRemoveOffer).toHaveBeenCalledWith("/work/app");
 		});
-		expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+		expect(screen.queryByText("1 finished worktree takes 12GB.")).toBeNull();
 
 		// Turning on via the per-project switch updates state and displays the quiet history line.
 		const toggle = screen.getByRole("switch", {
@@ -413,7 +412,7 @@ describe("ProjectStorageSection", () => {
 			expect(mocks.setAutoRemove).toHaveBeenCalledWith("/work/app", true);
 		});
 		expect(
-			await screen.findByText(/Auto-removed 3 worktrees \(480MB\) · /),
+			await screen.findByText(/Removed 3 worktrees \(480MB\) automatically at /),
 		).toBeTruthy();
 	});
 

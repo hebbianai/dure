@@ -397,47 +397,12 @@ function ProjectWorktrees({
 					)}
 				</InlineConfirmRow>
 			) : null}
-			{showOffer ? (
-				<div
-					role="region"
-					aria-label={t("settings.storage.worktrees.autoRemove.label")}
-					className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-glass-tint px-3 py-2 text-xs"
-				>
-					<span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
-						{removable.length === 1
-							? t("settings.storage.worktrees.autoRemove.offerOne", {
-									size: freed,
-								})
-							: t("settings.storage.worktrees.autoRemove.offerMany", {
-									count: removable.length,
-									size: freed,
-								})}
-					</span>
-					<div className="flex shrink-0 items-center gap-2">
-						<Button
-							variant="ghost"
-							className="h-7 rounded-md px-2.5 text-xs"
-							disabled={autoRemoveBusy}
-							onClick={() =>
-								void dismissProjectWorktreeAutoRemoveOffer(project.path)
-							}
-						>
-							{t("settings.storage.worktrees.autoRemove.notNow")}
-						</Button>
-						<Button
-							variant="outline"
-							className="h-7 rounded-md px-2.5 text-xs"
-							disabled={autoRemoveBusy}
-							onClick={() =>
-								void setProjectWorktreeAutoRemove(project.path, true)
-							}
-						>
-							{t("settings.storage.worktrees.autoRemove.turnOn")}
-						</Button>
-					</div>
-				</div>
-			) : null}
-			<div className="flex items-start justify-between gap-3 py-1">
+			<div
+				className={cn(
+					"flex items-start justify-between gap-3",
+					showOffer ? "rounded-md bg-glass-tint px-3 py-2" : "py-1",
+				)}
+			>
 				<div className="flex min-w-0 flex-col gap-0.5">
 					<label
 						htmlFor={switchId}
@@ -449,6 +414,20 @@ function ProjectWorktrees({
 						id={`${switchId}-desc`}
 						className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
 					>
+						{showOffer ? (
+							<>
+								<span className="text-foreground">
+									{removable.length === 1
+										? t("settings.storage.worktrees.autoRemove.offerOne", {
+												size: freed,
+											})
+										: t("settings.storage.worktrees.autoRemove.offerMany", {
+												count: removable.length,
+												size: freed,
+											})}
+								</span>{" "}
+							</>
+						) : null}
 						{t("settings.storage.worktrees.autoRemove.desc")}
 					</p>
 					{lastRemoved && lastRemoved.removedCount > 0 ? (
@@ -466,15 +445,29 @@ function ProjectWorktrees({
 						</p>
 					) : null}
 				</div>
-				<Switch
-					id={switchId}
-					aria-describedby={`${switchId}-desc`}
-					checked={autoRemoveEnabled}
-					disabled={!autoRemoveLoaded || autoRemoveBusy}
-					onCheckedChange={(checked) =>
-						void setProjectWorktreeAutoRemove(project.path, checked)
-					}
-				/>
+				<div className="flex shrink-0 items-center gap-2">
+					{showOffer ? (
+						<Button
+							variant="ghost"
+							className="h-7 rounded-md px-2 text-xs"
+							disabled={autoRemoveBusy}
+							onClick={() =>
+								void dismissProjectWorktreeAutoRemoveOffer(project.path)
+							}
+						>
+							{t("settings.storage.worktrees.autoRemove.notNow")}
+						</Button>
+					) : null}
+					<Switch
+						id={switchId}
+						aria-describedby={`${switchId}-desc`}
+						checked={autoRemoveEnabled}
+						disabled={!autoRemoveLoaded || autoRemoveBusy}
+						onCheckedChange={(checked) =>
+							void setProjectWorktreeAutoRemove(project.path, checked)
+						}
+					/>
+				</div>
 			</div>
 			{autoRemoveError ? (
 				<ErrorText className="text-xs">{autoRemoveError}</ErrorText>
