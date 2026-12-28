@@ -46,7 +46,7 @@ import { talkOpenButton } from "./talkAsk";
 import { createTalkDelivery, messageCaption } from "./talkDelivery";
 import { createTalkFiles } from "./talkFiles";
 import { createTalkQuestions } from "./talkQuestion";
-import { createReplyBar, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
+import { canCopyMessage, createReplyBar, createTalkCopy, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
 import { createTalkStatus } from "./talkStatus";
 import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
@@ -165,10 +165,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	asks.hidden = true;
 	const secrets = options.secrets && createSecretCards(options.secrets, computer, refreshCard, () => frame.followEnd());
 	let offered = secrets?.available();
-	const replyBar = createReplyBar({
-		onGo: (seq) => frame.goTo(seq),
-		onClear: () => clearReply(),
-	});
+	const replyBar = createReplyBar({ onGo: (seq) => frame.goTo(seq), onClear: () => clearReply() });
+	const copy = createTalkCopy(options.copyText, now);
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,
@@ -356,9 +354,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const removed = message.shownAs === "removed";
 				const answered = !gone && !removed && message.answers?.value === undefined ? message.answers?.seq : undefined;
 				const quote = answered !== undefined ? talkQuote(pages?.messages, answered) : undefined;
+				const canCopy = canCopyMessage(message, sent && message.editedAtMs === undefined);
 				const canReply = !closed && !gone && !removed && !threaded.has(message.id) && !isSecretAsk(message);
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canReply]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply]),
 					draw: () => {
 						const pictures = files.pictures(message);
 						const body = sent && message.editedAtMs === undefined
@@ -390,10 +389,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							captionEl.append(...meta.lines.map((line) => delivery.draw(line, message)));
 							if (meta.waiting) captionEl.dataset.terminalWait = "";
 						}
-						const replyEl = canReply
-							? replyButton(message.seq, replyTo === message.seq, () => pickReply(message.seq), sending !== undefined)
-							: undefined;
-						const metaNodes = talkMetaNodes(role, captionEl, replyEl);
+						const copyEl = canCopy ? copy.button(message.id, message.body) : undefined;
+						const replyEl = canReply ? replyButton(message.seq, replyTo === message.seq, () => pickReply(message.seq), sending !== undefined) : undefined;
+						const metaNodes = talkMetaNodes(role, captionEl, copyEl, replyEl);
 						if (metaNodes.length > 0) withMeta(drawn, ...metaNodes);
 						if (fold) drawn.append(fold.draw());
 						if (newer !== undefined) drawn.append(versions.newer(newer));
@@ -886,6 +884,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (disposed) return;
 			disposed = true;
 			talkStatus.dispose();
+			copy.dispose();
 			followWait();
 			secrets?.dispose();
 			files.dispose();

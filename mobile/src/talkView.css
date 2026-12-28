@@ -17,15 +17,26 @@
   margin-top: -6px;
 }
 
+.talk .chat__meta {
+  gap: 12px;
+}
+
 .talk .chat__row--agent > .chat__meta {
   justify-content: flex-start;
   max-width: 100%;
 }
 
-/* Quiet 16 px Reply icon button on the time's line (#4837). Its tap area uses
-   only the free space around the line — exact 6 px ceiling up to the message
-   text (never covering it), down into the gap, and wider at the sides. */
-.talk__reply {
+.talk__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+}
+
+/* Quiet 16 px Copy and Reply icon buttons on the time's line (#4837). Their
+   tap areas use only free space around the line — exact 6 px ceiling up to the
+   message text (never covering text selection or links), down into the gap,
+   and 9 px sideways (meeting cleanly across the 18 px gap without overlap). */
+.talk__action {
   position: relative;
   display: inline-grid;
   place-items: center;
@@ -38,19 +49,20 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-.talk__reply::after {
+.talk__action::after {
   content: "";
   position: absolute;
-  inset: -6px -14px -10px;
+  inset: -6px -9px -10px;
 }
 
 /* On a grouped row, stop at the 6 px gap before the next message's text. */
-.talk .chat__row:has(+ .talk__row--grouped) > .chat__meta .talk__reply::after {
+.talk .chat__row:has(+ .talk__row--grouped) > .chat__meta .talk__action::after {
   bottom: -6px;
 }
 
-.talk__reply:active,
-.talk__reply[aria-pressed="true"] {
+.talk__action:active,
+.talk__reply[aria-pressed="true"],
+.talk__copy[data-copied="true"] {
   color: var(--foreground);
 }
 
