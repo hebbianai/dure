@@ -1,5 +1,10 @@
 use super::*;
 use crate::agent_start_queue;
+use crate::provider_credential_profile::{
+    NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
+    ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
+};
+use crate::provider_login_observation::{ProviderLoginObservationV1, StoredLoginV1};
 use dure_app::{
     AGENT_START_QUEUE_CAPABILITY as CAPABILITY,
     AGENT_START_QUEUE_ENQUEUE_OPERATION as ENQUEUE_OPERATION,
@@ -13,6 +18,56 @@ use dure_app::{
     ProviderLaunchPermissionModeV1,
 };
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
+
+/// Isolates queue tests from host `$PATH` (`program_missing` stays false) and
+/// host `$HOME` while keeping native usage-snapshot observation in the temp root.
+struct QueueTestLaunchPreparer {
+    delegate: NativeProviderCredentialProfileLaunchPreparer,
+}
+
+impl ProviderCredentialProfileLaunchPreparer for QueueTestLaunchPreparer {
+    fn platform_home(&self) -> Option<&Path> {
+        self.delegate.platform_home()
+    }
+
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        self.delegate.check_links(provider_id, directory)
+    }
+
+    fn prepare(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<
+        dure_provider_profile::PreparedProviderProfileLaunch,
+        ProviderCredentialLaunchFailureV1,
+    > {
+        self.delegate.prepare(provider_id, directory)
+    }
+
+    fn observe_login(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        reference_ids: &[String],
+        observed_at_ms: i64,
+    ) -> ProviderLoginObservationV1 {
+        self.delegate
+            .observe_login(provider_id, directory, reference_ids, observed_at_ms)
+    }
+
+    fn stored_login<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a hmux_client::ProviderStateEnvironment,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = StoredLoginV1> + Send + 'a>> {
+        self.delegate.stored_login(provider_id, environment)
+    }
+}
 
 fn queue_request(
     state: &ServiceState,
@@ -71,13 +126,13 @@ fn write_claude_default_limit(home: &Path, now_secs: i64, used_percent: f64, res
         json!({
             "schemaVersion": 1,
             "snapshots": [{
-                "credentialId": "default",
+                "credentialId": null,
                 "capturedAt": now_secs - 10,
                 "attemptedAt": now_secs - 10,
                 "error": null,
                 "windows": [{
                     "id": "five_hour",
-                    "kind": "five_hour",
+                    "kind": "fiveHour",
                     "usedPercent": used_percent,
                     "resetsAt": resets_at_secs
                 }]
@@ -175,13 +230,23 @@ async fn queue_backend(
             linux_full_avg10: None,
         }),
     );
-    // Clear any leftover system usage files by pointing credential profiles at the temp root.
-    state.credential_profiles = Arc::new(
-        provider_credential_profile::ProviderCredentialProfileRegistry::new(
-            root.path().to_path_buf(),
-            state.store.clone(),
-        ),
-    );
+    // Register codex and claude backed by the fixture executable matching FakeLauncher,
+    // and isolate credential/usage observation to the temp root without touching host $PATH.
+    let fixture_bin = root.path().join("codex-fixture");
+    state.agent_providers = Arc::new(provider_extension::test_bundled_providers_registry(
+        &["codex", "claude"],
+        fixture_bin.to_str().unwrap(),
+    ));
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        state.store.clone(),
+        Arc::new(QueueTestLaunchPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+        }),
+    ));
     (root, state, launcher, deliverer)
 }
 
