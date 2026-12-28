@@ -676,6 +676,7 @@ async fn capability_is_required_and_dispatch_routes_queue_operations() {
             json!({ "schemaVersion": 1 }),
             Vec::new(),
         ),
+        None,
     )
     .await
     .unwrap_err();
@@ -690,6 +691,7 @@ async fn capability_is_required_and_dispatch_routes_queue_operations() {
             json!({ "schemaVersion": 1 }),
             vec![CAPABILITY.into()],
         ),
+        None,
     )
     .await
     .unwrap();
@@ -710,6 +712,7 @@ async fn capability_is_required_and_dispatch_routes_queue_operations() {
             }),
             vec![CAPABILITY.into()],
         ),
+        None,
     )
     .await
     .unwrap_err();
