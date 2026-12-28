@@ -881,3 +881,70 @@ fn continue_drawn_dialog_reaches_the_question_above_wrapped_options() {
         include_str!("recorded/continue-tall-dialogs.txt").trim_end(),
     );
 }
+
+#[test]
+fn command_code_drawn_dialog_reaches_the_strip_above_four_described_choices() {
+    check_drawn_dialog(
+        AgentProvider::CommandCode,
+        80,
+        (24, 1),
+        2,
+        include_str!("recorded/command-code-tall-dialogs.txt").trim_end(),
+    );
+}
+
+#[test]
+fn command_code_drawn_dialog_follows_later_questions_and_review() {
+    let mut screens = include_str!("recorded/command-code-sequence-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row) in [(80, 24), (80, 24), (80, 24), (40, 15), (40, 15)] {
+        check_drawn_dialog(
+            AgentProvider::CommandCode,
+            width,
+            (row, 1),
+            2,
+            screens.next().unwrap(),
+        );
+    }
+}
+
+#[test]
+fn a_drawn_dialog_needs_an_aligned_local_badge_or_one_current_step() {
+    let later = include_str!("recorded/continue-later-dialogs.txt")
+        .trim_end()
+        .split("\n---\n")
+        .last()
+        .unwrap();
+    let sequence = include_str!("recorded/command-code-sequence-dialogs.txt")
+        .split("\n---\n")
+        .next()
+        .unwrap();
+    for (provider, width, row, bottom, screen) in [
+        (
+            AgentProvider::Continue,
+            40,
+            15,
+            1,
+            later.replace(" CLI", "  CLI"),
+        ),
+        (
+            AgentProvider::CommandCode,
+            80,
+            24,
+            2,
+            sequence.replace("✔ ", "● "),
+        ),
+        (
+            AgentProvider::CommandCode,
+            80,
+            24,
+            2,
+            sequence.replace("◯ ", "✔ "),
+        ),
+    ] {
+        let (mut replay, frame) = drawn_dialog_frame(provider, width, (row, 1), bottom, &screen);
+        replay.ingest_output(frame.as_bytes()).unwrap();
+        assert!(!replay.terminal_dialog_open());
+    }
+}

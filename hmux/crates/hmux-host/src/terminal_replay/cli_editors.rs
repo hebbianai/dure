@@ -622,15 +622,15 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
     })
 }
 
-// Command Code 1.100.3 leaves the cursor on an empty row under
-// its numbered menu. Only the shortcut line wraps below the choices.
-// A question has a progress strip above them instead.
+// Command Code 1.100.3 leaves the cursor on an empty row under its
+// numbered menu. Questions have a progress strip above the choices,
+// and a sequence adds a wrapping shortcut line below them.
 fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
     if !row_text(replay, cursor)?.is_empty() {
         return None;
     }
     let mut lines = Vec::new();
-    for row in (0..cursor).rev().take(14) {
+    for row in (0..cursor).rev() {
         let line = row_text(replay, row)?;
         if line.starts_with('─') {
             break;
@@ -674,35 +674,44 @@ fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
     if selected != 1 {
         return None;
     }
-    let strip = head.get(1)?;
-    match footer {
-        [] if number >= 3
-            && strip.starts_with("● ")
-            && strip.contains(" | ◯ ")
-            && choices.last()?.ends_with("...") =>
-        {
-            Some(())
-        }
-        [_, back]
-            if number == 2
-                && strip.starts_with("✔ ")
-                && strip.contains(" | ● ")
-                && back.starts_with("← ") =>
-        {
-            Some(())
-        }
-        [_, nav, ..]
-            if number == 3
-                && nav.starts_with("↑/↓ ")
-                && nav.contains(" · enter ")
-                && footer.len() <= 3 =>
-        {
-            let shell =
-                nav.contains(" · ctrl+e") && head.iter().any(|line| line.contains("[ctrl+e]"));
-            (shell || choices.iter().any(|line| line.ends_with("[shift+tab]"))).then_some(())
-        }
-        _ => None,
+    if let [_, nav, ..] = footer
+        && number == 3
+        && nav.starts_with("↑/↓ ")
+        && nav.contains(" · enter ")
+        && footer.len() <= 3
+    {
+        let shell = nav.contains(" · ctrl+e") && head.iter().any(|line| line.contains("[ctrl+e]"));
+        return (shell || choices.iter().any(|line| line.ends_with("[shift+tab]"))).then_some(());
     }
+
+    // The rule and its blank row may both have scrolled off. Completed
+    // steps precede exactly one current step. Review is always last.
+    let strip = if head.first()?.is_empty() {
+        head.get(1)?
+    } else {
+        head.first()?
+    };
+    let mut steps = strip.split(" | ").skip_while(|step| step.starts_with("✔ "));
+    steps.next()?.strip_prefix("● ")?;
+    let Some(next) = steps.next() else {
+        return (strip.starts_with("✔ ")
+            && number == 2
+            && matches!(footer, [_, back] if back.starts_with("← ")))
+        .then_some(());
+    };
+    next.strip_prefix("◯ ")?;
+    if !steps.all(|step| step.starts_with("◯ ")) || number < 3 || !choices.last()?.ends_with("...")
+    {
+        return None;
+    }
+    if !footer.is_empty() {
+        let hints = footer[1..].join(" ");
+        let mut keys = hints.split('|').map(str::trim);
+        keys.next()?.strip_prefix("Enter ")?;
+        keys.nth(1)?.strip_prefix("1-9 ")?;
+        keys.next_back()?.strip_prefix("Esc ")?;
+    }
+    Some(())
 }
 
 fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
