@@ -77,7 +77,7 @@ export function activityLabel(state: AgentDisplayState): string {
 }
 
 /** The words for an agent's display state where `error` is a failed turn
- * (Next Up rows, team lines, cards and unopened details, #4724). */
+ * (Next Up rows, team lines and cards, #4724). */
 export function agentTurnStateLabel(state: AgentDisplayState): string {
   return state === "error"
     ? t("agents.chat.lifecycle.turn_failed")

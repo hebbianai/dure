@@ -640,6 +640,7 @@ async fn chat_target<F: std::future::Future<Output = Option<HubAgentChatTimeline
         target: target.clone(),
         before: None,
         limit: Some(1),
+        person_views: false,
     })
     .await
     .ok_or(())?;
@@ -1537,6 +1538,7 @@ pub(super) mod tests {
                 Some(&current),
                 |input| async move {
                     assert_eq!(input.target.agent_id, "agent-1");
+                    assert!(!input.person_views);
                     Some(HubAgentChatTimelineResult::timeline(page))
                 },
             )
@@ -2043,6 +2045,7 @@ pub(super) mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            agent_load_v1: false,
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),

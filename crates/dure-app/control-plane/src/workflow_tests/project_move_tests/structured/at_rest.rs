@@ -1477,3 +1477,103 @@ async fn wait_for_chat_rest(activity: AgentActivityEvidence) {
     assert!(state.store.context_action(&id).await.unwrap().is_none());
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_context_reconnect_and_late_presses_keep_the_new_request() {
+    use crate::workflow_tests::phone_hub_chat_tests::{hosted, send_to};
+    use dure_hub_protocol::agent_chat::{AgentChatDelivery, HubAgentChatWatchEvent};
+    use dure_hub_protocol::agent_context::{
+        ContextOutcome::*, ContextRequest::*, ContextResult, LoadUpdate,
+    };
+    use dure_hub_protocol::hello::HubRequest;
+    use dure_phone_hub::{host::THIS_BOX_ID, test_phone};
+    let (_root, _destination, state, _runtime) = chat("claude", false, working()).await;
+    let (state, phone) = hosted(state).await;
+    let id = agent();
+    let press = async |target: &str, request| {
+        phone
+            .ask::<ContextResult>(HubRequest::AgentContextV1 {
+                box_id: THIS_BOX_ID.into(),
+                agent_id: target.into(),
+                request,
+            })
+            .await
+            .outcome
+    };
+    let start = Handover {
+        action_id: "press-1".into(),
+    };
+    assert_eq!(press("absent", start.clone()).await, Refused);
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+    let mut stream = phone.connect(HubRequest::AgentChatWatchV1 {
+        box_id: THIS_BOX_ID.into(),
+        agent_id: id.to_string(),
+    });
+    let first: HubAgentChatWatchEvent = test_phone::answer(&mut stream).unwrap();
+    assert_eq!(
+        first.signal,
+        dure_hub_protocol::watch::WatchSignal::Watching
+    );
+    assert_eq!(press(id.as_str(), start.clone()).await, Accepted);
+    let one = state.store.context_action(&id).await.unwrap().unwrap();
+    assert!(one.key.starts_with("handover-"));
+    let mut found = false;
+    for _ in 0..4 {
+        let event: HubAgentChatWatchEvent = test_phone::answer(&mut stream).unwrap();
+        if let LoadUpdate::Changed(Some(load)) = event.agent_load {
+            let handover = load.handover.unwrap();
+            assert_eq!(handover.state, "waiting");
+            assert_eq!(handover.episode, one.key);
+            found = true;
+            break;
+        }
+    }
+    assert!(found);
+    assert_eq!(press(id.as_str(), start.clone()).await, Accepted);
+    assert_eq!(state.store.context_action(&id).await.unwrap().unwrap(), one);
+    let sent = send_to(&phone, id.as_str(), "queued-1", "fixture").await;
+    assert_eq!(sent.delivery, Some(AgentChatDelivery::Queued));
+    let retried = send_to(&phone, id.as_str(), "queued-1", "fixture").await;
+    assert_eq!(retried.delivery, Some(AgentChatDelivery::Queued));
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    let read = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.queued_inputs.inputs.len(), 2);
+    assert_eq!(
+        read.queued_inputs.inputs[0].client_message_id.as_str(),
+        one.key
+    );
+    let cancel = Cancel {
+        episode: one.key.clone(),
+    };
+    assert_eq!(press(id.as_str(), cancel.clone()).await, Accepted);
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+    assert_eq!(press(id.as_str(), start).await, Accepted);
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+    let compact = Compact {
+        action_id: "press-2".into(),
+    };
+    assert_eq!(press(id.as_str(), compact.clone()).await, Accepted);
+    let two = state.store.context_action(&id).await.unwrap().unwrap();
+    assert!(two.compact);
+    assert_eq!(press(id.as_str(), compact).await, Accepted);
+    for stale in [
+        cancel,
+        Dismiss {
+            episode: one.key.clone(),
+        },
+        Resend { episode: one.key },
+    ] {
+        assert_eq!(press(id.as_str(), stale).await, Stale);
+        assert_eq!(state.store.context_action(&id).await.unwrap().unwrap(), two);
+    }
+    drop(stream);
+    state.phone_hub.shutdown().await;
+}

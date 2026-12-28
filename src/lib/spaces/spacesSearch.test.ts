@@ -3,7 +3,6 @@ import {
 	matchesSpacesQuery,
 	normalizeSpacesQuery,
 	openSpaceRowSearchParts,
-	unopenedAgentSearchParts,
 } from "@/lib/spaces/spacesSearch";
 
 describe("spacesSearch", () => {
@@ -33,19 +32,5 @@ describe("spacesSearch", () => {
 		});
 		expect(matchesSpacesQuery("komojini", parts)).toBe(true);
 		expect(matchesSpacesQuery("agent/diff", parts)).toBe(true);
-	});
-
-	it("keeps the unopened haystack shape (branch and path searchable)", () => {
-		// The checkpoint text left the haystack with the feature (2026-08-27).
-		const parts = unopenedAgentSearchParts({
-			displayName: "posthog-1",
-			name: "posthog-1",
-			provider: "codex",
-			projectName: "HebbianIDE",
-			worktreePath: "/repo/.worktrees/posthog-1",
-			branch: "agent/posthog",
-		});
-		expect(matchesSpacesQuery("agent/posthog", parts)).toBe(true);
-		expect(matchesSpacesQuery("posthog-1", parts)).toBe(true);
 	});
 });

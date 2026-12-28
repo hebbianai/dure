@@ -785,6 +785,7 @@ async fn call_dispatch_stop(
             generation: state.descriptor.generation.clone(),
         },
         &request,
+        None,
     )
     .await
 }
@@ -2022,6 +2023,7 @@ async fn dispatch_stop_apply_serializes_plan_to_authorize_on_the_agent_lock() {
                 generation: apply_state.descriptor.generation.clone(),
             },
             &request,
+            None,
         )
         .await
     });
@@ -2626,6 +2628,7 @@ async fn dispatch_stop_status_reads_the_backend_owned_journal() {
             generation: state.descriptor.generation.clone(),
         },
         &request,
+        None,
     )
     .await
     .expect("status is a backend-owned read even before a stop exists");

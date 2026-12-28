@@ -119,7 +119,7 @@ ipc.nextTerminalRecord = async attachment => {
   }
   return bytes;
 };
-ipc.hubAgentChatTimeline = async (id, target, before, limit) => {
+ipc.hubAgentChatTimeline = async (id, target, before, limit, personViews) => {
   if (id === STUDIO_HUB_ID && target.agentId === CHAT_AGENT_ID) {
     return {
       outcome: "timeline",
@@ -136,7 +136,7 @@ ipc.hubAgentChatTimeline = async (id, target, before, limit) => {
       },
     };
   }
-  return original.hubAgentChatTimeline(id, target, before, limit);
+  return original.hubAgentChatTimeline(id, target, before, limit, personViews);
 };
 ipc.hubOpen = async id => {
   const result = await original.hubOpen(id);

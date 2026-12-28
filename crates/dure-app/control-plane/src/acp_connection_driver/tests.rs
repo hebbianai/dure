@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 #[cfg(unix)]
 use tokio::time::{Duration, Instant, sleep, timeout};
 
-use super::relay::{AcpRelay, Allowed, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
+use super::relay::{AcpRelay, Allowed, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD, STEER_METHOD};
 #[cfg(unix)]
 use crate::json_rpc_socket_client::{JsonRpcSocketClient, JsonRpcSocketIncoming};
 use crate::stdio_connection_driver::{Error, Output, Relay};
@@ -724,4 +724,78 @@ async fn the_agent_gets_a_new_secret_each_run() {
 
     let refused = super::run_from_arguments(["--allow".into(), "all".into()].into_iter()).await;
     assert!(refused.is_err());
+}
+
+fn steer(id: u64, joins: &str, text: &str) -> Value {
+    json!({"id": id, "method": STEER_METHOD, "params": {
+        "sessionId": "s", "prompt": [{"type": "text", "text": text}], "joinsClientMessageId": joins,
+    }})
+}
+
+fn ended(id: &Value, reason: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": reason}})
+}
+
+/// agy answers a prompt as soon as it takes one more, and works on with both
+/// (measured on 1.6.4): the turn ends with the last one it took.
+#[test]
+fn a_prompt_that_joins_a_turn_ends_it() {
+    let mut relay = connected();
+    let first = agent(relay.on_client(prompt(1, "m1", "hello")));
+    let second = agent(relay.on_client(steer(2, "m1", "and this")));
+    assert_eq!(second["method"], "session/prompt");
+    assert_eq!(
+        second["params"],
+        json!({"sessionId": "s", "prompt": [{"type": "text", "text": "and this"}]})
+    );
+    assert_eq!(
+        client(relay.on_agent(ended(&first["id"], "end_turn"))),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {}})
+    );
+    assert_eq!(status(&mut relay, "m1"), json!({"status": "pending"}));
+    // What it asks now stays open, and one more can join.
+    client(relay.on_agent(
+        json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {}}),
+    ));
+    let third = agent(relay.on_client(steer(3, "m1", "and that")));
+    // It refuses one while it waits for the person. The turn goes on.
+    assert_eq!(
+        client(relay.on_agent(json!({"jsonrpc": "2.0", "id": third["id"],
+            "error": {"code": -32603, "message": "answer it first"}})))["error"]["message"],
+        "answer it first"
+    );
+    assert_eq!(open(&mut relay).as_array().unwrap().len(), 1);
+    // The turn's end reaches the connection that waits for it by then.
+    relay.connect();
+    none(relay.on_client(prompt(4, "m1", "hello")));
+    assert_eq!(
+        client(relay.on_agent(ended(&second["id"], "end_turn"))),
+        json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}})
+    );
+    assert_eq!(status(&mut relay, "m1")["status"], "answered");
+}
+
+/// A prompt that came too late to join would start a turn of its own.
+#[test]
+fn only_a_running_turn_takes_another_prompt() {
+    let mut relay = connected();
+    let none_runs = "no ACP turn takes another prompt now";
+    assert_eq!(refused(relay.on_client(steer(1, "m1", "x"))), none_runs);
+    let first = agent(relay.on_client(prompt(2, "m1", "hello")));
+    assert_eq!(refused(relay.on_client(steer(3, "m0", "x"))), none_runs);
+    let second = agent(relay.on_client(steer(4, "m1", "x")));
+    assert_eq!(
+        refused(relay.on_client(steer(5, "m1", "y"))),
+        "another ACP prompt is joining the turn"
+    );
+    // Stopped before it answered either: both end, the turn as stopped.
+    agent(relay.on_client(json!({"method": "session/cancel", "params": {"sessionId": "s"}})));
+    client(relay.on_agent(ended(&first["id"], "end_turn")));
+    assert_eq!(refused(relay.on_client(steer(6, "m1", "z"))), none_runs);
+    assert_eq!(
+        client(relay.on_agent(ended(&second["id"], "cancelled"))),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {"stopReason": "cancelled"}})
+    );
+    agent(relay.on_client(prompt(7, "m2", "next")));
+    agent(relay.on_client(steer(8, "m2", "x")));
 }

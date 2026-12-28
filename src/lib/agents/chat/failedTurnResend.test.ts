@@ -211,38 +211,40 @@ describe("a message whose delivery could not be confirmed", () => {
 		answered,
 		unconfirmed("second"),
 	];
-	const again = { clientMessageId: "second", message: "and run clippy" };
 	const fromAgent = `${formatDureSendHeader({ agentName: "build agent" })} and run clippy`;
 
-	it("can be sent again as the person wrote it, while it is the newest message", () => {
-		expect(unconfirmedToSendAgain(holding(joined()))).toEqual(again);
+	const offer = (session: AgentChatSessionView, held = false) =>
+		unconfirmedToSendAgain(session, held).available.get("second");
+
+	it("keeps the whole message, also before a newer one, and never borrows another's words", () => {
+		expect(offer(holding(joined()))?.message).toBe("and run clippy");
 		const files = buildPromptWithAttachments("and run clippy", ["/tmp/log.txt"]);
-		expect(unconfirmedToSendAgain(holding(joined(files)))?.message).toBe(files);
-		expect(
-			unconfirmedToSendAgain(
-				holding([...joined(), said("did you run clippy?", "third")]),
-			),
-		).toBeUndefined();
-		expect(
-			unconfirmedToSendAgain(
-				holding([said("fix the build", "first"), unconfirmed("gone")]),
-			),
-		).toBeUndefined();
+		expect(offer(holding(joined(files)))?.message).toBe(files);
+		expect(offer(holding([...joined(), said("did you run clippy?", "third")]))?.message).toBe("and run clippy");
+		expect(unconfirmedToSendAgain(holding([said("fix the build", "first"), unconfirmed("gone")])).available.size).toBe(0);
 	});
 
-	it("is not the person's to send again when another agent sent it, when it is a provider command, when it was written in Work, when one notice gave several, or when it holds no words", () => {
-		const notTheirs = [
-			fromAgent,
-			"/compact",
-			workMessages.messages[0]!.prompt,
-			cutNoticeWithAll(["and run clippy", "then the docs"]),
-			"  ",
-		];
-		for (const markdown of notTheirs)
-			expect(
-				unconfirmedToSendAgain(holding(joined(markdown))),
-				markdown.slice(0, 40),
-			).toBeUndefined();
+	it("keeps the sender and files, leaving only the cut notice behind", () => {
+		for (const words of [fromAgent, buildPromptWithAttachments("read", ["/tmp/log.txt"])])
+			for (const markdown of [words, cutNoticeWith(words)])
+				expect(offer(holding(joined(markdown)))?.message).toBe(words);
+	});
+
+	it("preserves Work's instructions and reply identity even after a cut or edit", () => {
+		const message = workMessages.messages[0]!.prompt;
+		// The text alone cannot tell Work where to return a reply.
+		expect(offer(holding(joined(message)))).toBeUndefined();
+		for (const id of ["team-mention-abc", "team-mention-abc-queued", "team-mention-abc-edited-1"]) {
+			const rows = [said(id.endsWith("-queued") ? cutNoticeWith(message) : message, id), unconfirmed(id)];
+			const next = unconfirmedToSendAgain(holding(rows)).available.get(id);
+			expect(next?.message).toBe(message);
+			expect(next?.clientMessageId).toMatch(/^team-mention-abc-edited-/);
+		}
+	});
+
+	it("leaves out commands even inside notices, several messages together, and empty input", () => {
+		for (const markdown of ["/compact", cutNoticeWith("/compact"), cutNoticeWithAll(["and run clippy", "then the docs"]), "  "])
+			expect(offer(holding(joined(markdown))), markdown.slice(0, 40)).toBeUndefined();
 	});
 
 	it("is not offered before a gap in the page, where the provider's own history can show a newer message", () => {
@@ -255,98 +257,126 @@ describe("a message whose delivery could not be confirmed", () => {
 			},
 			null,
 		);
-		expect(unconfirmedToSendAgain(holding([...joined(), gap]))).toBeUndefined();
+		expect(offer(holding([...joined(), gap]))).toBeUndefined();
 	});
 
 	it("is not sent as new in a cloud: its cloud may hold what the conversation does not show", () => {
 		expect(
-			unconfirmedToSendAgain(holding(joined(), {}, { kind: "cloud" })),
+			offer(holding(joined(), {}, { kind: "cloud" })),
 		).toBeUndefined();
 	});
 
-	it("can be sent while the composer's own Send would be open, also while a turn runs", () => {
-		expect(
-			unconfirmedToSendAgain(
-				holding(joined(), {
-					activeTurn: { turnId: "turn-2", clientMessageId: "message-2" },
-				}),
-			),
-		).toEqual(again);
-	});
-
-	it("waits while a message waits or is on its way, and is offered once", () => {
+	it("requires the composer's Send, also while a turn runs", () => {
+		expect(offer(holding(joined(), { activeTurn: { turnId: "turn-2", clientMessageId: "message-2" } }))?.message).toBe("and run clippy");
 		const busy: Partial<AgentChatSessionView>[] = [
-			{ queuedMessages: [{ clientMessageId: "q", preview: "q", sequence: 1 }] },
-			{ sending: true },
-			{ retryTurnAvailable: true },
-			{ reconnecting: true },
-			{ phase: "connecting" },
-			{ sentAgainMessageId: "second" },
+			{ sending: true }, { retryTurnAvailable: true }, { reconnecting: true }, { phase: "connecting" },
 		];
 		for (const patch of busy)
-			expect(
-				unconfirmedToSendAgain(holding(joined(), patch)),
-				JSON.stringify(patch),
-			).toBeUndefined();
-		expect(unconfirmedToSendAgain(holding(joined()), true)).toBeUndefined();
+			expect(offer(holding(joined(), patch)), JSON.stringify(patch)).toBeUndefined();
+		expect(offer(holding(joined()), true)).toBeUndefined();
 	});
 
-	/** A session port over one snapshot, whose send answers as `answer` says. */
-	const port = (
-		rows: Row[] = joined(),
-		answer: "sent" | "nothing sent" = "sent",
-	) => {
+	it("checks both IDs a copy can wait or stand under, and allows unrelated queued input", () => {
+		const copy = offer(holding(joined()))!.clientMessageId;
+		const waiting = (clientMessageId: string) => holding(joined(), {
+			queuedMessages: [{ clientMessageId, preview: "short preview", sequence: 1 }],
+		});
+		for (const id of ["second-queued", copy, `${copy}-queued`]) {
+			expect(offer(waiting(id))).toBeUndefined();
+			expect(offer(holding([...joined(), said("and run clippy", id)]))).toBeUndefined();
+		}
+		expect(offer(waiting("q"))?.message).toBe("and run clippy");
+	});
+
+	it("waits for a complete queue and follows the newest state of a queued copy", () => {
+		const copy = offer(holding(joined()))!.clientMessageId;
+		const waiting = row({ type: "queued_input", state: "queued" }, copy);
+		const canceled = row({ type: "queued_input", state: "canceled" }, copy);
+		expect(offer(holding(joined(), { queuedMoreAfter: 8 }))).toBeUndefined();
+		expect(offer(holding([...joined(), waiting]))).toBeUndefined();
+		expect(offer(holding([...joined(), waiting, canceled]))?.message).toBe("and run clippy");
+	});
+
+	it("never sends another part of the same cut turn while a notice holding both waits or stands", () => {
+		const notice = cutNoticeWithAll(["fix the build", "and run clippy"]);
+		const cut = [
+			row({ type: "lifecycle", state: "turn_started", detail: null }, "first"),
+			...joined(),
+			row({ type: "lifecycle", state: "turn_failed", detail: "runtime_replaced" }, "first"),
+		];
+		const queued = { clientMessageId: "first-queued", preview: notice.slice(0, 100), sequence: 8 };
+		expect(offer(holding(cut, { queuedMessages: [queued] }))).toBeUndefined();
+		expect(offer(holding([...cut, said(notice, "first-queued")]))).toBeUndefined();
+		// A canceled queue row carries no words for the new send.
+		const canceled = row({ type: "queued_input", state: "canceled", markdown: notice }, "first-queued");
+		expect(offer(holding([...cut, canceled]))?.message).toBe("and run clippy");
+	});
+
+	it("never offers the original after another device sent it following a provider refusal", () => {
+		const copy = offer(holding(joined(), { refusedResends: new Map([["second", 1]]) }))!;
+		expect(offer(holding([...joined(), said(copy.message, copy.clientMessageId)]))).toBeUndefined();
+	});
+
+	it("bounds repeated sends of even a maximum length ID and keeps each generation distinct", () => {
+		let id = "a".repeat(160);
+		const ids = new Set([id]);
+		for (let n = 0; n < 12; n++) {
+			const rows = [said("words", id), unconfirmed(id)];
+			const next = unconfirmedToSendAgain(holding(rows)).available.get(id)!;
+			expect(next.actionId).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/);
+			expect(next.clientMessageId).toBe(`phone-message-${next.actionId}`);
+			expect(next.turnId).toBe(`phone-turn-${next.actionId}`);
+			expect(next.clientMessageId.length + "-queued".length).toBeLessThanOrEqual(160);
+			id = next.clientMessageId;
+			expect(ids.has(id)).toBe(false);
+			ids.add(id);
+		}
+	});
+
+	/** One stale read, and the backend's one receipt per ID. */
+	const port = (rows: Row[] = joined()) => {
 		let snapshot = holding(rows);
-		const sent: string[] = [];
+		const sent = new Map<string, string>();
+		const send = vi.fn(async (input: string, _restore: (input: string, error: unknown) => void, ids: { clientMessageId: string }) => {
+			const previous = sent.get(ids.clientMessageId);
+			if (previous !== undefined) expect(input).toBe(previous);
+			sent.set(ids.clientMessageId, input);
+		});
 		const session = {
 			snapshot: () => snapshot,
 			update: (next: Partial<AgentChatSessionView>) => {
 				snapshot = { ...snapshot, ...next };
 			},
-			send: async (
-				input: string,
-				restore: (input: string, error: unknown) => void,
-			) => {
-				if (answer === "sent") sent.push(input);
-				else restore(input, new Error("backend unreachable"));
-			},
+			send,
 		} as unknown as AgentChatSessionPort;
-		return { session, sent, snapshot: () => snapshot };
+		return { session, send, sent, snapshot: () => snapshot };
 	};
 
-	it("goes as a new message through the composer's send", async () => {
-		const { session, sent } = port();
-		await sendUnconfirmedAgain(session, "second");
-		expect(sent).toEqual(["and run clippy"]);
+	it.each([[2, [1, 0]], [3, [2, 0, 1]]] as const)("sends %i messages independently and once each across repeated presses", async (count, order) => {
+		const messages = ["first", fromAgent, "third"].slice(0, count);
+		const rows = messages.flatMap((words, i) => [said(words, String(i)), unconfirmed(String(i))]);
+		const { session, sent, send } = port(rows);
+		for (const i of [...order, ...order]) await sendUnconfirmedAgain(session, String(i));
+		expect([...sent.values()]).toEqual(order.map((i) => messages[i]));
+		expect(send.mock.calls.slice(count).map((call) => call[2])).toEqual(send.mock.calls.slice(0, count).map((call) => call[2]));
 	});
 
-	it("sends nothing for a press under another message than the one the session offers", async () => {
-		const { session, sent, snapshot } = port();
-		await sendUnconfirmedAgain(session, "first");
-		expect(sent).toEqual([]);
-		expect(snapshot().sentAgainMessageId).toBeUndefined();
+	it("checks the session at press time, including whether a copy has arrived", async () => {
+		const copy = offer(holding(joined()))!.clientMessageId;
+		for (const [rows, id] of [[joined(), "first"], [joined("/compact"), "second"], [[...joined(), said("and run clippy", copy)], "second"]] as const) {
+			const { session, send } = port([...rows]);
+			await sendUnconfirmedAgain(session, id);
+			expect(send).not.toHaveBeenCalled();
+		}
 	});
 
-	it("goes once: a second press sends nothing, also before a read shows the new message", async () => {
-		const { session, sent, snapshot } = port();
-		await sendUnconfirmedAgain(session, "second");
-		await sendUnconfirmedAgain(session, "second");
-		expect(sent).toEqual(["and run clippy"]);
-		expect(snapshot().sentAgainMessageId).toBe("second");
-	});
-
-	it("sends nothing where the page offers nothing: the press reads the session, not the view", async () => {
-		const { session, sent, snapshot } = port(joined(fromAgent));
-		await sendUnconfirmedAgain(session, "second");
-		expect(sent).toEqual([]);
-		expect(snapshot().sentAgainMessageId).toBeUndefined();
-	});
-
-	it("says why above the composer when nothing was sent, and offers it again", async () => {
-		const { session, snapshot } = port(joined(), "nothing sent");
+	it("says why above the composer when nothing was sent, and sends on another press", async () => {
+		const { session, snapshot, send, sent } = port();
+		send.mockImplementationOnce(async (input, restore) => restore(input, new Error("backend unreachable")));
 		await sendUnconfirmedAgain(session, "second");
 		expect(snapshot().actionError).toBe("backend unreachable");
-		expect(snapshot().sentAgainMessageId).toBeUndefined();
-		expect(unconfirmedToSendAgain(snapshot())).toEqual(again);
+		expect(offer(snapshot())?.message).toBe("and run clippy");
+		await sendUnconfirmedAgain(session, "second");
+		expect([...sent.values()]).toEqual(["and run clippy"]);
 	});
 });
