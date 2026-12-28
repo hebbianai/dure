@@ -11,6 +11,9 @@ const STORAGE_CAPABILITY = "storage.v1";
 /** The backend takes `timeLimitMs`: it answers by then with what it measured
  * and names the checkouts left over. */
 const TIME_LIMIT_CAPABILITY = "storage.time_limit.v1";
+/** The backend accepts `partialBuildOutput: true` and keeps checked worktrees
+ * whose size walk did not finish in `checkouts` with `buildOutputIncomplete`. */
+const PARTIAL_BUILD_OUTPUT_CAPABILITY = "storage.partial_build_output.v1";
 /** The backend measures provider conversation sizes and dates (#4898). */
 const CONVERSATIONS_CAPABILITY = "storage.conversations.v1";
 /** Minimum remaining budget before `dure storage` walks conversations instead
@@ -218,6 +221,19 @@ function sum(values) {
   return values.reduce((total, value) => total + value, 0);
 }
 
+function formatWorktreeTotal(checkouts) {
+  const known = checkouts
+    .map((checkout) => checkout.reclaim.sizeBytes)
+    .filter((size) => typeof size === "number");
+  if (known.length === 0) return "";
+  const total = formatBytes(sum(known));
+  return known.length === checkouts.length ? `, ${total}` : `, at least ${total}`;
+}
+
+function formatWorktreeRowSize(sizeBytes) {
+  return typeof sizeBytes === "number" ? formatBytes(sizeBytes) : "—";
+}
+
 function matchingWorktrees(result, predicate, includeIgnored = false) {
   return result.repositories.flatMap((repository) =>
     repository.storage
@@ -287,13 +303,25 @@ function volumeLines(result) {
   ];
 }
 
+function isBuildOutputIncomplete(checkout) {
+  return checkout.buildOutputIncomplete === true;
+}
+
 /** One line per checkout: what it holds, where it is and its state. */
 function checkoutRow(storage, checkout, backendId, holderId) {
+  const incomplete = isBuildOutputIncomplete(checkout);
+  const size = incomplete
+    ? (checkout.buildOutputBytes > 0 ? `≥${formatBytes(checkout.buildOutputBytes)}` : "—")
+    : formatBytes(checkout.buildOutputBytes);
+  const baseState = checkoutState(checkout, backendId, holderId);
+  const state = incomplete && !baseState
+    ? (checkout.buildOutputBytes > 0 ? "not measured in full" : "not measured")
+    : baseState;
   return {
     bytes: checkout.buildOutputBytes,
-    size: formatBytes(checkout.buildOutputBytes),
+    size,
     label: checkoutLabel(storage, checkout),
-    state: checkoutState(checkout, backendId, holderId),
+    state,
   };
 }
 
@@ -307,11 +335,11 @@ function unmeasuredRow(storage, checkout) {
   };
 }
 
-function buildOutputLine(building, left, count) {
+function buildOutputLine(building, left, count, timedOut) {
   const bytes = formatBytes(sum(building.map((row) => row.bytes)));
   if (left === 0) return `  Build output ${bytes} in ${building.length} of ${count} checkouts`;
   return `  Build output ${building.length > 0 ? `at least ${bytes}` : "unknown"}; ` +
-    `${left} of ${count} checkouts not measured in time`;
+    `${left} of ${count} checkouts ${timedOut ? "not measured in time" : "not measured in full"}`;
 }
 
 function repositoryLines(result, repository, { all, backendId, holderId }) {
@@ -323,12 +351,14 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
   const { storage } = repository;
   lines.push(`  ${storage.repositoryPath}`);
   const left = unmeasured(repository);
+  const incompleteBuildOutputs = storage.checkouts.filter(isBuildOutputIncomplete).length;
+  const incompleteCount = left.length + incompleteBuildOutputs;
   const rows = [
     ...storage.checkouts.map((checkout) => checkoutRow(storage, checkout, backendId, holderId)),
     ...left.map((checkout) => unmeasuredRow(storage, checkout)),
   ].sort((one, other) => other.bytes - one.bytes);
   const building = rows.filter((row) => row.bytes > 0);
-  lines.push(buildOutputLine(building, left.length, rows.length));
+  lines.push(buildOutputLine(building, incompleteCount, rows.length, left.length > 0));
   const ordered = all ? rows : building;
   const shown = all ? ordered : ordered.slice(0, LARGEST_ROWS);
   const sizeWidth = Math.max(9, ...shown.map((row) => row.size.length));
@@ -342,15 +372,15 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
   const reclaimable = storage.checkouts.filter(isReclaimable);
   if (reclaimable.length > 0) {
     lines.push(
-      `  Reclaimable ${reclaimable.length} worktree${reclaimable.length === 1 ? "" : "s"}, ` +
-        formatBytes(sum(reclaimable.map((checkout) => checkout.reclaim.sizeBytes ?? 0))),
+      `  Reclaimable ${reclaimable.length} worktree${reclaimable.length === 1 ? "" : "s"}` +
+        formatWorktreeTotal(reclaimable),
     );
   }
   const ignored = storage.checkouts.filter(isIgnoredFilesHeld);
   if (ignored.length > 0) {
     lines.push(
-      `  Kept for ignored files ${ignored.length} worktree${ignored.length === 1 ? "" : "s"}, ` +
-        formatBytes(sum(ignored.map((checkout) => checkout.reclaim.sizeBytes ?? 0))),
+      `  Kept for ignored files ${ignored.length} worktree${ignored.length === 1 ? "" : "s"}` +
+        formatWorktreeTotal(ignored),
     );
   }
   const buildOutputs = storage.checkouts.flatMap((checkout) => checkout.reclaimableBuildOutputs ?? []);
@@ -361,7 +391,7 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
         " (merged, unused; code stays)",
     );
   }
-  const alone = left.length > 0 ? aloneCommand(result, repository, ["storage"], backendId) : null;
+  const alone = incompleteCount > 0 ? aloneCommand(result, repository, ["storage"], backendId) : null;
   if (alone) lines.push(`  Measure it alone: ${alone}`);
   return lines;
 }
@@ -383,9 +413,17 @@ export function formatStorage(
     ].join("\n");
   }
   const lines = [...volumeLines(result), ...backupLines];
-  if (result.repositories.some((repository) => unmeasured(repository).length > 0)) {
+  const hasUnmeasured = result.repositories.some((repository) => unmeasured(repository).length > 0);
+  const hasIncompleteBuildOutput = result.repositories.some((repository) =>
+    (repository.storage?.checkouts ?? []).some(isBuildOutputIncomplete),
+  );
+  if (hasUnmeasured && Number.isFinite(timeLimitMs)) {
     lines.push(
       `Not complete: time ran out after ${seconds(timeLimitMs)}. A size with ≥ is what was read by then.`,
+    );
+  } else if (hasUnmeasured || hasIncompleteBuildOutput) {
+    lines.push(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
     );
   }
   for (const repository of result.repositories) {
@@ -444,13 +482,13 @@ function reclaimCommand(project, backendId, includeIgnored = false) {
 
 function worktreePlanSection(heading, rows, detail) {
   if (rows.length === 0) return [];
-  const total = sum(rows.map((row) => row.checkout.reclaim.sizeBytes ?? 0));
+  const total = formatWorktreeTotal(rows.map((row) => row.checkout));
   const width = Math.max(...rows.map((row) => row.label.length));
   return [
-    `${heading} ${rows.length} worktree${rows.length === 1 ? "" : "s"}, ${formatBytes(total)}`,
+    `${heading} ${rows.length} worktree${rows.length === 1 ? "" : "s"}${total}`,
     ...rows.map(
       (row) =>
-        `  ${formatBytes(row.checkout.reclaim.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(width)}  ${detail(row)}`,
+        `  ${formatWorktreeRowSize(row.checkout.reclaim.sizeBytes).padStart(9)}  ${row.label.padEnd(width)}  ${detail(row)}`,
     ),
   ];
 }
@@ -705,14 +743,22 @@ export async function runStorageCommand(
     const deadlineMs = Math.min(STORAGE_DEADLINE_MS, backend.profile.deadlineMs);
     const timeLimitMs = timeLimit(backend.profile, deadlineMs);
     const startedAt = Date.now();
+    const partialBuildOutput = backend.profile.expected.capabilities.includes(
+      PARTIAL_BUILD_OUTPUT_CAPABILITY,
+    );
     const measuring = request(
       "storage.inspect",
       {
         schemaVersion: 1,
         ...(project.projectId ? { projectId: project.projectId } : {}),
         ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
+        ...(partialBuildOutput ? { partialBuildOutput: true } : {}),
       },
-      [STORAGE_CAPABILITY, ...(timeLimitMs === undefined ? [] : [TIME_LIMIT_CAPABILITY])],
+      [
+        STORAGE_CAPABILITY,
+        ...(timeLimitMs === undefined ? [] : [TIME_LIMIT_CAPABILITY]),
+        ...(partialBuildOutput ? [PARTIAL_BUILD_OUTPUT_CAPABILITY] : []),
+      ],
     );
     const inspected = await (parsed.json ? measuring : whenSlow(measuring, () => errorOutput(
       `Measuring build output. This can take up to ${seconds(timeLimitMs ?? deadlineMs)} on a large host.`,

@@ -5417,7 +5417,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // when it goes, however the request ends (#2843). It is served once
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        let mail = request.operation == apps::OPERATION;
+        let mail = apps::operation(&request.operation);
         if persistent && !secret && !mail {
             received.0.clear();
         }
@@ -5425,6 +5425,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let alone = !persistent && !requests_persistent_connection(&request);
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
+        if request.operation == dure_app::app_sign_in::relay::REGISTER {
+            if alone && validate_request(&request, &state).is_ok() {
+                let _ = apps::register(&state, reader, request).await;
+            }
+            return Ok(());
+        }
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }

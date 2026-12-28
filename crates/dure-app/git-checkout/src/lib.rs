@@ -713,6 +713,62 @@ fn reobserve_git_checkout_instance_at(
     observe_git_checkout_instance_at(repository, checkout, InstanceTokenAccess::ExistingOnly)
 }
 
+/// Fast zero-subprocess observation for standard linked worktrees during a
+/// read-only scan, reusing `worktree_link::linked_worktree_pointers` (Windows-
+/// safe `dunce::canonicalize`). Returns `Ok(None)` only when the worktree has
+/// no `dure-worktree-instance-v1` token file (`ErrorKind::NotFound`), and falls
+/// back to `reobserve_git_checkout_instance_at` on any non-standard layout.
+pub(crate) fn reobserve_checkout_in_scan(
+    repository_root: &Path,
+    repository_common: &Path,
+    worktrees_dir: Option<&Path>,
+    listed_counts: &std::collections::HashMap<PathBuf, usize>,
+    checkout: &Path,
+) -> Result<Option<GitCheckoutInstanceV1>, GitCheckoutInstanceError> {
+    let expected_root = dunce::simplified(repository_root);
+    let expected_common = dunce::simplified(repository_common);
+    let fast = worktree_link::linked_worktree_pointers(checkout).filter(
+        |(canonical_path, git_dir, git_common_dir)| {
+            canonical_path != expected_root
+                && listed_counts.get(canonical_path) == Some(&1)
+                && git_common_dir == expected_common
+                && worktrees_dir.is_some_and(|dir| git_dir.parent() == Some(dir))
+        },
+    );
+    if let Some((canonical_path, git_dir, git_common_dir)) = fast {
+        let token_path = git_dir.join(INSTANCE_TOKEN_FILE);
+        return match std::fs::symlink_metadata(&token_path) {
+            Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(cause) => Err(error(
+                "worktree_token_unavailable",
+                &format!("could not inspect instance token {}", token_path.display()),
+                cause,
+            )),
+            Ok(_) => Ok(Some(receipt(
+                &CheckoutObservation {
+                    canonical_path,
+                    git_common_dir,
+                    git_dir,
+                },
+                read_instance_token(&token_path)?,
+            )?)),
+        };
+    }
+    match reobserve_git_checkout_instance_at(repository_root, checkout) {
+        Ok(instance) => Ok(Some(instance)),
+        Err(cause) if cause.code == "worktree_token_unavailable" => {
+            // Only treat a genuinely absent token file as a foreign worktree;
+            // permission or symlink errors on an existing token must stay Err.
+            let missing = observe_checkout(repository_common, checkout).is_ok_and(|obs| {
+                std::fs::symlink_metadata(obs.git_dir.join(INSTANCE_TOKEN_FILE))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            });
+            if missing { Ok(None) } else { Err(cause) }
+        }
+        Err(cause) => Err(cause),
+    }
+}
+
 pub fn capture_git_checkout_instance(
     request: &GitCheckoutCaptureRequestV1,
 ) -> Result<GitCheckoutInstanceV1, GitCheckoutInstanceError> {
