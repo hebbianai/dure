@@ -14,7 +14,18 @@ use tokio::{
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_IDLE_MS: u64 = 300_000;
 
+mod launch_env;
 pub mod memory;
+
+/// Handles `mcp-stdio-relay --launch-env ...` before any async runtime starts,
+/// so Unix `exec` replaces a clean single-threaded process and outside-Dure
+/// sessions serve `tools: []` without starting worker threads.
+pub fn maybe_run_launch_env(arguments: &[String]) -> Option<io::Result<()>> {
+    if !launch_env::uses_launch_env_mode(arguments) {
+        return None;
+    }
+    Some(launch_env::run_from_arguments(arguments.iter().cloned()))
+}
 
 struct Options {
     node: PathBuf,

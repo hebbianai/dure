@@ -147,7 +147,13 @@ async fn agent(
         BackendDispatchError::terminal("client_link_agent_unknown")
             .with_message("only an agent of this computer can be introduced to a backend")
     };
-    let agent_id = claim.agent(state).await.ok_or_else(unknown)?;
+    let agent_id = match (&claim.agent_id, &claim.session) {
+        (None, Some(session)) if claim.is_valid() => {
+            crate::agent_spawn_parent_claim::caller_session_agent(state, session).await?
+        }
+        _ => claim.agent(state).await,
+    }
+    .ok_or_else(unknown)?;
     state
         .store
         .agent(&agent_id)
