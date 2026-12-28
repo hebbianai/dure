@@ -228,10 +228,12 @@ async function runCase({ mode, binSource, agyBin, hooksDir }) {
     { mode: 0o700, flag: "wx" },
   );
 
-  // Stand-in stable Node runtime for dure-inbox-v1 plugin registration.
+  // Stand-in stable CLI runtime for dure-inbox-v2 plugin registration.
   const stableBin = path.join(home, ".local/share/hebbian-ide-cli/versions/qa/bin");
   fs.mkdirSync(stableBin, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(stableBin, "node"), `#!/bin/sh\nexec ${quoted(process.execPath)} "$@"\n`, { mode: 0o700 });
+  fs.copyFileSync(path.join(bin, "dure-control-plane"), path.join(stableBin, "dure-control-plane"), fs.constants.COPYFILE_FICLONE);
+  fs.chmodSync(path.join(stableBin, "dure-control-plane"), 0o700);
   fs.symlinkSync("versions/qa", path.join(home, ".local/share/hebbian-ide-cli/current"));
 
   installHookObserverPlugin(home, observerLog);

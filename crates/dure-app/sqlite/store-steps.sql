@@ -2575,6 +2575,9 @@ CREATE TABLE IF NOT EXISTS agent_hand_offs (
 );
 
 -- step 114 -> 115 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_events ADD COLUMN started_by_agent INTEGER;
+
+-- step 115 -> 116 (oldest reader 53, oldest writer 53)
 CREATE INDEX IF NOT EXISTS agent_runtime_closes_completed_removal_idx ON agent_runtime_closes (agent_id) WHERE CASE WHEN json_valid(removal_json) THEN json_extract(removal_json, '$.completedAtMs') END IS NOT NULL;
 CREATE INDEX IF NOT EXISTS agents_given_name_idx ON agents (agent_id, given_name) WHERE given_name IS NOT NULL;
 CREATE INDEX IF NOT EXISTS agent_spawn_receipts_state_agent_name_idx ON agent_spawn_receipts (state, planned_agent_id, planned_agent_name);

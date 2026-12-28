@@ -53,6 +53,26 @@ pub(crate) const RECENT_AGENT_START: &str = r#"
     WHERE e.agent_id = ?1"#;
 
 impl SqliteDomainStore {
+    /// Only the first plan can establish this fact. NULL leaves old starts
+    /// and callers that supplied no origin to the existing parent rules.
+    pub async fn agent_spawn_started_by_agent(
+        &self,
+        operation_id: &OperationIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let origin: Option<i64> = sqlx::query_scalar(
+            "SELECT started_by_agent FROM agent_spawn_events WHERE operation_id = ?1 AND sequence = 1",
+        )
+        .bind(operation_id.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_spawn_origin", error))?;
+        match origin {
+            None => Ok(false),
+            Some(1) => Ok(true),
+            Some(_) => Err(storage("corrupt_agent_spawn_event", "invalid start origin")),
+        }
+    }
+
     pub async fn recent_agent_start(
         &self,
         agent: &AgentIdV1,
@@ -78,6 +98,11 @@ impl SqliteDomainStore {
 /// launches with them however often it is retried.
 pub(crate) const ADD_LAUNCH_FEATURES: &str =
     "ALTER TABLE agent_spawn_events ADD COLUMN launch_features_json TEXT";
+
+/// Like launch features, origin belongs to the planned event. Version one
+/// readers reject extra fields in the plan and verify its original token.
+pub(crate) const ADD_STARTED_BY_AGENT: &str =
+    "ALTER TABLE agent_spawn_events ADD COLUMN started_by_agent INTEGER";
 
 /// The Agent and the name each Run was planned with, as columns an index can
 /// hold: a lookup by either would otherwise read every Run's JSON. Virtual, so
@@ -130,6 +155,7 @@ pub(crate) async fn append_planned_resolving_provider_defaults<F>(
     draft: AgentSpawnPlanIntentDraftV1,
     event_id: OperationEventIdV1,
     recorded_at_ms: i64,
+    started_by_agent: bool,
     admit: F,
 ) -> Result<AgentSpawnJournalReceiptV1, DomainStoreErrorV1>
 where
@@ -182,14 +208,18 @@ where
             recorded_at_ms,
         };
         let receipt = append_event_on(&mut transaction, &event).await?;
-        if !features.is_empty() {
-            let features_json = serde_json::to_string(&features)
+        if started_by_agent || !features.is_empty() {
+            let features_json = (!features.is_empty())
+                .then(|| serde_json::to_string(&features))
+                .transpose()
                 .map_err(|error| serialization("agent_spawn_launch_features", error))?;
             sqlx::query(
-                "UPDATE agent_spawn_events SET launch_features_json = ?2 WHERE operation_id = ?1 AND sequence = 1",
+                "UPDATE agent_spawn_events SET launch_features_json = ?2, started_by_agent = ?3 \
+                 WHERE operation_id = ?1 AND sequence = 1",
             )
             .bind(operation_id.as_str())
             .bind(features_json)
+            .bind(started_by_agent.then_some(true))
             .execute(&mut *transaction)
             .await
             .map_err(|error| map_sqlx("preview_agent_spawn", error))?;

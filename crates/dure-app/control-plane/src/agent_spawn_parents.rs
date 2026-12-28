@@ -9,7 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalStore, AgentSpawnParentV1, ChildResultNotifyV1, OperationIdV1,
+    AgentIdV1, AgentSpawnJournalStore, AgentSpawnParentV1, AgentSpawnPreviewRequestV1,
+    ChildResultNotifyV1, OperationIdV1,
 };
 use dure_app_sqlite::{SqliteDomainStore, sole_lead};
 use serde::Deserialize;
@@ -181,6 +182,19 @@ pub(crate) async fn session_lead(
         .await
         .map_err(store_error)?;
     Ok(sole_lead(recorded.iter().map(|(_, id)| id), Some(child)).cloned())
+}
+
+/// Older commands can record just a Session. A plain terminal pane has no
+/// agent, but a command can outlive its agent's move to another Session.
+pub(crate) async fn has_local_agent_parent(
+    store: &SqliteDomainStore,
+    request: &AgentSpawnPreviewRequestV1,
+) -> Result<bool, String> {
+    Ok(request.parent_agent.is_some()
+        || match &request.parent {
+            Some(session) => session_agent(store, session).await?.is_some(),
+            None => false,
+        })
 }
 
 /// The one Agent recorded on a Session, which a caller that names only the
