@@ -1,3 +1,4 @@
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
@@ -14,6 +15,7 @@ type AgentLoadSenderV1 =
 
 /** Load v1 fixes the rolling window at three hours. Today's counts use the person's midnight. */
 export interface AgentLoadV1 {
+	readonly handOff?: { agentId: string; name: string; work: string };
 	/** Absent on older backends and unsupported agents. */
 	readonly canHandover?: boolean;
 	readonly handover?: Handover;
@@ -100,7 +102,19 @@ export async function readAgentLoad(
 			)
 		)
 			return;
-		const { line, canHandover, handover: progress, messages, ...load } = fact;
+		const { line, canHandover, handover: progress, messages, handOff, ...load } = fact;
+		const handed = asRecord(handOff);
+		if (
+			handed &&
+			isDureDomainIdV1(handed.agentId) &&
+			typeof handed.name === "string" &&
+			handed.name.trim() &&
+			typeof handed.work === "string" &&
+			handed.work.trim() &&
+			!/[\r\n]/.test(handed.name + handed.work)
+		) {
+			load.handOff = { agentId: handed.agentId, name: handed.name, work: handed.work };
+		}
 		if (profileId === "local") {
 			if (canHandover === true) load.canHandover = true;
 			const status = handover(progress);

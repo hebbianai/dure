@@ -32,6 +32,7 @@ export const agents: Record<string, string> = {
 	"agents.compaction.often": "Este agente compactou a conversa {n} vezes nas últimas 3 horas.",
 	"agents.compaction.oftenLong": "Este agente compactou a conversa {n} vezes nas últimas 3 horas, por {duration} no total.",
 	"agents.compaction.messages": "Este agente recebeu {count} mensagens nas últimas 3 horas.",
+	"agents.compaction.handed": "Delegou a {name}: {work}",
 	"agents.compaction.told": "O Dure sugeriu que ele delegasse parte do trabalho.",
 	"agents.compaction.received": "Nesse período, recebeu {count} mensagens: {sources}.",
 	"agents.compaction.receivedOnce": "Nesse período, recebeu 1 mensagem: {sources}.",
