@@ -12,6 +12,7 @@ import { element } from "./dom";
 import { t } from "./i18n";
 import { holdsConversation, type LastConversation } from "./lastConversation";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { swipeOpensList } from "./swipeToList";
 import { type WorkList, workItems } from "./workList";
 
 /** The chat drawn under the list, as its screen names it, where one opens
@@ -30,6 +31,8 @@ export interface ConversationBehind {
 	readonly machine: string;
 	/** Its chat; none for a terminal, whose header stands over an empty page. */
 	readonly chat?: BehindChat;
+	/** A terminal may already have a chat mounted when the drawer opens. */
+	readonly terminal?: { readonly source: ReturnType<typeof hubSessionOrigin>; readonly session: RemoteSession };
 	/** Closes the list onto it. */
 	readonly open: () => void;
 }
@@ -76,7 +79,7 @@ export function conversationBehind(
 	return {
 		title: sessionTitle(source.session),
 		machine: origin.label,
-		...(chat ? { chat } : {}),
+		...(chat ? { chat } : { terminal: { source: origin, session: source.session } }),
 		open: () => ways.openSession(source),
 	};
 }
@@ -111,4 +114,84 @@ export function drawerParts(
 	peek.append(element("span", "workspace__peek-grip"));
 	peek.addEventListener("click", open);
 	return { behind, peek };
+}
+
+/** The sidebar has a box even on a phone so it can keep its scroll position. */
+export function wideWorkspace(): boolean {
+	return window.innerWidth >= 840;
+}
+
+/** Both screens translate the same detail layer. CSS adds the drawer's
+ * starting position and limits travel to the width of the list. */
+export function swipeDrawer<E extends HTMLElement>(
+	surface: E,
+	change: (() => void) | undefined,
+	{ closing = false, available, lock, restore }: {
+		closing?: boolean;
+		available?: () => boolean;
+		lock?: () => void;
+		restore?: () => void;
+	} = {},
+): E {
+	let workspace: HTMLElement;
+	return swipeOpensList(surface, change, {
+		closing,
+		enabled() {
+			return !wideWorkspace() && (available?.() ?? true);
+		},
+		lock() {
+			const host = surface.closest<HTMLElement>(".workspace");
+			if (!host || host.classList.contains("workspace--sliding")) return false;
+			workspace = host;
+			workspace.classList.add("workspace--sliding");
+			lock?.();
+			return true;
+		},
+		move(dx) {
+			workspace.style.setProperty("--work-offset", `${dx}px`);
+		},
+		settle(commit) {
+			const detail = workspace.querySelector<HTMLElement>(".workspace__detail")!;
+			// Flush the last move even if the lift arrived in the same frame.
+			void getComputedStyle(detail).transform;
+			workspace.classList.add("workspace--settling");
+			workspace.style.setProperty("--work-offset", commit ? (closing ? "-100%" : "100%") : "0px");
+			const done = (complete: boolean) => {
+				workspace.style.removeProperty("--work-offset");
+				workspace.classList.remove("workspace--sliding", "workspace--settling");
+				if (!workspace.isConnected) return;
+				if (complete && commit && !wideWorkspace()) commit();
+				else restore?.();
+			};
+			// No transition when already at the endpoint or motion is reduced.
+			const slide = detail.getAnimations?.().find((animation) =>
+				"transitionProperty" in animation && animation.transitionProperty === "transform");
+			if (slide) void slide.finished.then(() => done(true), () => done(false));
+			else done(true);
+		},
+	});
+}
+
+/** Build the two columns once, whether side by side or stacked. */
+export function renderWorkspace(
+	list: HTMLElement, home: boolean, under: ConversationBehind | undefined, page: HTMLElement | undefined,
+): { workspace: HTMLElement; sidebar: HTMLElement; detail: HTMLDivElement } {
+	const workspace = element("div", `workspace${home ? (under ? " workspace--drawer" : "") : " workspace--detail"}`);
+	const sidebar = element("aside", "workspace__list");
+	sidebar.setAttribute("aria-label", t("workspace.sessions"));
+	sidebar.append(list);
+	const detail = element("div", "workspace__detail");
+	workspace.append(sidebar, detail);
+	if (home) {
+		const empty = element("section", "workspace__empty");
+		empty.append(element("h1", undefined, t("workspace.selectSession")),
+			element("p", undefined, t("workspace.selectSessionHint")));
+		detail.append(empty);
+	}
+	if (under && page) {
+		const parts = drawerParts(page, under.title, under.open);
+		detail.append(parts.behind);
+		workspace.append(parts.peek);
+	}
+	return { workspace, sidebar, detail };
 }

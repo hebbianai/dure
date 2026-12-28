@@ -5763,6 +5763,41 @@ describe("페어링한 컴퓨터", () => {
     }
   });
 
+  it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {
+    const root = await openConversation();
+    const field = root.querySelector<HTMLTextAreaElement>(".chat__input")!;
+    field.value = "still writing";
+    field.dispatchEvent(new Event("input"));
+    const swipe = (selector: string, from: number, to: number, claimed: boolean) => {
+      const target = pick(root, selector);
+      for (const [type, x, at] of [["touchstart", from, 0], ["touchmove", to, 200], ["touchend", to, 220]] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperties(event, {
+          touches: { value: type === "touchend" ? [] : [{ clientX: x, clientY: 300 }] }, timeStamp: { value: at },
+        });
+        target.dispatchEvent(event);
+        if (type === "touchmove") expect(event.defaultPrevented).toBe(claimed);
+      }
+    };
+    const view = pick(root, ".view");
+    view.dispatchEvent(new Event("animationend"));
+    swipe(".chat__row", 20, 190, true);
+    await settle();
+    expect(view.classList.contains("motion-screen")).toBe(false);
+    expect(root.querySelector(".workspace__behind .chat__input")).toBe(field);
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(view.classList.contains("motion-screen")).toBe(false);
+    expect(root.querySelector(".workspace--detail .chat__input")).toBe(field);
+    expect(field.value).toBe("still writing");
+    pick(root, '.session__view[data-view="terminal"]').click();
+    swipe(".tray__keys", 20, 190, false);
+    pick(root, ".tray__toggle--history").click();
+    swipe(".session__stage", 20, 190, false);
+    await settle();
+    expect(root.querySelector(".tray__panel")).not.toBeNull();
+  });
+
   /** #3089: a conversation's back counts what waits on the list, and a swipe right opens the list. */
   it("counts on its back what waits on the list, and a swipe right opens the list", async () => {
     hubRows = [hubRow()];
@@ -5789,11 +5824,17 @@ describe("페어링한 컴퓨터", () => {
       root.querySelector(".chat__row")?.dispatchEvent(event);
     };
     swipe("touchstart", 20, 0);
+    const session = root.querySelector(".session");
     swipe("touchmove", 70, 150);
+    expect(pick(root, ".workspace--detail").style.getPropertyValue("--work-offset")).toBe("50px");
+    expect(root.querySelector(".session")).toBe(session);
     swipe("touchmove", 140, 300);
     swipe("touchend", 140, 300);
     await settle();
     expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+    pick(root, '.work-row__open[data-session-id="hub-asks"]').click();
+    await settle();
+    expect(root.querySelector(".session__title")?.textContent).toBe("질문");
   });
 
   it("shows a message from another conversation over the one open, and a tap opens that conversation", async () => {

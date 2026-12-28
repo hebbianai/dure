@@ -8,7 +8,6 @@ import { showRemoval } from "./workFailedStart";
 import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
-import { swipeOpensList } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
@@ -139,7 +138,7 @@ import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
+import { behindKey, type ConversationBehind, conversationBehind, renderWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -696,6 +695,8 @@ export function startApp(root: HTMLElement): () => void {
   const keyboardHeight = createKeyboardHeightRecorder(document.documentElement);
   // What the last render showed, so the next knows what is new (#851).
   let motion: MotionLedger = EMPTY_LEDGER;
+  let swiped = false;
+  const afterSlide = (navigate: () => void) => () => { swiped = true; navigate(); };
   let state: State = {
     screen: { kind: "home" },
     settings: loadSettingsPreferences(),
@@ -854,6 +855,7 @@ export function startApp(root: HTMLElement): () => void {
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
   let drawnBehind: string | undefined;
+  let deferredListing = false;
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -897,8 +899,7 @@ export function startApp(root: HTMLElement): () => void {
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
     // Search and a failed start's sheet close with the list, and the conversation now open is the one the app opens on next time.
-    const isList = (screen: State["screen"]) => screen.kind === "home" || screen.kind === "sessions";
-    if (!isList(state.screen)) state = { ...state, workSearch: undefined, ...(isList(prior) ? { failedStartKey: undefined } : {}) };
+    if (!toList(state.screen)) state = { ...state, workSearch: undefined, ...(toList(prior) ? { failedStartKey: undefined } : {}) };
     const open = conversationOf(state.screen);
     if (open && !sameConversation(open, state.lastConversation)) {
       state = { ...state, lastConversation: open };
@@ -1051,7 +1052,7 @@ export function startApp(root: HTMLElement): () => void {
     return { ...state.hubSessions, [hub.id]: hubListing(hub, probe) };
   }
 
-  const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
+  const listBeside = () => wideWorkspace() && !!view.querySelector(".workspace__list");
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
     !state.rowMenu && !state.rowInfo && !state.failedStartKey && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
@@ -1073,6 +1074,9 @@ export function startApp(root: HTMLElement): () => void {
     // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
     const home = state.screen.kind === "home" || state.screen.kind === "sessions";
+    // A replaced row cannot deliver the rest of its touch sequence.
+    if (home && sidebar?.closest(".workspace--sliding")) { deferredListing = true; return; }
+    deferredListing = false;
     if (sidebar && !(home && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
       preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
       bindHomeRefresh();
@@ -1138,8 +1142,11 @@ export function startApp(root: HTMLElement): () => void {
     // surface belongs to. A re-render of the same session keeps it.
     const keeping =
       transcriptAttachment !== undefined && liveAttachment(state.screen) === transcriptAttachment;
+    const home = toList(state.screen);
+    const under = home ? behind() : undefined;
     const chatScreen = selectedTerminal(state.screen);
-    if (chat && chatKeyOf(chatScreen) !== chatKey) {
+    // Detach on Back as usual, but keep the matching chat's composer and reading position.
+    if (chat && chatKeyOf(chatScreen ?? under?.terminal) !== chatKey) {
       chat.dispose();
       chat = undefined;
       chatKey = undefined;
@@ -1211,35 +1218,25 @@ export function startApp(root: HTMLElement): () => void {
     const covered = (state.screen.kind === "terminal-failed" ? state.screen : chatScreen)?.returnTo;
     let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = covered?.kind === "talk" ? covered : undefined;
     if (hasWorkspace) {
-      const home = state.screen.kind === "home" || state.screen.kind === "sessions";
-      const under = home ? behind() : undefined;
       drawnBehind = behindKey(state.lastConversation, under);
-      const workspace = element("div", `workspace${home ? (under ? " workspace--drawer" : "") : " workspace--detail"}`);
-      const sidebar = element("aside", "workspace__list");
-      sidebar.setAttribute("aria-label", t("workspace.sessions"));
-      // Git sheets used to cover the whole phone. Keep that navigation guard
-      // while their fields/confirmation occupy only the detail column.
-      sidebar.inert = state.screen.kind === "source-control" &&
-        (state.screen.sheet !== undefined || state.screen.busy === true);
-      sidebar.append(renderCensus());
-      detail = element("div", "workspace__detail");
-      if (home) {
-        const empty = element("section", "workspace__empty");
-        empty.append(element("h1", undefined, t("workspace.selectSession")),
-          element("p", undefined, t("workspace.selectSessionHint")));
-        detail.append(empty);
-      }
-      workspace.append(sidebar, detail);
+      let page: HTMLElement | undefined;
       if (under) {
         chatBehind = under.chat && { ...under.chat, returnTo: { kind: "home" } };
-        const page = chatBehind
+        page = chatBehind
           ? chatOnly.render(chatBehind, () => {})
-          : renderAgentChatScreen({ title: under.title, machine: under.machine }, { back: () => {}, chat: () => {} });
-        const parts = drawerParts(page, under.title, under.open);
-        detail.append(parts.behind);
-        workspace.append(parts.peek);
+          : renderAgentChatScreen(under, { back: () => {}, chat: container => chat?.mount(container) });
       }
-      view.append(workspace);
+      const columns = renderWorkspace(renderCensus(), home, under, page);
+      deferredListing = false;
+      if (swiped && state.opening) columns.workspace.classList.add("workspace--returning");
+      if (under) swipeDrawer(columns.workspace, afterSlide(under.open), {
+        closing: true, restore: () => { if (deferredListing) publishHome({}, true, true); },
+      });
+      // Git sheets guard navigation while occupying only the detail column.
+      columns.sidebar.inert = state.screen.kind === "source-control" &&
+        (state.screen.sheet !== undefined || state.screen.busy === true);
+      detail = columns.detail;
+      view.append(columns.workspace);
     }
 
     switch (state.screen.kind) {
@@ -1470,7 +1467,7 @@ export function startApp(root: HTMLElement): () => void {
         const back = nativeBack.bind(() => setState({ screen: returnTo }));
         const retry = () => void openSession(source, session, returnTo, "reconnect");
         const model = { session, machineLabel: source.label, unavailable, opening: state.opening, waiting: listWaiting(state.screen) };
-        detail.append(swipeOpensList(renderFailedTerminal(model, back, retry), swipeToList(returnTo, back)));
+        detail.append(swipeDrawer(renderFailedTerminal(model, back, retry), swipeToList(returnTo, back)));
         break;
       }
       case "terminal":
@@ -1478,8 +1475,10 @@ export function startApp(root: HTMLElement): () => void {
         break;
       case "agent-chat":
       case "talk": {
-        const { returnTo } = state.screen, back = nativeBack.bind(() => setState({ screen: returnTo }));
-        detail.append(swipeOpensList(chatOnly.render(state.screen, back, listWaiting(state.screen)), swipeToList(returnTo, back)));
+        const screen = state.screen, back = nativeBack.bind(() => setState({ screen: screen.returnTo }));
+        detail.append(swipeDrawer(chatOnly.render(screen, back, listWaiting(screen)), swipeToList(screen.returnTo, back), {
+          lock: () => chatOnly.sync(screen, false), restore: () => chatOnly.sync(screen),
+        }));
         break;
       }
     }
@@ -1515,8 +1514,9 @@ export function startApp(root: HTMLElement): () => void {
       nativeBack.bind(() => setState({ workSearch: undefined }));
     nativeBack.commit();
 
-    // The tree is built; what is new in it animates in (`enterMotion.ts`).
-    motion = markEntrances(view, state.screen.kind, motion);
+    // The slide already brought the next screen in. A terminal may still be attaching.
+    motion = markEntrances(view, state.screen.kind, swiped ? { ...motion, screen: undefined } : motion);
+    if (!state.opening) swiped = false;
 
     // The home list can be pulled to ask again. Bound here rather than inside
     // the view because it is a gesture on a node the view does not own after it
@@ -2015,18 +2015,14 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-  /** The conversation home stands over (`workDrawer.ts`). */
   function behind(): ConversationBehind | undefined {
-    return conversationBehind(state.lastConversation, homeListing().said, listedRows(), {
-      openTalk,
-      openSession: actionsOpenSession,
-    });
+    return conversationBehind(state.lastConversation, homeListing().said, listedRows(), { openTalk, openSession: actionsOpenSession });
   }
 
-  /** A back to the Work list counts what waits besides the conversation `open`; a swipe right opens it unless the list shows beside or a drawer is open. */
+  /** A back to Work counts what waits elsewhere. An open tray owns the gesture. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
   const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
-  const swipeToList = (to: Screen, back: () => void) => (toList(to) ? () => { if (!listBeside() && (state.screen.kind !== "terminal" || state.panel === "none")) back(); } : undefined);
+  const swipeToList = (to: Screen, back: () => void) => toList(to) ? afterSlide(back) : undefined;
 
   /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
    * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
@@ -3827,8 +3823,8 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** Whose chat a session screen shows, or none for a terminal-only session. */
-  function chatKeyOf(screen: Extract<Screen, { kind: "terminal" }> | undefined): string | undefined {
-    if (!screen || screen.view === undefined) return undefined;
+  function chatKeyOf(screen: Pick<Extract<Screen, { kind: "terminal" }>, "source" | "session"> | undefined): string | undefined {
+    if (!screen) return undefined;
     const { source, session } = screen;
     return source.kind === "hub"
       ? queueKey(source.id, source.boxId, session.workspace_id, session.session_id)
@@ -3919,7 +3915,7 @@ export function startApp(root: HTMLElement): () => void {
       state.terminalUnavailable?.attachmentId !== attachmentId;
 
     const back = nativeBack.bind(() => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined })));
-    return swipeOpensList(renderSessionScreen(
+    return swipeDrawer(renderSessionScreen(
       {
         machineLabel: source.label,
         waiting: listWaiting(screenState),
@@ -4009,7 +4005,7 @@ export function startApp(root: HTMLElement): () => void {
           void loadChanges(screen);
         },
       },
-    ), swipeToList(returnTo, back));
+    ), swipeToList(returnTo, back), { available: () => state.panel === "none" });
   }
 
   /** Put the reset question away, optionally alongside the answer to it. */
