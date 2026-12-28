@@ -71,14 +71,17 @@ export async function admitWindowsProject(
 	ask?: (path: string) => Promise<boolean>,
 ): Promise<void> {
 	if (detectDesktopPlatform() !== "windows") return;
-	const route = await resolveSelectedDureBackendRouteAuthority("local");
+	// Only this refusal keeps the folder out. A backend that still starts, or
+	// another refusal, comes up at an agent's start, as on macOS and Linux.
+	const route = await resolveSelectedDureBackendRouteAuthority("local").catch(() => undefined);
+	if (!route) return;
 	try {
 		await registerBackendProject(project, route);
 	} catch (error) {
+		if (asRecord(error)?.code !== "backend_project_root_writable_by_others") return;
 		const identity = asRecord(asRecord(error)?.details)?.sharedProjectId;
 		if (
 			typeof identity !== "string" ||
-			asRecord(error)?.code !== "backend_project_root_writable_by_others" ||
 			!ask || route.target.source !== "local" ||
 			getCurrentWebviewWindow().label !== "main"
 		) throw error;

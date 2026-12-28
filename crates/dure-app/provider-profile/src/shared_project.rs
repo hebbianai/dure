@@ -33,7 +33,13 @@ fn record(home: &Path, folder: &Path) -> PathBuf {
     // Git and the picker may use different separators. Normalize those
     // without resolving the path: it can be gone by the time we forget it.
     let folder: PathBuf = dunce::simplified(folder).components().collect();
-    let key = Sha256::digest(folder.as_os_str().as_encoded_bytes());
+    let key = if cfg!(windows) {
+        // Nor does Windows tell D:\App from d:\app. The identity in the file
+        // keeps the answer to its own folder.
+        Sha256::digest(folder.to_string_lossy().to_lowercase())
+    } else {
+        Sha256::digest(folder.as_os_str().as_encoded_bytes())
+    };
     home.join(format!("shared-project-{key:x}.json"))
 }
 
@@ -193,6 +199,30 @@ mod tests {
         forget(&home, &root).unwrap();
         assert!(!replacement.allowed(&home));
         forget(&home, &root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_answer_is_forgotten_however_the_path_is_spelled() {
+        let fixture = tempfile::tempdir().unwrap();
+        let parent = dunce::canonicalize(fixture.path()).unwrap();
+        let home = parent.join("dure");
+        let root = parent.join("App");
+        create_private_directory(&home).unwrap();
+        create_private_directory(&root).unwrap();
+        let asked = SharedProject::observe(&home, &root).unwrap();
+        let canonical = root.to_str().unwrap();
+        let (drive, rest) = canonical.split_at(1);
+        for spelled in [
+            format!("{}{}", drive.to_lowercase(), rest.replace('\\', "/")),
+            canonical.to_lowercase(),
+            format!(r"\\?\{canonical}"),
+        ] {
+            asked.allow(&home).unwrap();
+            assert!(asked.allowed(&home));
+            forget(&home, Path::new(&spelled)).unwrap();
+            assert!(!asked.allowed(&home), "{spelled}");
+        }
     }
 
     #[test]

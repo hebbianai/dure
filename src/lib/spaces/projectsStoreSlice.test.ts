@@ -381,7 +381,6 @@ describe("adding a shared Windows project", () => {
 	});
 
 	it.each([
-		["main", "addLocalProject", { code: "backend_project_root_unsafe" }],
 		["main", "addLocalProject", { code: refusal.code }],
 		["main", "registerLocalProject", refusal],
 		["win-popout-one", "addLocalProject", refusal],
@@ -394,6 +393,16 @@ describe("adding a shared Windows project", () => {
 		expect(windows.answer).not.toHaveBeenCalled();
 		expect(host.state.projects).toHaveLength(0);
 	});
+
+	it.each(["backend_project_root_unsafe", "backend_unavailable"])(
+		"adds the folder and asks nothing when the backend answers %s", async (code) => {
+			const host = harness();
+			windows.register.mockRejectedValueOnce({ code });
+			await expect(host.state.addLocalProject(path)).resolves.toMatchObject({ path });
+			expect(host.state.sharedProjectQuestion).toBeNull();
+			expect(windows.answer).not.toHaveBeenCalled();
+		},
+	);
 
 	it.each(["linux", "macos"] as const)("keeps %s additions independent of the backend", async (os) => {
 		setDesktopPlatform(os);
