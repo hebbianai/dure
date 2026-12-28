@@ -909,6 +909,7 @@ async fn prepare_control_plane(
             &descriptor.generation,
             &options.home,
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             &options.home,
             hmux_identity.clone(),

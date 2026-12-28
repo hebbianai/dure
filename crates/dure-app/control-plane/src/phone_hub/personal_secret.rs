@@ -1076,7 +1076,7 @@ fn agent_ref(agent: &Sender) -> Result<AgentRef, BackendDispatchError> {
 
 /// The agent `claim` names, once the process that sent it is shown to run
 /// in that agent's own session.
-async fn the_agent(
+pub(crate) async fn the_agent(
     state: &ServiceState,
     peer: Option<&Peer>,
     claim: &CallerAgentClaimV1,
