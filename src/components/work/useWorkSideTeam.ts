@@ -26,6 +26,7 @@ import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { readerMessageUnconfirmed, waitsForPerson } from "@/lib/team/recentConversations";
+import { sessionOfState, unconfirmedWaits } from "@/lib/work/conversationList";
 import {
 	buildWorkTeamJobs,
 	collectTeamGithubTargets,
@@ -180,10 +181,12 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			const question = pendingQuestion(runtime);
 			const approval = pendingApproval(runtime);
 			const convWaits = conversation !== undefined && waitsForPerson(conversation);
-			// Nobody knows whether it has the person's message (#4301): it waits,
-			// as its row in Work's list does, and the panel says so.
+			// Nobody knows whether it has the person's message (#4301): the panel
+			// says so, and it waits as its row in Work's list does, which a stopped
+			// one's doesn't.
 			const unconfirmed = conversation !== undefined && readerMessageUnconfirmed(conversation);
-			const waits = needsPerson.has(agent.id) || convWaits || unconfirmed;
+			const waits = needsPerson.has(agent.id) || convWaits
+				|| unconfirmedWaits({ session: sessionOfState(displayStates[agent.id]) }, conversation);
 			const waitingWords =
 				question?.request.questions[0]?.question ??
 				(approval

@@ -29,6 +29,19 @@ afterEach(() => {
 });
 
 describe("useRecentUsage", () => {
+	it("never asks for Claude's collector on Windows, where it can't run", async () => {
+		usageRecentMock.mockResolvedValue(r5);
+		profilesSyncMock.mockResolvedValue(undefined);
+		vi.stubGlobal("navigator", { userAgent: "", platform: "Win32" });
+		const accounts: AccountProfile[] = [];
+		const view = renderHook(() => useRecentUsage(accounts));
+		await waitFor(() => expect(view.result.current.u5).toBe(r5));
+		expect(collectorStatusMock).not.toHaveBeenCalled();
+		expect(view.result.current.collector).toBeNull();
+		view.unmount();
+		vi.unstubAllGlobals();
+	});
+
 	it("opens the installed list without syncing accounts or initiating a refresh", async () => {
 		const accounts: AccountProfile[] = [];
 		usageRecentMock.mockResolvedValue(r5);

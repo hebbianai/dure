@@ -7,6 +7,12 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const schedulePauses = {
+  page: "scripts/qa/schedule-workspace.fixture.html",
+  scenes: ["schedules", "schedules-ko", "runs", "runs-ko"],
+  about: "Automatic and manual pauses, an active schedule and three runs with different blockers",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -310,6 +316,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "menu-few-ko", "settings-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
   },
+  "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
+  "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },

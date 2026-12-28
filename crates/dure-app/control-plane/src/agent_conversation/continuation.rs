@@ -260,6 +260,7 @@ pub(crate) async fn advance(
     agent_id: &AgentIdV1,
     goal: Option<&AgentGoalRecordV1>,
 ) -> Result<Option<i64>, Stalled> {
+    state.compactions.check_action(agent_id);
     let recovery = agent_recovery::advance(state, agent_id).await;
     let wake_at_ms = match recovery {
         Ok(AgentRecoveryHoldV1::WaitsUntil(at)) => Some(at),

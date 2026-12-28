@@ -152,6 +152,7 @@ fn to_entry(host: &OfflineHost) -> ServerEntry {
         attach_key_confinement: KeyConfinement(CONFINEMENT_FORCED_COMMAND.to_string()),
         // The sealed QR names its servers and not the computer that made it.
         granted_by: Vec::new(),
+        label_given: false,
     }
 }
 

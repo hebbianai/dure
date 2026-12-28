@@ -2,6 +2,7 @@ import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { currentLang, setLang } from "@/lib/i18n";
 import { loadSenderRows, loadSenders } from "@/lib/agents/agentLoad";
 import { assert, expect, it, vi } from "vitest";
+import { reduceAgentContext } from "./dureAgentContext";
 import { readAgentLoad } from "./dureAgentLoad";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 
@@ -63,7 +64,14 @@ it.each([undefined, "future"])(
 				"backend-1",
 				"remote-a",
 			),
-			result: { schemaVersion: 1, load: { ...fact, line } },
+			result: {
+				schemaVersion: 1,
+				load: {
+					...fact,
+					line,
+					handover: { state: "waiting", episode: "handover" },
+				},
+			},
 		});
 		expect(
 			await readAgentLoad("remote-a", "remote-child", "one", invoke),
@@ -136,4 +144,49 @@ it("keeps load facts without an episode and groups unknown sender kinds under ot
 	).toBe(
 		"In that time it got 15 messages: 4 from you, 3 from editor and 8 from others.",
 	);
+});
+
+it("only accepts the local handover receipt for the selected agent", async () => {
+	const result = {
+		schemaVersion: 1,
+		action: "handover",
+		agentId: "a",
+		state: "waiting",
+		episode: "handover",
+	};
+	const invoke = vi
+		.fn()
+		.mockResolvedValue({ ...agentRuntimeBackendEnvelope(), result });
+	expect(await reduceAgentContext("a", invoke)).toEqual({
+		state: "waiting",
+		episode: "handover",
+	});
+	expect(invoke.mock.lastCall?.[1]).toMatchObject({
+		operation: "agent_runtime.reduce_context.v1",
+		body: { schemaVersion: 1, action: "handover", agentId: "a" },
+	});
+	await expect(reduceAgentContext("b", invoke)).rejects.toThrow(
+		"agent_load_response_invalid",
+	);
+});
+
+it("keeps the resend decision local and tied to the retained answer", async () => {
+	const invoke = vi.fn().mockResolvedValue({
+		...agentRuntimeBackendEnvelope(),
+		result: {
+			schemaVersion: 1,
+			agentId: "a",
+			action: "resend",
+			state: "queued",
+		},
+	});
+	expect(await reduceAgentContext("a", invoke, "attempt")).toEqual({
+		state: "queued",
+	});
+	expect(invoke.mock.calls[0][1].body).toEqual({
+		schemaVersion: 1,
+		agentId: "a",
+		action: "resend",
+		episode: "attempt",
+	});
 });

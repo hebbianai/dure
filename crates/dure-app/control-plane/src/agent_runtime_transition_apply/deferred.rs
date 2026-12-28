@@ -169,6 +169,39 @@ pub(crate) async fn hibernate_locked(
     body: HibernateBodyV1,
     cause: AgentStartCauseV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    // Keep the shared transition future off the caller's stack. The idle
+    // and explicit hibernation paths can both be nested in a larger turn.
+    Box::pin(change_locked(state, attempt_id, body, cause, false)).await
+}
+
+/// Only a persisted handover can choose a fresh successor. Nothing in an
+/// external hibernate request (including its attempt ID) can select it.
+pub(crate) async fn handover_locked(
+    state: &ServiceState,
+    action: &dure_app_sqlite::ContextAction,
+) -> Result<(), crate::BackendDispatchError> {
+    let body = HibernateBodyV1 {
+        schema_version: 1,
+        agent_id: action.agent.clone(),
+        expected_source_revision: action.revision,
+        expected_idle: None,
+        wake_after_stop: true,
+        scheduled_work_holds: true,
+        stop_background_work: false,
+        ended_conversation: None,
+    };
+    change_locked(state, &action.key, body, AgentStartCauseV1::Request, true)
+        .await
+        .map(|_| ())
+}
+
+async fn change_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: HibernateBodyV1,
+    cause: AgentStartCauseV1,
+    handover: bool,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_source_revision < 1
         || (body.wake_after_stop && body.expected_idle.is_some())
@@ -205,7 +238,14 @@ pub(crate) async fn hibernate_locked(
     let activation = body.activation();
     let mut asked = None;
     for (way, domain) in HIBERNATION_WAYS {
-        let identity = runtime_operation_identity(domain, &[attempt_id.as_bytes()])?;
+        let identity = if handover && way == activation {
+            (
+                runtime_operation_identity(b"dure-handover/v1", &[attempt_id.as_bytes()])?.0,
+                attempt_id.to_owned(),
+            )
+        } else {
+            runtime_operation_identity(domain, &[attempt_id.as_bytes()])?
+        };
         if way == activation {
             asked = Some(identity);
         } else if state
@@ -257,7 +297,8 @@ pub(crate) async fn hibernate_locked(
     // the revision it named gone and is refused as for any other change.
     // The start of an ended session never takes one that runs, so there the
     // change goes on waiting.
-    if body.ended_conversation.is_none()
+    if !handover
+        && body.ended_conversation.is_none()
         && at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest)
             .await
             .restarted()

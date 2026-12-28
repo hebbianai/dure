@@ -20,6 +20,7 @@ import { accountUsageProfiles } from "@/lib/usage/accountUsageProfiles";
 import { subscribeProviderUsageRefresh } from "@/lib/usage/providerUsageRefresh";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { prepareUsageRefresh } from "@/lib/usage/usageRefreshPreparation";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import type { AccountProfile } from "@/types";
 
 /** 5h/24h usage windows plus the Claude collector state, refreshed every
@@ -119,9 +120,12 @@ export function useRecentUsage(accounts: readonly AccountProfile[], accountsOnly
 				await refreshNow(provider);
 			}
 		};
-		if (!accountsOnly) claudeCollectorStatus()
-			.then((s) => !stop && setCollector(s))
-			.catch(() => {});
+		// The collector is a Python script, which Claude Code can't start on
+		// Windows by its path, so it isn't offered there.
+		if (!accountsOnly && detectDesktopPlatform() !== "windows")
+			claudeCollectorStatus()
+				.then((s) => !stop && setCollector(s))
+				.catch(() => {});
 		const unsubscribeRefresh = subscribeProviderUsageRefresh((next) => {
 			if (stop) return;
 			setU5(next.fiveHours);

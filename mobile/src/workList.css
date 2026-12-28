@@ -380,6 +380,12 @@
   -webkit-line-clamp: 2;
 }
 
+/* That delivery was not confirmed is read whole, also on a stopped agent's
+   row, which calls nobody and stays quiet. */
+.work-row--unconfirmed .work-row__words {
+  -webkit-line-clamp: 2;
+}
+
 .work-row--failed-start .work-row__words,
 .work-row--stopped .work-row__words {
   display: block;
