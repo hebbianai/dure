@@ -848,7 +848,7 @@ describe("dure storage refusals", () => {
     const asJson = await run(["--json"], fake);
     expect(asJson.status).toBe(0);
     const body = JSON.parse(asJson.text);
-    expect(body.repositories).toHaveLength(1);
+    expect(body.repositories).toHaveLength(inspected.repositories.length);
     expect(body.conversations).toBeUndefined();
   });
 
