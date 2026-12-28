@@ -788,6 +788,7 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultDiffView.split": "Lado a lado",
 	"settings.shortcuts.cmd.pinpointBrowser": "Abrir meu app e apontar (digite uma URL)",
 	"settings.hubRelay.defaultDeviceName": "Meu telefone",
+	"settings.hubRelay.notOnWindows": "O Dure ainda não consegue conectar um celular no Windows.",
 	"settings.macosPerms.localNetwork.desc": "Descubra e acesse redes e servidores de desenvolvimento",
 	"settings.macosPerms.automation.desc": "Eventos da Apple para scripts que controlam outros aplicativos locais",
 	"settings.appearance.theme.dark": "Escuro",

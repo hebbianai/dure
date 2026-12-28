@@ -24,7 +24,6 @@ impl RemotePosixPath {
         Ok(Self(normalized.to_string()))
     }
 
-    #[cfg(any(not(windows), test))]
     pub(crate) fn join_relative(&self, relative: &str) -> Result<Self, String> {
         Self::validate_relative(relative)?;
         let root = self.0.trim_end_matches('/');
@@ -38,7 +37,6 @@ impl RemotePosixPath {
         &self.0
     }
 
-    #[cfg(any(not(windows), test))]
     pub(crate) fn parent(&self) -> Option<Self> {
         if self.0 == "/" {
             return None;

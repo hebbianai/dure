@@ -303,7 +303,9 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
                 .await
                 .map(|signed_in| {
                     if signed_in {
-                        ClaudeAuthStatus::SignedIn
+                        ClaudeAuthStatus::SignedIn {
+                            login_expires_at_ms: None,
+                        }
                     } else {
                         ClaudeAuthStatus::NotSignedIn
                     }
@@ -617,7 +619,9 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
                 .await
                 .map(|signed_in| {
                     if signed_in {
-                        ClaudeAuthStatus::SignedIn
+                        ClaudeAuthStatus::SignedIn {
+                            login_expires_at_ms: None,
+                        }
                     } else {
                         ClaudeAuthStatus::NotSignedIn
                     }
@@ -2553,6 +2557,9 @@ where
             let signed_out = (sign_in.signed_in == Some(false))
                 .then(|| LoginSignedOutV1::merge(sign_in.signed_out, check_signed_out))
                 .flatten();
+            let login_expires_at_ms = (sign_in.signed_in != Some(false))
+                .then_some(sign_in.login_expires_at_ms)
+                .flatten();
             let mut usage = login.usage.clone();
             if sign_in.signed_in == Some(true) || check_signed_out.is_none() {
                 usage.signed_out = None;
@@ -2562,6 +2569,7 @@ where
                 credential_generation: generation.clone(),
                 signed_in: sign_in.signed_in,
                 signed_out,
+                login_expires_at_ms,
                 confirmed: sign_in.confirmed,
                 renewed_at_ms,
                 usage: Some(usage).filter(|usage| !usage.is_unknown()),
@@ -2623,10 +2631,13 @@ where
         );
         ListedSignIn {
             signed_in,
-            confirmed: status == Some(ClaudeAuthStatus::SignedIn),
+            confirmed: matches!(status, Some(ClaudeAuthStatus::SignedIn { .. })),
             written_at_ms: stored.written_at_ms,
             signed_out: (signed_in == Some(false))
                 .then(|| status.and_then(ClaudeAuthStatus::signed_out_detail))
+                .flatten(),
+            login_expires_at_ms: (signed_in != Some(false))
+                .then(|| status.and_then(ClaudeAuthStatus::login_expires_at_ms))
                 .flatten(),
         }
     }

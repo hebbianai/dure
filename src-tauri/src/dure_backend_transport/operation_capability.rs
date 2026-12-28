@@ -452,6 +452,16 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
 /// A schedule that sends its prompt to an agent that exists.
 const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 
+/// Progress is independent of the target and runtime forms of these reads.
+pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const PROGRESS: &str = "schedule.progress_v1";
+    (matches!(
+        operation,
+        "schedule.list" | "schedule.occurrences" | "schedule.inspect"
+    ) && declared.iter().any(|name| name == PROGRESS))
+    .then_some(PROGRESS)
+}
+
 /// Capabilities whose newer forms the app asks for wherever the backend
 /// declares one, the newest first. A backend that predates a newer form
 /// answers an older one, which the app still reads: a conversation read
@@ -1007,6 +1017,48 @@ mod tests {
             ),
             super::operation_capability(operation)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn schedule_progress_is_optional_and_adds_to_the_read_capabilities() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::json;
+
+        let progress = "schedule.progress_v1";
+        assert!(!super::requestable_capabilities().any(|name| name == progress));
+        for (name, body) in [
+            ("schedule.list", json!({})),
+            ("schedule.occurrences", json!({})),
+            ("schedule.inspect", json!({})),
+            ("schedule.occurrences", json!({"includeRuntime": true})),
+            ("schedule.inspect", json!({"includeRuntime": true})),
+            ("schedule.put", json!({})),
+            ("schedule.run_once", json!({})),
+        ] {
+            let operation = SupportedOperation::parse(name, &body).unwrap();
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            for primary in [operation.capability, super::AGENT_TARGETS] {
+                selected.profile.expected.capabilities.push(primary.into());
+                let mut expected = operation.required(&selected, &body).unwrap();
+                assert!(expected.contains(&primary));
+                assert!(!expected.contains(&progress));
+                selected.profile.expected.capabilities.push(progress.into());
+                if !matches!(name, "schedule.put" | "schedule.run_once") {
+                    expected.push(progress);
+                }
+                assert_eq!(
+                    operation.required(&selected, &body).unwrap(),
+                    expected,
+                    "{name} {body}"
+                );
+                selected.profile.expected.capabilities.pop();
+            }
+        }
     }
 
     #[cfg(unix)]

@@ -790,6 +790,7 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultDiffView.split": "나란히",
 	"settings.shortcuts.cmd.pinpointBrowser": "내 앱 열어서 짚기 (주소 입력)",
 	"settings.hubRelay.defaultDeviceName": "내 폰",
+	"settings.hubRelay.notOnWindows": "Windows에서는 아직 휴대폰을 연결할 수 없습니다.",
 	"settings.macosPerms.localNetwork.desc": "네트워크와 개발 서버를 검색하고 액세스합니다",
 	"settings.macosPerms.automation.desc": "다른 로컬 앱을 제어하는 스크립트를 위한 Apple 이벤트",
 	"settings.appearance.theme.dark": "다크",

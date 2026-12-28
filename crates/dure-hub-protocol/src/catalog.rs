@@ -234,6 +234,13 @@ fn known_model_offer<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
+/// A wait this build can't read is none, and costs the phone nothing else.
+fn known_model_wait<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ModelChangeWait>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
 /// The model an agent that a limit stopped can go on with
 /// (`SessionPresentation::go_on_with_model`). The desktop chooses it; the
 /// phone draws it and sends `stop` and `model` back as they are.
@@ -255,6 +262,24 @@ pub struct ModelOffer {
     /// desktop adds as `unconfirmed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+}
+
+/// A change to another model that waits
+/// (`SessionPresentation::model_change_waits`): there is nothing to press.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelChangeWait {
+    /// The provider's name for the group of models whose limit is used up.
+    pub group: String,
+    /// What the provider calls the model that takes over.
+    pub name: String,
+    /// What it waits for: `work` (the agent's background work), `input` (text
+    /// typed in its terminal) or `rest`. A word, so a phone reads one a newer
+    /// desktop adds as `rest`.
+    pub after: String,
+    /// The computer tells the agent to go on once the model changed. Without
+    /// it, the person does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 
 /// Desktop-owned display observations. Kept out of the persisted placement
@@ -416,6 +441,16 @@ pub struct SessionPresentation {
         deserialize_with = "known_model_offer"
     )]
     pub go_on_with_model: Option<ModelOffer>,
+    /// Instead of `go_on_with_model`: the Agent's change to such a model waits,
+    /// and for what (#4621). A field of its own, as a phone from before it
+    /// draws every offer as a button. Absent otherwise and from older
+    /// desktops; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_model_wait"
+    )]
+    pub model_change_waits: Option<ModelChangeWait>,
     /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
     /// stopped it while it was idle and kept its conversation, and a message
     /// wakes it. Its state then says `exited`. Absent for one that ended or
@@ -1514,6 +1549,32 @@ mod tests {
                 r#"{{"displayState":"error","limitResetsAtMs":{odd}}}"#
             ));
             assert_eq!(read.unwrap().limit_resets_at_ms, None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_model_change_that_waits_is_optional_and_an_unreadable_one_leaves_the_row_readable() {
+        let read = |waits: &serde_json::Value| {
+            serde_json::from_value::<SessionPresentation>(serde_json::json!({
+                "displayState": "error", "modelChangeWaits": waits,
+            }))
+            .expect("the row reads")
+        };
+        let told = serde_json::json!({
+            "group": "Claude and GPT models", "name": "Gemini 4 Neon",
+            "after": "a_later_word", "told": true,
+        });
+        let mut untold = told.clone();
+        untold.as_object_mut().unwrap().remove("told");
+        for waits in [told, untold.clone()] {
+            let row = serde_json::to_value(read(&waits)).unwrap();
+            assert_eq!(row["modelChangeWaits"], waits);
+        }
+        untold.as_object_mut().unwrap().remove("name");
+        for odd in [serde_json::Value::Null, 7.into(), untold] {
+            let row = read(&odd);
+            assert_eq!(row.model_change_waits, None, "{odd}");
+            assert_eq!(row.display_state.as_deref(), Some("error"));
         }
     }
 
