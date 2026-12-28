@@ -16,6 +16,7 @@ use super::{
     TranscriptCache, TranscriptOutcome, MAX_PROVIDER_DIRECTORIES, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use crate::ssh::files::Files;
+use dure_provider_profile::transcript::modified_at;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     Row,
@@ -133,7 +134,7 @@ fn find_codex_candidate_files(
     suffix: &str,
     depth: usize,
     inspected: &mut usize,
-    output: &mut Vec<(u64, PathBuf)>,
+    output: &mut Vec<(Duration, PathBuf)>,
 ) {
     if depth > 4 || *inspected >= MAX_TRANSCRIPT_DISCOVERY_ENTRIES {
         return;
@@ -158,7 +159,7 @@ fn find_codex_candidate_files(
         } else if kind.is_file()
             && transcript_name(&path).is_some_and(|name| name.ends_with(suffix))
         {
-            output.push((mtime(&path), path));
+            output.push((modified_at(&path), path));
         }
     }
 }

@@ -5,10 +5,6 @@
 // the previous inline wiring exactly.
 import { DEFAULT_UI_PREFS, type UiPrefs, useStore } from "@/store";
 
-// Re-exported so the component can reference store defaults (e.g. the
-// splitter-size fallback) without a runtime import of "@/store".
-export { DEFAULT_UI_PREFS };
-
 export function useAppearancePageState() {
   const accounts = useStore((s) => s.accounts);
   const fontSize = useStore((s) => s.terminalFontSize);

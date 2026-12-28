@@ -1916,6 +1916,103 @@ fn text_typed_after_a_startup_answer_remains_the_persons_draft() {
 }
 
 #[test]
+fn qwen_waits_for_the_inset_editor_after_trust() {
+    let mut replay = answered_startup_dialog_before_editor();
+    let target = fresh_agent_prompt_target();
+    // Qwen 0.33.1 in a 20-column terminal, with the mode in the lower rule.
+    for lower in ["                ", "─── mode ───────"] {
+        replay
+            .ingest_output(
+                format!("\x1b[H  ────────────────\r\n  >   Message\r\n  {lower}\x1b[2;5H")
+                    .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            if lower.trim().is_empty() {
+                AgentPromptAdmission::Pending
+            } else {
+                AgentPromptAdmission::Eligible
+            }
+        );
+    }
+}
+
+#[test]
+fn qwen_trust_restart_follows_only_the_verified_successor_across_reattach() {
+    use AgentRuntimeActivity::{Waiting, Working};
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let identity = |id: &str| {
+        ProviderConversationIdentityObservation::new(
+            AgentProvider::QwenCode.as_str(),
+            id,
+            ProviderConversationIdentitySource::ProviderEvent,
+        )
+    };
+    let idle = || state_report(Waiting, AgentRuntimeAttention::None, false);
+    let mut work = state_report(Working, AgentRuntimeAttention::None, false);
+    work.working_ttl_ms = Some(86_400_000);
+    replay
+        .apply_agent_state_report_with_identity(idle(), Some(identity("first")))
+        .unwrap();
+    // A nested process inherits the fence, but the broker supplies no predecessor.
+    let before = replay.agent_runtime_state().cloned();
+    for report in [idle(), work.clone()] {
+        assert_eq!(
+            replay.apply_agent_state_report_with_identity(report, Some(identity("nested"))),
+            Err(TerminalReplayError::ProviderConversationIdentityConflict)
+        );
+    }
+    assert_eq!(replay.agent_runtime_state(), before.as_ref());
+
+    // SessionEnd(prompt_input_exit), then SessionStart(startup). The backend
+    // can be gone throughout. The Host owns both the turn and the resume ID.
+    replay
+        .apply_agent_state_report_with_identity(idle(), Some(identity("first")))
+        .unwrap();
+    let mut startup = identity("second");
+    startup.previous_conversation_id = Some("first".into());
+    let (_, projection, changed) = replay
+        .apply_agent_state_report_with_identity(idle(), Some(startup))
+        .unwrap();
+    assert!(changed);
+    assert_eq!(projection.unwrap().revision, 2);
+    replay
+        .apply_agent_state_report_with_identity(work.clone(), Some(identity("second")))
+        .unwrap();
+    let working = replay.agent_runtime_state().unwrap().clone();
+    assert_eq!(working.activity, Working);
+    assert_eq!(
+        replay.apply_agent_state_report_with_identity(idle(), Some(identity("first"))),
+        Err(TerminalReplayError::ProviderConversationIdentityConflict)
+    );
+    assert_eq!(replay.agent_runtime_state(), Some(&working));
+    let mut stop = state_report(Waiting, AgentRuntimeAttention::None, true);
+    stop.turn_completion_id = Some("second-turn".into());
+    replay
+        .apply_agent_state_report_with_identity(stop, Some(identity("second")))
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(Instant::now() + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(
+        replay.apply_agent_state_report_with_identity(work, Some(identity("first"))),
+        Err(TerminalReplayError::ProviderConversationIdentityConflict)
+    );
+    let reattached = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+    assert_eq!(
+        reattached
+            .provider_conversation_identity
+            .unwrap()
+            .conversation_id,
+        "second"
+    );
+    let done = reattached.agent_runtime_state.unwrap();
+    assert_eq!(done.activity, Waiting);
+    assert_eq!(done.turn_completed_count, 1);
+}
+
+#[test]
 fn a_session_start_before_the_editor_waits_for_its_visible_input_cursor() {
     for marker in [">", "*"] {
         let mut replay = answered_startup_dialog_before_editor();

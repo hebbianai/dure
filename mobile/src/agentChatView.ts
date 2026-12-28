@@ -64,19 +64,18 @@ import {
   sendAgentChatAnswer,
 } from "./agentChatPending";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
-import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { chatStatusClock, compactionCaption, type LiveTurn, workingWords } from "./workingTurn";
 import { createChatFrame } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
 import { queuedNoticeRow } from "./chatNoticeRow";
 import { type CloudAnswers, pushMessage, waitingChanges } from "./cloudChanges";
+import { type AgentChatHeader, type AgentChatHeaderActions, createAgentChatPage } from "./agentChatScreen";
 import { gatherToolRuns, isToolRun } from "./chatTools";
 import { toolRunRow } from "./chatToolRun";
-import { element, glyph, loader, withMessageLang } from "./dom";
+import { element, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
-import { listBack } from "./listBack";
 import { chatItemNotice } from "./agentChatItemNotice";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { AllowRefusals } from "./allowRefusals";
@@ -803,43 +802,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
 }
 
-/**
- * The screen of an agent that is its chat alone: a header and its chat,
- * nothing else (`chatOnlyScreen.ts`). There is no terminal tab — a chat-owned
- * agent has no terminal, and an ended agent's is gone.
- */
+/** One page of a chat, for a screen that is drawn anew. */
 export function renderAgentChatScreen(
-  model: {
-    readonly title: string;
-    readonly machine: string;
-    /** What waits on the Work list its back opens (`waitingElsewhere`). */
-    readonly waiting?: number;
-  },
-  actions: {
-    readonly back: () => void;
-    readonly chat: (container: HTMLElement) => void;
-    /** Opens the agent's own session, from a conversation with it. */
-    readonly work?: () => void;
-  },
+  model: AgentChatHeader,
+  { chat, ...actions }: AgentChatHeaderActions & { readonly chat: (container: HTMLElement) => void },
 ): HTMLElement {
-  const screen = element("div", "session agent-chat-screen");
-  const bar = element("header", "session__header session__header--center");
-  const back = listBack(actions.back, model.waiting);
-  const heading = element("div", "session__heading");
-  heading.append(element("h1", "session__title", model.title));
-  if (model.machine) heading.append(element("p", "agent-chat-screen__machine", model.machine));
-  const icons = element("div", "session__icons");
-  if (actions.work) {
-    const work = element("button", "icon-tap");
-    work.type = "button";
-    work.setAttribute("aria-label", t("talk.work"));
-    work.append(glyph(iconArrowUpRight, 20));
-    work.addEventListener("click", actions.work);
-    icons.append(work);
-  }
-  bar.append(back, heading, icons);
-  const body = element("div", "session__chat");
-  actions.chat(body);
-  screen.append(bar, body);
-  return screen;
+  return createAgentChatPage(chat).show(model, actions);
 }

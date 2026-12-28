@@ -692,9 +692,9 @@ pub(crate) async fn ask(
         goes_on,
         ..at_rest
     };
-    let (held, unread) = match row {
-        Some(Row::Change(held)) => (Some(held.change_id), None),
-        Some(Row::Unread { change_id, .. }) => (None, Some(change_id)),
+    let (held, unread) = match &row {
+        Some(Row::Change(held)) => (Some(held.change_id.clone()), None),
+        Some(Row::Unread { change_id, .. }) => (None, Some(change_id.clone())),
         None => (None, None),
     };
     if !replays && held != asked.replaces {
@@ -730,6 +730,9 @@ pub(crate) async fn ask(
                     .map_err(store_error)?;
             }
             if removed {
+                if let Some(Row::Change(change)) = &row {
+                    Box::pin(tell_ended(state, change, "withdrawn")).await;
+                }
                 crate::agent_runtime_changes::announce(state, &agent_id).await;
             }
             return Ok(serde_json::json!({
@@ -770,6 +773,12 @@ pub(crate) async fn ask(
             DomainStoreErrorV1::IdempotencyConflict { .. } => IDEMPOTENCY_CONFLICT.to_owned(),
             error => store_error(error),
         })?;
+    if change.choice.account.is_none()
+        && let Some(Row::Change(previous)) = &row
+        && previous.change_id != change.change_id
+    {
+        Box::pin(tell_ended(state, previous, "withdrawn")).await;
+    }
     let chat = kept.source.interaction_profile == AgentInteractionProfileV1::StructuredProtocol;
     state
         .at_rest
@@ -1311,7 +1320,12 @@ fn ended_account_switch_message(
     account: &str,
     cause: &str,
 ) -> crate::agent_inbox::InboxMessage {
-    let (title, markdown) = if cause == dure_app::AGENT_RUNTIME_AT_REST_DEADLINE_PASSED {
+    let (title, markdown) = if cause == "withdrawn" {
+        (
+            "Scheduled account switch withdrawn".to_owned(),
+            format!("Your scheduled account switch to {account} was withdrawn."),
+        )
+    } else if cause == dure_app::AGENT_RUNTIME_AT_REST_DEADLINE_PASSED {
         let deadline = chrono::DateTime::from_timestamp_millis(change.deadline_ms)
             .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
             .unwrap_or_else(|| change.deadline_ms.to_string());
@@ -1351,31 +1365,107 @@ async fn tell_ended_if_needed(state: &ServiceState, agent_id: &AgentIdV1) {
     let Ok(Some(change)) = held(state, agent_id).await else {
         return;
     };
-    let Some(account_pick) = &change.choice.account else {
-        return;
-    };
     let Ok(now) = clock_at_least(0) else {
         return;
     };
     let Some(cause) = change.cause_at(now) else {
         return;
     };
+    tell_ended(state, &change, cause).await;
+}
+
+async fn tell_ended(state: &ServiceState, change: &AgentRuntimeAtRestChangeV1, cause: &str) {
+    let Some(account_pick) = &change.choice.account else {
+        return;
+    };
     if state.at_rest.was_notified(&change.change_id) {
         return;
     }
+    let Ok(outcomes) = state.store.restart_outcomes(&change.change_id).await else {
+        return;
+    };
+    if outcomes.as_ref().is_some_and(|list| list.is_empty())
+        || (outcomes.is_none() && cause == "withdrawn")
+    {
+        return;
+    }
+    let reports_restart = outcomes.is_some();
     let account = account_pick.id.as_deref().unwrap_or("default");
-    let message = ended_account_switch_message(&change, account, cause);
+    let mut message = ended_account_switch_message(change, account, cause);
     let recipient = crate::child_result_delivery::ChildParent::Agent {
         agent_id: change.agent_id.clone(),
         session: None,
     };
     let settled = match crate::agent_inbox::AgentInbox::of(state, &recipient).await {
         Ok(None) => true,
-        Ok(Some(inbox)) => inbox.deliver(state, message).await.is_ok(),
+        Ok(Some(inbox)) => {
+            if let Some(outcomes) = outcomes {
+                message.markdown += &left_work::switch_text(state, outcomes, None).await;
+            }
+            inbox.deliver(state, message).await.is_ok()
+        }
         Err(_) => false,
     };
     if settled {
+        if reports_restart {
+            let _ = state
+                .store
+                .consume_restart_outcomes(&change.change_id)
+                .await;
+        } else {
+            let _ = state.store.drop_expired_restart(&change.change_id).await;
+        }
         state.at_rest.mark_notified(&change.change_id);
+    }
+}
+
+/// A commit or withdrawal removes the waiting row. Use the same two
+/// notices on recovery as at commit and withdrawal, under the same lock.
+pub(crate) async fn settle_restarts(state: &ServiceState) {
+    let Ok(changes) = state.store.settled_restart_changes().await else {
+        return;
+    };
+    'changes: for change in changes {
+        let Some(_guard) = state.agent_operations.try_acquire(&change.agent_id) else {
+            continue;
+        };
+        let Ok(outcomes) = state.store.restart_outcomes(&change.change_id).await else {
+            continue;
+        };
+        let Some(outcomes) = outcomes else {
+            let _ = state.store.drop_expired_restart(&change.change_id).await;
+            continue;
+        };
+        // The Agent may have restarted again. The operation that switched
+        // accounts still owns the notice, even when it is no longer current.
+        for operation in outcomes.keys() {
+            let Ok(record) = state.store.agent_runtime_transition(operation).await else {
+                continue 'changes;
+            };
+            if let Some(committed) = record
+                && committed.state == AgentRuntimeTransitionStateV1::Committed
+                && committed.intent.moves_account()
+                && committed
+                    .ends_at_rest
+                    .as_ref()
+                    .and_then(|end| end.change_id.as_ref())
+                    == Some(&change.change_id)
+            {
+                let Ok(Some(current)) = state.store.agent_runtime_selection(&change.agent_id).await
+                else {
+                    continue 'changes;
+                };
+                Box::pin(successor_prompt::tell_committed_target(
+                    state,
+                    &committed,
+                    committed.updated_at_ms,
+                    Some(&current),
+                ))
+                .await;
+                continue 'changes;
+            }
+        }
+        tell_ended(state, &change, "withdrawn").await;
     }
 }
 

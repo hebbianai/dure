@@ -128,11 +128,11 @@ const NEXT_TURN_PICK_STATES: readonly NextTurnPickState[] = [
 export function nextTurnPresentation(
 	launch: Pick<
 		AgentRuntimeLaunchSelectionView,
-		"loaded" | "model" | "effort" | "pending"
+		"loaded" | "model" | "effort" | "pending" | "restartWaiting"
 	>,
 	observed: ObservedTurnSettings | null,
 ): AgentLaunchSelectionPresentationV1["nextTurn"] {
-	if (!observed || launch.pending) return undefined;
+	if (!observed || launch.pending || launch.restartWaiting) return undefined;
 	const modelWaiting =
 		launch.loaded && launch.model !== null && launch.model !== observed.model;
 	const effortWaiting =
