@@ -88,7 +88,8 @@ notifications turned off can still leave a message quiet. An agent's first 3 mes
 after the person wrote to it answer them: this computer's limits do not hold
 back their notifications (on a server, the phone part still counts against
 the person's computer's limits). A message from anywhere else is shown and not
-kept.
+kept. The sender names itself: any process of the same OS user can send as an
+agent, so a message does not prove who sent it.
 
 The conversation shows an agent's message as Markdown, as Chat does:
 headings, lists, tables, **bold**, \`code\` and links. Begin with a plain
@@ -135,9 +136,19 @@ Exit 0 when the message was kept for the person, shown, or queued for a phone;
 1 when none of those (notifications off, rate limited, failed, nothing to show
 it, or an app that did not say in time whether it did: "unconfirmed"); 2 for a
 usage error; 3 when a question waits for you to read what the person decided.
---json prints the receipt; put -- before a message that starts with -.
+--json prints the receipt: status (delivered, kept for kept with no
+notification known of, not_delivered, or rate_limited with retryAfterMs), kept
+(where the message is kept, or null with the reason in notKept), desktop.status
+and phone.status, and summary or computerLimit when a limit of this computer
+held the notification back. Put -- before a message that starts with -.
 Options may follow the message before --. After --, a separate own option
 following message text is refused; put options before -- or quote them inside the message.`;
+
+/** What a command that could not be read prints after its reason: the forms,
+ * not the whole help. */
+const NOTIFY_FORMS = `${NOTIFY_HELP.slice(0, NOTIFY_HELP.indexOf("\n\n"))}\n\ndure notify --help has the rest.`;
+/** `--to` is what an agent reaches for to write to another agent. */
+const NO_TO = 'dure notify reaches the person and takes no --to. For another agent: dure send AGENT "text". Nothing was sent.';
 
 /** The app's admission rules, checked first so a mistake is reported at
  *  once: an agent's message, which this host's backend keeps, may be longer.
@@ -538,7 +549,8 @@ export async function runNotifyCommand(args, {
   try {
     ({ values, positionals } = parseArgs({ args, allowPositionals: true, options: NOTIFY_OPTIONS }));
   } catch (error) {
-    stderr(`${error.message}\n\n${NOTIFY_HELP}\n`);
+    const to = error.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" && error.message.startsWith("Unknown option '--to'");
+    stderr(to ? `${NO_TO}\n` : `${error.message}\n\n${NOTIFY_FORMS}\n`);
     return 2;
   }
   if (values.help) {
@@ -558,7 +570,7 @@ export async function runNotifyCommand(args, {
     return withdraw(values, positionals, { loadBackend, environment, requestBackend, stdout, refuse });
   }
   if (positionals.length === 0) {
-    refuse("notify_usage", `A message is required.\n\n${NOTIFY_HELP}`);
+    refuse("notify_usage", `A message is required.\n\n${NOTIFY_FORMS}`);
     return 2;
   }
   const asked = askFromValues(values);
