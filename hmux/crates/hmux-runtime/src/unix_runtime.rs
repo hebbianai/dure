@@ -2360,11 +2360,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         process_id: host_process.process_id,
         start_marker: host_process.start_marker.clone(),
     };
-    let launch_brief = dure_provider_hooks::program_status::launch_brief(
-        &packet.provider_id,
-        &packet.provider_args,
-        packet.private_input.is_some(),
-    );
     let mut provider_gate = if packet.session_class == SessionClass::Managed {
         Some(managed_provider_launch_gate::ManagedProviderLaunchGate::prepare(
             &runtime_directory,
@@ -2593,7 +2588,10 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     }
     session_host.read_program_status_with(
         &fence,
-        launch_brief,
+        dure_provider_hooks::program_status::empty_launch_turn(
+            &packet.provider_id,
+            &packet.provider_args,
+        ),
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,

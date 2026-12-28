@@ -13,9 +13,9 @@
 //! provider reported none. The time a turn may work for is not shortened.
 //!
 //! Without hooks a matching program can report a turn, even on launch or
-//! when it takes a queued message. Only a known prompt owns an answer.
-//! Its answer can finish while commands
-//! still run, so it cannot attest to a safe stop or change the source.
+//! when it takes a queued message. Each settled `done` after `working` counts once,
+//! except for an empty launch turn. Commands can outlive that answer, so it cannot
+//! attest to a safe stop or change the source.
 //! Its error may still be a retry, so allow a fresh retry interval even
 //! after a long command. Neither failure nor cancellation counts as done.
 //!
@@ -55,8 +55,7 @@ impl TerminalReplay {
             .controller_rest(self.current_agent_provider()?, now)
     }
 
-    /// Work can begin without a fresh submit. Only a queued message, a
-    /// retry or a known launch brief can own that answer.
+    /// Work can begin without a fresh submit, including on launch or retry.
     pub(super) fn follow_program_work(
         &mut self,
         now: Instant,
@@ -72,16 +71,11 @@ impl TerminalReplay {
         {
             return Ok(None);
         }
-        let successor = state.source == AgentRuntimeStateSource::ControllerInput
-            && state.attention == AgentRuntimeAttention::None;
         let work = AgentRuntimeObservation::working(state.source);
         let published = self.fold_agent_runtime_observation(work, false, false, now)?;
-        if successor {
-            self.turn_origin.start_queued_prompt();
-        }
         self.working_deadline = self.default_working_deadline(now);
         self.rest_beside_turn = None;
-        self.may_have_left_work |= self.turn_origin.owns_message(self.current_agent_provider());
+        self.may_have_left_work |= !self.empty_launch_turn();
         Ok(published)
     }
 
@@ -144,18 +138,13 @@ impl TerminalReplay {
             if failed {
                 end.attention = AgentRuntimeAttention::Error;
             }
-            let completed = done && self.turn_origin.owns_message(self.current_agent_provider());
+            let completed = done && !self.empty_launch_turn();
             let published = self.fold_agent_runtime_observation(end, completed, false, now)?;
-            // Keep the prompt through a retry, but never through cancellation.
-            if !done && !failed {
+            if !done {
                 self.turn_origin.clear_current();
             }
             self.working_deadline = None;
-            // A retry can go straight from error to done. Any other
-            // settled outcome consumes this work exactly once.
-            if !failed {
-                self.program_status.forget_root_work();
-            }
+            self.program_status.settle_controller_turn();
             published
         } else {
             if done {

@@ -20,12 +20,13 @@ test.each([
     async show() {
       if (startup.length) return startup.shift();
       identified = true;
+      const rest = !turns && providerId === "hermes" ? "idle" : "done";
       return {
         agentIdentity: { agent: providerId },
         agentRuntimeState: {
           lifecycle: "running", activity: model.release ? "working" : "waiting",
-          program_status: { state: model.release ? "working" : "done" },
-          turn_completed_count: String(turns),
+          program_status: { state: model.release ? "working" : rest },
+          turn_completed_count: turns ? String(turns) : undefined,
         },
       };
     },
@@ -39,23 +40,31 @@ test.each([
     idleEditor: () => true,
     stop,
   }));
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
   const waitFor = async (observe, label) => {
+    if (providerId === "hermes" && label.endsWith(" settled")) elapsed += 2500;
     for (let attempt = 0; attempt < 4; attempt++) {
       const value = await observe();
       if (value) return value;
     }
     throw new Error(label);
   };
-  await checkProgramTurns({
-    start, binary, args, waitFor, model, evidence,
-    async advanceModel() {
-      model.release();
-      model.release = undefined;
-    },
-  });
+  try {
+    await checkProgramTurns({
+      start, binary, args, waitFor, model, evidence,
+      async advanceModel() {
+        model.release();
+        model.release = undefined;
+      },
+    });
+  } finally {
+    clock.mockRestore();
+  }
   expect(start).toHaveBeenCalledExactlyOnceWith("status", [binary, ...args]);
   expect(evidence.modelRequests).toEqual(["DURE_FIRST", "DURE_QUIET"]);
   expect(turns).toBe(2);
+  if (providerId === "hermes") expect(evidence.firstSettleMs).toBe(2500);
   expect(stop).toHaveBeenCalledOnce();
 });
 
@@ -73,6 +82,29 @@ test("an unidentified direct session is stopped without sending a prompt", async
       if (!await observe()) throw new Error(label);
     },
   })).rejects.toThrow("running hermes agent before first input");
+  expect(send).not.toHaveBeenCalled();
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+test("the direct smoke rejects a completion credited to an empty launch", async () => {
+  const send = vi.fn();
+  const stop = vi.fn();
+  await expect(checkProgramTurns({
+    binary: "/fixture/bin/goose", args: ["run", "--interactive", "--text="],
+    evidence: { providerId: "goose", modelRequests: [] },
+    start: async () => ({
+      editor: () => true,
+      show: async () => ({
+        agentIdentity: { agent: "goose" },
+        agentRuntimeState: {
+          lifecycle: "running", activity: "waiting",
+          program_status: { state: "done" }, turn_completed_count: "1",
+        },
+      }),
+      send, stop,
+    }),
+    waitFor: (observe) => observe(),
+  })).rejects.toThrow("empty launch");
   expect(send).not.toHaveBeenCalled();
   expect(stop).toHaveBeenCalledOnce();
 });

@@ -141,6 +141,9 @@ pub(super) struct ProgramStatus {
     scanner: OscScanner,
     open_reviews: OpenReviews,
     records: ProgramStatusRecords,
+    /// The launch itself starts an empty turn for this provider. A submit
+    /// gives it content, even if the program merges the input into that turn.
+    empty_launch_turn: Option<AgentProvider>,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
     /// How many changes left the root record busy (`working` or
@@ -181,6 +184,7 @@ impl Default for ProgramStatus {
             scanner: OscScanner::new(FILTERS),
             open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
+            empty_launch_turn: None,
             open_dialog: None,
             busy_reports: 0,
         }
@@ -228,6 +232,7 @@ impl ProgramStatus {
             scanner,
             open_reviews,
             records,
+            empty_launch_turn: _,
             open_dialog,
             busy_reports,
         } = self;
@@ -314,13 +319,19 @@ impl ProgramStatus {
     /// A queued message or dialog answer shares the running turn. A new
     /// turn must see its own work, even when startup or resume said done.
     pub(super) fn controller_submitted(&mut self, continuing: bool) {
+        self.empty_launch_turn = None;
         if !continuing || self.state().is_none_or(at_rest) {
-            self.forget_root_work();
+            self.records.forget_root_work();
         }
     }
 
-    pub(super) fn forget_root_work(&mut self) {
-        self.records.forget_root_work();
+    pub(super) fn settle_controller_turn(&mut self) {
+        self.empty_launch_turn = None;
+        // A retry can go straight from error to done. Every other settled
+        // outcome consumes the working report exactly once.
+        if self.state() != Some(ProgramStatusState::Error) {
+            self.records.forget_root_work();
+        }
     }
 
     fn controller_work(&self, provider: AgentProvider) -> Option<(Instant, Duration)> {
@@ -448,6 +459,7 @@ impl ProgramStatus {
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
+        self.empty_launch_turn = None;
         self.forget_turn();
         self.open_dialog = None;
         self.records.clear_all()
@@ -501,6 +513,16 @@ fn at_rest(state: ProgramStatusState) -> bool {
 }
 
 impl TerminalReplay {
+    pub(crate) fn observe_empty_launch_turn(&mut self, provider: AgentProvider) {
+        self.program_status.empty_launch_turn = Some(provider);
+    }
+
+    pub(super) fn empty_launch_turn(&self) -> bool {
+        self.program_status
+            .empty_launch_turn
+            .is_some_and(|provider| self.current_agent_provider() == Some(provider))
+    }
+
     /// Has the Host read this terminal's program as `adapter` knows it, from
     /// now on.
     pub fn read_program_status_with(&mut self, adapter: ProgramStatusAdapter) {
@@ -578,20 +600,12 @@ impl TerminalReplay {
         // Date a controller turn's rest at the PTY read, not the next
         // periodic tick. A change of outcome starts its own grace.
         if self.controller_rest(now).is_some() {
-            self.may_have_left_work |= self.turn_origin.owns_message(self.current_agent_provider());
-            let previous = self
+            self.may_have_left_work |= !self.empty_launch_turn();
+            let same = self
                 .running_agent()
                 .and_then(|state| state.program_status.as_ref())
-                .map(|root| root.state);
-            // A queued message taken up before done settles shares this answer.
-            if previous == Some(ProgramStatusState::Done)
-                && self
-                    .rest_beside_turn
-                    .is_some_and(|rest| rest.busy_reports != self.program_status.busy_reports())
-            {
-                self.turn_origin.merge_queued_prompt();
-            }
-            let same = previous == self.program_state();
+                .map(|root| root.state)
+                == self.program_state();
             let before = self.rest_beside_turn.filter(|_| same);
             self.rest_beside_turn = self
                 .program_rests()

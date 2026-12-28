@@ -1526,10 +1526,9 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     }
     session_host.read_program_status_with(
         &fence,
-        dure_provider_hooks::program_status::launch_brief(
+        dure_provider_hooks::program_status::empty_launch_turn(
             &packet.provider_id,
             launch.arguments,
-            false,
         ),
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,

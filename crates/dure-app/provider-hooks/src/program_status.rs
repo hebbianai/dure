@@ -95,43 +95,34 @@ fn turn_status(app: &str) -> Option<&'static TurnStatus> {
         .find(|entry| entry.app == app)
 }
 
-/// Recognize the prompt slots emitted by the native launch adapter. A
-/// conversation ID or Goose's empty interactive placeholder carries no input.
-/// Never parse shell text, and keep the message itself out of replay.
+/// Goose answers even the empty placeholder Dure passes to start its editor.
+/// Match only that argument, never a mention of it inside the brief.
 #[must_use]
-pub fn launch_brief(
-    provider_id: &str,
-    args: &[String],
-    private_input: bool,
-) -> Option<AgentProvider> {
-    use AgentProvider::{Copilot, Goose, Hermes, OhMyPi};
-    let provider = AgentProvider::from_id(provider_id)?;
-    let named = |flag: &str| {
-        // The launch adapter joins a leading dash to the flag with '='.
-        matches!(args, [.., key, text] if key == flag && !text.starts_with('-') && !text.trim().is_empty())
-            || args.last().is_some_and(|last| {
-                last.strip_prefix(flag)
-                    .and_then(|arg| arg.strip_prefix('='))
-                    .is_some_and(|text| !text.trim().is_empty())
-            })
-    };
-    let carries = match provider {
-        Goose => args.windows(3).any(|slot| {
-            slot[0] == "run"
-                && slot[1] == "--interactive"
-                && ((private_input && slot[2] == "--instructions")
-                    || slot[2]
-                        .strip_prefix("--text=")
-                        .is_some_and(|text| !text.trim().is_empty()))
-        }),
-        Hermes => named("-q"),
-        OhMyPi => {
-            matches!(args, [.., separator, text] if separator == "--" && !text.trim().is_empty())
+pub fn empty_launch_turn(provider_id: &str, args: &[String]) -> Option<AgentProvider> {
+    let provider = AgentProvider::Goose;
+    if provider_id != provider.as_str() {
+        return None;
+    }
+    let empty = match args {
+        [.., flag, command] if flag == "-lc" => {
+            // SSH with a setup command quotes the entire inner shell command once more.
+            let inner = command
+                .split_once(" && exec '/bin/sh' '-lc' '")
+                .and_then(|(_, line)| line.strip_suffix('\''))
+                .map(|line| line.replace(r#"'"'"'"#, "'"));
+            let mut words = inner.as_deref().unwrap_or(command).split_ascii_whitespace();
+            // The app quotes words as needed. SSH quotes every argument.
+            words.find(|word| matches!(*word, "--interactive" | "'--interactive'"))?;
+            matches!(
+                words.next()?,
+                "--text=" | "--text=''" | "--text=\"\"" | "'--text='"
+            )
         }
-        Copilot => named("--interactive"),
-        _ => false,
+        _ => args
+            .windows(3)
+            .any(|slot| slot == ["run", "--interactive", "--text="]),
     };
-    carries.then_some(provider)
+    empty.then_some(provider)
 }
 
 /// The provider and minimum continuous rest for a controller-submitted turn.
@@ -295,7 +286,31 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_has_to_carry_a_message_to_own_an_answer() {
+    fn the_shell_must_pass_an_empty_text_word_to_goose() {
+        for (command, skip) in [
+            ("exec goose run --interactive --text=", true),
+            ("exec goose run --interactive --text='' --resume", true),
+            ("exec goose run --interactive --text=\"\"", true),
+            ("exec 'goose' 'run' '--interactive' '--text='", true),
+            ("exec goose run --interactive '--text= a brief'", false),
+            (
+                "exec goose run --interactive --text='act on --text= now'",
+                false,
+            ),
+            ("exec goose run --interactive --text=''brief", false),
+            ("exec goose run --interactive --text=brief", false),
+        ] {
+            let args = ["-lc".into(), command.into()];
+            assert_eq!(
+                empty_launch_turn("goose", &args),
+                skip.then_some(AgentProvider::Goose),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_empty_goose_launch_starts_a_turn_to_skip() {
         use AgentProvider::{Copilot, Goose, Hermes, Kimi, OhMyPi};
 
         let empty = ["run", "--interactive", "--text="];
@@ -309,28 +324,27 @@ mod tests {
         ];
         let text = ["run", "--interactive", "--text=brief", "--model", "model"];
         let instructions = ["run", "--interactive", "--instructions", "/dev/fd/3"];
-        for (provider, args, private, carries) in [
-            (Goose, &empty[..], false, false),
-            (Goose, &resume, false, false),
-            (Goose, &empty, true, false),
-            (Goose, &text, false, true),
-            (Goose, &instructions, true, true),
-            (Goose, &instructions, false, false),
-            (Hermes, &["chat", "--tui", "--resume", "id"], false, false),
-            (Hermes, &["chat", "--tui", "-q", "brief"], false, true),
-            (Hermes, &["chat", "--tui", "-q=-literal"], false, true),
-            (Kimi, &["-S", "id"], false, false),
-            (OhMyPi, &["--resume", "id"], false, false),
-            (OhMyPi, &["--resume", "id", "--", "brief"], false, true),
-            (Copilot, &["--resume=id"], false, false),
-            (Copilot, &["--interactive", "brief"], false, true),
-            (Copilot, &["--interactive="], false, false),
-            (Copilot, &["--interactive", "--resume=id"], false, false),
+        for (provider, args, skip) in [
+            (Goose, &empty[..], true),
+            (Goose, &resume, true),
+            (Goose, &text, false),
+            (Goose, &instructions, false),
+            (Hermes, &["chat", "--tui", "--resume", "id"], false),
+            (Hermes, &["chat", "--tui", "-q", "brief"], false),
+            (Hermes, &["chat", "--tui", "-q=-literal"], false),
+            (Kimi, &["-S", "id"], false),
+            (OhMyPi, &["--resume", "id"], false),
+            (OhMyPi, &["--resume", "id", "--", "brief"], false),
+            (Copilot, &["--resume=id"], false),
+            (Copilot, &["--interactive", "brief"], false),
+            (Copilot, &["--interactive="], false),
+            (Copilot, &["--interactive", "--resume=id"], false),
+            (Copilot, &empty, false),
         ] {
             let arguments = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
             assert_eq!(
-                launch_brief(provider.as_str(), &arguments, private),
-                carries.then_some(provider),
+                empty_launch_turn(provider.as_str(), &arguments),
+                skip.then_some(provider),
                 "{provider:?} {args:?}"
             );
         }

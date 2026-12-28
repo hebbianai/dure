@@ -398,7 +398,7 @@ impl SessionHost {
     pub fn read_program_status_with(
         &mut self,
         expected_fence: &SessionFence,
-        launch_brief: Option<crate::local_protocol::AgentProvider>,
+        empty_launch_turn: Option<crate::local_protocol::AgentProvider>,
         adapter: crate::terminal_replay::ProgramStatusAdapter,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
@@ -407,8 +407,8 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        if let Some(provider) = launch_brief {
-            replay.observe_launch_brief(provider);
+        if let Some(provider) = empty_launch_turn {
+            replay.observe_empty_launch_turn(provider);
         }
         replay.read_program_status_with(adapter);
         Ok(())

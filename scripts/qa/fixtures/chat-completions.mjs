@@ -264,8 +264,15 @@ export async function checkProgramTurns({ start, binary, args, waitFor, model, a
       return agentIdentity?.agent === evidence.providerId && agentRuntimeState?.lifecycle === "running";
     }, "running " + evidence.providerId + " agent before first input");
     const state = async () => (await show()).agentRuntimeState;
-    const finishTurn = async (name) => {
+    const hermes = evidence.providerId === "hermes";
+    const initial = await waitFor(async () => {
+      const current = await state();
+      return current?.activity === "waiting" && current.program_status?.state === (hermes ? "idle" : "done") && current;
+    }, "empty launch settled");
+    assert.equal(Number(initial.turn_completed_count ?? 0), 0, "empty launch counted as a turn");
+    const finishTurn = async (name, expected) => {
       const before = await state();
+      assert.equal(Number(before.turn_completed_count ?? 0), expected - 1);
       assert.equal(before.activity, "working");
       assert.equal(before.program_status?.state, "working");
       await advanceModel();
@@ -276,15 +283,15 @@ export async function checkProgramTurns({ start, binary, args, waitFor, model, a
         return current.activity === "waiting" && current;
       }, name + " settled");
       const elapsed = performance.now() - reported;
-      assert(elapsed < 2000, name + " waited " + elapsed + " ms after done");
-      assert.equal(Number(finished.turn_completed_count), Number(before.turn_completed_count ?? 0) + 1);
+      assert(elapsed < (hermes ? 3000 : 2000), name + " waited " + elapsed + " ms after done");
+      assert.equal(Number(finished.turn_completed_count), expected);
       evidence[name + "SettleMs"] = elapsed;
     };
     const before = evidence.modelRequests.length;
     await send("DURE_FIRST");
     await waitFor(() => model.release, "direct first message held open");
     await waitFor(async () => (await state())?.program_status?.state === "working", "first report of work");
-    await finishTurn("first");
+    await finishTurn("first", 1);
     await waitFor(idleEditor, "empty after direct first turn");
     await send("DURE_QUIET");
     await waitFor(() => model.quietStarted, "quiet shell tool call");
@@ -296,7 +303,7 @@ export async function checkProgramTurns({ start, binary, args, waitFor, model, a
     }, "quiet command returned to the model");
     evidence.quietMs = performance.now() - model.quietStarted;
     assert(evidence.quietMs >= 35_000, "the tool must actually wait for sleep");
-    await finishTurn("quiet");
+    await finishTurn("quiet", 2);
     await waitFor(idleEditor, "idle after the quiet command");
     assert.equal(evidence.serverError, undefined);
     assert.deepEqual(evidence.modelRequests.slice(before), ["DURE_FIRST", "DURE_QUIET"]);

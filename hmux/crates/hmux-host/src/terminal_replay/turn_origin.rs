@@ -1,7 +1,7 @@
 //! Who submitted the prompts of a terminal agent's turn, tracked at the Host's
 //! PTY write boundary (#3242).
 //!
-//! This module owns only prompt authorship (`current`, `queued` and
+//! This module owns only prompt authorship (`current` and
 //! `last_completed_by_person`); it reads turn liveness directly from
 //! `TerminalReplay`'s single authoritative state (`agent_runtime_state` and
 //! `pending_turn_completion`) rather than maintaining a second turn-lifecycle
@@ -9,8 +9,8 @@
 
 use super::agent_runtime::{InputAcknowledgement, SubmitWrite, SubmittedInput};
 use super::{
-    AgentProvider, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeObservation, AgentRuntimeStateProjection, AgentRuntimeStateSource, TerminalReplay,
+    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeObservation,
+    AgentRuntimeStateProjection, AgentRuntimeStateSource, TerminalReplay,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -19,7 +19,6 @@ enum PromptOrigin {
     None,
     Person,
     Other,
-    Launch(AgentProvider),
 }
 
 impl PromptOrigin {
@@ -34,31 +33,10 @@ impl PromptOrigin {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct TurnOrigin {
     current: PromptOrigin,
-    // A submit during reported work may start only after the answer settles.
-    queued: PromptOrigin,
     last_completed_by_person: bool,
 }
 
 impl TurnOrigin {
-    pub(super) fn owns_message(&self, provider: Option<AgentProvider>) -> bool {
-        match self.current {
-            PromptOrigin::None => false,
-            PromptOrigin::Launch(agent) => provider == Some(agent),
-            PromptOrigin::Person | PromptOrigin::Other => true,
-        }
-    }
-
-    pub(super) fn start_queued_prompt(&mut self) {
-        self.current = std::mem::take(&mut self.queued);
-    }
-
-    pub(super) fn merge_queued_prompt(&mut self) {
-        let queued = std::mem::take(&mut self.queued);
-        if queued != PromptOrigin::None {
-            self.current = self.current.merge(queued == PromptOrigin::Person);
-        }
-    }
-
     pub(super) fn record_submit(&mut self, foreground_working: bool, by_person: bool) {
         if !foreground_working {
             self.current = self.current.merge(by_person);
@@ -83,7 +61,6 @@ impl TurnOrigin {
 
     pub(super) fn clear_current(&mut self) {
         self.current = PromptOrigin::None;
-        self.queued = PromptOrigin::None;
     }
 
     pub(super) fn observe(
@@ -143,11 +120,6 @@ pub(super) fn is_foreground_working(state: Option<&AgentRuntimeStateProjection>)
 }
 
 impl TerminalReplay {
-    /// A prompt carried by the launch has no PTY write to record.
-    pub(crate) fn observe_launch_brief(&mut self, provider: AgentProvider) {
-        self.turn_origin.current = PromptOrigin::Launch(provider);
-    }
-
     /// Whether a foreground turn is currently running in the Host's single
     /// authoritative state (and has neither been interrupted by Escape nor
     /// entered a successor-settle hold).
@@ -174,7 +146,8 @@ impl TerminalReplay {
         submitted: SubmittedInput,
         person_override: Option<bool>,
     ) {
-        let by_person = match write {
+        let active = self.foreground_turn_active();
+        match write {
             SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText => {
                 if submitted == SubmittedInput::DialogAnswer
                     || self.has_open_provider_prompt()
@@ -187,31 +160,18 @@ impl TerminalReplay {
                 {
                     return;
                 }
-                person_override.unwrap_or(true)
+                self.turn_origin
+                    .record_submit(active, person_override.unwrap_or(true));
             }
             SubmitWrite::Admitted
             | SubmitWrite::AdmittedEnter
             | SubmitWrite::Queueable
             | SubmitWrite::Brief
-            | SubmitWrite::Resubmit => person_override.unwrap_or(false),
-        };
-        if !self.provider_reports_turns() && write != SubmitWrite::Resubmit {
-            if self.program_reports_work()
-                && self.turn_origin.owns_message(self.current_agent_provider())
-            {
-                self.turn_origin.queued = self.turn_origin.queued.merge(by_person);
-                return;
-            }
-            // A fresh submit replaces a failed prompt that could still retry.
-            if self
-                .running_agent()
-                .is_some_and(|state| state.attention == AgentRuntimeAttention::Error)
-            {
-                self.turn_origin.clear_current();
+            | SubmitWrite::Resubmit => {
+                self.turn_origin
+                    .record_submit(active, person_override.unwrap_or(false));
             }
         }
-        self.turn_origin
-            .record_submit(self.foreground_turn_active(), by_person);
     }
 
     pub(super) fn turn_origin_acknowledge(&mut self, acknowledgement: InputAcknowledgement) {
