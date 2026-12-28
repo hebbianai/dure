@@ -20,13 +20,35 @@ pub(super) fn write_restart_inspection(
     write_restart_inspection_for(state, provider, runtime, pending, target, CONVERSATION);
 }
 
-pub(super) fn write_restart_inspection_for(
+pub(in crate::workflow_tests) fn write_restart_inspection_for(
     state: &mut ServiceState,
     provider: &str,
     runtime: Value,
     pending: bool,
     target: Option<&OperationIdV1>,
     conversation: &str,
+) {
+    write_restart_inspection_of(
+        state,
+        provider,
+        runtime,
+        pending,
+        target,
+        conversation,
+        None,
+    );
+}
+
+/// As `write_restart_inspection_for`, with the process the Host shows the
+/// provider running in.
+fn write_restart_inspection_of(
+    state: &mut ServiceState,
+    provider: &str,
+    runtime: Value,
+    pending: bool,
+    target: Option<&OperationIdV1>,
+    conversation: &str,
+    process: Option<u32>,
 ) {
     let mut agent_state = json!({"terminal_epoch": "coordinator-terminal", "revision": "3",
         "observed_through_output_seq": "9", "lifecycle": "running", "activity": "waiting",
@@ -41,6 +63,7 @@ pub(super) fn write_restart_inspection_for(
         Some(json!({
             "output_seq": "9",
             "created_unix_ms": "1",
+            "provider_process": process.map(|process_id| json!({"process_id": process_id})),
             "semanticIdleMs": "120000",
             "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
                 hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
@@ -1967,6 +1990,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
         ));
         let parked = active_switch(&state).await.unwrap();
+        state.left_work.keep_empty(&admitted.intent.operation_id);
         let launches = launcher.requests();
         assert_eq!(launches.len(), 1, "{provider}: {:?}", parked.target_failure);
         assert_eq!(launches[0].initial_prompt, None, "{provider}");
@@ -2033,6 +2057,14 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             Some(&admitted.intent.operation_id)
         );
         assert!(resumed.intent.requested_at_ms >= admitted.intent.requested_at_ms + 1_000);
+        // That change's note of what its source left running is found too.
+        assert!(
+            told[0]
+                .handoff
+                .ends_with(agent_runtime_transition_apply::left_work::NONE_RUNS),
+            "{}",
+            told[0].handoff
+        );
         let at = |unix_ms| {
             chrono::DateTime::from_timestamp_millis(unix_ms)
                 .unwrap()
@@ -2387,6 +2419,154 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
     );
 }
 
+/// What the old session left running is named without its arguments, which
+/// can hold a secret: the inbox is stored, and so is the terminal's
+/// conversation once it is opened as a Chat (#4681).
+#[tokio::test]
+async fn a_notice_names_a_left_process_without_its_arguments() {
+    let (root, _destination, mut state, _launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer = FakePromptDeliverer::new([
+        DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+        DeliveryOutcome::Succeed,
+    ]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    let mut old = LeavingProvider::start(root.path()).await;
+    write_restart_inspection_of(
+        &mut state,
+        "codex",
+        only_scheduled(),
+        false,
+        None,
+        CONVERSATION,
+        Some(old.provider.id()),
+    );
+    prepare_exact_session_run(&state).await;
+    old.end_second().await;
+    restart_over_schedules(&mut state).await;
+    old.end_provider();
+    let typed = &deliverer.requests()[0].handoff;
+    assert!(
+        typed.contains(&format!("stopped none of them: {} (sleep). ", old.survives)),
+        "{typed}"
+    );
+    assert!(!typed.contains("621"), "{typed}");
+    assert!(stored(
+        root.path(),
+        &format!("`ps -o pid,command -p {}`", old.survives)
+    ));
+    assert!(!stored(root.path(), "sleep 621"));
+}
+
+/// Whether the store under `root` holds `text` anywhere.
+fn stored(root: &std::path::Path, text: &str) -> bool {
+    let text = text.as_bytes();
+    fs::read_dir(root).unwrap().any(|entry| {
+        let entry = entry.unwrap();
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("domain.sqlite")
+            && fs::read(entry.path())
+                .unwrap()
+                .windows(text.len())
+                .any(|window| window == text)
+    })
+}
+
+/// A real process as an agent's provider, with two commands in process
+/// sessions of their own and a helper in its own. It ends all of them by the
+/// process IDs it recorded, also when a test fails.
+struct LeavingProvider {
+    provider: std::process::Child,
+    survives: i32,
+    second: i32,
+    running: Vec<i32>,
+}
+
+impl LeavingProvider {
+    async fn start(root: &std::path::Path) -> Self {
+        let folder = root.join("left-work");
+        fs::create_dir(&folder).unwrap();
+        let provider = std::process::Command::new("sh")
+            .args([
+                "-c",
+                // Perl, as macOS has no `setsid` command.
+                "own() { exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' \"$@\"; }; \
+                own sleep 621 & echo $! > survives; own sleep 622 & echo $! > second; \
+                sleep 623 & echo $! > helper; : > ready; wait",
+            ])
+            .current_dir(&folder)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        Self::until("the provider started its processes", || {
+            folder.join("ready").exists()
+        })
+        .await;
+        let pid = |name: &str| -> i32 {
+            let read = fs::read_to_string(folder.join(name)).unwrap();
+            read.trim().parse().unwrap()
+        };
+        let (survives, second) = (pid("survives"), pid("second"));
+        let started = Self {
+            provider,
+            survives,
+            second,
+            running: vec![survives, second, pid("helper")],
+        };
+        for own in [survives, second] {
+            let runs = || {
+                let shown = std::process::Command::new("ps")
+                    .args(["-o", "command=", "-p", &own.to_string()])
+                    .output()
+                    .unwrap();
+                // SAFETY: getsid takes no pointers.
+                shown.stdout.starts_with(b"sleep") && unsafe { libc::getsid(own) } == own
+            };
+            Self::until("it runs in a session of its own", runs).await;
+        }
+        started
+    }
+
+    fn end_provider(&mut self) {
+        self.provider.kill().unwrap();
+        self.provider.wait().unwrap();
+    }
+
+    async fn end_second(&mut self) {
+        let second = self.second;
+        self.running.retain(|pid| *pid != second);
+        // SAFETY: a process this fixture started and has not ended yet.
+        unsafe { libc::kill(second, libc::SIGKILL) };
+        let second = u32::try_from(second).unwrap();
+        Self::until("the second command ended", || {
+            hebbian_process_sampler::process_has_ended(second)
+        })
+        .await;
+    }
+
+    async fn until(what: &str, holds: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !holds() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+}
+
+impl Drop for LeavingProvider {
+    fn drop(&mut self) {
+        // One that a test ended already refuses this, as it was waited for.
+        let _ = self.provider.kill();
+        let _ = self.provider.wait();
+        for pid in &self.running {
+            // SAFETY: processes this fixture started and has not ended yet.
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+    }
+}
+
 /// A notice the new session's Host held and let go was never given, so it is
 /// left in the inbox too. One that was typed is not repeated, and one nobody
 /// can say of is not either: the pane says that it may have been missed.
@@ -2514,7 +2694,10 @@ async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
         );
         assert!(handoff.contains(when), "{handoff}");
         assert!(
-            handoff.ends_with(",\"prompt\":\"Check the deploy\",\"reason\":\"Watch the deploy\"}."),
+            handoff.ends_with(&format!(
+                ",\"prompt\":\"Check the deploy\",\"reason\":\"Watch the deploy\"}}.{}",
+                agent_runtime_transition_apply::left_work::NOT_KNOWN
+            )),
             "{handoff}"
         );
         assert!(!handoff.contains("does not carry over"), "{handoff}");

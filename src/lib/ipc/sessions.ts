@@ -236,12 +236,16 @@ export const sshCredentialClaimReconcile = (
 
 export async function remoteHmuxCatalog(
 	target: RemoteHmuxCatalogTargetV1,
+	standalone?: RemoteHmuxCatalogReceiptV1["endedStandalone"],
 ): Promise<RemoteHmuxCatalogReceiptV1> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteCatalog))) {
 		throw new Error("remote_hmux_catalog_backend_unavailable");
 	}
 	const { schemaVersion: _schemaVersion, ...request } = target;
-	const receipt = await invoke<unknown>("remote_hmux_catalog", { request });
+	const receipt = await invoke<unknown>("remote_hmux_catalog", {
+		request,
+		...(standalone ? { standalone } : {}),
+	});
 	if (!isRemoteHmuxCatalogReceiptV1(receipt, target.hostId)) {
 		throw new Error("remote_hmux_catalog_receipt_invalid");
 	}
@@ -1038,12 +1042,16 @@ export const sshHostRegistered = (hostId: string) =>
 export const sshHostKeysForget = (hostId: string, removed: boolean) =>
 	invoke<number>("ssh_host_keys_forget", { hostId, removed });
 
-/** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
+/** Copies only the sign-in file of an account here to its folder on the server,
+ * and returns the names of the files copied. A sign-in that renews itself is
+ * refused (`remote_credential_copy_needs_choice`) unless the person chose to
+ * share it. */
 export const sshCopyAccount = async (
 	opts: SshConnectOpts,
 	provider: Provider,
 	localDir: string,
 	remoteDir: string,
+	sharedSignInChosen: boolean,
 ) => {
 	await requireSshCredentialOverlayBackend();
 	return invoke<string[]>("ssh_copy_account", {
@@ -1051,5 +1059,6 @@ export const sshCopyAccount = async (
 		provider,
 		localDir,
 		remoteDir,
+		sharedSignInChosen,
 	});
 };

@@ -6,13 +6,14 @@
 //! nothing is ever typed there, and with no account to move to the person
 //! answers it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use dure_app::{
     AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1, ProviderCredentialProfileV1,
     ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
 };
+use dure_phone_hub::row_state::LimitReached;
 use serde_json::{Value, json};
 
 use super::native_group_limit_tests::{NOBODY, stored_records, without_writes};
@@ -248,6 +249,13 @@ impl Claude {
         )
         .await
         .unwrap()
+    }
+
+    /// The limits the phone hub's rows read of this backend at `now_ms`.
+    async fn rows_limits(&self, now_ms: i64) -> HashMap<String, LimitReached> {
+        crate::phone_hub::recovery::recovery(self.state(), u64::try_from(now_ms).unwrap())
+            .await
+            .limits_reached
     }
 
     /// The Agents one Host pass woke the owner for, with `sent` the
@@ -497,6 +505,24 @@ async fn with_recovery_off_a_limit_dialog_is_listed_until_its_episode_ends() {
             "{disabled_policy}"
         );
         assert_eq!(waits["waits"], json!([]));
+        // The phone's rows read the same episode and reset (#4708).
+        assert_eq!(
+            claude.rows_limits(0).await,
+            [(
+                "g".to_owned(),
+                LimitReached {
+                    terminal_epoch: "g-terminal".into(),
+                    attention_id: "dialog-1".into(),
+                    resets_at_ms: u64::try_from(resets_at_ms).unwrap(),
+                }
+            )]
+            .into()
+        );
+        assert_eq!(
+            claude.rows_limits(resets_at_ms).await,
+            HashMap::new(),
+            "a reset that passed"
+        );
         // The same reading costs no Host look or store write.
         claude.hosts.inspections();
         assert_eq!(
@@ -517,6 +543,7 @@ async fn with_recovery_off_a_limit_dialog_is_listed_until_its_episode_ends() {
         claude.show(resting(5));
         assert_eq!(claude.scan(&mut sent).await, NOBODY);
         assert_eq!(claude.waits().await["limitsReached"], json!([]));
+        assert_eq!(claude.rows_limits(0).await, HashMap::new());
     }
     // Turning recovery on while the dialog is still listed lets recovery pick
     // up the open dialog without waiting for another usage reading.

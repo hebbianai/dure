@@ -173,6 +173,7 @@ fn advertised_capabilities() -> Vec<String> {
             TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
             TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
             hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY,
+            hmux_runtime_contract::TERMINAL_EXIT_TAIL_CAPABILITY,
             hmux_runtime_contract::TERMINAL_HISTORY_FIND_CAPABILITY,
             // The shared input transaction rechecks the draft under the Host
             // lock before the first byte; this Host refuses without waiting
@@ -211,6 +212,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
         hmux_host::local_protocol::MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY,
         AGENT_RUNTIME_STATE_CAPABILITY,
+        hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
         AGENT_STATE_REPORT_CAPABILITY,
         AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
         AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
@@ -1524,9 +1526,10 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
         },
     )?;
-    // ConPTY may drop the program's own status (OSC 7501).
+    // ConPTY may keep the program's own status (OSC 7501) from the Host.
     if let Some(start) = provider_start::expected(
         &provider_start::Launch {
             provider_id: &packet.provider_id,
@@ -1664,6 +1667,11 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         job_empty = true;
         drain_console(provider, output_thread)?;
         drained = true;
+        exit.best_effort(
+            "viewport",
+            lock(&state.structured_publication)
+                .and_then(|_publication| state.publish_structured_viewports_locked(true)),
+        );
         let completed = {
             let mut host = provider_exit::step("host_lock", state.host.lock())?;
             provider_exit::step(
@@ -1677,6 +1685,11 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
                 .agent_prompt_admission
                 .seal_and_wait_for_publications(),
         )?;
+        if let Some(runtime) = completed.changed_agent_runtime_state {
+            state.broadcast_control_to(FrameBody::AgentRuntimeState(runtime), |subscriber| {
+                subscriber.runtime_state_only.is_some()
+            });
+        }
         state.broadcast_control(FrameBody::Exit(completed.tombstone.exit.clone()));
         Ok(completed.tombstone)
     };
@@ -1748,14 +1761,32 @@ fn drain_console(
         .map_err(|_| "output_drain")?
 }
 
+type RuntimeStateSlot = Arc<Mutex<pending_runtime_state::PendingRuntimeState<Box<FrameBody>>>>;
+
+fn offer_runtime_state(
+    slot: &RuntimeStateSlot,
+    state: &hmux_host::local_protocol::AgentRuntimeStateProjection,
+) -> Option<WindowsOutboundRecord> {
+    slot.lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .offer(
+            state.revision,
+            Box::new(FrameBody::AgentRuntimeState(state.clone())),
+        )
+        .map(|position| WindowsOutboundRecord::RuntimeState(Arc::clone(slot), position))
+}
+
 enum WindowsOutboundRecord {
     Control(Box<FrameBody>),
+    RuntimeState(RuntimeStateSlot, u64),
     TerminalStateBatch(Vec<Vec<u8>>),
 }
 
 #[derive(Clone)]
 struct WindowsSubscriber {
     sender: mpsc::SyncSender<WindowsOutboundRecord>,
+    runtime_state_only: Option<RuntimeStateSlot>,
+    provider_conversation_identity: bool,
     interrupt: Arc<dyn TransportInterrupt>,
     surface: Option<Arc<Mutex<WindowsTerminalSurface>>>,
 }
@@ -1933,13 +1964,40 @@ impl WindowsServerState {
     }
 
     fn broadcast_control(&self, body: FrameBody) {
+        self.broadcast_control_to(body, |_| true);
+    }
+
+    fn broadcast_control_to(&self, body: FrameBody, accepts: impl Fn(&WindowsSubscriber) -> bool) {
         if let Ok(subscribers) = self.subscribers.lock() {
-            for subscriber in subscribers.values() {
-                if subscriber
-                    .sender
-                    .try_send(WindowsOutboundRecord::Control(Box::new(body.clone())))
-                    .is_err()
-                {
+            for subscriber in subscribers
+                .values()
+                .filter(|subscriber| accepts(subscriber))
+            {
+                let record = if let Some(slot) = &subscriber.runtime_state_only {
+                    match &body {
+                        FrameBody::AgentRuntimeState(state) => {
+                            let Some(record) = offer_runtime_state(slot, state) else {
+                                continue;
+                            };
+                            record
+                        }
+                        FrameBody::ProviderConversationIdentity(_)
+                            if subscriber.provider_conversation_identity =>
+                        {
+                            slot.lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .identity_queued();
+                            WindowsOutboundRecord::Control(Box::new(body.clone()))
+                        }
+                        FrameBody::Exit(_) => {
+                            WindowsOutboundRecord::Control(Box::new(body.clone()))
+                        }
+                        _ => continue,
+                    }
+                } else {
+                    WindowsOutboundRecord::Control(Box::new(body.clone()))
+                };
+                if subscriber.sender.try_send(record).is_err() {
                     subscriber.interrupt.interrupt();
                 }
             }
@@ -1949,7 +2007,7 @@ impl WindowsServerState {
     fn broadcast_classic_output(&self, body: FrameBody) {
         if let Ok(subscribers) = self.subscribers.lock() {
             for subscriber in subscribers.values() {
-                if subscriber.surface.is_some() {
+                if subscriber.surface.is_some() || subscriber.runtime_state_only.is_some() {
                     continue;
                 }
                 if subscriber
@@ -2041,7 +2099,7 @@ impl WindowsServerState {
                 )?;
                 self.enqueue_terminal_record(client_id, receipt)?;
                 if publish_viewport {
-                    self.publish_structured_viewports_locked()?;
+                    self.publish_structured_viewports_locked(false)?;
                 }
             }
             StructuredUpstream::ViewportIntent { record } => {
@@ -2049,7 +2107,7 @@ impl WindowsServerState {
                 if let Some(receipt) = receipt {
                     self.enqueue_terminal_record(client_id, receipt)?;
                 }
-                self.publish_structured_viewports_locked()?;
+                self.publish_structured_viewports_locked(false)?;
             }
             StructuredUpstream::Unauthorized(required_capability) => {
                 self.enqueue(
@@ -2464,7 +2522,7 @@ impl WindowsServerState {
         )
     }
 
-    fn publish_structured_viewports_locked(&self) -> Result<()> {
+    fn publish_structured_viewports_locked(&self, exiting: bool) -> Result<()> {
         let subscribers = lock(&self.subscribers)?
             .iter()
             .filter_map(|(client_id, subscriber)| {
@@ -2479,8 +2537,12 @@ impl WindowsServerState {
         {
             let mut host = lock(&self.host)?;
             for (client_id, surface) in subscribers {
-                let captured = lock(&surface)
-                    .and_then(|mut surface| surface.capture(&mut host, &self.fence));
+                let captured = lock(&surface).and_then(|mut surface| {
+                    if exiting && !surface.prepare_exit() {
+                        return Ok(None);
+                    }
+                    surface.capture(&mut host, &self.fence)
+                });
                 match captured {
                     Ok(Some(mut records)) => {
                         if windows_terminal_encoding::sequence_prepared_structured_record(
@@ -2561,7 +2623,7 @@ impl WindowsServerState {
                 }
             }
         }
-        let _ = self.publish_structured_viewports_locked();
+        let _ = self.publish_structured_viewports_locked(false);
     }
 }
 
@@ -2637,7 +2699,7 @@ fn serve_client(
     token: &str,
 ) -> Result<()> {
     let frame = first.into_valid()?;
-    let FrameBody::Hello(hello) = frame.body else {
+    let FrameBody::Hello(mut hello) = frame.body else {
         return Err("first Hmux frame must be hello".into());
     };
     let writer = transport.writer();
@@ -2680,6 +2742,20 @@ fn serve_client(
             error_body(
                 ErrorCode::SessionExited,
                 "Hmux Host is terminating",
+                RetryPosture::Never,
+            ),
+        )?;
+        return Ok(());
+    }
+    hello.restrict_runtime_state_capabilities();
+    if !hello.valid_runtime_state_request() {
+        send_body(
+            &codec,
+            &writer,
+            1,
+            error_body(
+                ErrorCode::AuthorizationDenied,
+                "runtime state delivery needs observer mode and agent_runtime_state_v1, without a reconnect cursor or snapshot profile",
                 RetryPosture::Never,
             ),
         )?;
@@ -2920,6 +2996,8 @@ fn serve_client(
     let profiles = selected(SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
     let reconnect = selected(RECONNECT_RESUME_CAPABILITY);
     let structured = selected(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
+    let runtime_state_only =
+        selected(hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY);
     let profile = if profiles {
         hello
             .initial_snapshot_profile
@@ -2974,7 +3052,28 @@ fn serve_client(
             )?;
             sender.send(WindowsOutboundRecord::TerminalStateBatch(records))?;
         }
-        if !structured {
+        let state_slot = runtime_state_only.then(Default::default);
+        if let Some(slot) = &state_slot {
+            let (inspection, tombstone) = host.inspect_metadata(&state.fence)?;
+            if let Some(runtime) = inspection.agent_runtime_state
+                && let Some(record) = offer_runtime_state(slot, runtime)
+            {
+                sender.send(record)?;
+            }
+            if provider_conversation_identity
+                && let Some(identity) = inspection.provider_conversation_identity
+            {
+                lock(slot)?.identity_queued();
+                sender.send(WindowsOutboundRecord::Control(Box::new(
+                    FrameBody::ProviderConversationIdentity(identity.clone()),
+                )))?;
+            }
+            if let Some(tombstone) = tombstone {
+                sender.send(WindowsOutboundRecord::Control(Box::new(FrameBody::Exit(
+                    tombstone.exit.clone(),
+                ))))?;
+            }
+        } else if !structured {
             for body in attach_seed(
                 &host,
                 &state.fence,
@@ -2998,6 +3097,8 @@ fn serve_client(
             client_id,
             WindowsSubscriber {
                 sender: sender.clone(),
+                runtime_state_only: state_slot,
+                provider_conversation_identity,
                 interrupt: Arc::clone(&writer_interrupt),
                 surface,
             },
@@ -3009,6 +3110,16 @@ fn serve_client(
         while let Ok(record) = receiver.recv() {
             let (sent, count) = match record {
                 WindowsOutboundRecord::Control(body) => {
+                    (send_body(&codec, &writer, frame_id, *body), 1)
+                }
+                WindowsOutboundRecord::RuntimeState(slot, position) => {
+                    let Some(body) = slot
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take(position)
+                    else {
+                        continue;
+                    };
                     (send_body(&codec, &writer, frame_id, *body), 1)
                 }
                 WindowsOutboundRecord::TerminalStateBatch(records) => (
@@ -3053,7 +3164,7 @@ fn serve_client(
                         WindowsOutboundRecord::Control(Box::new(FrameBody::ResizeReceipt(receipt))),
                     )?;
                 }
-                FrameBody::ScreenSnapshotRequest(request) => {
+                FrameBody::ScreenSnapshotRequest(request) if !runtime_state_only => {
                     let profile = if profiles {
                         request.profile.unwrap_or(ScreenSnapshotProfile::Full)
                     } else {
@@ -3407,7 +3518,7 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
-        state.publish_structured_viewports_locked()?;
+        state.publish_structured_viewports_locked(false)?;
         if !ingested.pty_replies.is_empty() {
             state.provider.write_all(&ingested.pty_replies)?;
         }
@@ -3573,6 +3684,16 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
     mutex
         .lock()
         .map_err(|_| "hmux runtime lock was poisoned".into())
+}
+
+#[cfg(test)]
+#[test]
+fn managed_hosts_offer_runtime_state_only() {
+    assert!(
+        managed_host_capabilities(false)
+            .iter()
+            .any(|c| c == "agent_runtime_state_only_v1")
+    );
 }
 
 #[cfg(test)]

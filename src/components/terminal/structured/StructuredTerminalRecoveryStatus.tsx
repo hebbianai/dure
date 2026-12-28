@@ -25,6 +25,7 @@ import { Alert } from "@/components/ui/alert";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { REMOTE_HMUX_HOST_ABSENT } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { t } from "@/lib/i18n";
 import { sessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
 import type { TerminalFailureMessageId } from "@/lib/terminal/state/terminalFailurePresentation";
@@ -41,6 +42,7 @@ import {
 
 interface StructuredTerminalRecoveryStatusProps {
 	readonly paneId?: string;
+	readonly ended?: boolean;
 	readonly connectionPending?: boolean;
 	readonly error?: string;
 	readonly errorMessageId?: TerminalFailureMessageId;
@@ -63,6 +65,7 @@ interface StructuredTerminalRecoveryStatusProps {
 /** Owns the user-visible recovery lifecycle without participating in transport. */
 export function StructuredTerminalRecoveryStatus({
 	paneId,
+	ended = false,
 	connectionPending = false,
 	error,
 	errorMessageId,
@@ -284,7 +287,7 @@ export function StructuredTerminalRecoveryStatus({
 		JSON.stringify([attachRecovery?.ownerKey, attachRecovery?.intent, worktreePath, worktreeBranch]),
 		paneId ? {
 			paneId,
-			status: error ? "attach_failed" : connectionPending ? "connecting" : "attached",
+			status: error ? "attach_failed" : ended ? "ended" : connectionPending ? "connecting" : "attached",
 			...(error ? { error } : {}),
 			...(attachRecovery?.context ? { context: attachRecovery.context } : {}),
 			actions:
@@ -430,6 +433,23 @@ export function StructuredTerminalRecoveryStatus({
 		!failedStartCause
 	) {
 		return renderResting();
+	}
+
+	// Only the person's press copies a sign-in, so neither way on is one of the
+	// pane's named actions, which other agents can run.
+	if (
+		attachRecovery.askServerSignIn &&
+		failedStartCause &&
+		serverSignInNeeded(failedStartCause) &&
+		!checking &&
+		!continuation &&
+		!heldElsewhere
+	) {
+		return attachRecovery.askServerSignIn({
+			placement,
+			refusal: failedStartCause,
+			start: () => void recoveryAction().catch(() => {}),
+		});
 	}
 
 	return (

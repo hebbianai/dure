@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenAgentWorkProvider, TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { stopWords } from "@/components/team/useAgentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
@@ -21,6 +22,7 @@ import { compactDuration, momentLabel } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import type { Agent } from "@/types";
 
 const resume = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: resume }));
@@ -258,6 +260,7 @@ describe("TeamAgentNow", () => {
 		});
 		shows();
 		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
+		// A limit waits for the person; red stays with real failures.
 		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
 		cleanup();
 		runsHere("limit");
@@ -272,6 +275,51 @@ describe("TeamAgentNow", () => {
 		shows();
 		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(now, now)}`);
 		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=danger]")).toBeTruthy();
+	});
+
+	it("says when a Chat goes on by itself after a passing fault, though its backend reports no error (#4529)", () => {
+		const waits = (interactionProfile?: Agent["interactionProfile"]) => {
+			runsHere("waiting");
+			useStore.setState({ agents: [agentFixture({ id: "agent-helper", sessionId: "session-helper", ...(interactionProfile && { interactionProfile }) })] });
+			useAgentAttention.setState({
+				recoveryWaits: { "agent-helper": Date.now() + 60_000 },
+				recoveryFaults: { "agent-helper": { agentId: "agent-helper", attemptId: "attempt-1", cause: "overloaded" } },
+			});
+		};
+		waits({ schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "i-1" });
+		shows();
+		expect(line()).toContain(t("agents.recovery.fault.overloaded"));
+		cleanup();
+		// A terminal agent's list may be older than its Host's word.
+		waits();
+		shows();
+		expect(line()).toBeNull();
+	});
+
+	it("has a short row wording for every reason that says more than that the turn failed (#4550)", () => {
+		const failed = t("agents.chat.lifecycle.turn_failed");
+		const rowWords = (stop: Parameters<typeof stopWords>[0]) => stopWords(stop).row ?? stopWords(stop).text;
+		const cause = { error: null, status: null, words: null, requiredRuntimeVersion: null };
+		const sentences = new Map<string, string>();
+		for (const reason of ["usage_limit", "rate_limit", "authentication_failed", "context_window_exceeded", "runtime_replaced"] as const)
+			sentences.set(stopWords({ reason }).text, rowWords({ reason }));
+		for (const told of [{ status: 404 }, { status: 400 }, { status: 529 }, { error: "server_error" }, { requiredRuntimeVersion: "2.1.400" }]) {
+			const stop = { reason: "provider_error" as const, cause: { ...cause, ...told } };
+			sentences.set(stopWords(stop).text, rowWords(stop));
+		}
+		const quota = { reason: "usage_limit" as const, cause: { ...cause, error: "model_quota_exhausted" } };
+		sentences.set(stopWords(quota).text, rowWords(quota));
+		expect(sentences.size).toBe(11);
+		expect(new Set(sentences.values()).size).toBe(11);
+		expect([...sentences.values()]).not.toContain(failed);
+		expect(rowWords({ reason: "provider_error" })).toBe(failed);
+		// What the row said before stands where the reason has nothing to add.
+		expect(rowWords({ promptWaits: true })).toBe(t("work.conversations.notRunningMessageWaits"));
+		const limit = { reason: "usage_limit" as const, limitResetsAtMs: Date.now() + 3_600_000 };
+		expect(rowWords(limit)).toBe(stopWords(limit).text);
+		// Going on at a limit only meets it again.
+		expect(stopWords({ reason: "usage_limit" })).toMatchObject({ atLimit: true, recoveries: [] });
+		expect(stopWords({ reason: "provider_error" }).recoveries).toEqual(["go_on"]);
 	});
 
 	it("says that a message waits for a Chat only a person can start again, never that a turn failed (#4550)", () => {

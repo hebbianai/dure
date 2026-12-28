@@ -528,3 +528,22 @@ describe("dure workflow delegate", () => {
     ).toEqual({ summary: "Fix", instructions: "a\tb\nc\nd" });
   });
 });
+
+it("names the command that checks a held first prompt without claiming a write", async () => {
+  const firstPrompt = { state: "held" };
+  const f = fixture({ receipt: { promptDelivery: { state: "uncertain" } }, answer: { firstPrompt } });
+  f.backend.profile = { ...profile, expected: { capabilities: ["agent_spawn.first_prompt.v1"] } };
+  const report = await delegateWorkflowTask({ ...f, summary: "Fix", instructions: "Do it" });
+  expect(report).toMatchObject({ firstPrompt, receipt: { status: "active", promptDelivery: { state: "uncertain" } } });
+  expect(formatWorkflowDelegation(report)).toContain("Dure still holds");
+  expect(formatWorkflowDelegation(report)).toContain("dure workflow show --task");
+});
+
+it("keeps an earlier loss as history on a repeated delegation while the worker is busy", async () => {
+  const answer = { firstPrompt: { state: "let_go", reason: "person_prompt" }, settlement: { state: "working" } };
+  const f = fixture({ receipt: { promptDelivery: { state: "uncertain" } }, answer });
+  f.backend.profile = { ...profile, expected: { capabilities: ["agent_spawn.first_prompt.v1"] } };
+  const report = await delegateWorkflowTask({ ...f, summary: "Fix", instructions: "Do it" });
+  expect(formatWorkflowDelegation(report)).not.toMatch(/send it again/i);
+  expect(report).toMatchObject(answer);
+});

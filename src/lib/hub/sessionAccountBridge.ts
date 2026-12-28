@@ -58,6 +58,7 @@ import {
 	agentLoginBackendProfileId,
 	appAccountChoices,
 	registryLoginChoices,
+	signedInOnlyRegistry,
 } from "@/lib/agents/agentAccountChoices";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import {
@@ -244,12 +245,11 @@ export function createHubSessionAccountAnswerer(
 			project,
 		);
 		if (!backendProfileId) return null;
+		const observesHere =
+			agentLoginBackendProfileId(agent, project) !== undefined ||
+			project?.kind !== "ssh";
 		const read = ports
-			.registry(
-				backendProfileId,
-				agent.provider,
-				observe && agentLoginBackendProfileId(agent, project) !== undefined,
-			)
+			.registry(backendProfileId, agent.provider, observe && observesHere)
 			.catch(() => null);
 		return (await watch(read, until)) ?? null;
 	}
@@ -267,8 +267,14 @@ export function createHubSessionAccountAnswerer(
 		agent: Agent,
 		registry: Awaited<ReturnType<typeof readRegistry>>,
 	): AccountChoices | null {
-		if (remoteBackendOf(agent) === undefined)
-			return appAccountChoices(agent.provider, ports.accounts());
+		if (remoteBackendOf(agent) === undefined) {
+			const here = projectOf(agent)?.kind !== "ssh";
+			return appAccountChoices(
+				agent.provider,
+				ports.accounts(),
+				here ? signedInOnlyRegistry(registry ?? undefined) : undefined,
+			);
+		}
 		return registry && registryLoginChoices(agent.provider, registry);
 	}
 

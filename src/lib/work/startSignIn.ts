@@ -1,11 +1,12 @@
-import { observeBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import { observeBackendLogins, refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { chatSignIn, chatSignInLabel, signInTitle, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
+import { rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { registeredLoginChoice, registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
 import { createRemoteHmuxShellSession } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
 import { t } from "@/lib/i18n";
-import { accountLoginIdentity, hmux } from "@/lib/ipc";
+import { accountLoginIdentity, antigravitySetupCommand, hmux } from "@/lib/ipc";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import type { FailedStart } from "@/lib/work/failedStart";
@@ -87,16 +88,32 @@ export async function childNeedsSignIn(
 
 const END_ATTEMPTS = 6;
 
+export type SignInAction = ChatSignIn
+	| { readonly kind: "antigravity_setup"; readonly directory: string };
+
 /** A one-shot terminal owned solely by this click, even if closed during creation. */
-export async function openStartSignIn(action: Exclude<ChatSignIn, { kind: "backend" }>) {
+export async function openStartSignIn(action: Exclude<SignInAction, { kind: "backend" }>) {
 	const ownerId = createPersonalTerminalOwnerId();
 	if (action.kind === "host_terminal") {
 		const shell = await createRemoteHmuxShellSession({
-			hostId: action.host.id, ownerId, commandLine: action.commandLine,
+			// Typed into a shell, which ends with a command that worked. After one
+			// that failed it stays to be read.
+			hostId: action.host.id, ownerId, commandLine: `${action.commandLine} && exit`,
 		});
 		return { ownerId, sessionId: shell.session.sessionId, binding: shell.binding, close: shell.depart };
 	}
-	const shell = await createHmuxStandaloneShellSession({ commandLine: action.command });
+	const commandLine = action.kind === "antigravity_setup"
+		? await antigravitySetupCommand(action.directory)
+		: action.command;
+	if (!commandLine) {
+		if (action.kind === "antigravity_setup") {
+			// A login can change between displaying the row and opening its shell.
+			rereadLoginIdentity("antigravity", action.directory);
+			void refreshBackendLogins("local", "antigravity");
+		}
+		throw new Error(t("agents.accountCheck.loginUnreadable"));
+	}
+	const shell = await createHmuxStandaloneShellSession({ commandLine });
 	const { sessionId, workspaceId } = shell.created;
 	const end = () => hmux.terminateStandalone(sessionId, workspaceId);
 	return {

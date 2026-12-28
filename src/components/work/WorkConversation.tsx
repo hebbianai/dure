@@ -37,6 +37,7 @@ import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { useGoOn } from "@/components/agents/chat/useGoOn";
 import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
+import { useChatRepairs } from "@/components/agents/chat/useChatRepairs";
 import { OpenWorkAccount, useWorkFailureLimit, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -55,6 +56,7 @@ import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { supportsAccounts } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
+import { CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
 import { momentLabel } from "@/lib/ui/moment";
 import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -202,6 +204,7 @@ function WorkChatConversation({
 	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && limit, useGoOn(agent, failure?.itemId));
 	const recovery = {
 		...useWorkTurnRecovery(agent, failure?.createdAtMs),
+		...useChatRepairs(agent.id, session.page),
 		...(limit && { limit }),
 		goOnWithModel,
 	};
@@ -604,7 +607,7 @@ function WorkSignedOutBar({
 					type="button"
 					size="xs"
 					variant="outline"
-					className="shrink-0"
+					className={`${CHAT_QUIET_LABEL} shrink-0`}
 					onClick={chooseAccount}
 				>
 					{t("agents.chat.recovery.chooseAccount")}

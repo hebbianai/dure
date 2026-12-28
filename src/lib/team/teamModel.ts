@@ -325,10 +325,34 @@ export interface TeamHeldSecret {
 }
 
 /** The resolved recipient and the action for this recipient alone. */
+/** A password or key kept on this computer for a project (#4625): what is
+ * told of it, never the value. */
+export interface KeptValue {
+	id: string;
+	label: string;
+	project: string;
+	/** When it was last given and to whom. Whether a command then used it is
+	 * the card's to say. */
+	lastGiven?: { atMs: number; agent: string };
+	/** Forgotten, and its value could not be removed yet. */
+	removing?: true;
+}
+
+/** What the person gives: a typed value, one to keep too under the label
+ * `keep`, or the kept value `entry`; the last two for the agent only while it
+ * is in `project`, as the person was shown. */
+export type GivenSecret = string | ({ project: string } & ({ value: string; keep: string } | { entry: string }));
+
+/** A card of a conversation, or the agent it is with. */
+export type SecretTarget = { seq: number } | { agentId: string };
+
+/** The kept values of an agent's project; `undefined` where none can be. */
+export type KeptChoices = TeamOutcome<{ project: string; values: readonly KeptValue[] }> | undefined;
+
 export interface SecretOffer {
 	agent: string;
 	clock?: { nowMs: number; received: number };
-	give(label: string, value: string, deadlineMs?: number): Promise<TeamOutcome>;
+	give(label: string, secret: GivenSecret, deadlineMs?: number): Promise<TeamOutcome>;
 }
 
 export type SecretSupport = TeamSecretActions["release"] | "sendFirst" | "until" | "sendFirstUntil";
@@ -353,10 +377,13 @@ export interface TeamSecretActions {
 	offer?(conversation: ConversationKey, agentId: string): Promise<TeamOutcome<SecretOffer>>;
 	check?(conversation: ConversationKey, seq: number): Promise<TeamOutcome<{ nowMs?: number }>>;
 	told?(conversation: ConversationKey, seq: number): void;
+	/** What is kept for the project of the agent asked about. Absent while the
+	 * backend can't take a kept value back. */
+	kept?(conversation: ConversationKey, target: SecretTarget): Promise<KeptChoices>;
 	sent?(conversation: ConversationKey, seq: number): Promise<SentSecret | undefined>;
 	/** Gives the value once: the backend holds it, and it says on the card
 	 * that it was given, never the value. */
-	give(conversation: ConversationKey, seq: number, value: string, deadlineMs?: number): Promise<TeamOutcome>;
+	give(conversation: ConversationKey, seq: number, secret: GivenSecret, deadlineMs?: number): Promise<TeamOutcome>;
 	/** Drops a value the command has not used. */
 	takeBack(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** What the backend holds of the conversation's cards; undefined when it
@@ -476,6 +503,10 @@ export interface TeamRecentConversation {
 	/** Its agent has all the person wrote since its last answer, besides what
 	 * they took back. Older backends don't say. */
 	messagesReceived?: true;
+	/** Nobody knows whether its agent has something the person wrote since it
+	 * last wrote, and did not take back (#4301). Neither of the two above is
+	 * said then. Older backends don't say. */
+	messagesUnconfirmed?: true;
 	newest: {
 		seq: number;
 		atMs: number;

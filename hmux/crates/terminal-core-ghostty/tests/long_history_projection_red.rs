@@ -255,6 +255,64 @@ fn native_archive_projects_a_128k_soft_wrapped_line_with_bounded_work() {
     }
 }
 
+/// The rows from the middle of a line on are those that a projection from its
+/// start shows there, also where a view is as wide as the printed rows are not.
+#[test]
+fn native_archive_projects_the_same_rows_from_every_row_of_a_line() {
+    const PRINTED: u16 = 80;
+    let mut core = Core::new_history_supplier(PRINTED, 4, 20_000).unwrap();
+    let mut output = String::new();
+    for unit in ["a\u{754c}", "\u{754c}", "\u{754c}abc ", "narrow"] {
+        output += &unit.repeat(150);
+        output += "\r\n\r\n";
+    }
+    output += &"tail\r\n".repeat(32);
+    core.write(output.as_bytes()).unwrap();
+    let offer = core.next_history_prefix_offer(8, 8_192).unwrap().unwrap();
+    let chunk = offer.encode_native_archive(1, 4 * 1024 * 1024).unwrap();
+    let mut archive = NativeHistoryArchive::new().unwrap();
+    archive.append(&chunk.bytes).unwrap();
+
+    // The texts of rows, whose indices differ from projection to projection.
+    let rows = |anchor, columns, maximum_rows| {
+        let projection = archive.project(anchor, columns, maximum_rows).unwrap();
+        projection
+            .rows
+            .iter()
+            .map(|row| {
+                assert_eq!(row.row.cells.len(), usize::from(columns));
+                let text: Vec<_> = row
+                    .row
+                    .cells
+                    .iter()
+                    .map(|cell| (projection.tables.text(cell).to_owned(), cell.width))
+                    .collect();
+                (row.anchor, row.row.wraps, row.row.spacer_head, text)
+            })
+            .collect::<Vec<_>>()
+    };
+    let start = NativeHistoryAnchor {
+        logical_line_id: 1,
+        logical_cell_offset: 0,
+    };
+    let mut spacer_heads = 0;
+    for columns in [80, 77, 61, 120, 7, 3] {
+        let all = rows(start, columns, 1_000);
+        spacer_heads += all.iter().filter(|row| row.2).count();
+        for (index, row) in all.iter().enumerate() {
+            let maximum_rows = 1 + index % 5;
+            let end = all.len().min(index + maximum_rows);
+            assert_eq!(
+                rows(row.0, columns, maximum_rows),
+                all[index..end],
+                "{columns} columns from {:?}",
+                row.0
+            );
+        }
+    }
+    assert!(spacer_heads > 100, "{spacer_heads}");
+}
+
 #[test]
 fn tracked_anchor_projection_visits_only_the_bounded_viewport() {
     let short = project_from_tracked_anchor(SHORT_HISTORY_ROWS);

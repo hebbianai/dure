@@ -48,6 +48,7 @@ import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConv
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
+import { matchedLimitResetMs } from "@/lib/agents/terminalTurnFailure";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
@@ -57,6 +58,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
 import { useSpaces } from "@/components/spaces/useSpaces";
+import { useModelOffers } from "@/lib/hub/modelOffers";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
 	publishedWait,
@@ -69,7 +71,11 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+	isFailedDisplayState,
+	presentedAgentDisplayState,
+	shownAgentState,
+} from "@/lib/agents/agentStateModel";
 import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
@@ -148,6 +154,8 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
 	// The limit that stopped each Chat agent, said only while it stands on it.
 	const chatLimits = useAgentAttention((state) => state.chatLimits);
+	// The model each of those can go on with (#4621).
+	const modelOffers = useModelOffers();
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -270,24 +278,30 @@ export function useHubSidebarLayoutForSpaces(
 	/** What the agent's backend recovery does and keeps for it, as the
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
-		() => (agent: Agent) => ({
-			...publishedWait(
-				recoveryWaits[agent.id],
-				recoveryFaults[agent.id],
-				runtimeStates[agent.sessionId]?.attention === "error",
-				Date.now(),
-			),
-			limitResetsAtMs:
-				recoveryLimits[agent.id]?.resetsAtMs ??
-				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
-			restingSinceMs: restingSince[agent.id],
-			waitsForLead: waitsForLead[agent.id],
-			switchingAccount: switchingAccount[agent.id],
-			heldReason: recoveryHeld[agent.id],
-			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
-			recoveryPinned: recoveryKept[agent.id],
-		}),
-		[recoveryWaits, recoveryFaults, runtimeStates, recoveryLimits, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		() => (agent: Agent) => {
+			const { displayState } = stateOf(agent);
+			const failed = isFailedDisplayState(displayState);
+			return {
+				...publishedWait(
+					recoveryWaits[agent.id],
+					recoveryFaults[agent.id],
+					// A Chat's wait is listed only while its failure is the latest.
+					agent.interactionProfile !== undefined || runtimeStates[agent.sessionId]?.attention === "error",
+					Date.now(),
+				),
+				limitResetsAtMs:
+					matchedLimitResetMs(displayState, runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now()) ??
+					(failed ? chatLimits[agent.id]?.resetsAtMs : undefined),
+				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
+				restingSinceMs: restingSince[agent.id],
+				waitsForLead: waitsForLead[agent.id],
+				switchingAccount: switchingAccount[agent.id],
+				heldReason: recoveryHeld[agent.id],
+				heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
+				recoveryPinned: recoveryKept[agent.id],
+			};
+		},
+		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

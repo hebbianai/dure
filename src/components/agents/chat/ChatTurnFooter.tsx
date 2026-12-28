@@ -7,13 +7,17 @@ import {
 	useBoxedTurnFailure,
 	useChatRecoveryMove,
 	useLatestTurnFailure,
+	useTurnRepairs,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { FailedTurnBox } from "@/components/agents/chat/FailedTurnBox";
+import { FaultWait } from "@/components/team/AgentContinuesLine";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import type { AgentChatTurnBlock } from "@/lib/agents/chat/agentChatProjection";
 import { formatWorkedDuration } from "@/lib/agents/chat/chatFormat";
+import type { CloudStepCheck } from "@/components/agents/chat/useCloudStepCheck";
 import { useCloudStep } from "@/lib/agents/chat/cloudStep";
+import { useCloudStepWait } from "@/lib/agents/chat/cloudStepWait";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
@@ -22,6 +26,9 @@ import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
  * on a surface that can't ask, or once the cloud has the task: a later failure
  * isn't about its start. */
 export const ChatCloudStepOwner = createContext<string | null>(null);
+
+/** What Dure does about that step once the person went to do it. */
+export const ChatCloudStepCheck = createContext<CloudStepCheck | undefined>(undefined);
 
 // A completed turn is the norm and stays quiet: the footer shows a real
 // worked-for duration when the turn ran a minute or longer, and a failed or
@@ -45,16 +52,20 @@ export function TurnFooter({
 	const move = useChatRecoveryMove(failed?.itemId);
 	const latest = useLatestTurnFailure(failed);
 	const failure = actionable ? latest : failed;
-	const boxed = useBoxedTurnFailure(actionable ? latest : undefined);
+	const repairing = useTurnRepairs();
+	const repairs = actionable ? repairing : undefined;
+	const boxed = useBoxedTurnFailure(actionable && !repairs ? latest : undefined);
 	const step = useCloudStep(
 		useContext(ChatCloudStepOwner),
 		actionable ? failure?.asks : undefined,
 	);
+	const check = useContext(ChatCloudStepCheck);
+	const sentAgain = useCloudStepWait(failed?.itemId)?.sent && !(actionable && check?.canSend);
 	if (turn.state === "active") return null;
 	// The row after a turn Dure lost contact with says all there is to say,
 	// and so does the box.
 	const outcome =
-		boxed || turn.state === "completed" || turn.state === "contact_lost"
+		boxed || repairs?.fault || turn.state === "completed" || turn.state === "contact_lost"
 			? null
 			: turn.state;
 	const worked =
@@ -62,7 +73,20 @@ export function TurnFooter({
 			? formatWorkedDuration(turn.workedMs)
 			: null;
 	const facts = outcome !== null || worked !== null;
-	if (!boxed && !facts && !turn.assistantMarkdown) return null;
+	if (!boxed && !repairs?.fault && !facts && !turn.assistantMarkdown) return null;
+	if (sentAgain) {
+		return (
+			<div
+				data-agent-turn-footer
+				className="flex items-start gap-1.5 text-[0.92em] text-muted-foreground not-first:mt-2 @2xl/chat:not-first:mt-2.5"
+			>
+				<Cloud aria-hidden="true" className="h-[1lh] w-3.5 shrink-0" />
+				<p data-selectable className="min-w-0 break-words text-pretty">
+					{t("agents.chat.cloudStep.sent")}
+				</p>
+			</div>
+		);
+	}
 	if (step && failure?.asks) {
 		// An agent the cloud never started can't move to another account.
 		const recoveries = failure.recoveries.filter((kind) => kind !== "switch_account");
@@ -74,16 +98,33 @@ export function TurnFooter({
 				<Cloud aria-hidden="true" className="h-[1lh] w-3.5 shrink-0 text-status-warn" />
 				<div className="min-w-0">
 					<p data-selectable className="break-words text-pretty">
-						{t(failure.asks)}
+						{check?.other
+							? t("agents.chat.cloudStep.other", { name: check.other.name })
+							: t(check?.waiting ? "agents.chat.cloudStep.waiting" : failure.asks)}
 					</p>
-					<ChatTurnFailureActions failure={{ ...failure, recoveries }}>
+					<ChatTurnFailureActions failure={{ ...failure, recoveries }} onStep={check?.begin}>
+						{check?.other && check.newAgent && (
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								wrap
+								className={CHAT_QUIET_ACTION}
+								onClick={check.newAgent}
+							>
+								{t("agents.chat.cloudStep.newAgent", { name: check.other.name })}
+							</Button>
+						)}
 						<Button
 							type="button"
 							size="xs"
 							variant="outline"
 							wrap
 							className={CHAT_QUIET_ACTION}
-							onClick={step.notNow}
+							onClick={() => {
+								check?.end();
+								step.notNow();
+							}}
 						>
 							{t("agents.chat.cloudQuestion.notNow")}
 						</Button>
@@ -114,13 +155,13 @@ export function TurnFooter({
 					className={
 						failure?.atLimit
 							? "text-status-warn"
-							: turn.state === "failed"
+							: turn.state === "failed" && actionable && !repairs
 								? "text-destructive"
 								: undefined
 					}
 				>
 					{failure
-						? t(failure.copy, failure.vars)
+						? t((repairs && failure.passing) || failure.copy, failure.vars)
 						: t(`agents.chat.lifecycle.turn_${outcome}`)}
 				</span>
 			)}
@@ -133,13 +174,26 @@ export function TurnFooter({
 					<Copy aria-hidden="true" />
 				</IconButton>
 			)}
-			{!boxed && failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
+			{!boxed && !repairs && failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
 			{!boxed && moved}
-			{!boxed && actionable && failure && (
+			{!boxed && !repairs && actionable && failure && (
 				<ChatTurnFailureActions failure={failure} />
 			)}
 		</div>
 	);
+	if (repairs?.fault && repairs.atMs !== undefined) {
+		return (
+			<>
+				<div
+					data-agent-turn-repairs
+					className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[0.85em] text-muted-foreground not-first:mt-2 @2xl/chat:not-first:mt-2.5 [&_[data-slot=button]]:text-[length:inherit]"
+				>
+					<FaultWait atMs={repairs.atMs} fault={repairs.fault} />
+				</div>
+				{footer}
+			</>
+		);
+	}
 	if (!boxed) return footer;
 	return (
 		<>

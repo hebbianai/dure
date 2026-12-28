@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use super::{
     HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
-    clock_at_least, inspect_native_source, is_fresh_restart, is_source_stop_identity,
+    clock_at_least, inspect_native_source, is_fresh_restart, is_source_stop_identity, left_work,
     quiescent_stop_identity, runtime_workspace, stop_identity, store_error,
     validate_source_observation,
 };
@@ -113,6 +113,8 @@ pub(super) async fn stop_source(
             SourceObservation::Inspected(inspection) => {
                 admit_stop(transition, &inspection)?;
                 if !inspection.is_exited_exact() {
+                    let provider = inspection.live_provider_process();
+                    left_work::note(state, operation_id, provider).await;
                     stop_exact(
                         state,
                         authority,
@@ -135,7 +137,7 @@ pub(super) async fn stop_source(
 
     // The exact inspection has its own query timeout. This budget governs only
     // stop reconciliation after the first authoritative quiescence fence.
-    let deadline = Instant::now() + STOP_RECONCILE_TIMEOUT;
+    let mut tried = left_work::TriedStop::until(Instant::now() + STOP_RECONCILE_TIMEOUT);
     let mut held_until = None;
     loop {
         let inspection = match observed {
@@ -170,6 +172,10 @@ pub(super) async fn stop_source(
             quiescence.runtime_revision(),
             quiescence.observed_through_output_seq(),
         );
+        let provider = inspection.live_provider_process();
+        tried
+            .note(&quiescence, left_work::note(state, operation_id, provider))
+            .await;
         match stop_exact(
             state,
             authority,
@@ -181,7 +187,7 @@ pub(super) async fn stop_source(
         .await
         {
             Ok(_) => break,
-            Err(ExactStopFailure::Refused(cause)) if Instant::now() < deadline => {
+            Err(ExactStopFailure::Refused(cause)) if Instant::now() < tried.deadline => {
                 let refreshed = observe_source(state, &transition.intent.source, authority).await?;
                 keep_ended_source(state, transition, authority, &refreshed).await?;
                 let refreshed = match refreshed {
@@ -518,7 +524,10 @@ async fn observe_source(
 ) -> Result<SourceObservation, SourceStopFailure> {
     match inspect_native_source(state, selection, authority).await {
         Ok(inspection) => Ok(SourceObservation::Inspected(Box::new(inspection))),
-        Err(HmuxSessionInspectionFailure::DescriptorUnavailable) => {
+        Err(
+            HmuxSessionInspectionFailure::DescriptorUnavailable
+            | HmuxSessionInspectionFailure::DescriptorUnprobed,
+        ) => {
             ensure_exited_source_not_replaced(state, authority).await?;
             Ok(SourceObservation::Unreachable)
         }

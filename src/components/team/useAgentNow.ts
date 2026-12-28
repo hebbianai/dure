@@ -13,7 +13,7 @@ import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents
 import { restingText } from "@/lib/agents/restingWords";
 import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import type { TurnFailureRecovery } from "@/lib/agents/chat/turnFailureReason";
+import { presentTurnFailure, type TurnFailureRecovery, turnFailureRowCopy } from "@/lib/agents/chat/turnFailureReason";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
@@ -114,6 +114,9 @@ export function useAppAgentNow(
 		}),
 	);
 	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
+	// A Chat's backend reports no error while it repairs a passing fault
+	// (#4529), and lists the wait only while that failure is the latest.
+	const cutOff = error ?? (agent?.interactionProfile && recovery.fault ? {} : undefined);
 	const restsAfterFailure = useAgentAttention((facts) => (id === undefined ? undefined : facts.restingAfterFailure[id]));
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
@@ -124,37 +127,35 @@ export function useAppAgentNow(
 		activityAtMs,
 		restingSinceMs,
 		restsAfterFailure,
-		error,
+		error: cutOff,
 		recovery,
 	});
 }
 
 /** Why an agent stopped, for its row and the line under its conversation
  * alike (#4550), when, where the words name no time of their own, and what
- * its person can do about it. */
+ * its person can do about it. `row`: the reason in a few words, where the
+ * sentence is long for a row. `atLimit`: its mark says that a limit stopped it. */
 export function stopWords(
-	{ sinceMs, limitResetsAtMs, promptWaits }: AgentStop,
+	{ sinceMs, limitResetsAtMs, promptWaits, reason, cause }: AgentStop,
 	nowMs = Date.now(),
 	atLimit = false,
-): { text: string; atMs?: number; atLimit?: true; recoveries: readonly TurnFailureRecovery[] } {
+): { text: string; row?: string; atMs?: number; atLimit?: true; recoveries: readonly TurnFailureRecovery[] } {
 	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
 	const limit =
 		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
 			? agentRecoveryText({ limitResetsAtMs }, nowMs)
 			: undefined;
 	if (limit) return { text: limit, atLimit: true, recoveries: [] };
-	if (atLimit) {
-		return {
-			text: t("agents.status.limitReached"),
-			atLimit: true,
-			...(sinceMs === undefined ? {} : { atMs: sinceMs }),
-			recoveries: [],
-		};
-	}
+	const failure = reason && presentTurnFailure(reason, cause);
+	// Going on at a limit only meets it again.
+	const limited = atLimit || failure?.atLimit;
 	return {
-		text: t("agents.chat.lifecycle.turn_failed"),
+		text: t(failure?.copy ?? (limited ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed")),
+		...(reason && failure && { row: t(turnFailureRowCopy(reason, cause)) }),
+		...(limited && { atLimit: true }),
 		...(sinceMs === undefined ? {} : { atMs: sinceMs }),
-		recoveries: ["go_on"],
+		recoveries: limited ? [] : ["go_on"],
 	};
 }
 

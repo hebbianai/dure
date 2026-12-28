@@ -108,7 +108,9 @@ fn program_status_fixture_provider() {
 /// Draws a prompt between two rules, as Claude Code does, and drops the first
 /// Enter it reads, as Claude Code drops one that arrives while it reads the
 /// pictures a message names (#4487). It writes each message it takes to the
-/// capture file.
+/// capture file. As Claude Code behind a ConPTY, it reports no program status,
+/// and it hides the cursor unless its environment asks for the terminal's own;
+/// ConPTY then keeps the cursor's position to itself (#4750).
 #[test]
 #[ignore = "launched as a ConPTY provider that drops a message's Enter"]
 fn dropped_enter_fixture_provider() {
@@ -123,20 +125,19 @@ fn dropped_enter_fixture_provider() {
     });
     let state = std::env::var_os(WINDOWS_FIXTURE_STATE_DIR_ENV).unwrap();
     let capture = std::path::Path::new(&state).join(AGENT_PROMPT_CAPTURE_FILE);
+    let shows_cursor = std::env::var_os("CLAUDE_CODE_NATIVE_CURSOR").is_some();
     let draw = |line: &str| {
         let rule = "─".repeat(80);
+        let cursor = if shows_cursor { "\x1b[?25h" } else { "" };
         let mut output = std::io::stdout().lock();
         write!(
             output,
-            "\x1b[?2026h\x1b[H\x1b[2J\x1b[20;1H{rule}\x1b[21;1H❯ {line}\x1b[22;1H{rule}\x1b[21;{}H\x1b[?2026l",
+            "\x1b[?25l\x1b[H\x1b[2J\x1b[20;1H{rule}\x1b[21;1H❯ {line}\x1b[22;1H{rule}\x1b[21;{}H{cursor}",
             3 + line.len()
         )
         .unwrap();
         output.flush().unwrap();
     };
-    std::io::stdout()
-        .write_all(b"\x1b]7501;state=idle:app=fixture\x07")
-        .unwrap();
     draw("");
     let mut line = String::new();
     let mut dropped = false;
@@ -782,6 +783,7 @@ struct WindowsAgentPromptFixture {
     expected_fence: SessionFence,
     received_prompt: std::path::PathBuf,
     runtime: &'static str,
+    provider_id: &'static str,
 }
 
 fn windows_agent_prompt_capture_command(line: &str) -> String {
@@ -791,21 +793,34 @@ fn windows_agent_prompt_capture_command(line: &str) -> String {
 
 impl WindowsAgentPromptFixture {
     fn new(label: &str) -> Self {
-        Self::with_command(label, tempfile::tempdir().unwrap(), windows_shell_command())
+        Self::with_command(
+            label,
+            "codex",
+            tempfile::tempdir().unwrap(),
+            windows_shell_command(),
+        )
     }
 
     fn process_observed(label: &str) -> Self {
-        Self::running(label, "process_observed_agent_prompt_fixture_provider")
+        Self::running(
+            label,
+            "codex",
+            "process_observed_agent_prompt_fixture_provider",
+        )
     }
 
     /// Runs `provider_test`, one of this program's own ignored tests, directly
-    /// as the session's agent.
-    fn running(label: &str, provider_test: &str) -> Self {
+    /// as the session's agent, the program of `provider_id`.
+    fn running(label: &str, provider_id: &'static str, provider_test: &str) -> Self {
         let state = tempfile::tempdir().unwrap();
-        let provider = state.path().join("CoDeX.EXE");
+        // Windows takes a program's name in any case.
+        let provider = state
+            .path()
+            .join(format!("{}.EXE", provider_id.to_uppercase()));
         fs::copy(std::env::current_exe().unwrap(), &provider).unwrap();
         Self::with_command(
             label,
+            provider_id,
             state,
             vec![
                 provider.to_string_lossy().into_owned(),
@@ -817,7 +832,12 @@ impl WindowsAgentPromptFixture {
         )
     }
 
-    fn with_command(label: &str, state: tempfile::TempDir, command: Vec<String>) -> Self {
+    fn with_command(
+        label: &str,
+        provider_id: &'static str,
+        state: tempfile::TempDir,
+        command: Vec<String>,
+    ) -> Self {
         let discovery_root = state.path().join("discovery");
         let received_prompt = state.path().join(AGENT_PROMPT_CAPTURE_FILE);
         let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
@@ -837,7 +857,7 @@ impl WindowsAgentPromptFixture {
                     create_id,
                     session_id,
                     workspace_id,
-                    "codex",
+                    provider_id,
                     PermissionMode::Default,
                     &cwd,
                     command,
@@ -867,6 +887,7 @@ impl WindowsAgentPromptFixture {
             expected_fence,
             received_prompt,
             runtime,
+            provider_id,
         }
     }
 
@@ -895,7 +916,7 @@ impl WindowsAgentPromptFixture {
                     causality: None,
                     working_ttl_ms: None,
                     conversation_identity: Some(ProviderConversationIdentity {
-                        provider_id: "codex".into(),
+                        provider_id: self.provider_id.into(),
                         conversation_id: conversation_id.into(),
                         previous_conversation_id: None,
                         expected_fence: Some(self.expected_fence.clone()),
@@ -1226,7 +1247,7 @@ fn person_types(fixture: &WindowsAgentPromptFixture, keys: &str) {
 /// A provider that has not reported itself ready, as Claude Code behind its
 /// folder-trust question: the Host holds the brief past the sender's wait,
 /// answers a repeat of it as held and refuses another brief. The person's
-/// Enter answers the question, and the provider's first report has the held
+/// Down and Enter answer the question, and the first report has the held
 /// brief typed, once.
 #[test]
 fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows() {
@@ -1250,6 +1271,7 @@ fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows(
     // reports, there is no state that could say what became of the brief.
     assert!(published_state(&fixture).is_none());
 
+    person_types(&fixture, "\x1b[B");
     person_types(&fixture, "\r");
     std::thread::sleep(Duration::from_secs(1));
     assert!(
@@ -1330,8 +1352,11 @@ fn the_persons_own_prompt_ends_a_held_brief_untyped_on_windows() {
 /// report shows that the Host read past the place where the report was.
 #[test]
 fn a_programs_own_dialog_report_reaches_the_host_through_conpty() {
-    let fixture =
-        WindowsAgentPromptFixture::running("program-status", "program_status_fixture_provider");
+    let fixture = WindowsAgentPromptFixture::running(
+        "program-status",
+        "codex",
+        "program_status_fixture_provider",
+    );
     wait_for_snapshot(fixture.created.session(), PROGRAM_STATUS_WRITTEN, (24, 80));
 
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -1357,8 +1382,11 @@ fn a_programs_own_dialog_report_reaches_the_host_through_conpty() {
 /// waits for that instead of joining the first.
 #[test]
 fn a_message_whose_enter_was_dropped_is_submitted_by_the_host_on_windows() {
-    let fixture =
-        WindowsAgentPromptFixture::running("dropped-enter", "dropped_enter_fixture_provider");
+    let fixture = WindowsAgentPromptFixture::running(
+        "dropped-enter",
+        "claude",
+        "dropped_enter_fixture_provider",
+    );
     wait_for_snapshot(fixture.created.session(), "❯".as_bytes(), (24, 80));
     fixture.report_waiting("windows-conversation-dropped-enter");
     for message in ["FIRST", "SECOND"] {

@@ -576,6 +576,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.continues_at_ms = None;
     shown.recovery_fault = None;
     shown.limit_resets_at_ms = None;
+    shown.go_on_with_model = None;
     shown.resting_since_ms = None;
     shown.working_since_ms = None;
     shown.compacting_since_ms = None;
@@ -585,6 +586,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.held_reason = None;
     shown.held_account = None;
     shown.signed_out = None;
+    shown.at_limit = None;
     shown.switching_account = None;
     shown.terminal_dialog = None;
     shown.held_prompts = None;
@@ -627,6 +629,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         continues_at_ms: _,
         recovery_fault: _,
         limit_resets_at_ms: _,
+        go_on_with_model: _,
         resting_since_ms: _,
         // The turn may finish while the screen is gone. Never keep its clock or report.
         working_since_ms: _,
@@ -639,6 +642,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         held_account: _,
         recovery_pinned: _,
         signed_out: _,
+        at_limit: _,
         switching_account: _,
         terminal_dialog: _,
         held_prompts: _,
@@ -782,8 +786,9 @@ mod tests {
                 "workingSinceMs": 42, "compactingSinceMs": 84, "progressUnconfirmed": true, "programReport": "Running tests",
                 "cloudTurnUnconfirmed": true,
                 "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
-                "signedOut": true, "switchingAccount": true, "terminalDialog": true,
+                "signedOut": true, "atLimit": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
+                "goOnWithModel": { "group": "Claude", "stop": "turn-4", "model": "neon", "name": "Neon" },
             }))
             .expect("every field reads");
         let shown = serde_json::to_value(&live).unwrap();
@@ -1043,15 +1048,21 @@ mod tests {
         assert!(listed[0].watch, "this desktop answers the chat's watch");
         // One that rests ended, or failed, for a phone that knows no more
         // (#3928).
-        for (after_failure, state) in [(false, "exited"), (true, "error")] {
+        for (after_failure, at_limit, state) in [
+            (false, false, "exited"),
+            (true, false, "error"),
+            (true, true, "error"),
+        ] {
             let mut resting = chat("agent-1");
             resting.rest = Some(crate::watched_rows::Rest {
                 since_ms: 7,
                 after_failure,
+                at_limit,
             });
             let listed = layout.chat_sessions(vec![resting], "this-laptop", "Laptop");
             let shown = listed[0].presentation.as_ref().unwrap();
             assert_eq!(shown.display_state.as_deref(), Some(state));
+            assert_eq!(shown.at_limit, (after_failure && at_limit).then_some(true));
             assert_eq!(shown.resting_since_ms, Some(7));
             assert_eq!(shown.settled_at_ms, (!after_failure).then_some(5));
             assert_eq!(shown.stopped_at_ms, (!after_failure).then_some(6));

@@ -370,17 +370,21 @@ pub(crate) async fn start(
     if resolved.owned && !cloud && preview["worktree"] != json!({"kind":"project_root"}) {
         return Err(invalid());
     }
-    let mut planned = crate::agent_spawn_preview::preview_agent_spawn_at(
+    let mut planned = match crate::agent_spawn_preview::preview_agent_spawn_at(
         state,
         authority,
         &preview,
         Some((project, &nonce, !resolved.owned)),
     )
     .await
-    .map_err(|error| match error.details {
-        Some(_) => error,
-        None => crate::agent_spawn_preview_failure(state, &preview, error.message),
-    })?;
+    {
+        Ok(planned) => planned,
+        Err(error) if error.details.is_some() => return Err(error),
+        Err(error) => {
+            let code = error.message;
+            return Err(crate::agent_spawn_preview_failure(state, &preview, code).await);
+        }
+    };
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(planned["receipt"].clone())
         .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
     drop(names);

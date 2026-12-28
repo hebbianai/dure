@@ -962,7 +962,12 @@ impl TerminalStart {
         });
         let shown = dispatch(&self.state, &wire).await.unwrap();
         assert_eq!(shown["receipt"], self.sent["receipt"], "the receipt stays");
-        shown.get("firstPrompt").cloned().unwrap_or_default()
+        assert!(shown.get("settlement").is_none());
+        let mut prompt = shown.get("firstPrompt").cloned().unwrap_or_default();
+        if let Some(fields) = prompt.as_object_mut() {
+            assert!(fields.remove("settlement").unwrap()["state"].is_string());
+        }
+        prompt
     }
 }
 
@@ -1230,6 +1235,7 @@ fn first_turn(run: &dure_app::AgentSpawnJournalReceiptV1) -> Completed {
         finished_at_ms: Some(run.updated_at_ms + 1),
         inputs: Vec::new(),
         inputs_complete: true,
+        earlier: Vec::new(),
         response: Some("The release notes are ready.".into()),
         chat_turn_id: None,
         initial_prompt_digest: run.plan.request.prompt_digest.clone(),
@@ -2414,6 +2420,9 @@ async fn late_work_start(accepted: bool, lost: bool) {
                 "delivery.failed"
             }
         );
+        // The Work list's row says the same of it (#4301).
+        let row = &kept_notice_tests::recent(&state).await["items"][0];
+        assert_eq!(row.get("messagesUnconfirmed").is_some(), lost, "{row}");
         return;
     }
     let mut chat = children::ChatConversation {
@@ -2429,12 +2438,25 @@ async fn late_work_start(accepted: bool, lost: bool) {
         item.created_at_ms = now_ms().unwrap();
         row
     };
+    // Claude answers the first message while another already waits in its turn.
+    let mut result = chat.message("result", AgentTimelineMessageRoleV1::Assistant, "");
+    let AgentTimelineMutationV1::Append { item } = &mut result else {
+        unreachable!()
+    };
+    item.body = dure_app::AgentTimelineItemBodyV1::ProviderEvidence {
+        namespace: "provider.claude".into(),
+        kind: "provider_event".into(),
+        value: json!({"type": "result", "answered": [&id], "failed": false}),
+    };
+    let first = "The release notes are ready.";
+    let first = chat.message("first", AgentTimelineMessageRoleV1::Assistant, first);
+    chat.commit(&state, vec![row(first), row(result)]).await;
     chat.commit(
         &state,
         vec![row(chat.message(
             "reply",
             AgentTimelineMessageRoleV1::Assistant,
-            "The release notes are ready.",
+            "For somebody else",
         ))],
     )
     .await;

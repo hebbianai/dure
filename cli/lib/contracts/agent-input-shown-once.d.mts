@@ -17,6 +17,9 @@ export interface InputShownOnce<Row> {
   queuedAgainRows: ReadonlyMap<string, number>;
 }
 
+/** The first ID of input that waits, or waited, under the second ID `id`. */
+export function firstId(id: string): string | undefined;
+
 /** `rows` without the input a later row or the queue shows; `queued` is the
  * input that waits in the conversation's queue. */
 export function showInputOnce<Row extends InputShownOnceRow>(

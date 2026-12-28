@@ -6,7 +6,7 @@ import {
 	useState,
 } from "react";
 import { Button } from "@/components/ui/button";
-import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type {
 	StructuredAgentPaneMoveSideV1,
 	StructuredAgentPaneMoveV1,
@@ -55,6 +55,9 @@ export interface ChatTurnFailureRecovery {
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
+	/** The backend repairs the latest failed turn by itself after a passing
+	 * fault (#4529): the wait, once it has set one. */
+	readonly repairs?: { readonly atMs?: number; readonly fault?: RecoveryFault };
 	/** Why recovery keeps the conversation on its own account while it
 	 * waits, and that account's name. */
 	readonly held?: StructuredAgentPaneRecoveryHeld;
@@ -74,6 +77,10 @@ export interface ChatTurnFailureRecovery {
 	readonly goOnWithModel?: {
 		readonly name: string;
 		readonly moving: boolean;
+		/** Something else replaces the agent's runtime now. */
+		readonly blocked?: true;
+		/** The model changes later, and after what. There is nothing to press. */
+		readonly waits?: string;
 		readonly failed?: string;
 		readonly run: () => void;
 	};
@@ -218,6 +225,14 @@ export function useBoxedTurnFailure(
 	};
 }
 
+/** How the backend repairs the latest failed turn by itself (#4529); its wait
+ * where no line beside the conversation says it (`boxed`). */
+export function useTurnRepairs(): ChatTurnFailureRecovery["repairs"] {
+	const surface = useContext(ChatTurnFailureSurfaceContext);
+	const repairs = surface?.recovery?.repairs;
+	return repairs && !surface?.boxed ? {} : repairs;
+}
+
 /** What a failed turn's sentence leaves out, on a line of its own; the
  * provider's own words in its tooltip where Dure's took their place. */
 export function TurnFailureDetailLine({
@@ -331,9 +346,12 @@ function accountActions(
  * row. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	onStep,
 	children,
 }: {
 	failure?: Pick<TurnFailurePresentation, "recoveries">;
+	/** The person goes to do the step that a cloud start waits for. */
+	onStep?: () => void;
 	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
@@ -411,7 +429,7 @@ export function ChatTurnFailureActions({
 			]
 		: [];
 	const withModel = recovery?.goOnWithModel;
-	const goOnWithModelActions = withModel
+	const goOnWithModelActions = withModel && withModel.waits === undefined
 		? [
 				{
 					kind: "go_on_with_model",
@@ -422,7 +440,7 @@ export function ChatTurnFailureActions({
 						{ model: withModel.name },
 					),
 					run: withModel.run,
-					disabled: withModel.moving,
+					disabled: withModel.moving || withModel.blocked === true,
 					note: withModel.failed,
 				},
 			]
@@ -433,13 +451,24 @@ export function ChatTurnFailureActions({
 	const failureActions = (otherWay ? others : ways).flatMap((kind) => {
 		const action = available[kind];
 		// The model with room is named already.
-		if (!action || (kind === "choose_model" && withModel)) return [];
+		if (!action || (kind === "choose_model" && withModel && withModel.waits === undefined)) return [];
 		const menu =
 			kind === "switch_account" &&
 			recovery?.switchAccount?.again &&
 			recovery.chooseAccount;
+		const step = kind === "set_up_environment" || kind === "sign_in";
 		return [
-			{ kind, ...action },
+			{
+				kind,
+				...action,
+				...(onStep &&
+					step && {
+						run: () => {
+							onStep();
+							action.run();
+						},
+					}),
+			},
 			...(menu
 				? [
 						{
@@ -467,6 +496,7 @@ export function ChatTurnFailureActions({
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
+		!recovery?.answered && withModel?.waits,
 		// A failed move whose offer no longer holds still says why, and one
 		// offered again says it before the buttons.
 		(!goOnWith || offeredAgain) && !recovery?.answered && moveFailure,
@@ -481,7 +511,10 @@ export function ChatTurnFailureActions({
 			className="mt-1.5 flex basis-full flex-wrap items-center gap-1.5"
 		>
 			{notes.map((note) => (
-				<span key={note}>{note}</span>
+				// What a change waits for is a sentence: the buttons start below it.
+				<span key={note} className={cn(note === withModel?.waits && "basis-full")}>
+					{note}
+				</span>
 			))}
 			{actions.map((action: RecoveryAction & { readonly kind: string }) => (
 				<Button

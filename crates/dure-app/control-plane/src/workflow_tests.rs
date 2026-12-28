@@ -1461,7 +1461,7 @@ async fn fixture_with_source_launch_authority(
                         "codex",
                         "fixture-account",
                         "fixture-generation",
-                        fs::canonicalize(profile_directory).unwrap(),
+                        dunce::canonicalize(profile_directory).unwrap(),
                     ),
                 ),
             )
@@ -1800,6 +1800,7 @@ async fn fixture_with_source_launch_authority(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        left_work: Default::default(),
         turn_models: Default::default(),
         compactions: Default::default(),
         limit_moves: Default::default(),
@@ -2109,6 +2110,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        left_work: Default::default(),
         turn_models: Default::default(),
         compactions: Default::default(),
         limit_moves: Default::default(),
@@ -3935,8 +3937,8 @@ fn test_request(
 /// What the backend answers `request` with on a connection of its own:
 /// nothing for a line it can't read.
 async fn exchange_over_test_connection(state: Arc<ServiceState>, request: &Value) -> Vec<u8> {
-    let (mut client, server) = UnixStream::pair().unwrap();
-    let handled = tokio::spawn(handle_connection(state, server));
+    let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+    let handled = tokio::spawn(handle_connection(state, server.into()));
     let mut source = serde_json::to_vec(request).unwrap();
     source.push(b'\n');
     client.write_all(&source).await.unwrap();

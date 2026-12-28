@@ -87,6 +87,8 @@ export interface RecoverySettingsSnapshot {
 	/** What the backend observed of each login on its host, by credential
 	 * generation; null unless asked for and served. */
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
+	/** The default login has no credential generation. */
+	defaultFirstSetupOpen?: boolean;
 	/** What people call each login, by credential generation (#2659); null
 	 * from a backend that keeps no names. The backend owns them: the app, the
 	 * CLI and the phone show these. */
@@ -246,6 +248,9 @@ export function createAccountRecoveryClient(
 				agentRan,
 				ownConversations: own,
 				logins: registeredLoginReadings(response.result),
+				...(typeof response.result.defaultFirstSetupOpen === "boolean"
+					? { defaultFirstSetupOpen: response.result.defaultFirstSetupOpen }
+					: {}),
 				names,
 				routeAuthority: response.routeAuthority,
 			};
@@ -316,7 +321,7 @@ export function createAccountRecoveryClient(
 				!faultsOver
 			)
 				invalid();
-			// Only a phone's rows say it, so an odd list costs nothing else.
+			// It only says when a limit resets, so an odd list costs nothing else.
 			const chatLimitsReached = (parseRecoveryLimitsReached(response.result.chatLimitsReached) ?? [])
 				.filter(({ resetsAtMs }) => resetsAtMs > 0);
 			const offers = response.result.limitMoves;

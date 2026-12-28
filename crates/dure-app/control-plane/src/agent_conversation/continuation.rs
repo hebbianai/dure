@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::{
-    AgentGoalRecordV1, AgentGoalStatusV1, AgentGoalStore, AgentIdV1, AgentQueuedTurnStore,
-    AgentRecoveryStore, AgentTimelineStore,
+    AgentGoalRecordV1, AgentGoalStatusV1, AgentGoalStore, AgentIdV1, AgentInteractionProfileV1,
+    AgentQueuedTurnStore, AgentRecoveryStore, AgentRuntimeTransitionStore, AgentTimelineStore,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::{Id, JoinSet};
@@ -255,8 +255,26 @@ pub(crate) async fn advance(
         Ok(AgentRecoveryHoldV1::WaitsUntil(at)) => Some(at),
         _ => None,
     };
-    // A native terminal Agent has no conversation to queue turns or goals
-    // in; account recovery is all this loop does for it.
+    // A native terminal Agent has no structured conversation to queue turns,
+    // recover cut turns, or advance goals in, even when its prior Chat
+    // conversation binding remains stored. Pause any active goal left from
+    // before the switch; account recovery above is all this loop runs for it.
+    if state
+        .store
+        .agent_runtime_selection(agent_id)
+        .await
+        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?
+        .is_some_and(|selection| {
+            selection.interaction_profile == AgentInteractionProfileV1::NativeCli
+        })
+    {
+        if let Some(goal) = goal {
+            agent_goal::settle_stopped(state, goal)
+                .await
+                .map_err(Stalled::owed)?;
+        }
+        return recovery.map(|_| wake_at_ms).map_err(Stalled::settled);
+    }
     let Some(binding) = state
         .store
         .agent_interaction_for_agent(agent_id)

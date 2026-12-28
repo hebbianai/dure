@@ -128,6 +128,10 @@ export interface AccountLoginIdentity {
 export const accountLoginIdentity = (provider: Provider, dir?: string) =>
 	invokePageRead<AccountLoginIdentity>("account_login_identity", { provider, dir });
 
+/** Prepared locally, after checking that this folder still holds a private login. */
+export const antigravitySetupCommand = (dir: string) =>
+	invoke<string | null>("antigravity_setup_command", { dir });
+
 /** Local app settings only. A remote login is never checked here. */
 export const codexSignInWarning = (dir: string | null) =>
 	invoke<"keyring" | "auto" | null>("codex_sign_in_warning", { dir });

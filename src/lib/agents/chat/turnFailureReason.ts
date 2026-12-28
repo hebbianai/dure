@@ -87,12 +87,18 @@ export interface TurnFailurePresentation {
 	 * the colour of what needs them, and red stays with real failures. */
 	readonly atLimit?: true;
 	readonly recoveries: readonly TurnFailureRecovery[];
+	/** What it says instead of `copy` while Dure goes on by itself after a
+	 * fault that passes (#4529): that isn't the end of the turn (an i18n key). */
+	readonly passing?: string;
 	/** The step only the person can do that a cloud start waits for, as the
 	 * question that leads in place of `copy` and `detail` (an i18n key). */
 	readonly asks?: string;
 }
 
-type FailureCopy = Omit<TurnFailurePresentation, "detail">;
+type FailureCopy = Omit<TurnFailurePresentation, "detail"> & {
+	/** The sentence in a list row's few words (an i18n key). */
+	readonly row: string;
+};
 
 /** What a cloud needs of the person first, by the sentence that says so
  * (`cloudTurnFailure`). */
@@ -113,28 +119,34 @@ const CLOUD_STEPS: Readonly<Record<string, Pick<TurnFailurePresentation, "asks" 
 const REASON_COPY: Readonly<Record<TurnFailureReason, FailureCopy>> = {
 	usage_limit: {
 		copy: "agents.chat.turnFailure.usageLimit",
+		row: "work.conversations.failed.usageLimit",
 		atLimit: true,
 		recoveries: ["switch_account"],
 	},
 	rate_limit: {
 		copy: "agents.chat.turnFailure.rateLimit",
+		row: "work.conversations.failed.rateLimit",
 		atLimit: true,
 		recoveries: ["switch_account"],
 	},
 	authentication_failed: {
 		copy: "agents.chat.turnFailure.authenticationFailed",
+		row: "work.conversations.failed.signIn",
 		recoveries: ["sign_in", "switch_account"],
 	},
 	context_window_exceeded: {
 		copy: "agents.chat.turnFailure.contextWindowExceeded",
+		row: "work.conversations.failed.tooLong",
 		recoveries: [],
 	},
 	provider_error: {
 		copy: "agents.chat.turnFailure.providerError",
+		row: "agents.chat.lifecycle.turn_failed",
 		recoveries: [],
 	},
 	runtime_replaced: {
 		copy: "agents.chat.turnFailure.runtimeReplaced",
+		row: "work.conversations.failed.replaced",
 		recoveries: [],
 	},
 };
@@ -180,31 +192,43 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	{
 		matches: ({ requiredRuntimeVersion }) => requiredRuntimeVersion !== null,
 		copy: "agents.chat.turnFailure.runtimeOutdated",
+		row: "work.conversations.failed.update",
 		recoveries: ["choose_model", "check_updates"],
 	},
 	{
 		matches: ({ error, status }) =>
 			error === "model_not_found" || status === 404,
 		copy: "agents.chat.turnFailure.modelUnavailable",
+		row: "work.conversations.failed.noModel",
 		recoveries: ["choose_model"],
 	},
 	{
 		matches: ({ error, status }) =>
 			error === "invalid_request" || status === 400,
 		copy: "agents.chat.turnFailure.requestRejected",
+		row: "work.conversations.failed.refused",
 		recoveries: ["choose_model"],
 	},
 	{
-		matches: ({ error, status }) => error === "server_error" && status === null,
+		matches: ({ error, status }) => (error === "server_error" && status === null) || status === 408,
 		copy: "agents.chat.turnFailure.connectionLost",
+		row: "work.conversations.failed.connection",
+		passing: "agents.recovery.fault.connectionLost",
+		recoveries: ["retry"],
+	},
+	{
+		matches: ({ error, status }) => error === "overloaded" || status === 529,
+		copy: "agents.chat.turnFailure.providerUnavailable",
+		row: "work.conversations.failed.unavailable",
+		passing: "agents.recovery.fault.overloaded",
 		recoveries: ["retry"],
 	},
 	{
 		matches: ({ error, status }) =>
-			error === "server_error" ||
-			error === "overloaded" ||
-			(status ?? 0) >= 500,
+			error === "server_error" || (status ?? 0) >= 500,
 		copy: "agents.chat.turnFailure.providerUnavailable",
+		row: "work.conversations.failed.unavailable",
+		passing: "agents.recovery.fault.serverError",
 		recoveries: ["retry"],
 	},
 ];
@@ -215,6 +239,7 @@ const MODEL_QUOTA_CAUSE = "model_quota_exhausted";
 const THIS_MODEL_LIMIT: FailureCopy = {
 	...REASON_COPY.usage_limit,
 	copy: "agents.chat.turnFailure.thisModelLimit",
+	row: "work.conversations.failed.modelLimit",
 };
 
 /** Whether the provider reported the limit as the one of the model that ran. */
@@ -240,22 +265,32 @@ function causeDetail(
 	return words ? `HTTP ${status} · ${words}` : `HTTP ${status}`;
 }
 
-export function presentTurnFailure(
-	reason: TurnFailureReason,
-	cause?: TurnFailureCause,
-): TurnFailurePresentation {
+function failureCopy(reason: TurnFailureReason, cause?: TurnFailureCause): FailureCopy {
 	const refined =
 		reason === "provider_error" && cause
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
 			: limitedThisModelOnly({ reason, cause })
 				? THIS_MODEL_LIMIT
 				: undefined;
-	const { copy, atLimit, recoveries } = refined ?? REASON_COPY[reason];
+	return refined ?? REASON_COPY[reason];
+}
+
+/** Why a turn failed in a list row's few words (an i18n key). */
+export function turnFailureRowCopy(reason: TurnFailureReason, cause?: TurnFailureCause): string {
+	return failureCopy(reason, cause).row;
+}
+
+export function presentTurnFailure(
+	reason: TurnFailureReason,
+	cause?: TurnFailureCause,
+): TurnFailurePresentation {
+	const { copy, atLimit, passing, recoveries } = failureCopy(reason, cause);
 	const words = cause?.words;
 	return {
 		copy,
 		detail: causeDetail(cause, reason, copy),
 		...(atLimit && { atLimit }),
+		...(passing && { passing }),
 		recoveries,
 		...(words && typeof words !== "string" ? CLOUD_STEPS[words.key] : undefined),
 	};

@@ -290,6 +290,14 @@ impl SessionDiscovery {
         Ok(Some(exited))
     }
 
+    pub fn has_retired_standalone_exit(&self) -> Result<bool, DiscoveryError> {
+        Ok(self
+            .find_retired_exited_matching(|exited| {
+                exited.common.session_class == crate::local_discovery::SessionClass::Standalone
+            })?
+            .is_some())
+    }
+
     pub(crate) fn has_retired_exited(&self) -> Result<bool, DiscoveryError> {
         Ok(self.find_retired_exited_matching(|_| true)?.is_some())
     }

@@ -564,7 +564,7 @@ it("moves only an offered group on the exact generation that served it", async (
 	await expect(client.move(limitMoves![0]!)).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });
 
-/** #4588: the Chat Agents a usage limit stopped, for the phone's rows alone.
+/** #4588: the Chat Agents a usage limit stopped, with the failure of each.
  * An odd value reads as absent and never costs the lists beside it. */
 it("lists the Chat Agents a limit stopped, apart from the terminal ones", async () => {
 	const limit = {
@@ -626,4 +626,17 @@ it("lists the waits after a passing fault, and settles one", async () => {
 	await expect(client.settleFault(fault, true)).rejects.toMatchObject({
 		code: "provider_recovery_response_invalid",
 	});
+});
+
+it.each([true, false, undefined, "true"])("reads only boolean first setup observations (%s)", async (open) => {
+	const invoke = vi.fn().mockResolvedValue(envelope({
+		policy: null,
+		profiles: [{ ...profile, providerId: "antigravity" }],
+		defaultFirstSetupOpen: open,
+		logins: [{ credentialGeneration: profile.credentialGeneration, firstSetupOpen: open }],
+	}));
+	const result = await createAccountRecoveryClient("team", invoke).get("antigravity", undefined, { observeLogins: true });
+	const expected = typeof open === "boolean" ? open : undefined;
+	expect(result.logins?.get(profile.credentialGeneration)?.firstSetupOpen).toBe(expected);
+	expect(result.defaultFirstSetupOpen).toBe(expected);
 });

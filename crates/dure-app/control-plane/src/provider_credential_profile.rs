@@ -28,14 +28,17 @@ mod marker;
 #[path = "provider_credential_profile_servers.rs"]
 pub(crate) mod servers;
 
+pub(crate) const FIRST_SETUP_OPEN: &str = "antigravity_first_setup_open";
+
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
 use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
 use crate::owner_write_access::AccountDirectory;
 use crate::project_catalog::only_the_user_writes;
 use crate::provider_login_observation::{
-    CODEX_CREDENTIAL_FILE, ProviderLoginObservationV1, RegisteredLoginObservationV1, StoredLoginV1,
-    file_written_at_ms, keychain_item_written_at_ms,
+    CODEX_CREDENTIAL_FILE, ClaudeAuthStatus, LoginSignedOutV1, ProviderLoginObservationV1,
+    RegisteredLoginObservationV1, SignedOutObservation, StoredLoginV1, file_written_at_ms,
+    keychain_item_written_at_ms,
 };
 use crate::provider_sign_in::ProviderSignIns;
 use dure_provider_profile::claude_login::{self, StoredCredential};
@@ -285,6 +288,27 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         _observed_at_ms: i64,
     ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async { None })
+    }
+
+    /// The provider's own answer with signed-out detail when available (for
+    /// example, Claude's `loginExpiresAt`). Defaults to `login_signed_in`.
+    fn login_auth_status<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a ProviderStateEnvironment,
+        observed_at_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = Option<ClaudeAuthStatus>> + Send + 'a>> {
+        Box::pin(async move {
+            self.login_signed_in(provider_id, environment, observed_at_ms)
+                .await
+                .map(|signed_in| {
+                    if signed_in {
+                        ClaudeAuthStatus::SignedIn
+                    } else {
+                        ClaudeAuthStatus::NotSignedIn
+                    }
+                })
+        })
     }
 
     /// The login the provider has stored where a launch with this
@@ -573,10 +597,31 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         observed_at_ms: i64,
     ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
         Box::pin(async move {
+            self.login_auth_status(provider_id, environment, observed_at_ms)
+                .await
+                .map(ClaudeAuthStatus::is_signed_in)
+        })
+    }
+
+    fn login_auth_status<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a ProviderStateEnvironment,
+        observed_at_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = Option<ClaudeAuthStatus>> + Send + 'a>> {
+        Box::pin(async move {
             if provider_id.as_str() == "claude" {
-                return claude_auth_status(environment, observed_at_ms).await;
+                return claude_auth_status_detail(environment, observed_at_ms).await;
             }
-            crate::provider_account_process::account_signed_in(provider_id, environment).await
+            crate::provider_account_process::account_signed_in(provider_id, environment)
+                .await
+                .map(|signed_in| {
+                    if signed_in {
+                        ClaudeAuthStatus::SignedIn
+                    } else {
+                        ClaudeAuthStatus::NotSignedIn
+                    }
+                })
         })
     }
 
@@ -678,25 +723,37 @@ async fn claude_keychain_item(config_root: Option<&str>) -> (StoredCredential, O
 }
 
 /// Claude Code's own answer to whether a launch with this environment finds
-/// a usable login. `None` when it gives none.
-async fn claude_auth_status(
+/// a usable login, keeping expiry time when expired. `None` when it gives none.
+async fn claude_auth_status_detail(
     environment: &ProviderStateEnvironment,
     observed_at_ms: i64,
-) -> Option<bool> {
+) -> Option<ClaudeAuthStatus> {
     let executable = crate::provider_executable::resolve_provider_executable("claude").ok()?;
     let ambient = std::env::vars_os().collect();
-    ask_claude_auth_status(&executable, ambient, environment, observed_at_ms).await
+    ask_claude_auth_status_detail(&executable, ambient, environment, observed_at_ms).await
 }
 
 /// `claude auth status --json`, run with exactly the environment a launch
 /// with this login gets: the backend's own (`ambient`) with the login's
 /// selection applied.
+#[cfg(test)]
 async fn ask_claude_auth_status(
     executable: &Path,
     ambient: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     environment: &ProviderStateEnvironment,
     observed_at_ms: i64,
 ) -> Option<bool> {
+    ask_claude_auth_status_detail(executable, ambient, environment, observed_at_ms)
+        .await
+        .map(ClaudeAuthStatus::is_signed_in)
+}
+
+async fn ask_claude_auth_status_detail(
+    executable: &Path,
+    ambient: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    environment: &ProviderStateEnvironment,
+    observed_at_ms: i64,
+) -> Option<ClaudeAuthStatus> {
     use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
     let mut command = CommandSpec::new(executable);
     command
@@ -725,7 +782,7 @@ async fn ask_claude_auth_status(
     if !output.status.success() && output.status.code() != Some(1) {
         return None;
     }
-    crate::provider_login_observation::claude_auth_status(&output.stdout, observed_at_ms)
+    crate::provider_login_observation::claude_auth_status_detail(&output.stdout, observed_at_ms)
 }
 
 /// Durable backend registration identity for a provider that the native
@@ -1449,6 +1506,66 @@ where
         Ok(final_registration.profile)
     }
 
+    /// Read the same login agy would open, without preparing or changing it.
+    pub(crate) async fn first_setup_open(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> bool {
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        if provider.as_str() != agy.provider() {
+            return false;
+        }
+        let Ok(registration) = self
+            .inspect_registration(provider, profile, AccountLookup::Bound)
+            .await
+        else {
+            return false;
+        };
+        self.first_setup_at(
+            provider,
+            registration
+                .as_ref()
+                .map(|r| r.directory.canonical_path.as_path()),
+        )
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Both Accounts and the launch check read the login on the host that
+    /// owns it. A registered login already has a resolved directory.
+    pub(crate) async fn first_setup_at(
+        &self,
+        provider: &ProviderIdV1,
+        directory: Option<&Path>,
+    ) -> Option<bool> {
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        if provider.as_str() != agy.provider() {
+            return None;
+        }
+        let home = match directory {
+            Some(directory) => directory,
+            // The inherited launcher variable can redirect the default login.
+            None if std::env::var_os(agy.state_variable()).is_some_and(|dir| !dir.is_empty()) => {
+                return None;
+            }
+            None => self.launch_preparer.platform_home()?,
+        };
+        let [folder, login] = agy.login_directories(home);
+        tokio::task::spawn_blocking(move || {
+            // SAFETY: geteuid only reads the process's effective user ID.
+            #[cfg(unix)]
+            let owner = Some(unsafe { libc::geteuid() });
+            // Windows files carry no user number to compare.
+            #[cfg(windows)]
+            let owner = None;
+            dure_provider_hooks::start::first_setup_status(agy.provider(), [&folder, &login], owner)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// A Run can check for conflicts before it acquires a workspace. This
     /// does not grant launch authority: preparation resolves the account again.
     pub(crate) async fn check_launch_links(
@@ -2019,6 +2136,7 @@ where
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
+        terminal: bool,
     ) -> RecoveryPoolObservationV1 {
         let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
@@ -2049,6 +2167,10 @@ where
                 continue;
             }
             let target = account.execution_profile();
+            if terminal && self.first_setup_open(provider_id, &target).await {
+                pool.set_aside.unusable.push(account.profile.clone());
+                continue;
+            }
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
@@ -2290,6 +2412,39 @@ where
     /// An answer already under way will do for it, and so will what the
     /// provider confirmed a moment ago unless such a report still stands. A
     /// caller about to launch passes `None` and gets an answer of its own.
+    /// Single owner for observing registered logins alongside standing Agent
+    /// sign-out reports: observes each login, drops reports superseded by a
+    /// newer sign-in or usage reading, and folds standing reports into each
+    /// login's observation so every surface (`provider_recovery.get`, phone
+    /// hub new-agent offers) reports the same signed-out state.
+    pub(crate) async fn observe_registered_logins_with_reports(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        mut signed_out: Vec<ProviderRecoverySignedOutV1>,
+        reuse_listed: bool,
+        observed_at_ms: i64,
+    ) -> (
+        Vec<RegisteredLoginObservationV1>,
+        Vec<ProviderRecoverySignedOutV1>,
+    ) {
+        let mut logins = self
+            .observe_registered_logins(
+                provider_id,
+                registered,
+                reuse_listed.then_some(signed_out.as_slice()),
+                observed_at_ms,
+            )
+            .await;
+        signed_out.retain(|report| !logins.iter().any(|login| login.supersedes(report)));
+        for report in &signed_out {
+            for login in &mut logins {
+                login.apply_signed_out_report(report);
+            }
+        }
+        (logins, signed_out)
+    }
+
     pub(crate) async fn observe_registered_logins(
         &self,
         provider_id: &ProviderIdV1,
@@ -2345,17 +2500,43 @@ where
             observed_at_ms,
         );
         let generation = &profile.credential_generation;
-        let observation = |sign_in: &ListedSignIn| RegisteredLoginObservationV1 {
-            credential_generation: generation.clone(),
-            signed_in: sign_in.signed_in,
-            confirmed: sign_in.confirmed,
-            renewed_at_ms: sign_in.written_at_ms.max(login.usage.captured_at_ms),
-            usage: Some(login.usage.clone()).filter(|usage| !usage.is_unknown()),
-            organization: login.organization.clone(),
+        let first_setup_open = self
+            .first_setup_at(provider_id, Some(resolved.directory()))
+            .await;
+        let observation = |sign_in: &ListedSignIn| {
+            let renewed_at_ms = sign_in.written_at_ms.max(login.usage.captured_at_ms);
+            let check_signed_out = login.signed_out.filter(|detail| {
+                renewed_at_ms.is_none_or(|renewed| {
+                    let check_at = login
+                        .usage
+                        .last_check
+                        .as_ref()
+                        .map(|check| check.checked_at_ms)
+                        .max(detail.since_ms);
+                    check_at.is_some_and(|at| at >= renewed)
+                })
+            });
+            let signed_out = (sign_in.signed_in == Some(false))
+                .then(|| LoginSignedOutV1::merge(sign_in.signed_out, check_signed_out))
+                .flatten();
+            let mut usage = login.usage.clone();
+            if sign_in.signed_in == Some(true) || check_signed_out.is_none() {
+                usage.signed_out = None;
+            }
+            RegisteredLoginObservationV1 {
+                first_setup_open,
+                credential_generation: generation.clone(),
+                signed_in: sign_in.signed_in,
+                signed_out,
+                confirmed: sign_in.confirmed,
+                renewed_at_ms,
+                usage: Some(usage).filter(|usage| !usage.is_unknown()),
+                organization: login.organization.clone(),
+            }
         };
         // A check that found the login signed out needs no question.
         if login.signed_in == Some(false) {
-            return Some(observation(&ListedSignIn::SIGNED_OUT));
+            return Some(observation(&ListedSignIn::signed_out(login.signed_out)));
         }
         let Ok(environment) = native_provider_state_environment(provider_id, Some(&resolved))
         else {
@@ -2393,16 +2574,26 @@ where
         observed_at_ms: i64,
     ) -> ListedSignIn {
         if stored.present == Some(false) {
-            return ListedSignIn::SIGNED_OUT;
+            return ListedSignIn::signed_out(Some(LoginSignedOutV1 {
+                since_ms: None,
+                last_seen: Some(SignedOutObservation::NoStoredLogin),
+            }));
         }
         let status = self
             .launch_preparer
-            .login_signed_in(provider_id, environment, observed_at_ms)
+            .login_auth_status(provider_id, environment, observed_at_ms)
             .await;
+        let signed_in = crate::provider_login_observation::listed_sign_in(
+            stored.present,
+            status.map(ClaudeAuthStatus::is_signed_in),
+        );
         ListedSignIn {
-            signed_in: crate::provider_login_observation::listed_sign_in(stored.present, status),
-            confirmed: status == Some(true),
+            signed_in,
+            confirmed: status == Some(ClaudeAuthStatus::SignedIn),
             written_at_ms: stored.written_at_ms,
+            signed_out: (signed_in == Some(false))
+                .then(|| status.and_then(ClaudeAuthStatus::signed_out_detail))
+                .flatten(),
         }
     }
 

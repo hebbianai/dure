@@ -125,6 +125,9 @@ pub(super) struct ServedHub<'a> {
     /// The side that holds this box's agents' mutes. Without it only the
     /// screen changes one.
     pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
+    /// The side that holds this box's waits after passing faults. None: no row
+    /// offers the phone a choice.
+    pub fault_choices: Option<&'a dyn super::fault_choice::FaultChoices>,
     /// The side that stops and removes this box's own agents on the backend.
     pub agent_removals: Option<&'a dyn super::agent_remove::AgentRemovals>,
     /// The screen that closes the row and panes of an agent it removed.
@@ -241,6 +244,7 @@ pub struct HubServices {
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
+    pub(crate) fault_choices: Option<Arc<dyn super::fault_choice::FaultChoices>>,
     pub(crate) agent_removals: Option<Arc<dyn super::agent_remove::AgentRemovals>>,
     pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
@@ -305,6 +309,7 @@ impl HubServices {
             resumes: None,
             agent_reads: None,
             agent_mutes: None,
+            fault_choices: None,
             agent_removals: None,
             agent_remove_sink: None,
             conversations: None,
@@ -358,6 +363,7 @@ impl HubServices {
             resumes: self.resumes.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
             agent_mutes: self.agent_mutes.as_deref(),
+            fault_choices: self.fault_choices.as_deref(),
             agent_removals: self.agent_removals.as_deref(),
             agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
@@ -507,6 +513,14 @@ impl HubServices {
     #[must_use]
     pub fn holding_mutes(mut self, mutes: Arc<dyn super::agent_mute::AgentMutes>) -> Self {
         self.agent_mutes = Some(mutes);
+        self
+    }
+
+    /// Take a phone's choice for this box's agents that go on after a passing
+    /// fault with `choices`, its backend, and offer it on their rows (#4529).
+    #[must_use]
+    pub fn settling_faults(mut self, choices: Arc<dyn super::fault_choice::FaultChoices>) -> Self {
+        self.fault_choices = Some(choices);
         self
     }
 
@@ -1909,6 +1923,7 @@ mod tests {
                     crate::watched_rows::Rest {
                         since_ms: 7,
                         after_failure: false,
+                        at_limit: false,
                     },
                 )]
                 .into(),

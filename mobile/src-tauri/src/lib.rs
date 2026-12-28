@@ -43,6 +43,7 @@ pub mod identity_store;
 pub mod install_source;
 mod key_slot;
 pub mod layout_store;
+mod limit_alert;
 mod networks;
 mod offline_pairing;
 pub mod pairing;
@@ -1900,6 +1901,56 @@ async fn hub_mark_agent_read(
     })
 }
 
+/// The computer's answer to a choice for an agent that goes on after a fault.
+#[derive(Debug, Serialize)]
+pub struct FaultChoiceAnswer {
+    pub outcome: dure_hub_protocol::fault_choice::FaultChoiceOutcome,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettleFaultInput {
+    attempt_id: String,
+    go_on: bool,
+}
+
+/// Make an agent that waits after a passing fault go on now, or leave it
+/// stopped, where its row's `presentation.recoveryFault` names the attempt
+/// (#4529).
+#[tauri::command]
+async fn hub_settle_fault(
+    app: AppHandle,
+    id: String,
+    input: SettleFaultInput,
+) -> Result<FaultChoiceAnswer, CommandError> {
+    let SettleFaultInput { attempt_id, go_on } = input;
+    let entry = hub_target(&app, &id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_fault_choice(
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            dure_hub_protocol::hello::HubRequest::SettleFaultV1 { attempt_id, go_on },
+        )
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(FaultChoiceAnswer {
+        outcome: result.outcome,
+    })
+}
+
 /// The computer's answer to a setting change. A refusal is a result, not an
 /// exception: `code` is what the phone branches on.
 #[derive(Debug, Serialize)]
@@ -3670,6 +3721,7 @@ pub fn run() {
             hub_set_agent_setting,
             hub_remove_agent,
             hub_mark_agent_read,
+            hub_settle_fault,
             hub_create_pull_request,
             ssh_git_status,
             ssh_create_session,
@@ -4285,6 +4337,7 @@ mod tests {
                     separate_limits: Vec::new(),
                     agent_ran: None,
                     unnamed: false,
+                    signed_out: None,
                 },
                 SessionAccountChoice {
                     account_id: Some("account-work".into()),
@@ -4304,6 +4357,7 @@ mod tests {
                     }],
                     agent_ran: Some(false),
                     unnamed: false,
+                    signed_out: None,
                 },
             ],
         )

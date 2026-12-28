@@ -10,7 +10,10 @@ import { chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-
 import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
+	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
+import { asRecord } from "@/lib/payloadGuards";
+import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 
@@ -194,6 +197,47 @@ export async function chooseCloudPlace(
 	body: Record<string, unknown>,
 ): Promise<ChosenPlace | undefined> {
 	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
+/** Ends a Run whose agent never got a session; false when it has one, or when
+ * an older backend can't tell. */
+export async function discardStart(operationId: string): Promise<boolean> {
+	try {
+		const { result } = await localRequester()("agent_spawn.discard", { schemaVersion: 1, operationId });
+		const receipt = asRecord(result.receipt);
+		return receipt?.operationId === operationId && receipt.state === "failed";
+	} catch (cause) {
+		if (
+			dureBackendCapabilityMissing(cause, "agent_spawn.discard.v1") ||
+			dureBackendRefused(cause, "agent_spawn_discard_runtime_present")
+		)
+			return false;
+		throw cause;
+	}
+}
+
+/** The agent that started this Run hears nothing of how it ends. */
+export async function tellNoParent(operationId: string): Promise<void> {
+	await localRequester()("agent_spawn.child_result_policy.put", { schemaVersion: 1, operationId, notify: "none" });
+}
+
+/** The environments that `login` has published in the cloud, and the one the
+ * agent was started with; no `catalog` while the provider can't say. */
+export async function readCloudStep(
+	provider: Provider,
+	login: { referenceId: string; credentialGeneration: string },
+	agentId: string,
+): Promise<{ catalog?: CloudChoices["catalog"]; environmentId?: string }> {
+	const { result, routeAuthority } = await localRequester()("agent_spawn.cloud_environments", {
+		schemaVersion: 1,
+		providerId: provider,
+		...login,
+		place: { kind: "no_project" },
+	});
+	const run = await readAgentRun(agentId, routeAuthority);
+	if (!run) return {};
+	const { cloudEnvironmentId } = await readRunLaunch(routeAuthority, agentId, run.operationId);
+	return { catalog: cloudChoices(provider, result).catalog, environmentId: cloudEnvironmentId };
 }
 
 /** Local to this computer. An older backend still supplies recent choices. */

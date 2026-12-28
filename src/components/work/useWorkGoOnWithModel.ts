@@ -1,6 +1,5 @@
-import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { GoOn } from "@/components/agents/chat/useGoOn";
-import { groupsWithRoom, useGoOnWithModel } from "@/components/agents/chat/useGoOnWithModel";
+import { type GoOnWithModel, groupsWithRoom, useGoOnWithModel } from "@/components/agents/chat/useGoOnWithModel";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { Agent } from "@/types";
@@ -12,7 +11,7 @@ export function useWorkGoOnWithModel(
 	agent: Agent,
 	limit: FailureLimit | undefined,
 	goOn: GoOn | undefined,
-): ChatTurnFailureRecovery["goOnWithModel"] {
+): GoOnWithModel | undefined {
 	const settings = useWorkLaunchSelection(agent, groupsWithRoom(limit) !== undefined);
-	return useGoOnWithModel({ provider: agent.provider, limit, goOn, ...settings });
+	return useGoOnWithModel({ agent, limit, goOn, ...settings });
 }

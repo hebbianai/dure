@@ -1,6 +1,8 @@
 mod chat_limits;
 mod parent_account;
+mod passing_fault;
 mod provider_choice;
+mod quota_group;
 
 use super::*;
 use crate::agent_conversation::{
@@ -342,8 +344,26 @@ async fn recovery_pool_fixture_on(
         "plus"
     };
     let home = accounts_root.parent().unwrap();
-    write_provider_login(home, provider, None, "personal-source", personal);
+    if provider != "antigravity" {
+        write_provider_login(home, provider, None, "personal-source", personal);
+    }
     for reference in accounts {
+        if provider == "antigravity" {
+            let folder = accounts_root.join(format!("antigravity-{reference}"));
+            let [gemini, login] = dure_app::provider_account_invocation_v1(provider)
+                .unwrap()
+                .login_directories(&folder);
+            fs::create_dir_all(login.join("cache")).unwrap();
+            for directory in [&gemini, &login] {
+                fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            fs::write(
+                login.join("cache/onboarding.json"),
+                json!({"onboardingComplete": *reference != "new"}).to_string(),
+            )
+            .unwrap();
+            continue;
+        }
         write_provider_login(
             home,
             provider,
@@ -365,13 +385,44 @@ async fn recovery_pool_fixture_on(
                 enabled: reset_at_ms.is_none() || !pool.is_empty(),
                 accounts: pool,
                 continue_after_reset: reset_at_ms.is_some(),
-                groups: Vec::new(),
+                groups: if provider == "antigravity" {
+                    vec![dure_app::ProviderRecoveryGroupV1 {
+                        name: "Personal".into(),
+                        accounts: std::iter::once("default")
+                            .chain(accounts.iter().copied())
+                            .map(String::from)
+                            .collect(),
+                    }]
+                } else {
+                    Vec::new()
+                },
             },
             failed_at_ms - 1,
         )
         .await
         .unwrap();
     let fail = prepare_host(&mut state, accounts_root.parent().unwrap());
+    let runtime = run_chat(&mut state, provider_id, &binding, fail);
+    for account in credential_unavailable {
+        runtime.refuse(
+            account,
+            StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                "recovery_test_credential_unavailable",
+            ),
+        );
+    }
+    fail_chat(&state, binding, reset_at_ms, failed_at_ms).await;
+    (root, Arc::new(state), runtime, agent_id)
+}
+
+/// Runs the Chat `binding` on a runtime that records what it is sent.
+fn run_chat(
+    state: &mut ServiceState,
+    provider_id: ProviderIdV1,
+    binding: &AgentInteractionBindingV1,
+    fail: bool,
+) -> Arc<RecoveryRuntime> {
     let service = Arc::new(AgentConversationService::new(Arc::clone(&state.store)));
     let registry = Arc::new(AgentConversationRuntimeRegistry::default());
     let runtime = Arc::new(RecoveryRuntime {
@@ -386,15 +437,6 @@ async fn recovery_pool_fixture_on(
         kept: StdMutex::default(),
         taken: StdMutex::default(),
     });
-    for account in credential_unavailable {
-        runtime.refuse(
-            account,
-            StructuredProviderRuntimeErrorV1::new(
-                StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
-                "recovery_test_credential_unavailable",
-            ),
-        );
-    }
     registry
         .register(binding.clone(), runtime.commands.clone())
         .unwrap();
@@ -403,8 +445,7 @@ async fn recovery_pool_fixture_on(
     state.structured_runtimes = Arc::new(runtimes);
     state.agent_conversation_runtimes = Arc::clone(&registry);
     state.agent_conversations = Arc::new(AgentConversationApi::new(service.clone(), registry));
-    fail_chat(&state, binding, reset_at_ms, failed_at_ms).await;
-    (root, Arc::new(state), runtime, agent_id)
+    runtime
 }
 
 async fn fail_chat(
@@ -1051,8 +1092,9 @@ async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
             inputs[0].input,
             format!(
                 "Your previous turn stopped at a usage limit. Dure moved this conversation to \
-                 another account, as requested; continue where you left off. {}",
-                crate::agent_recovery::ACCOUNT_MOVE_ENDED
+                 another account, as requested; continue where you left off. {}{}",
+                crate::agent_recovery::ACCOUNT_MOVE_ENDED,
+                agent_runtime_transition_apply::left_work::NOT_KNOWN
             )
         );
     }
@@ -1065,9 +1107,10 @@ async fn switch_to_first_account(
     agent_id: &AgentIdV1,
     key: &str,
 ) -> serde_json::Value {
+    let agent = state.store.agent(agent_id).await.unwrap().unwrap();
     let policy = state
         .store
-        .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
+        .provider_recovery_policy(&agent.provider_id)
         .await
         .unwrap()
         .unwrap();
@@ -1756,6 +1799,67 @@ async fn recovery_never_moves_an_agent_onto_a_forgotten_account() {
     );
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
     assert_eq!(selected_reference(&state, &agent_id).await, "working");
+}
+
+#[tokio::test]
+async fn first_setup_in_accounts_is_observed_on_the_server_by_login() {
+    for provider in ["antigravity", "codex"] {
+        let (_root, state, _, _) = recovery_pool_fixture_on(
+            provider,
+            None,
+            &["new", "done", "unknown"],
+            &[],
+            |_, home| {
+                if provider == "antigravity" {
+                    let account = home.join("accounts/antigravity-unknown");
+                    let cache = account.join(".gemini/antigravity-cli/cache");
+                    fs::write(cache.join("onboarding.json"), "{").unwrap();
+                }
+                false
+            },
+            None,
+        )
+        .await;
+        let observe = || {
+            request_over_test_connection(
+                Arc::clone(&state),
+                "provider_recovery.get",
+                "account_recovery.login_observation.v1",
+                json!({"schemaVersion":1, "providerId":provider, "observeLogins":true}),
+            )
+        };
+        let response = observe().await;
+        let result = &response["result"];
+        let agy = provider == "antigravity";
+        let logins = result["logins"].as_array().unwrap();
+        assert_eq!(logins.len(), 3);
+        for profile in result["profiles"].as_array().unwrap() {
+            let login = logins
+                .iter()
+                .find(|login| login["credentialGeneration"] == profile["credentialGeneration"])
+                .unwrap();
+            let expected = match profile["referenceId"].as_str().unwrap() {
+                "new" if agy => Some(json!(true)),
+                "done" if agy => Some(json!(false)),
+                _ => None,
+            };
+            assert_eq!(login.get("firstSetupOpen"), expected.as_ref(), "{profile}");
+        }
+        assert_eq!(
+            result.get("defaultFirstSetupOpen"),
+            agy.then_some(json!(true)).as_ref()
+        );
+        if agy {
+            let cache = state.home.join(".gemini/antigravity-cli/cache");
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(
+                cache.join("onboarding.json"),
+                r#"{"onboardingComplete":true}"#,
+            )
+            .unwrap();
+            assert_eq!(observe().await["result"]["defaultFirstSetupOpen"], false);
+        }
+    }
 }
 
 /// `provider_recovery.get` serves what this host observes about each
@@ -3210,7 +3314,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // and its limit is a wait, not a limit nothing continues.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [], "faults": [], "faultsOver": [], "faultProviders": ["claude"] })
+        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [], "faults": [], "faultsOver": [], "faultProviders": ["claude", "codex"] })
     );
     // It stays awake for that (#3928), and rests once nothing continues it.
     use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
@@ -5490,4 +5594,259 @@ async fn agent_usage_waits_for_a_concurrent_scan_and_prefers_the_bound_claude_co
     assert_eq!(busy["result"]["rows"], json!([]));
     drop(held);
     check(&read().await);
+}
+
+#[tokio::test]
+async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
+    let (_root, state, runtime, agent) = recovery_pool_fixture_on(
+        "antigravity",
+        None,
+        &["new"],
+        &[],
+        |state, home| {
+            logins_signed_in(state, home);
+            false
+        },
+        None,
+    )
+    .await;
+    let original = state
+        .store
+        .agent_interaction_for_agent(&agent)
+        .await
+        .unwrap();
+    let provider = ProviderIdV1::new("antigravity").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let body = crate::agent_recovery::switch_body(
+        &agent,
+        AgentInteractionProfileV1::NativeCli,
+        1,
+        policy.accounts[0].execution_profile(),
+    );
+    let refusal = agent_runtime_transition_apply::apply(&state, "switch", body)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code, "antigravity_first_setup_open", "{refusal:?}");
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    assert!(
+        refusal.message.starts_with(
+            "Nothing changed. Antigravity's first setup is still open for Shared account new."
+        ),
+        "{refusal:?}"
+    );
+    let pool = crate::agent_recovery::observe_pool(
+        &state,
+        &policy,
+        &AgentExecutionProfileV1::ProviderDefault,
+        None,
+        now_ms().unwrap(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reference_ids(&pool.set_aside.unusable), ["new"]);
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        state
+            .store
+            .agent_interaction_for_agent(&agent)
+            .await
+            .unwrap(),
+        original
+    );
+}
+
+#[tokio::test]
+async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
+    let (_root, state, runtime, agent) = recovery_pool_fixture_on(
+        "antigravity",
+        None,
+        &["new", "ready"],
+        &[],
+        |state, home| {
+            logins_signed_in(state, home);
+            false
+        },
+        None,
+    )
+    .await;
+    // agy's quota groups disable spontaneous account moves in the store.
+    // A recovery target already chosen for a Chat needs no terminal setup.
+    let provider = ProviderIdV1::new("antigravity").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let body = |index: usize| {
+        crate::agent_recovery::switch_body(
+            &agent,
+            AgentInteractionProfileV1::StructuredProtocol,
+            1,
+            policy.accounts[index].execution_profile(),
+        )
+    };
+    let _guard = state.agent_operations.acquire(&agent).await;
+    let pool = crate::agent_recovery::observe_pool(
+        &state,
+        &policy,
+        &AgentExecutionProfileV1::ProviderDefault,
+        None,
+        now_ms().unwrap(),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!reference_ids(&pool.set_aside.unusable).contains(&"new"));
+    agent_runtime_transition_apply::apply_recovery_locked(&state, "limit-one", body(0), false)
+        .await
+        .unwrap();
+    assert_eq!(selected_reference(&state, &agent).await, "new");
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn first_setup_on_the_default_login_allows_chat_resume() {
+    let (_root, state, runtime, agent) = recovery_pool_fixture_on(
+        "antigravity",
+        None,
+        &["ready"],
+        &[],
+        |_, home| {
+            let cache = home.join(".gemini/antigravity-cli/cache");
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(
+                cache.join("onboarding.json"),
+                r#"{"onboardingComplete":false}"#,
+            )
+            .unwrap();
+            false
+        },
+        None,
+    )
+    .await;
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut wire = orchestration_backend_request(&state, "resume", "", Value::Null);
+    wire.operation = "agent_conversation.recover".into();
+    wire.expected.required_capabilities.clear();
+    wire.body = json!({"schemaVersion":1, "expectedBinding":binding});
+    dispatch(&state, &wire).await.unwrap();
+    assert_eq!(runtime.attaches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        state
+            .store
+            .agent_interaction_for_agent(&agent)
+            .await
+            .unwrap(),
+        Some(binding)
+    );
+}
+
+#[tokio::test]
+async fn first_setup_excludes_even_the_login_with_the_most_room() {
+    let now = now_ms().unwrap();
+    let (_root, state, _, _) = recovery_pool_fixture_on("antigravity", None, &["new", "ready"], &[], |state, home| {
+        logins_signed_in(state, home);
+        let reading = |id, used| json!({"credentialId":id, "capturedAt":now/1000, "attemptedAt":now/1000,
+            "error":null, "buckets":[{"id":"Gemini Models-5h", "name":"Quota", "group":"Gemini Models",
+            "window":"5h", "usedPercent":used, "resetsAt":now/1000+600}]});
+        fs::write(home.join("antigravity-usage-snapshots.json"),
+            json!({"schemaVersion":1, "snapshots":[reading("new", 1.0), reading("ready", 40.0)]}).to_string()).unwrap();
+        false
+    }, None).await;
+    for (mode, expected) in [(Some("native_cli"), "ready"), (None, "new")] {
+        let request = serde_json::from_value(json!({
+            "schemaVersion":1, "idempotencyKey":"choice", "projectId":"project-a",
+            "providerId":"antigravity", "agentName":"choice", "worktree":{"kind":"project_root"},
+            "interactionPreference": mode,
+        }))
+        .unwrap();
+        let best = crate::agent_spawn_preview::alternative(
+            &state,
+            &request,
+            Some("gemini-3-pro"),
+            now,
+            _root.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(best.reference_id(), Some(expected), "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn first_setup_allows_chat_to_sleep_and_wake() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, WakeBodyV1, hibernate, wake};
+    let (_root, state, runtime, agent) = recovery_pool_fixture_on(
+        "antigravity",
+        None,
+        &["ready"],
+        &[],
+        |_, home| {
+            let cache = home.join(".gemini/antigravity-cli/cache");
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(
+                cache.join("onboarding.json"),
+                r#"{"onboardingComplete":false}"#,
+            )
+            .unwrap();
+            false
+        },
+        None,
+    )
+    .await;
+    let asleep = serde_json::to_value(
+        hibernate(
+            &state,
+            "sleep",
+            HibernateBodyV1 {
+                schema_version: 1,
+                agent_id: agent.clone(),
+                expected_source_revision: 1,
+                wake_after_stop: false,
+                scheduled_work_holds: false,
+                stop_background_work: false,
+                ended_conversation: None,
+                expected_idle: None,
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let operation = OperationIdV1::new(asleep["operationId"].as_str().unwrap()).unwrap();
+    let before = state
+        .store
+        .agent_runtime_transition(&operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(before.is_dormant());
+    wake(
+        &state,
+        "wake",
+        WakeBodyV1 {
+            schema_version: 1,
+            agent_id: agent,
+            operation_id: operation.clone(),
+            expected_journal_revision: before.journal_revision,
+            expected_provider_conversation_ref: None,
+            message: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }

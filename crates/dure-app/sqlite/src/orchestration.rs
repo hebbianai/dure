@@ -2202,6 +2202,7 @@ fn rebind_worker_session_state(
                 }
             }
         }
+        let settled = state.settled_message_cursors();
         let mut has_primary_wake = matched.iter().any(|&index| {
             let receipt = &state.deliveries[index].receipt;
             receipt.state == DeliveryState::Queued
@@ -2225,15 +2226,24 @@ fn rebind_worker_session_state(
             if receipt.state != DeliveryState::Queued {
                 continue;
             }
+            if settled.contains(&receipt.event_cursor) {
+                receipt.supersede_wake(rebound_at_ms);
+                continue;
+            }
             let Some(wake) = receipt.wake.as_mut() else {
                 continue;
             };
-            if !matches!(
-                wake.state,
-                DeliveryWakeState::Triggered
-                    | DeliveryWakeState::Uncertain
-                    | DeliveryWakeState::Pending
-            ) {
+            // The earlier wake may belong to a settled request. Promote the
+            // first remaining rider so the move opens its retry window too.
+            let promote = !has_primary_wake && wake.rides_with_earlier_wake();
+            if !promote
+                && !matches!(
+                    wake.state,
+                    DeliveryWakeState::Triggered
+                        | DeliveryWakeState::Uncertain
+                        | DeliveryWakeState::Pending
+                )
+            {
                 continue;
             }
             let updated_at_ms = rebound_at_ms.max(wake.updated_at_ms);
@@ -3252,9 +3262,21 @@ pub(crate) async fn load_state(
         let prompt_delivery_state: Option<String> = row
             .try_get("prompt_delivery_state")
             .map_err(|_| corrupt())?;
+        let dispatch_id = DispatchId::new(
+            row.try_get::<String, _>("dispatch_id")
+                .map_err(|_| corrupt())?,
+        )
+        .map_err(|_| corrupt())?;
         let delivery_is_ready = delivery_mode == "durable_inbox"
             || (delivery_mode == "pty_prompt"
-                && prompt_delivery_state.as_deref() == Some("written_to_pty"));
+                && match prompt_delivery_state.as_deref() {
+                    Some("written_to_pty") => true,
+                    // Completion checks the exact worker and its capability. A second
+                    // send can reach it without changing the first delivery record.
+                    Some("uncertain" | "failed") => matches!(scope, Scope::Complete(request)
+                        if request.target.dispatch_id == dispatch_id),
+                    _ => false,
+                });
         let state = if dispatch_state == "completed" {
             DispatchState::Completed
         } else if blocked_by.is_some() && delivery_is_ready {
@@ -3285,11 +3307,7 @@ pub(crate) async fn load_state(
                     .map_err(|_| corrupt())?,
                 task_id: TaskId::new(row.try_get::<String, _>("task_id").map_err(|_| corrupt())?)
                     .map_err(|_| corrupt())?,
-                dispatch_id: DispatchId::new(
-                    row.try_get::<String, _>("dispatch_id")
-                        .map_err(|_| corrupt())?,
-                )
-                .map_err(|_| corrupt())?,
+                dispatch_id,
                 generation: Generation::new(u64::try_from(generation).map_err(|_| corrupt())?)
                     .map_err(|_| corrupt())?,
             },

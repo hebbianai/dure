@@ -10,20 +10,23 @@
  * as the row does: nothing here decides that a request was answered.
  *
  * In the same place it says that the agent goes on by itself after a fault
- * that passes (#4529), which asks nothing.
+ * that passes (#4529), and offers the desktop's two choices where the
+ * computer takes them from the phone (`goesOn.ts`).
  */
 
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
-import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
+import type { FaultChoices } from "./faultChoices";
+import { choiceButtons, goesOn } from "./goesOn";
 import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
-import { currentLanguage, t } from "./i18n";
+import { t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
@@ -31,6 +34,7 @@ import {
 	renderApprovalRow,
 	renderFailureRow,
 	renderQuestionRow,
+	stoppedAtLimit,
 	type WaitActions,
 	waitParts,
 	waitShown,
@@ -64,6 +68,10 @@ export interface TalkAskApp {
 	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
 	/** Opens the account switch of an agent a limit stopped (#4493). */
 	readonly switchAccount?: WaitActions["switchAccount"];
+	/** The model such an agent can go on with, and its press (#4621). */
+	readonly modelOffer?: WaitActions["modelOffer"];
+	/** The choice for an agent that goes on after a fault that passes (#4529). */
+	readonly faultChoices?: () => FaultChoices | undefined;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
@@ -110,11 +118,15 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 }
 
 /** The conversation with the agent of home's row `rowKey` while that agent
- * asks the person something there, or nothing: an alert about the agent opens
- * its screen then. */
+ * asks the person something there, or is a terminal agent at its usage limit,
+ * whose account is switched there (#4708). Else nothing: an alert about the
+ * agent opens its screen then. */
 export function askingTalk(list: WorkList, rowKey: string): RecentListRow | undefined {
 	const item = workItems(list).find((each) => each.view?.row.key === rowKey);
-	return item?.talk && asked(item) ? item.talk : undefined;
+	if (!item?.talk) return undefined;
+	const { card } = item;
+	const limited = card && !card.failure && !opensChatOnly(card.view.row.source.session) && stoppedAtLimit(card);
+	return asked(item) || limited ? item.talk : undefined;
 }
 
 /** The way out of a conversation to the agent, normally to its terminal. */
@@ -173,26 +185,32 @@ export function renderTalkAsk(
 	return item;
 }
 
-const FAULT_CAUSE: ReadonlyMap<string | undefined, string> = new Map([
-	["connection_lost", "agents.recovery.fault.connectionLost"],
-	["overloaded", "agents.recovery.fault.overloaded"],
-	["server_error", "agents.recovery.fault.serverError"],
-]);
+/** The presses on a wait's two choices: a card that just came takes none yet. */
+const goesOnPresses = createRequestPresses();
 
-/** The desktop's sentence for an agent that goes on by itself after a fault
- * that passes (`AgentContinuesLine`): why it was cut off, where its computer
- * says a cause this phone knows, and when it goes on. */
-function renderGoesOn({ view }: WorkItem, now: number): HTMLElement | undefined {
-	const goesOn = view && goesOnAfterFault(view, now);
-	if (!goesOn) return undefined;
-	const when = goesOn.atMs === undefined
-		? t("agents.recovery.goesOnOnceReached")
-		: t("agents.recovery.goesOnAt", { time: clockTimeLabel(goesOn.atMs, currentLanguage(), now) });
-	const cause = FAULT_CAUSE.get(goesOn.cause);
-	const words = element("p", undefined, cause ? t("agents.recovery.afterCause", { cause: t(cause), when }) : when);
-	words.setAttribute("role", "status");
+/** The line of an agent that goes on by itself after a fault that passes, with
+ * the two choices or why the last press did not go through. */
+function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | undefined): HTMLElement | undefined {
+	const wait = view && goesOnAfterFault(view, now);
+	if (!wait) return undefined;
+	const { source } = view.row;
+	// Another way to the same agent may lead the row.
+	const named = source.kind === "hub" && source.session.presentation?.recoveryFault?.attemptId === wait.attemptId;
+	const { words, choice } = goesOn(wait, now, named ? source.hubId : undefined, choices);
+	const line = element("p", undefined, words);
+	line.setAttribute("role", "status");
 	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
-	item.append(words);
+	item.append(line);
+	if (!choice) return item;
+	item.dataset.request = choice.key;
+	if (choice.problem) {
+		const problem = element("p", "needs-you__problem", choice.problem);
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+	const buttons = element("div", "needs-you__actions");
+	buttons.append(...choiceButtons(choice, goesOnPresses, (goOn) => `needs-you__action${goOn ? " needs-you__action--primary" : ""}`));
+	item.append(buttons);
 	return item;
 }
 
@@ -202,7 +220,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 	const card = talkAsk(list, talk.key);
 	if (!card) {
 		const item = talkItem(list, talk.key);
-		return item && renderGoesOn(item, Date.now());
+		return item && renderGoesOn(item, Date.now(), app.faultChoices?.());
 	}
 	return renderTalkAsk(
 		card,
@@ -216,6 +234,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 				? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
 				: {}),
 			...(app.switchAccount ? { switchAccount: app.switchAccount } : {}),
+			...(app.modelOffer ? { modelOffer: app.modelOffer } : {}),
 			...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
 		},
 		app.chatAnswers?.() ?? {},

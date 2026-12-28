@@ -193,9 +193,7 @@ impl<'a> SupportedOperation<'a> {
             selected,
             declared_form(self.capability, &selected.profile.expected.capabilities),
         )?;
-        // Account choice extends the start operation. The backend checks both.
-        if self.name == "agent_spawn.start" && body.get("accountChoice").is_some() {
-            let choice = launch_account_capability(body);
+        if let Some(choice) = launch_choice_capability(self.name, body) {
             required_capabilities(selected, choice)?;
             required.push(choice);
         }
@@ -1130,7 +1128,8 @@ mod tests {
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
         assert_eq!(summary["takesFolderAnswers"], false);
-        assert_eq!(summary.as_object().unwrap().len(), 7);
+        assert_eq!(summary["offersProviderChoice"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 8);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one
@@ -1262,6 +1261,14 @@ mod tests {
         assert_eq!(
             operation_capability("agent_runtime.conversation_account.inspect"),
             Some("agent_runtime.projection.inspect")
+        );
+    }
+
+    #[test]
+    fn what_holds_a_waiting_change_is_asked_of_a_backend_that_keeps_one() {
+        assert_eq!(
+            operation_capability("agent_runtime.at_rest.inspect"),
+            Some("agent_runtime.transition.at_rest.v1")
         );
     }
 
