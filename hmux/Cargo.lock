@@ -1161,6 +1161,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hmux-client",
  "hmux-host",
+ "hmux-local-platform",
  "hmux-runtime-contract",
  "hmux-ssh-transport",
  "libc",

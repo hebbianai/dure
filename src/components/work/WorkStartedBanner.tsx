@@ -9,6 +9,8 @@ import { separateStartedWorktreePath } from "@/lib/work/newAgentCheckout";
 import type { StartedNewAgent } from "@/lib/work/newAgentDraft";
 import type { Agent } from "@/types";
 import { UncutText } from "./UncutText";
+import type { CloudOfferQuestion } from "./useCloudOffer";
+import { WorkCloudOffer } from "./WorkCloudOffer";
 
 /** Post-start confirmation above the conversation composer, including a
  * copyable worktree path when the agent launched in an isolated copy. */
@@ -17,11 +19,13 @@ export function WorkStartedBanner({
 	name,
 	agent,
 	notice,
+	offer,
 }: {
 	started: StartedNewAgent;
 	name: string;
 	agent?: Agent;
 	notice?: StartNote;
+	offer?: CloudOfferQuestion;
 }) {
 	const { status: copyStatus, copy } = useCopyFeedback();
 	const startedWorktree = separateStartedWorktreePath({
@@ -89,6 +93,7 @@ export function WorkStartedBanner({
 					)}
 				</div>
 			)}
+			{offer && <WorkCloudOffer offer={offer} />}
 		</div>
 	);
 }

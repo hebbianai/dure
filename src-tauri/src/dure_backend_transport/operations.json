@@ -102,6 +102,7 @@
 		"agent_spawn.choose_place": "agent_spawn.choose_place.v1",
 		"agent_spawn.cloud_choice": "agent_spawn.cloud_choice.v1",
 		"agent_spawn.cloud_environments": "agent_spawn.cloud.v1",
+		"agent_spawn.cloud_offer": "agent_spawn.cloud_offer.v1",
 		"client_link.consent.ask": "client_link.v1",
 		"client_link.consent.put": "client_link.v1",
 		"client_link.consent.remove": "client_link.v1",

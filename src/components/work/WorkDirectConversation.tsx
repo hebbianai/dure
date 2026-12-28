@@ -61,6 +61,7 @@ import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
+import { useCloudOffer } from "@/components/work/useCloudOffer";
 import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
@@ -783,11 +784,12 @@ function DirectTimeline({
 		() => (failedStart && read ? undelivered(read, snapshot.viewer, failedStart) : read),
 		[read, failedStart, snapshot.viewer],
 	);
+	const startedIt = started?.profile === profile && started.conversation === conversationOf(key).conversation;
+	const cloudOffer = useCloudOffer(startedIt ? started : undefined);
 	const startedHere =
-		started?.profile === profile &&
-		started.conversation === conversationOf(key).conversation &&
+		startedIt &&
 		!(messages ?? []).some((message) =>
-			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
+			message.seq > started.seq && (!(started.accountNotice || started.placeNotice || cloudOffer) || message.author === snapshot.viewer),
 		);
 	const reset = startedHere ? startNoteReset(started) : undefined;
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
@@ -853,6 +855,7 @@ function DirectTimeline({
 					name={name}
 					agent={row.agent?.app}
 					notice={notice || undefined}
+					offer={cloudOffer}
 				/>
 			)}
 			{/* The box comes with the conversation: one that is not read has none,

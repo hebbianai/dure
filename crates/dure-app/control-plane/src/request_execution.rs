@@ -101,7 +101,7 @@ pub(super) fn policy_for(
         },
         // Where a start may run is asked of Git, GitHub and the provider, and
         // is answered as unknown after that long.
-        agent_start::CHOOSE_PLACE => RequestExecutionPolicy {
+        agent_start::CHOOSE_PLACE | agent_start::CLOUD_OFFER => RequestExecutionPolicy {
             response_deadline: request_deadline.saturating_add(agent_start::CHOOSE_PLACE_CHECKS),
             action: ResponseDeadlineAction::CancelOperation,
         },
@@ -236,9 +236,11 @@ mod tests {
     fn choosing_a_place_answers_before_its_request_ends() {
         let request = Duration::from_secs(20);
         let workflow = Duration::from_secs(180);
-        let choose = policy_for(agent_start::CHOOSE_PLACE, request, workflow);
-        assert!(choose.response_deadline > agent_start::CHOOSE_PLACE_CHECKS);
-        assert!(choose.response_deadline <= longest_response_deadline(request, workflow));
+        for operation in [agent_start::CHOOSE_PLACE, agent_start::CLOUD_OFFER] {
+            let choose = policy_for(operation, request, workflow);
+            assert!(choose.response_deadline > agent_start::CHOOSE_PLACE_CHECKS);
+            assert!(choose.response_deadline <= longest_response_deadline(request, workflow));
+        }
     }
 
     #[test]

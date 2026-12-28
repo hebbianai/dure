@@ -41,7 +41,10 @@ const places: Record<string, ChosenPlace> = {
  "place-unused": { kind: "here", why: { reason: "unused" } },
 };
 const chosenPlace = places[scene];
-const launch = scene.startsWith("account-") || chosenPlace !== undefined;
+// The question after a start that stayed here.
+const offer = { "place-busy": { repository: "sample/repository-with-a-long-name", also: false }, "place-also": { repository: "sample/repo", also: true } }[scene];
+const asksFor = scene === "place-also" ? "claude" as const : "codex" as const;
+const launch = scene.startsWith("account-") || chosenPlace !== undefined || offer !== undefined;
 const ids = launch ? ["target"] : scene === "reply" || scene === "phone" ? ["target", "other"] : [];
 const messages = (id: string) => [
  { id: `${id}-1`, conversation: `cnv-${id}`, seq: 1, author: "prn-person", body: t("onboarding.firstSteps.scene.note"), mentions: [], clientId: `start-${id}`, createdAtMs: Date.now() - 60000 },
@@ -76,9 +79,14 @@ bridge.invoke = async (command, args = {}) => {
  if (command === "dure_backend_route_assert") return route;
  if (command === "dure_backend_request") {
   if (args.operation === "agent_spawn.start") throw new Error("Capture never starts an agent");
+  if (args.operation === "agent_spawn.cloud_offer") return answer({ schemaVersion: 1, offer });
   if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Find slow tests" });
   if (args.operation === "provider_recovery.get") return answer({ schemaVersion: 1, providerId: "codex", policy: null, profiles: [{ schemaVersion: 1, providerId: "codex", referenceId: "codex-personal", credentialGeneration: "credential-1" }], logins: [{ credentialGeneration: "credential-1", signedIn: true }] });
   if (args.operation === "provider_catalog.read") return answer({ schemaVersion: 1, models: [] });
+ }
+ if (command === "app_caps" && offer) {
+  const capabilities = await original(command, args) as { features: string[] };
+  return { ...capabilities, features: [...capabilities.features, "cloud-use.declined-v1"] };
  }
  return original(command, args);
 };
@@ -113,7 +121,7 @@ if (launch) {
  useWorkNewStore.getState().setStarted({
   requestId: "start-target", agentId: "target", profile: "local", name: "find-slow-tests",
   conversation: "cnv-target", seq: 1, place: cloud ? cloudProvider("codex")!.name : "cedar",
-  ...(chosenPlace ? { placeNotice: { place: chosenPlace, provider: "codex" as const, account: "Work" } } : { accountNotice: describeLaunchAccount(first ? { reason: "first", leftPercent: 43, resetsAtMs: Date.now() + 21.5 * 3600_000 } : {
+  ...(offer ? { cloudOffer: { provider: asksFor, body: {} } } : chosenPlace ? { placeNotice: { place: chosenPlace, provider: "codex" as const, account: "Work" } } : { accountNotice: describeLaunchAccount(first ? { reason: "first", leftPercent: 43, resetsAtMs: Date.now() + 21.5 * 3600_000 } : {
    reason: "limit", limit: { window: switched ? "weekly" : "5h", ...(switched ? { scope: "Fable" } : {}), resetsAtMs: reset.getTime() },
    ...(fixed ? { alternative: "home" } : {}),
   }, selected, chosen, "codex", useStore.getState().accounts, undefined,

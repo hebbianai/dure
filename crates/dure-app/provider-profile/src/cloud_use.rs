@@ -13,7 +13,13 @@ const GRANTS: Grants = Grants {
     name: "the repositories that use the cloud when possible",
 };
 
-/// The person's yes for one GitHub repository.
+/// Where the person doesn't want to be asked.
+const DECLINED: Grants = Grants {
+    path: "cloud-use/declined.json",
+    name: "the repositories not to ask about for the cloud",
+};
+
+/// The person's answer for one GitHub repository.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudUseGrant {
@@ -35,25 +41,60 @@ pub fn cloud_use_grants(dure_home: &Path) -> Result<Vec<CloudUseGrant>, String> 
     GRANTS.read(dure_home)
 }
 
-/// The clouds the person said yes to for `repository`. What can't be read is
-/// no yes.
-#[must_use]
-pub fn cloud_use_allowed(dure_home: &Path, repository: &str) -> Vec<String> {
-    cloud_use_grants(dure_home)
-        .unwrap_or_default()
+fn clouds_of(grants: Vec<CloudUseGrant>, repository: &str) -> Vec<String> {
+    grants
         .into_iter()
         .find(|grant| same(&grant.repository, repository))
         .map(|grant| grant.clouds)
         .unwrap_or_default()
 }
 
-/// Records the person's yes, for these clouds and no other.
-pub fn allow_cloud_use(dure_home: &Path, grant: CloudUseGrant) -> Result<(), String> {
-    GRANTS.give(dure_home, grant)
+/// The clouds the person said yes to for `repository`. What can't be read is
+/// no yes.
+#[must_use]
+pub fn cloud_use_allowed(dure_home: &Path, repository: &str) -> Vec<String> {
+    clouds_of(cloud_use_grants(dure_home).unwrap_or_default(), repository)
 }
 
+/// The clouds that the person isn't asked about for `repository` again.
+pub fn cloud_use_declined(dure_home: &Path, repository: &str) -> Result<Vec<String>, String> {
+    Ok(clouds_of(DECLINED.read(dure_home)?, repository))
+}
+
+/// Adds the clouds of `answer` to those the same answer already names.
+fn add(answers: &Grants, dure_home: &Path, mut answer: CloudUseGrant) -> Result<(), String> {
+    let mut clouds = clouds_of(answers.read(dure_home)?, &answer.repository);
+    for cloud in answer.clouds {
+        if !clouds.contains(&cloud) {
+            clouds.push(cloud);
+        }
+    }
+    answer.clouds = clouds;
+    answers.give(dure_home, answer)
+}
+
+/// Records the person's yes, for these clouds beside those they said yes to
+/// before.
+pub fn allow_cloud_use(dure_home: &Path, grant: CloudUseGrant) -> Result<(), String> {
+    add(&GRANTS, dure_home, grant)
+}
+
+/// The person doesn't want to be asked about these clouds.
+pub fn decline_cloud_use(dure_home: &Path, answer: CloudUseGrant) -> Result<(), String> {
+    add(&DECLINED, dure_home, answer)
+}
+
+/// Turning it off is an answer too, so nothing asks to turn it on again.
 pub fn take_back_cloud_use(dure_home: &Path, repository: &str) -> Result<(), String> {
-    GRANTS.take_back::<CloudUseGrant>(dure_home, repository)
+    let given = cloud_use_grants(dure_home)?
+        .into_iter()
+        .find(|grant| same(&grant.repository, repository));
+    GRANTS.take_back::<CloudUseGrant>(dure_home, repository)?;
+    // It is off by now. Without this record the person is asked once more.
+    if let Some(grant) = given {
+        let _ = decline_cloud_use(dure_home, grant);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -80,8 +121,16 @@ mod tests {
         assert_eq!(clouds("sample/repo"), ["codex", "claude"]);
         // It says nothing about pushes, and a yes to pushes nothing about it.
         assert!(crate::cloud_push_grants(&home).unwrap().is_empty());
+        let declined = |repository| cloud_use_declined(&home, repository).unwrap();
+        decline_cloud_use(&home, grant("sample/other", &["claude"])).unwrap();
+        decline_cloud_use(&home, grant("sample/other", &["codex"])).unwrap();
+        assert_eq!(declined("sample/other"), ["claude", "codex"]);
+        assert!(clouds("sample/other").is_empty());
+        assert!(declined("sample/repo").is_empty());
         take_back_cloud_use(&home, "sample/repo").unwrap();
         assert!(clouds("sample/repo").is_empty());
+        // Nobody asks to turn on again what the person turned off.
+        assert_eq!(declined("sample/repo"), ["codex", "claude"]);
 
         allow_cloud_use(&home, grant("sample/repo", &["codex"])).unwrap();
         std::fs::write(GRANTS.path(&home), "{").unwrap();
