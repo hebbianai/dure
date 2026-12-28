@@ -24,10 +24,11 @@ use crate::{
     ProviderLaunchPermissionOverrideV1, ProviderRecoveryPolicyV1, ProviderRecoveryStore,
     QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1, QueuedStartRecordV1,
     QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
-    WorkflowSessionPrelaunchCommandV1, classify_queued_start_error, combine_queue_wait_reason,
-    parse_child_result_notify, project_queued_start_detail, project_queued_start_summary,
-    project_unreadable_queued_start_detail, project_unreadable_queued_start_summary,
-    provider_account_label, queue_id_for_key, unreadable_wait_reason, valid_agent_name,
+    WorkflowSessionPrelaunchCommandV1, agent_preview_title, classify_queued_start_error,
+    combine_queue_wait_reason, parse_child_result_notify, project_queued_start_detail,
+    project_queued_start_summary, project_unreadable_queued_start_detail,
+    project_unreadable_queued_start_summary, provider_account_label, queue_id_for_key,
+    unreadable_wait_reason, valid_agent_name,
 };
 
 /// Shared minimum gap for event-driven queue ticks, with a single coalesced
@@ -907,7 +908,7 @@ pub trait QueuedStartHost: Sync {
         &self,
         incoming: &QueueEnqueueBodyV1,
         core: &QueuedStartCoreV1,
-    ) -> Result<String, Self::Error>;
+    ) -> Result<(), Self::Error>;
 
     fn lookup_place<'a>(
         &'a self,
@@ -1130,7 +1131,8 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     }
     let core = QueuedStartCoreV1::parse(&incoming.start)
         .map_err(|err| host.map_error(QueueError::Invalid(err.refusal_message())))?;
-    let title = host.validate_enqueue(&incoming, &core)?;
+    host.validate_enqueue(&incoming, &core)?;
+    let title = agent_preview_title(core.name.as_deref(), &core.note);
     let project_name = host
         .lookup_place(&incoming.start)
         .await

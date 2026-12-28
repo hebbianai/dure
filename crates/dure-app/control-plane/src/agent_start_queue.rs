@@ -249,7 +249,7 @@ impl QueuedStartHost for QueueHost<'_> {
         &self,
         incoming: &da::QueueEnqueueBodyV1,
         core: &da::QueuedStartCoreV1,
-    ) -> Result<String, Self::Error> {
+    ) -> Result<(), Self::Error> {
         let bad = |m| self.map_error(da::QueueError::Invalid(m));
         let ex: Extras = serde_json::from_value(incoming.start.clone()).map_err(|_| bad(None))?;
         core.validate_for_enqueue(da::QueuedStartEnqueueFlags {
@@ -269,7 +269,7 @@ impl QueuedStartHost for QueueHost<'_> {
         if let Some(c) = &ex.parent_claim {
             c.validate()?;
         }
-        Ok(agent_start::preview_title(core.name.as_deref(), &core.note))
+        Ok(())
     }
 
     fn lookup_place<'a>(

@@ -1,12 +1,12 @@
 //! New keeps the person's first note in Work. The spawn journal delivers
 //! the prompt whether the person or another agent started the Run.
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentNameInputV1, AgentNamedByV1,
     AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
     AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, AgentTurnEffectStateV1,
+    agent_name_from_note as name_from_note, agent_title_from_note as title_from_note,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
@@ -109,72 +109,6 @@ fn nonce(backend: &str, key: &str) -> String {
     hash.update(b"\0");
     hash.update(key.as_bytes());
     format!("{:x}", hash.finalize())[..32].to_owned()
-}
-
-/// `name`, numbered after `separator` where another Agent has it.
-fn unoccupied(name: String, separator: char, occupied: &BTreeSet<String>) -> String {
-    if !occupied.contains(&name) {
-        return name;
-    }
-    for suffix in 2_u64.. {
-        let candidate = format!("{name}{separator}{suffix}");
-        if !occupied.contains(&candidate) {
-            return candidate;
-        }
-    }
-    unreachable!()
-}
-
-/// The same short, filesystem-safe name for every caller. Names consisting
-/// entirely of characters outside the existing slug contract use `agent`.
-fn name_from_note(note: &str, occupied: &BTreeSet<String>) -> String {
-    let mut name = note
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .take(4)
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>()
-        .join("-");
-    name.truncate(48);
-    name = name.trim_end_matches('-').to_owned();
-    if name.is_empty() {
-        name = "agent".into();
-    }
-    unoccupied(name, '-', occupied)
-}
-
-/// The most characters of a title, which leaves a name room for its number.
-const MAX_TITLE_CHARS: usize = 56;
-
-/// What an Agent nobody named is called: the whole words its task's first
-/// line begins with, without heading, list or quote marks. None where the task
-/// has no words.
-fn title_from_note(note: &str, occupied: &BTreeSet<String>) -> Option<AgentNameInputV1> {
-    let line = note
-        .lines()
-        .find(|line| line.contains(char::is_alphanumeric))?
-        .trim_start_matches(|c: char| c.is_whitespace() || "#>*-`".contains(c));
-    let mut title = String::new();
-    for word in line.split_whitespace() {
-        if !title.is_empty() {
-            if title.chars().count() + 1 + word.chars().count() > MAX_TITLE_CHARS {
-                break;
-            }
-            title.push(' ');
-        }
-        title.push_str(word);
-    }
-    let title = title.chars().take(MAX_TITLE_CHARS).collect();
-    AgentNameInputV1::new(&unoccupied(title, ' ', occupied)).ok()
-}
-
-pub(crate) fn preview_title(name: Option<&str>, note: &str) -> String {
-    if let Some(t) = name.and_then(|w| AgentNameInputV1::new(w).ok()) {
-        return t.as_str().to_owned();
-    }
-    let empty = BTreeSet::new();
-    title_from_note(note, &empty)
-        .map_or_else(|| name_from_note(note, &empty), |t| t.as_str().to_owned())
 }
 
 /// A draft can show what its Agent will be called without planning or launching
@@ -862,40 +796,6 @@ pub(crate) async fn add_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn names_use_the_note_and_skip_occupied_names() {
-        let occupied = BTreeSet::from([
-            "write-the-release-notes".into(),
-            "write-the-release-notes-2".into(),
-        ]);
-        assert_eq!(
-            name_from_note("Write the release notes, please", &occupied),
-            "write-the-release-notes-3"
-        );
-        assert_eq!(name_from_note(" !!! ", &BTreeSet::new()), "agent");
-    }
-
-    #[test]
-    fn a_title_is_the_first_line_in_whole_words() {
-        let occupied = BTreeSet::from(["release".into(), "release 2".into()]);
-        let title =
-            |note: &str| title_from_note(note, &occupied).map(|name| name.as_str().to_owned());
-        for (note, expected) in [
-            ("\n  Fix  the login page \nIt loops.", "Fix the login page"),
-            ("---\n## Fix the login page", "Fix the login page"),
-            ("[urgent] fix it", "[urgent] fix it"),
-            (
-                "Stop the login page from sending people who are signed in back",
-                "Stop the login page from sending people who are signed",
-            ),
-            ("로그인 화면을 고쳐 줘", "로그인 화면을 고쳐 줘"),
-            ("release", "release 3"),
-        ] {
-            assert_eq!(title(note).as_deref(), Some(expected), "{note}");
-        }
-        assert_eq!(title(&"a".repeat(80)), Some("a".repeat(56)));
-        assert_eq!(title(" \n !!! "), None);
-    }
 
     #[test]
     fn a_note_with_files_is_written_as_the_shared_attachment_contract_writes_it() {

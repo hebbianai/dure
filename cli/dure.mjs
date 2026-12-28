@@ -1896,7 +1896,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   if (opts.whenRoom) return (await import("./lib/run-queue.mjs")).runQueuedAgent(opts, { projectPath, providerId, worktree, executionProfile, runInterface, runParent, notify, runPrompt, idempotencyKey, backend, deadlineMs });
-  const { report, presentationProject, interactionFallback } = await collectAgentRun({
+  const { report, presentationProject, interactionFallback, recordedLocalParent } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
     newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
@@ -1949,17 +1949,14 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     }
   }
   const noProject = report.place?.kind === "no_project";
-  const registration = noProject ? undefined : await registerAgentRunInBackground({ report, profile: backend.profile,
-    projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
+  const destination = { report, profile: backend.profile, projectPath: presentationProject?.root ?? projectPath,
+    descriptor: loadServer(), localParent: recordedLocalParent };
+  const registration = noProject ? undefined : await registerAgentRunInBackground({ ...destination,
+    adoptRemote: presentationTarget.state === "headless" });
   let presentation;
   try {
-    presentation = await presentAgentRunRuntime({
-      report,
-      target: noProject ? { state: "headless", reason: "no_project" } : presentationTarget,
-      profile: backend.profile,
-      projectPath: presentationProject?.root ?? projectPath,
-      descriptor: loadServer(), workerColumnFloor: true,
-    });
+    presentation = await presentAgentRunRuntime({ ...destination, workerColumnFloor: true,
+      target: noProject ? { state: "headless", reason: "no_project" } : presentationTarget });
   } catch (error) {
     presentation = failedRunPresentation(error, { report, target: presentationTarget });
   }

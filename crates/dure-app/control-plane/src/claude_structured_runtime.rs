@@ -3015,6 +3015,11 @@ fn prepared_claude_environment(
         .filter(|(key, _)| !control_environment(key) && !outer_session.contains(*key))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
+    // The base was captured when the backend started, possibly before the install.
+    #[cfg(windows)]
+    if let Some(path) = hebbian_bounded_process::person_launch::search_path() {
+        environment.insert("PATH".into(), path.to_string_lossy().into_owned());
+    }
     for key in mutation.removals() {
         environment.remove(key);
     }
