@@ -149,7 +149,7 @@ import { type RowMenuItem, renderSessionRowMenu } from "./sessionRowMenu";
 import {
   type AttachFailures,
   type RowInfo,
-  readInfoContext,
+  infoKey, readInfoContext,
   sessionInfoFacts,
   sessionInfoText,
   withAttachFailure,
@@ -887,9 +887,9 @@ export function startApp(root: HTMLElement): () => void {
     // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) { home.landed(); chatOnly.listed(); }
-    if (state.rowInfo && (listed || "rowInfo" in next)) {
+    if (state.rowInfo && (listed || ("rowInfo" in next && !state.rowInfo.request))) {
       state.rowInfo = readInfoContext(state.rowInfo, listedRows(), ipc.hubAgentChatTimeline, (rowInfo) => {
-        if (state.rowInfo?.request === rowInfo.request) setState({ rowInfo });
+        if (state.rowInfo && state.rowInfo.request === rowInfo.request) setState({ rowInfo: { ...rowInfo, copied: state.rowInfo.copied } });
       });
     }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
@@ -2042,7 +2042,7 @@ export function startApp(root: HTMLElement): () => void {
    * with nothing behind it.
    */
   function rowMenu(open: RowMenu): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.key === open.key);
+    const row = listedRows().find((candidate) => infoKey(candidate) === open.key);
     if (!row) {
       queueMicrotask(() => setState({ rowMenu: undefined }));
       return undefined;
@@ -2095,7 +2095,7 @@ export function startApp(root: HTMLElement): () => void {
       icon: iconInfo,
       // One render that swaps the menu for the sheet, so nothing paints the
       // list bare in between.
-      run: () => setState({ rowMenu: undefined, rowInfo: { key: row.key } }),
+      run: () => setState({ rowMenu: undefined, rowInfo: { key: open.key } }),
     });
     const removeItem = removeAgentMenuItem(Object.values(state.hubSessions), row.sessionId, row.title,
       (target) => setState({ rowMenu: undefined, removeConfirm: target }));
@@ -2117,7 +2117,7 @@ export function startApp(root: HTMLElement): () => void {
    * closes once the row is gone.
    */
   function rowInfoSheet(open: RowInfo): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.key === open.key);
+    const row = listedRows().find((candidate) => infoKey(candidate) === open.key);
     if (!row) {
       queueMicrotask(() => setState({ rowInfo: undefined }));
       return undefined;
@@ -2393,9 +2393,9 @@ export function startApp(root: HTMLElement): () => void {
         },
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
-        hold: (row, anchor) => setState({ rowMenu: { key: row.key, anchor } }),
+        hold: (row, anchor) => setState({ rowMenu: { key: infoKey(row), anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
-        info: (row) => setState({ rowInfo: { key: row.key } }),
+        info: (row) => setState({ rowInfo: { key: infoKey(row) } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },

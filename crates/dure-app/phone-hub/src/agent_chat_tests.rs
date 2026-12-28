@@ -952,6 +952,161 @@ fn context_event(seq: i64, kind: &str, value: Value) -> Value {
     )
 }
 
+fn projection(binding: &Value, model: Option<&str>) -> Value {
+    let mut answer = json!({"schemaVersion":1, "state":"stable","receipt":{
+        "agentId":binding["agentId"],"providerId":binding["providerId"],
+        "authority":{"interactionProfile":"structured_protocol","binding":binding}
+    }});
+    if let Some(model) = model {
+        answer["receipt"]["model"] = json!(model);
+    }
+    answer
+}
+
+fn context_backend(
+    rows: Vec<Value>,
+    selection: impl Fn() -> Result<Value, BackendFailure> + Send + Sync + 'static,
+) -> Arc<Scripted> {
+    Scripted::new(move |operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"binding":binding()})),
+        "agent_runtime.projection.inspect" => {
+            assert_eq!(*body, json!({"schemaVersion":1, "agentId":"agent-1"}));
+            selection()
+        }
+        "agent_conversation.read" => {
+            let mut read = page(rows.len() > 60);
+            let start = rows
+                .len()
+                .saturating_sub(body["limit"].as_u64().unwrap() as usize);
+            read["page"]["rows"] = json!(&rows[start..]);
+            read["page"]["hasMore"] = json!(start > 0);
+            read["page"]["finalCursor"] = rows.last().unwrap()["cursor"].clone();
+            Ok(json!({"read":read}))
+        }
+        other => unreachable!("{other}"),
+    })
+}
+
+fn report(seq: i64) -> Value {
+    context_event(
+        seq,
+        "context_usage",
+        json!({"usedTokens":300000,"capacityTokens":1000000,"model":"claude-old"}),
+    )
+}
+
+#[test]
+fn context_usage_follows_a_pick_and_a_pick_back_without_any_new_row() {
+    let pick = Arc::new(Mutex::new("claude-old"));
+    let current = Arc::clone(&pick);
+    let backend = context_backend(vec![report(11)], move || {
+        Ok(projection(&binding(), Some(*current.lock().unwrap())))
+    });
+    let shown_now = || shown(read(&chats(&backend), "agent-1", None, Some(60))).context_usage;
+    assert_eq!(shown_now().unwrap().used_tokens, 300000);
+    *pick.lock().unwrap() = "claude-new";
+    assert_eq!(shown_now(), None);
+    *pick.lock().unwrap() = "claude-old";
+    assert!(shown_now().is_some());
+    assert_eq!(
+        backend.bodies_of("agent_runtime.projection.inspect").len(),
+        3
+    );
+}
+
+#[test]
+fn context_usage_resolves_an_alias_only_with_the_conversations_catalog() {
+    let catalog = context_event(
+        10,
+        "provider_catalog",
+        json!({"models":[
+            {"value":"sonnet","resolvedModel":"claude-new"},
+            {"value":"opus","resolvedModel":"claude-old"}
+        ]}),
+    );
+    for (alias, matches) in [("sonnet", false), ("opus", true), ("unknown", true)] {
+        let backend = context_backend(vec![catalog.clone(), report(11)], move || {
+            Ok(projection(&binding(), Some(alias)))
+        });
+        let page = shown(read(&chats(&backend), "agent-1", None, None));
+        assert_eq!(page.context_usage.is_some(), matches, "{alias}");
+    }
+}
+
+#[test]
+fn context_usage_needs_a_selection_read_only_after_finding_counts() {
+    let backend = context_backend(vec![report(11)], || Err(failure("unavailable")));
+    let get = |b: &Arc<Scripted>, before| {
+        shown(read(&chats(b), "agent-1", before, Some(60))).context_usage
+    };
+    assert_eq!(get(&backend, Some(12)), None);
+    assert!(
+        backend
+            .bodies_of("agent_runtime.projection.inspect")
+            .is_empty()
+    );
+    assert_eq!(get(&backend, None), None);
+    let wrong = context_backend(vec![report(11)], || {
+        let mut other = binding();
+        other["providerConversationRef"] = json!("different");
+        Ok(projection(&other, None))
+    });
+    assert_eq!(get(&wrong, None), None);
+    let missing = context_backend(
+        vec![row(11, json!({"type":"reasoning","text":"thinking"}))],
+        || unreachable!(),
+    );
+    assert_eq!(get(&missing, None), None);
+}
+
+#[test]
+fn context_usage_survives_resume_and_model_less_settings() {
+    for kind in ["turn_settings", "provider_session_initialized"] {
+        let rows = vec![
+            report(8),
+            row(
+                9,
+                json!({"type":"lifecycle","state":"session_exited","detail":null}),
+            ),
+            row(
+                10,
+                json!({"type":"lifecycle","state":"session_ready","detail":null}),
+            ),
+            context_event(11, kind, json!({"phase":"started","effort":"high"})),
+        ];
+        assert_ne!(context_on(rows, None), Value::Null);
+    }
+}
+
+#[test]
+fn context_usage_looks_past_the_phone_page_in_one_read_of_a_long_turn() {
+    let mut rows = vec![
+        report(1),
+        row(
+            2,
+            json!({"type":"lifecycle","state":"turn_started","detail":null}),
+        ),
+    ];
+    for call in 0..24 {
+        let seq = call * 3 + 3;
+        let tool = |state| {
+            json!({"type":"tool","tool_call_id":format!("tool-{call}"),
+            "name":"Read","state":state,"input":null,"output":null})
+        };
+        rows.push(row(seq, tool("running")));
+        rows.push(row(seq + 1, json!({"type":"tool_input","json_text":"{}"})));
+        rows.push(row(seq + 2, tool("completed")));
+    }
+    let backend = context_backend(rows, || Ok(projection(&binding(), None)));
+    let page = shown(read(&chats(&backend), "agent-1", None, Some(60)));
+    assert!(page.context_usage.is_some());
+    assert!(page.turn.is_some());
+    assert_eq!(page.older, Some(15));
+    assert_eq!(page.items.len(), 20);
+    assert_eq!(backend.bodies_of("agent_conversation.read").len(), 1);
+    assert_eq!(backend.body_of("agent_conversation.read")["limit"], 128);
+}
+
 fn context_on(rows: Vec<Value>, before: Option<u64>) -> Value {
     let timeline = shown(read(
         &chats(&backend_with_rows(rows, None)),
@@ -1059,11 +1214,56 @@ fn context_usage_cannot_borrow_a_model_from_a_previous_runtime() {
 }
 
 #[test]
+fn context_usage_finds_the_codex_model_before_a_summary_and_effort_only_row() {
+    for middle in ["conversation_summary", "turn_settings"] {
+        let backend = Scripted::new(move |operation, _| {
+            let mut current = binding();
+            current["providerId"] = json!("codex");
+            match operation {
+                "agent_conversation.inspect" => Ok(json!({"binding":current})),
+                "agent_runtime.projection.inspect" => Ok(projection(&current, Some("sol"))),
+                "agent_conversation.read" => {
+                    let mut read = page(false);
+                    read["page"]["binding"] = current;
+                    let codex = |seq, kind, value| {
+                        row(
+                            seq,
+                            json!({"type":"provider_evidence",
+                        "namespace":"provider.codex","kind":kind,"value":value}),
+                        )
+                    };
+                    read["page"]["rows"] = json!([
+                        codex(9, "turn_settings", json!({"phase":"ran","model":"sol"})),
+                        codex(10, middle, json!({"phase":"started","effort":"high"})),
+                        codex(
+                            11,
+                            "context_usage",
+                            json!({"usedTokens":2,"capacityTokens":5})
+                        )
+                    ]);
+                    Ok(json!({"read":read}))
+                }
+                other => unreachable!("{other}"),
+            }
+        });
+        assert!(
+            shown(read(&chats(&backend), "agent-1", None, None))
+                .context_usage
+                .is_some(),
+            "{middle}"
+        );
+    }
+}
+
+#[test]
 fn context_usage_requires_the_same_binding_and_a_known_codex_model() {
     let serve = |model: &'static str, changed: bool| {
         let backend = Scripted::new(move |operation, _| {
             let mut current = binding();
             current["providerId"] = json!("codex");
+            if operation == "agent_runtime.projection.inspect" {
+                return Ok(projection(&current, None));
+            }
             if operation == "agent_conversation.inspect" {
                 return Ok(json!({"binding": current}));
             }
@@ -1156,7 +1356,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
     );
     let read = backend.body_of("agent_conversation.read");
     assert_eq!(read["direction"], "tail");
-    assert_eq!(read["limit"], 50);
+    assert_eq!(read["limit"], MAX_AGENT_CHAT_ITEMS);
     assert_eq!(read["interactionSessionId"], "interaction-1");
 }
 
@@ -1284,6 +1484,7 @@ fn backend_with_page(
             });
             Ok(json!({"schemaVersion": 1, "read": read}))
         }
+        "agent_runtime.projection.inspect" => Ok(projection(&binding(), None)),
         other => unreachable!("{other}"),
     })
 }

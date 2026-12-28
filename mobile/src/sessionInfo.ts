@@ -18,8 +18,8 @@
 
 import { accountSummaryText } from "./accountSwitch";
 import { recoveryText } from "./agentRowText";
-import type { HubSessions, UnifiedRow } from "./allSessions";
-import { AGENT_CHAT_PAGE } from "./agentChat";
+import { agentKey, type HubSessions, type UnifiedRow } from "./allSessions";
+import { AGENT_CHAT_IDLE_POLL_MS, AGENT_CHAT_PAGE } from "./agentChat";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import { contextUsage, reportsContext } from "./contextUsage";
 import { t } from "./i18n";
@@ -87,10 +87,17 @@ export interface SessionInfoInput {
   readonly now: number;
 }
 
+/** The account is known even before the Host first lists this session
+ * and the row takes its held key. Keep the same identity for both sheets. */
+export function infoKey({ key, source }: UnifiedRow): string {
+  return source.kind === "hub" && source.account ? agentKey(source) : key;
+}
+
 export interface RowInfo {
   readonly key: string;
   readonly copied?: true;
-  readonly request?: { readonly observed: string };
+  readonly request?: { readonly route: string; readonly observed: string; readonly started: number };
+  readonly retry?: true;
   readonly context?: SessionInfoInput["context"];
 }
 
@@ -102,19 +109,30 @@ export function readInfoContext(
   read: typeof ipc.hubAgentChatTimeline,
   show: (info: RowInfo) => void,
 ): RowInfo {
-  const source = rows.find((row) => row.key === open.key)?.source;
+  const source = rows.find((row) => infoKey(row) === open.key)?.source;
   if (source?.kind !== "hub" || !source.reachable || !source.session.agent_chat || !reportsContext(source.session.provider_id)) {
-    return open.request ? { key: open.key } : open;
+    return open.request ? { key: open.key, copied: open.copied } : open;
   }
   const { session_id: agentId, box_id: boxId, provider_id, presentation } = source.session;
-  const observed = JSON.stringify([source.hubId, boxId, agentId, provider_id, presentation?.activityAt, presentation?.displayState]);
-  if (observed === open.request?.observed) return open;
-  const pending = { key: open.key, request: { observed } };
+  const route = JSON.stringify([source.hubId, boxId, agentId, provider_id]);
+  const observed = JSON.stringify([presentation?.activityAt, presentation?.displayState]);
+  const started = Date.now();
+  const same = open.request?.route === route;
+  // A model pick can leave activity unchanged. Recheck on a later listing
+  // at Chat's idle pace, without giving the sheet its own timer.
+  if (same && !open.retry && open.request?.observed === observed &&
+      started - open.request.started < AGENT_CHAT_IDLE_POLL_MS) return open;
+  const pending = {
+    key: open.key, copied: open.copied, request: { route, observed, started },
+    context: same ? open.context : undefined,
+  };
+  const failed = () => show({ ...pending, retry: true });
   void read(source.hubId, { boxId, agentId }, undefined, AGENT_CHAT_PAGE).then(({ outcome, timeline }) => {
-    if (outcome === "timeline" && timeline?.provider_id === provider_id && timeline.context_usage) {
-      show({ ...pending, context: { provider_id, context_usage: timeline.context_usage } });
-    }
-  }, () => {}); // The other facts stand even if the computer is unreachable.
+    if (outcome !== "timeline" || !timeline) return failed();
+    const context = timeline.provider_id === provider_id && timeline.context_usage
+      ? { provider_id, context_usage: timeline.context_usage } : undefined;
+    show({ ...pending, context });
+  }, failed);
   return pending;
 }
 
@@ -196,7 +214,7 @@ export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
  * was on the screen.
  */
 export function sessionInfoText(title: string, facts: readonly SessionInfoFact[]): string {
-  return [title, ...facts.map((fact) => `${fact.label}: ${fact.value}`)].join("\n");
+  return [title, ...facts.map(({ id, label, value }) => id === "context" ? `${label} · ${value}` : `${label}: ${value}`)].join("\n");
 }
 
 /**

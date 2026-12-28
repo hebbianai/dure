@@ -7851,6 +7851,124 @@ describe("세션 화면의 데스크탑 묶음", () => {
     }
   });
 
+  describe("context in Session info", () => {
+    const chat = (name: string, activityAt = 100): HubProbeSession => ({
+      ...remoteSession(), session_id: "same", session_name: name, workspace_id: "", session_class: "chat_owned",
+      provider_id: "codex", launch_program: null, box_id: "this-laptop", box_label: name, agent_chat: true,
+      presentation: { kind: "agent", activityAt, displayState: "working" },
+    });
+    const reading = (used?: number) => ({
+      outcome: "timeline" as const, timeline: {
+        provider_id: "codex", items: [], history_complete: true, latest: 1, pending: [], queued: [],
+        ...(used === undefined ? {} : { context_usage: { used_tokens: used, capacity_tokens: 100 } }),
+      },
+    });
+    const line = (root: HTMLElement) => root.querySelector('[data-fact="context"] dt')?.textContent;
+    const hold = async (root: HTMLElement, name: string) => {
+      await holdRow([...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) => node.textContent?.includes(name)));
+      await settle();
+    };
+    const info = async (root: HTMLElement) => {
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")].find((node) => node.textContent === t("sessionInfo.action"))!.click();
+      await settle();
+    };
+    const open = async () => {
+      pairedLaptop();
+      hubCatalogSessions = [chat("Ada")];
+      const root = await openAllSessions();
+      await hold(root, "Ada");
+      await info(root);
+      return root;
+    };
+
+    it("checks context on a later listing even when a model pick left activity unchanged", async () => {
+      const { ipc } = await import("./ipc");
+      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading());
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      expect(line(root)).toBe("Context: 62% used");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15_000);
+      onTestFinished(() => { clock.mockRestore(); });
+      await pullDown(root);
+      expect(line(root)).toBeUndefined();
+    });
+
+    it("holds the context and Copied through activity until an answer without counts", async () => {
+      const { ipc } = await import("./ipc");
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => { release = resolve; });
+      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValueOnce(reading(62))
+        .mockImplementation(async () => { await paused; return reading(); });
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      expect(line(root)).toBe("Context: 62% used");
+      pick(root, ".session-info__copy").click();
+      await settle();
+      hubCatalogSessions = [chat("Ada", 200)];
+      await pullDown(root);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(line(root)).toBe("Context: 62% used");
+      expect(pick(root, ".session-info__copy").textContent).toBe(t("복사됨"));
+      release();
+      await settle();
+      expect(line(root)).toBeUndefined();
+      expect(pick(root, ".session-info__copy").textContent).toBe(t("복사됨"));
+    });
+
+    it("retries a failed first context read on the next listing and ignores a reply after closing", async () => {
+      const { ipc } = await import("./ipc");
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => { release = resolve; });
+      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockRejectedValueOnce(new Error("offline"))
+        .mockImplementationOnce(async () => { await paused; return reading(85); })
+        .mockResolvedValue(reading(12));
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      expect(read).toHaveBeenCalledTimes(1);
+      await pullDown(root);
+      expect(read).toHaveBeenCalledTimes(2);
+      pick(root, ".session-info").click();
+      await settle();
+      await hold(root, "Ada");
+      await info(root);
+      expect(line(root)).toBe("Context: 12% used");
+      release();
+      await settle();
+      expect(line(root)).toBe("Context: 12% used");
+    });
+
+    it.each(["menu", "sheet"])("follows a Host key change in the %s and separates the same session ID", async (where) => {
+      const { ipc } = await import("./ipc");
+      const account = { user: "dev", host_key_fingerprints: ["build-key"] };
+      const host = { ...hubRow(), id: "SHA256:host", box_label: "Build", account };
+      const other = { ...host, id: "SHA256:other", box_label: "Other", account: { ...account, user: "other" } };
+      hubRows = [hubRow(), host, other];
+      let listed = false;
+      const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+        ...hubProbe(), id, agent_spawn: undefined,
+        boxes: id === HUB_ID ? [{ ...account, box_id: "build" }] : [],
+        sessions: id === HUB_ID ? [{ ...chat("Ada"), runs_on: "build" }]
+          : id === other.id ? [chat("Grace")] : listed ? [chat("Ada")] : [],
+      }));
+      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async (id) => reading(id === other.id ? 12 : 62));
+      onTestFinished(() => { probe.mockRestore(); read.mockRestore(); });
+      const root = await openAllSessions();
+      await hold(root, "Ada");
+      if (where === "sheet") await info(root);
+      listed = true;
+      await pullDown(root);
+      if (where === "menu") await info(root);
+      expect(line(root)).toBe("Context: 62% used");
+      expect(read).toHaveBeenLastCalledWith(host.id, { boxId: "this-laptop", agentId: "same" }, undefined, 60);
+      pick(root, ".session-info").click();
+      await settle();
+      await hold(root, "Grace");
+      await info(root);
+      expect(line(root)).toBe("Context: 12% used");
+      expect(read).toHaveBeenLastCalledWith(other.id, { boxId: "this-laptop", agentId: "same" }, undefined, 60);
+    });
+  });
+
   /** #227: two rows can share a title; the sheet names the session the way the computer does. */
   it("opens a session info sheet from the row menu and copies it", async () => {
     pairedLaptop();

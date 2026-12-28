@@ -675,7 +675,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   const applyStep = (step: AgentChatStep) => {
-    showContext(visible && step.kind === "show" ? step.timeline : undefined);
+    if (step.kind !== "wait") showContext(visible && step.kind === "show" ? step.timeline : undefined);
     if (step.kind === "fallback") {
       wait = undefined;
       fallback = step.fallback;

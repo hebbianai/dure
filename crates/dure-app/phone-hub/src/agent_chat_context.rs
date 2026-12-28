@@ -1,13 +1,25 @@
 //! Only the original tail can prove continuity. The phone's message rows
 //! omit evidence and coalesce tools, so their sequence gaps prove nothing.
 use dure_app::AgentTimelineLifecycleStateV1 as State;
-use dure_app::{AgentInteractionBindingV1, AgentTimelineItemBodyV1 as Body, AgentTimelinePageV1};
+use dure_app::{
+    AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1, AgentSpawnModelSelectionV1,
+    AgentTimelineItemBodyV1 as Body, AgentTimelinePageV1,
+};
 use dure_hub_protocol::agent_chat::AgentChatContextUsage;
 use serde_json::Value;
+
+pub(crate) const PROJECTION: &str = "agent_runtime.projection.inspect";
+
+#[derive(serde::Deserialize)]
+struct Selection {
+    authority: AgentRuntimeBindingAuthorityV1,
+    model: Option<AgentSpawnModelSelectionV1>,
+}
 
 pub(crate) fn context_usage(
     binding: &AgentInteractionBindingV1,
     page: &AgentTimelinePageV1,
+    inspect: impl FnOnce() -> Option<Value>,
 ) -> Option<AgentChatContextUsage> {
     let namespace = match binding.provider_id.as_str() {
         "claude" => "provider.claude",
@@ -20,11 +32,51 @@ pub(crate) fn context_usage(
         return None;
     }
 
+    // A pick between turns need not write a timeline row. Only inspect
+    // the selection once the original rows have proved a reading.
+    let (counts, model) = reading(page, namespace)?;
+    let mut projection = inspect()?;
+    if projection["state"] != "stable" {
+        return None;
+    }
+    let selection: Selection =
+        serde_json::from_value(projection.get_mut("receipt")?.take()).ok()?;
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: current } =
+        selection.authority
+    else {
+        return None;
+    };
+    if !binding.same_history_authority(&current) {
+        return None;
+    }
+    let Some(selected) = selection
+        .model
+        .as_ref()
+        .map(AgentSpawnModelSelectionV1::as_str)
+    else {
+        return Some(counts); // Provider default.
+    };
+    if selected == model {
+        return Some(counts);
+    }
+    // As on desktop, an unresolved Claude alias alone says nothing
+    // about which concrete model is running.
+    let matches = match resolved_model(page, namespace, selected) {
+        Some(resolved) => resolved == model,
+        None => binding.provider_id.as_str() == "claude" && !selected.starts_with("claude-"),
+    };
+    matches.then_some(counts)
+}
+
+fn reading<'a>(
+    page: &'a AgentTimelinePageV1,
+    namespace: &str,
+) -> Option<(AgentChatContextUsage, &'a str)> {
     let mut expected = page.final_cursor.sequence;
     let mut reported = None;
     let mut counts = None;
     for row in page.rows.iter().rev() {
-        if row.cursor.epoch != binding.timeline_epoch || row.cursor.sequence != expected {
+        if row.cursor.epoch != page.binding.timeline_epoch || row.cursor.sequence != expected {
             return None;
         }
         expected = expected.checked_sub(1)?;
@@ -41,12 +93,16 @@ pub(crate) fn context_usage(
             } => (namespace, kind.as_str(), value),
             _ => continue,
         };
-        if kind == "conversation_summary" {
+        if kind == "conversation_summary" && counts.is_none() {
             return None;
         }
         if source != namespace {
             continue;
         }
+        let model = value
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
         match kind {
             "context_usage" => {
                 // Never skip a broken report in favour of an older one.
@@ -63,6 +119,9 @@ pub(crate) fn context_usage(
                 }
             }
             "turn_settings" | "provider_session_initialized" => {
+                if model.is_none() {
+                    continue;
+                }
                 if counts.is_some()
                     && kind == "turn_settings"
                     && value.get("phase")?.as_str()? != "ran"
@@ -72,17 +131,41 @@ pub(crate) fn context_usage(
             }
             _ => continue,
         }
-        let model = value
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())?;
+        let model = model?;
         if reported.is_some_and(|later| later != model) {
             return None;
         }
-        if counts.is_some() {
-            return counts;
+        if let Some(counts) = counts {
+            return Some((counts, model));
         }
         reported = Some(model);
     }
     None
+}
+
+fn resolved_model<'a>(
+    page: &'a AgentTimelinePageV1,
+    provider: &str,
+    selected: &str,
+) -> Option<&'a str> {
+    let catalog = page
+        .rows
+        .iter()
+        .rev()
+        .find_map(|row| match &row.item.body {
+            Body::ProviderEvidence {
+                namespace,
+                kind,
+                value,
+            } if namespace == provider && kind == "provider_catalog" => Some(value),
+            _ => None,
+        })?;
+    catalog
+        .get("models")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry["value"] == selected)?
+        .get("resolvedModel")?
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
 }

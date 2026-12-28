@@ -239,12 +239,36 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelector(".toast")).toBeNull();
   });
 
-  it("removes an open context note when the next answer has no reading or cannot be read", async () => {
+  it("keeps context and Stop usable through a dropped read, then clears the ring on fallback", async () => {
+    vi.useFakeTimers();
+    const report = timeline({ turn: { turn_id: "turn-7" }, context_usage: { used_tokens: 85, capacity_tokens: 100 } });
+    const { container, options } = open({ activePollMs: 100, fetch: vi.fn()
+      .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce(new Error("lost connection"))
+      .mockRejectedValueOnce({ code: "agent_chat_desktop_outdated", message: "old" }) });
+    await flush();
+    const ring = container.querySelector<HTMLButtonElement>(".agent-chat__context")!;
+    const stop = container.querySelector<HTMLButtonElement>(".agent-chat__stop")!;
+    expect(stop.hidden).toBe(false);
+    ring.click();
+    const note = container.querySelector(".toast");
+    expect(note).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(container.querySelector(".agent-chat__context")).toBe(ring);
+    expect(container.querySelector(".toast")).toBe(note);
+    expect(stop.hidden).toBe(false);
+    stop.click();
+    await flush();
+    expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(container.querySelector(".agent-chat__context, .toast")).toBeNull();
+  });
+
+  it("removes an open context note when the next answer has no reading or requires fallback", async () => {
     vi.useFakeTimers();
     const report = timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } });
     const { container } = open({ idlePollMs: 100, fetch: vi.fn()
       .mockResolvedValueOnce(answer(report)).mockResolvedValueOnce(answer(timeline()))
-      .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce(new Error("lost connection")) });
+      .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce({ code: "conversation_version_unsupported", message: "new" }) });
     await flush();
     for (let i = 0; i < 2; i++) {
       container.querySelector<HTMLButtonElement>(".agent-chat__context")!.click();

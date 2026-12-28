@@ -416,6 +416,7 @@ struct Bound {
 /// The only operations a chat can ask for without write permission.
 enum ChatRead {
     Inspect,
+    Projection,
     Timeline,
     /// Only for a backend without `deliver_input`. It goes in 0.4.0.
     InspectInput,
@@ -455,6 +456,7 @@ impl Asked<'_> {
         let operation = match read {
             ChatRead::Inspect => "agent_conversation.inspect",
             ChatRead::Timeline => "agent_conversation.read",
+            ChatRead::Projection => super::agent_chat_context::PROJECTION,
             ChatRead::InspectInput => "agent_conversation.inspect_input",
         };
         let within = self.within()?;
@@ -817,23 +819,44 @@ impl AgentChatSink for BackendAgentChats {
             });
         let asked = self.asked();
         let read = asked.bound(agent_id).and_then(|bound| {
+            // One store read. Inspect the longer tail before taking just
+            // the requested rows for the phone and its paging cursor.
+            let look_back = before.is_none()
+                && matches!(bound.binding.provider_id.as_str(), "claude" | "codex");
+            let rows = if look_back {
+                MAX_AGENT_CHAT_ITEMS
+            } else {
+                limit
+            };
             asked
-                .page_and_stop(&bound, before, limit)
+                .page_and_stop(&bound, before, rows)
                 .map(|read| (bound, read))
         });
         match read {
-            Ok((bound, (page, cannot_stop))) => {
+            Ok((bound, (mut page, cannot_stop))) => {
+                let usage = if before.is_none() && bound.binding.agent_id.as_str() == agent_id {
+                    super::agent_chat_context::context_usage(&bound.binding, &page, || {
+                        asked
+                            .call(
+                                &bound.profile_id,
+                                ChatRead::Projection,
+                                json!({"schemaVersion":1,"agentId":agent_id}),
+                            )
+                            .ok()
+                    })
+                } else {
+                    None
+                };
+                if page.rows.len() > limit {
+                    page.rows.drain(..page.rows.len() - limit);
+                    page.has_more = true;
+                }
                 // Only the newest page holds the row that ends a prompt's
                 // wait; an older one could show a message as held after its
                 // agent took it up.
                 let held = match before {
                     None => waiting_prompts(&page.rows, page.active_turn.as_ref()),
                     Some(_) => BTreeSet::new(),
-                };
-                let usage = if before.is_none() && bound.binding.agent_id.as_str() == agent_id {
-                    super::agent_chat_context::context_usage(&bound.binding, &page)
-                } else {
-                    None
                 };
                 let mut timeline = project(&bound.binding, page, &held, shows_chat_diffs);
                 timeline.context_usage = usage;
