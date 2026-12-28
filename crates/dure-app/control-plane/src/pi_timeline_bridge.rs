@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +19,8 @@ use crate::managed_provider_connection::{
 };
 use crate::pi_session_client::{Entries, HistoryWindowBounds, PiSessionClient};
 use crate::provider_timeline_journal::{
-    ProviderTimelineJournal, evidence_value, now_ms, protocol_error, store_error,
+    LostStarts, ProviderTimelineJournal, accept_input, evidence_value, now_ms, protocol_error,
+    store_error,
 };
 use crate::provider_turn_boundary::TurnBoundary;
 use crate::provider_turn_settings::ProviderTurnSettings;
@@ -34,6 +35,9 @@ use projection::*;
 struct Projection {
     anchors: BTreeMap<AgentClientMessageIdV1, PromptAnchor>,
     active: Option<TurnContext>,
+    /// The prompts Pi has not answered, or whose answer was lost. Pi reports
+    /// no acceptance: it has the message once its session holds it.
+    unanswered: BTreeSet<AgentClientMessageIdV1>,
     /// The turn someone stopped last.
     stopped: Option<AgentClientMessageIdV1>,
     pending: BTreeMap<String, Value>,
@@ -113,6 +117,8 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
     let journal = ProviderTimelineJournal::new(service.clone(), binding).await?;
     let existing = journal.existing_rows().await?;
     let mut projection = Projection {
+        unanswered: LostStarts::new(&existing.rows)
+            .unanswered(&existing.rows, existing.active_turn.as_ref()),
         active: existing.active_turn.map(|turn| TurnContext {
             turn_id: turn.turn_id,
             client_message_id: turn.client_message_id,
@@ -240,6 +246,22 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
             NewestTurn::Settled
         };
         let mut history = project(&entries, &projection.anchors, newest)?;
+        let mut taken = projection
+            .unanswered
+            .iter()
+            .filter(|id| history.accepted.contains_key(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        // The newest turn of a lost start is this bridge's to end, as one it
+        // started itself.
+        if projection.active.is_none()
+            && let Some(id) = history.open_turn().filter(|id| taken.contains(id))
+        {
+            projection.active = projection
+                .anchors
+                .get(id)
+                .map(|anchor| anchor.context.clone());
+        }
         let meets_timeline = self.journal.holds_any(&history.items).await;
         let mut items = history.take_items(meets_timeline, projection.holds_turns)?;
         // A compaction before rows the timeline holds was stored by a version
@@ -254,8 +276,15 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         projection.holds_turns |= items.iter().any(|item| item.turn_id.is_some());
         self.journal.append_once(items).await?;
         if newest != NewestTurn::Running {
-            self.settle_active_turn(projection, &history, newest)
-                .await?;
+            taken.extend(
+                self.settle_active_turn(projection, &history, newest)
+                    .await?,
+            );
+        }
+        for id in taken {
+            if projection.unanswered.remove(&id) {
+                self.journal.commit(vec![accept_input(id)?]).await?;
+            }
         }
         let compacting = state.is_compacting
             && state.pending_ui.is_empty()
@@ -293,37 +322,50 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
     /// Releases the active turn once Pi runs it no more. Pi records every
     /// failed run as an error, so a turn it accepted and settled without any
     /// end in `history` was stopped, or ended the way Pi meant it to: a tool
-    /// can end its run.
+    /// can end its run. Returns the message Pi says it took.
     async fn settle_active_turn(
         &self,
         projection: &mut Projection,
         history: &ProjectedHistory,
         newest: NewestTurn,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<AgentClientMessageIdV1>, Error> {
         let Some(active) = projection.active.clone() else {
-            return Ok(());
+            return Ok(None);
         };
         if history.completed.contains(&active.client_message_id) {
             projection.active = None;
-            return Ok(());
+            return Ok(None);
         }
         if self.replies.starting() {
-            return Ok(());
+            return Ok(None);
         }
-        let status = self
-            .client
-            .rpc
-            .request(
-                "prompt_status",
-                json!({"clientMessageId":active.client_message_id}),
-            )
-            .await
-            .map_err(crate::pi_session_client::read_error)?;
-        let end = match status.get("status").and_then(Value::as_str) {
-            Some("rejected") => TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError),
-            Some("accepted") if newest == NewestTurn::Stopped => TurnBoundary::Canceled,
-            Some("accepted") => TurnBoundary::Completed,
-            _ => return Ok(()),
+        let ran_elsewhere = projection
+            .anchors
+            .get(&active.client_message_id)
+            .is_some_and(|anchor| anchor.runtime != self.binding.runtime);
+        let (end, took) = if ran_elsewhere {
+            // The Pi that took this prompt is gone and recorded no end.
+            let cut = AgentTurnFailureReasonV1::RuntimeReplaced;
+            (TurnBoundary::Failed(cut), true)
+        } else {
+            let status = self
+                .client
+                .rpc
+                .request(
+                    "prompt_status",
+                    json!({"clientMessageId":active.client_message_id}),
+                )
+                .await
+                .map_err(crate::pi_session_client::read_error)?;
+            match status.get("status").and_then(Value::as_str) {
+                Some("rejected") => (
+                    TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError),
+                    false,
+                ),
+                Some("accepted") if newest == NewestTurn::Stopped => (TurnBoundary::Canceled, true),
+                Some("accepted") => (TurnBoundary::Completed, true),
+                _ => return Ok(None),
+            }
         };
         if !history.accepted.contains_key(&active.client_message_id) {
             self.without_message(projection, &active).await?;
@@ -335,7 +377,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 .await?;
         }
         projection.active = None;
-        Ok(())
+        Ok(took.then_some(active.client_message_id))
     }
 
     async fn without_message(
@@ -543,6 +585,9 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 )?])
                 .await?;
             projection.active = Some(context.clone());
+            projection
+                .unanswered
+                .insert(context.client_message_id.clone());
             drop(projection);
             let result = self
                 .client
@@ -552,10 +597,20 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                     json!({"clientMessageId":intent.client_message_id,"message":intent.input}),
                 )
                 .await;
+            // A lost answer ends this connection: its successor reads the
+            // prompt from the timeline.
+            if result.is_ok() {
+                self.projection
+                    .lock()
+                    .await
+                    .unanswered
+                    .remove(&context.client_message_id);
+            }
             if let Err(lost) = &result
                 && !lost.unanswered
             {
                 let mut projection = self.projection.lock().await;
+                projection.unanswered.remove(&context.client_message_id);
                 if projection.active.as_ref() == Some(&context) {
                     self.without_message(&mut projection, &context).await?;
                     projection.active = None;

@@ -4,9 +4,11 @@ import {
 	ChatTurnFailureActions,
 	recoveryMoveText,
 	TurnFailureDetailLine,
+	UnconfirmedTurnAdvice,
 	useBoxedTurnFailure,
 	useChatRecoveryMove,
 	useLatestTurnFailure,
+	useSendUnconfirmedAgain,
 	useTurnRepairs,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { FailedTurnBox } from "@/components/agents/chat/FailedTurnBox";
@@ -54,7 +56,15 @@ export function TurnFooter({
 	const failure = actionable ? latest : failed;
 	const repairing = useTurnRepairs();
 	const repairs = actionable ? repairing : undefined;
-	const boxed = useBoxedTurnFailure(actionable && !repairs ? latest : undefined);
+	// A message nobody confirmed can be sent again also once the provider began
+	// a turn of its own: nothing else of this turn's is then the next step.
+	const again =
+		useSendUnconfirmedAgain(turn.clientMessageId) !== undefined &&
+		failed?.recoveries.includes("send_again") === true;
+	const boxed = useBoxedTurnFailure(
+		!repairs && (actionable || again) ? latest : undefined,
+		actionable,
+	);
 	const step = useCloudStep(
 		useContext(ChatCloudStepOwner),
 		actionable ? failure?.asks : undefined,
@@ -155,7 +165,7 @@ export function TurnFooter({
 					className={
 						failure?.atLimit
 							? "text-status-warn"
-							: turn.state === "failed" && actionable && !repairs
+							: turn.state === "failed" && actionable && !repairs && !failure?.unconfirmed
 								? "text-destructive"
 								: undefined
 					}
@@ -176,8 +186,8 @@ export function TurnFooter({
 			)}
 			{!boxed && !repairs && failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
 			{!boxed && moved}
-			{!boxed && !repairs && actionable && failure && (
-				<ChatTurnFailureActions failure={failure} />
+			{!boxed && !repairs && (actionable || again) && failure && (
+				<ChatTurnFailureActions failure={failure} clientMessageId={turn.clientMessageId} />
 			)}
 		</div>
 	);
@@ -203,11 +213,13 @@ export function TurnFooter({
 					text={t(boxed.copy, boxed.vars)}
 					atMs={boxed.failedAtMs}
 					atLimit={boxed.atLimit}
+					unconfirmed={boxed.unconfirmed}
 					inTranscript
 				>
 					<TurnFailureDetailLine failure={boxed} className="text-muted-foreground" />
+					<UnconfirmedTurnAdvice failure={boxed} clientMessageId={turn.clientMessageId} />
 					{moved}
-					<ChatTurnFailureActions failure={boxed} />
+					<ChatTurnFailureActions failure={boxed} clientMessageId={turn.clientMessageId} />
 				</FailedTurnBox>
 			</div>
 			{footer}

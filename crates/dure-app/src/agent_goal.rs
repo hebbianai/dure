@@ -10,6 +10,10 @@ use crate::{
 
 pub const AGENT_GOAL_SCHEMA_VERSION_V1: u16 = 1;
 
+/// Detail recorded when a goal's own turn did not start: its provider refused
+/// it, or nobody knows whether the provider has it.
+pub const AGENT_GOAL_START_UNCONFIRMED_DETAIL: &str = "agent_goal_start_unconfirmed";
+
 /// Detail recorded when an active goal is paused because its agent now runs
 /// in a terminal, where automatic goal continuation does not run.
 pub const AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL: &str =

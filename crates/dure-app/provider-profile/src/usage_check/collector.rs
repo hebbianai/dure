@@ -91,6 +91,9 @@ pub trait AccountUsageReader: Send + Sync + 'static {
     const CREDENTIAL_UNAVAILABLE: &'static str;
     /// Whether the person's own login, outside any Dure account, is read too.
     const READS_DEFAULT_LOGIN: bool = true;
+    /// Whether registered Dure accounts are read. Grok Build reads only the
+    /// person's default login (`~/.grok`), so registered folders are ignored.
+    const READS_REGISTERED_LOGINS: bool = true;
     /// The failure codes that mean the provider's service could not be
     /// reached, as when the network is down. They clear when it comes back.
     const UNREACHABLE: &'static [&'static str] = &[];
@@ -1059,13 +1062,15 @@ pub fn validate_accounts<R: AccountUsageReader>(
                 return Err("account_usage_default_login_unread".to_string());
             }
             (None, None) => Some(R::default_directory(dunce::simplified(Path::new(home)))),
-            (Some(credential_id), Some(directory)) => crate::resolve_account_profile_directory(
-                R::PROVIDER,
-                home,
-                credential_id,
-                directory,
-            )
-            .ok(),
+            (Some(credential_id), Some(directory)) if R::READS_REGISTERED_LOGINS => {
+                crate::resolve_account_profile_directory(
+                    R::PROVIDER,
+                    home,
+                    credential_id,
+                    directory,
+                )
+                .ok()
+            }
             _ => return Err("account_usage_invalid_credential_reference".to_string()),
         };
         validated.insert(
