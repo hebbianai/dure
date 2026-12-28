@@ -191,5 +191,16 @@ fn closing_a_forward_closes_its_port_and_ends_its_connections() {
         "the carried connection outlived its forward: {ended:?}"
     );
     let _ = open.shutdown(Shutdown::Both);
-    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, local)).is_err());
+    // Another test running beside this one may be given the freed port, so
+    // an answer there is fine as long as it isn't the echo server's.
+    if let Ok(mut reached) = TcpStream::connect((Ipv4Addr::LOCALHOST, local)) {
+        reached.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+        let _ = reached.write_all(b"ping");
+        let mut answer = [0u8; 4];
+        let read = reached.read_exact(&mut answer);
+        assert!(
+            read.is_err() || &answer != b"ping",
+            "the closed forward still reaches the server"
+        );
+    }
 }

@@ -65,7 +65,7 @@ account first with `dure runs switch-account`.
 
 Links in a child's answer are what the child says. What GitHub says comes from
 the backend, through its host's `gh` sign-in: `dure runs list` shows the state
-of the pull request on a child's own branch, or on one an agent in a terminal
+of the pull request on a child's own branch, or on one the agent
 claimed with `dure claim`, and, while it is open, its checks;
 `dure runs show` gives the link, the times and the failed checks. A merge on a
 claimed branch never removes an agent.

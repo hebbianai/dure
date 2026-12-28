@@ -149,7 +149,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 		entry.reading = true;
 		const target = { boxId: source.session.box_id, agentId: source.session.session_id };
 		const failed = entry.card.status.kind === "error";
-		void port.read(source.hubId, target, undefined, failed ? AGENT_CHAT_PAGE : 1).then(
+		void port.read(source.hubId, target, undefined, failed ? AGENT_CHAT_PAGE : 1, false).then(
 			(result) => {
 				if (disposed || entries.get(rowKey) !== entry) return;
 				entry.reading = false;
@@ -262,7 +262,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 			try {
 				// The person may have written since, here or at the computer: that
 				// message is not said again over the turn it started.
-				const { timeline: now } = await port.read(agent.hubId, agent.target, undefined, AGENT_CHAT_PAGE);
+				const { timeline: now } = await port.read(agent.hubId, agent.target, undefined, AGENT_CHAT_PAGE, false);
 				// Its computer can't say now, so nothing goes over what may run there.
 				if (!now) {
 					settle({ state: "failed", problem: actionError("send") });

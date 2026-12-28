@@ -18,7 +18,7 @@ use tempfile::TempDir;
 
 use super::forge::HeadPullRequestsFuture;
 use super::store::StoreFuture;
-use super::watch::tests::branch_run;
+use super::watch::branch_run;
 use super::*;
 
 pub(crate) const T0: i64 = 1_796_515_200_000; // 2026-12-06T00:00:00Z

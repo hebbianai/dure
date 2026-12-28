@@ -19,6 +19,7 @@ import type { AgentTurns } from "@/lib/agents/agentReadMarks";
 import { onlyPersonResolves } from "@/lib/agents/inputReason";
 import { leadAnswersUntil, waitsForPerson } from "@/lib/agents/needsPerson";
 import { agentRecoveryBackendProfileId, refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { createErrorUsageCheck } from "@/lib/agents/errorUsageCheck";
 import { runReportsToOf } from "@/lib/agents/relations/agentRelationFacts";
 import {
   type AgentDisplayState,
@@ -683,6 +684,7 @@ export function installAgentAttentionWatch(): () => void {
   let recheck: ReturnType<typeof setTimeout> | undefined;
   let baseline = true;
   let disposed = false;
+  const checkUsageAfterErrors = createErrorUsageCheck();
 
   const recompute = () => {
     if (disposed) return;
@@ -768,6 +770,8 @@ export function installAgentAttentionWatch(): () => void {
         ...(turnsChanged ? { turns: resolution.turns } : {}),
       });
     }
+    const { agents, projects, sessionAgentRuntimeState } = useStore.getState();
+    checkUsageAfterErrors(agents, projects, sessionAgentRuntimeState);
     if (resolution.faultsHeld.length > 0 && nowMs - faultsReadAtMs >= FAULT_READ_MS) {
       faultsReadAtMs = nowMs;
       readAgain(resolution.faultsHeld);

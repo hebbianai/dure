@@ -11,6 +11,7 @@ export const TEST_FILES = Object.freeze(["claude_*", "ssh_route"]);
 // against a provider's own program and a stand-in model, which the script beside
 // them brings.
 export const PROVIDER_TESTS = Object.freeze({
+  live_antigravity_: "scripts/qa/antigravity-provider-conformance.mjs",
   live_opencode_: "scripts/qa/opencode-provider-conformance.mjs",
   live_pi_: "scripts/qa/pi-provider-conformance.mjs",
 });

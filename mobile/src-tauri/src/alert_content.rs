@@ -196,6 +196,7 @@ fn chat_page(
         agent_id: row.session.session_id.clone(),
         before: None,
         limit: Some(8),
+        person_views: Some(false),
     };
     let answer =
         crate::hub_conversation::agent_chat_timeline_on_stream(&mut stream, &entry.token, request)
@@ -702,6 +703,7 @@ fn final_response(entry: &hub_store::HubEntry, row: &HubProbeSession) -> Option<
         session_id: row.session.session_id.clone(),
         limit: Some(0),
         after: None,
+        person_views: Some(false),
     };
     crate::hub_conversation::transcript_on_stream(&mut stream, &entry.token, request)
         .ok()?
@@ -1665,6 +1667,7 @@ pub(super) mod tests {
             agent_id,
             before: None,
             limit: Some(1..=8),
+            person_views: Some(false),
         } = asked.try_recv().expect("one bounded timeline read")
         else {
             panic!("expected the newest page of the Chat timeline");
@@ -2096,6 +2099,7 @@ pub(super) mod tests {
             agent_id,
             before: None,
             limit: Some(1..=8),
+            person_views: Some(false),
         } = asked.try_recv().expect("one bounded timeline read")
         else {
             panic!("expected the newest page of the Chat timeline");
@@ -2925,5 +2929,80 @@ pub(super) mod tests {
         assert!(after.iter().all(|(_, bytes)| !bytes
             .windows(canary.len())
             .any(|window| window == canary.as_bytes())));
+    }
+
+    #[test]
+    fn done_terminal_alert_reads_final_response_with_person_views_false() {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let mut session = entry("managed_1", Some("Fix the login"), presentation);
+        session.conversation = true;
+        let catalog = HubCatalog {
+            boxes: Vec::new(),
+            held_hosts: false,
+            hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
+            sessions: vec![session],
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
+        };
+        let answer = dure_hub_protocol::conversation::encode_transcript(
+            &dure_hub_protocol::conversation::HubConversationTranscriptResult::transcript(
+                dure_hub_protocol::conversation::TranscriptParts {
+                    provider: "claude".into(),
+                    conversation_id: "conv-1".into(),
+                    entries: Vec::new(),
+                    tools: Vec::new(),
+                    tool_results: Vec::new(),
+                    final_response: Some("All green.".into()),
+                    history_complete: true,
+                    cursor: dure_hub_protocol::conversation::ConversationCursor {
+                        terminal_epoch: "epoch-1".into(),
+                        conversation_id: "conv-1".into(),
+                        turn_completed_count: 1,
+                        turn_open: false,
+                        runtime_revision: 1,
+                        transcript: None,
+                    },
+                },
+                Some(0),
+            ),
+        )
+        .unwrap();
+        let (send, asked) = std::sync::mpsc::channel();
+        let (relay, hub, served) = serve(serde_json::to_value(catalog).unwrap(), 2, move |req| {
+            send.send(req).unwrap();
+            ("transcript".into(), answer.clone())
+        });
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, true);
+        let payload = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": "An agent finished its turn." }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "done", "hub": hub },
+        }))
+        .unwrap();
+        let text = read(&payload, root.path()).expect("named agent");
+        assert_eq!(text.body, "All green.");
+        assert!(matches!(
+            asked.try_recv().expect("transcript read"),
+            HubRequest::ConversationTranscriptV1 {
+                limit: Some(0),
+                after: None,
+                person_views: Some(false),
+                ..
+            }
+        ));
+        assert_eq!(served.join().unwrap(), ["catalog", "transcript"]);
     }
 }

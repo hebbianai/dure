@@ -1,7 +1,7 @@
 //! `service.<generation>.lock` in the backend root. The process that serves a
-//! generation holds its lock for as long as it runs, and the kernel lets go of
-//! it when that process ends, however it ends. A lock that no process holds
-//! therefore proves that no process serves that generation.
+//! generation holds its lock exclusively for as long as it runs. The kernel
+//! releases it when that process ends, however it ends. A shared lock therefore
+//! proves that no process serves that generation.
 
 use std::fs::{self, File};
 use std::io;
@@ -18,17 +18,11 @@ fn lock_path(root: &Path, generation: &str) -> PathBuf {
     root.join(format!("service.{generation}.lock"))
 }
 
-/// flock conflicts between open file descriptions, so this fails while any
-/// other open of the file, in this process or another, holds it.
-fn try_lock(lock: &File) -> Result<(), ControlPlaneError> {
-    fs2::FileExt::try_lock_exclusive(lock).map_err(|_| ControlPlaneError::GenerationRunning)
-}
-
 /// Takes `generation` for this process until the returned file is dropped;
-/// `GenerationRunning` while another process serves it.
+/// `GenerationRunning` while another process serves it or holds it stopped.
 pub(crate) fn acquire(root: &Path, generation: &str) -> Result<File, ControlPlaneError> {
     let lock = owner_file(&lock_path(root, generation))?;
-    try_lock(&lock)?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| ControlPlaneError::GenerationRunning)?;
     Ok(lock)
 }
 
@@ -43,7 +37,6 @@ pub(crate) fn hold_stopped(
     if !valid_generation(generation) {
         return Err(ControlPlaneError::Invalid("generation is invalid"));
     }
-    // For writing too, which a lock of one's own needs on NFS.
     let path = lock_path(root, generation);
     #[cfg(unix)]
     let opened = {
@@ -68,7 +61,8 @@ pub(crate) fn hold_stopped(
             "The generation lock must be a private file.",
         ));
     }
-    try_lock(&lock)?;
+    // Concurrent checks must not mistake one another for a running backend.
+    fs2::FileExt::try_lock_shared(&lock).map_err(|_| ControlPlaneError::GenerationRunning)?;
     Ok(Some(lock))
 }
 
@@ -141,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn a_generation_is_released_only_while_no_process_holds_it() {
+    fn a_generation_is_released_only_while_no_process_serves_it() {
         let root = tempfile::tempdir().unwrap();
         assert!(released(root.path(), GENERATION));
         assert!(hold_stopped(root.path(), GENERATION).unwrap().is_none());
@@ -160,6 +154,7 @@ mod tests {
         drop(serving);
         let held = once_let_go(|| hold_stopped(root.path(), GENERATION));
         assert!(held.is_some());
+        assert!(released(root.path(), GENERATION));
         assert!(matches!(
             acquire(root.path(), GENERATION),
             Err(ControlPlaneError::GenerationRunning)
