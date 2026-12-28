@@ -11,7 +11,7 @@ export const automations: Record<string, string> = {
 	"automations.active": "Agendada",
 	"automations.paused": "Pausada",
 	"automations.autoPause": "O Dure pausou o agendamento após três execuções sem progresso. {last}",
-	"automations.autoPause.when": "Pausado: {time}",
+	"automations.autoPause.when": "Em pausa: {time}",
 	"automations.autoPause.noTurn": "Na última, o trabalho não começou em 10 minutos.",
 	"automations.autoPause.signIn": "A última exigia login.",
 	"automations.autoPause.usageLimit": "A última atingiu o limite de uso.",
