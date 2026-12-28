@@ -65,6 +65,7 @@ export type AttachmentRecoveryHighWater =
 	| { readonly state: "waiting_for_seed" }
 	| {
 			readonly state: "waiting_for_progress";
+			readonly projection: "viewport" | "runtime";
 			readonly projectionRevision: bigint;
 	  };
 

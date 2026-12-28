@@ -4,6 +4,7 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HmuxSessionFailureError } from "@/lib/hmux/failure/sessionFailure";
 import { t } from "@/lib/i18n";
+import { systemNotify } from "@/lib/settings/notify";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { useStore } from "@/store";
 import {
@@ -28,6 +29,7 @@ import {
 } from "@/lib/workspace/performance/workspacePerformance";
 import {
 	hmuxPaneBinding as binding,
+	bellEventRecord,
 	closedRecord,
 	executionMarkerRecord,
 	inputReceiptRecord,
@@ -135,6 +137,8 @@ vi.mock("./TerminalCanvasRenderer", async () =>
 		await import("./structuredTerminalTestHarness")
 	).terminalCanvasRendererMockFactory(),
 );
+
+vi.mock("@/lib/settings/notify", () => ({ systemNotify: vi.fn() }));
 
 registerStructuredTerminalView(StructuredTerminalView);
 
@@ -2505,6 +2509,223 @@ describe("StructuredTerminalView resize transaction", () => {
 		});
 	});
 
+	describe("a state-only hidden pane", () => {
+		const stateOnly = {
+			stateRevision: "0",
+			throughOutputSeq: "8",
+			selectedCapabilities: [
+				"agent_runtime_state_only_v1",
+				"agent_runtime_state_v1",
+				"provider_conversation_identity_v1",
+			],
+		};
+		const paneHealthId = "desktop-a:agent:agent-a";
+		const json = (record: unknown) =>
+			new TextEncoder().encode(JSON.stringify(record));
+		const exit = json({
+			kind: "control",
+			body: { kind: "exit", payload: { exit_code: 3, reason: "complete" } },
+		});
+
+		const running = {
+			terminalEpoch: "terminal-a",
+			revision: "1",
+			observedThroughOutputSeq: "9",
+			lifecycle: "running",
+			activity: "working",
+			attention: "none",
+			source: "provider_event",
+			turnCompletedCount: "0",
+		};
+
+		async function hidePaintedPane() {
+			const props = {
+				paneHealthId,
+				onHmuxSessionExit: vi.fn(),
+				onProviderConversationIdentity: vi.fn(),
+			};
+			const { onRecords, resolveAttach } = installDeferredAttachMock(
+				3,
+				(index, request) => {
+					if (index === 2) return stateOnly;
+					request.onRecord(
+						viewportFrameRecord({ texts: ["last painted"] })
+							.buffer as ArrayBuffer,
+					);
+					return undefined;
+				},
+			);
+			const view = renderTerminalView(props);
+			await waitFor(() =>
+				expect(visibleTerminalText(view.container)).toContain("last painted"),
+			);
+			const show = () => {
+				mocks.workspaceActive = true;
+				view.rerender(terminalElement("session-a", props));
+			};
+			mocks.workspaceActive = false;
+			view.rerender(terminalElement("session-a", props));
+			await flushFrames();
+			expect(mocks.attach.mock.calls.map(([r]) => r.access)).toEqual([
+				"writer",
+				"hidden",
+			]);
+			expect(mocks.pullWaiters.get(structuredObserverId(2))).toHaveLength(1);
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
+			expect(visibleTerminalText(view.container)).toContain("last painted");
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+			return { view, onRecords, resolveAttach, show, ...props };
+		}
+
+		it("keeps the painted rows through state and identity until the new writer paints", async () => {
+			const {
+				view,
+				onRecords,
+				resolveAttach,
+				show,
+				onProviderConversationIdentity,
+			} = await hidePaintedPane();
+			await deliverRecord(
+				onRecords[1],
+				json({ kind: "agent_runtime_state", state: running }),
+			);
+			expect(mocks.setSessionAgentRuntimeState).toHaveBeenCalledWith(
+				"session-a",
+				running,
+			);
+			const identity = {
+				sessionId: "session-a",
+				workspaceId: "workspace-a",
+				runnerPrincipal: "runner",
+				runnerInstance: "instance",
+				channelEpoch: "7",
+				hostInstanceId: "host",
+				terminalEpoch: "terminal-a",
+				revision: "1",
+				observedThroughOutputSeq: "10",
+				providerId: "codex",
+				conversationId: "conversation",
+				source: "provider_event",
+			};
+			await deliverRecord(
+				onRecords[1],
+				json({ kind: "provider_conversation_identity", identity }),
+			);
+			expect(onProviderConversationIdentity).toHaveBeenCalledWith(
+				identity,
+				binding("session-a"),
+			);
+			show();
+			expect(mocks.detach).toHaveBeenCalledWith(structuredObserverId(2));
+			expect(mocks.attach.mock.calls[2][0].access).toBe("writer");
+			expect(visibleTerminalText(view.container)).toContain("last painted");
+			expect(mocks.send).not.toHaveBeenCalled();
+			await act(async () => {
+				onRecords[2](
+					viewportFrameRecord({ texts: ["latest output"], title: "latest title" })
+						.buffer as ArrayBuffer,
+				);
+				resolveAttach();
+			});
+			expect(visibleTerminalText(view.container)).toContain("latest output");
+			expect(mocks.setSessionTitle).toHaveBeenLastCalledWith(
+				"session-a",
+				"latest title",
+			);
+		});
+
+		it("ends without a final frame and leaves the last picture without a live cursor", async () => {
+			const { view, onRecords, onHmuxSessionExit, show } =
+				await hidePaintedPane();
+			await deliverRecord(onRecords[1], exit);
+			expect(onHmuxSessionExit).toHaveBeenCalledWith({
+				exitCode: 3,
+				reason: "complete",
+			});
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+			expect(visibleTerminalText(view.container)).toContain("last painted");
+			expect(
+				terminalViewport(view.container).querySelector<HTMLElement>(
+					"[data-terminal-cursor]",
+				)?.style.display,
+			).toBe("none");
+			expect(mocks.detach).toHaveBeenCalledWith(structuredObserverId(2));
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+
+			mocks.attach.mockRejectedValueOnce(
+				Object.assign(new Error("Provider has exited"), {
+					code: "hmux_session_exited",
+					retryDirective: "never",
+				}),
+			);
+			await act(async () => show());
+			expect(mocks.attach.mock.calls[2][0].access).toBe("writer");
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+			expect(visibleTerminalText(view.container)).toContain("last painted");
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+		});
+
+		it("observes an exit even when prewarmed without any screen", async () => {
+			mocks.workspaceActive = false;
+			const records = installAttachMock(() => stateOnly);
+			const onHmuxSessionExit = vi.fn();
+			const view = renderTerminalView({ paneHealthId, onHmuxSessionExit });
+			await flushFrames();
+			await deliverRecord(records[0], exit);
+			expect(onHmuxSessionExit).toHaveBeenCalledOnce();
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+			expect(mocks.send).not.toHaveBeenCalled();
+		});
+
+		it("recovers a prewarmed observer again after its runtime state advances", async () => {
+			mocks.workspaceActive = false;
+			const records = installAttachMock(() => stateOnly);
+			const onHmuxSessionExit = vi.fn();
+			const view = renderTerminalView({ paneHealthId, onHmuxSessionExit });
+			await flushFrames();
+			const close = closedRecord("hmux_transport_closed", "lost", "reconnect");
+			await deliverRecord(records[0], close);
+			await flushFrames();
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+			for (const revision of ["5", "6"]) {
+				await deliverRecord(
+					records[1],
+					json({
+						kind: "agent_runtime_state",
+						state: { ...running, revision },
+					}),
+				);
+			}
+			await deliverRecord(records[1], close);
+			await flushFrames();
+			expect(mocks.attach).toHaveBeenCalledTimes(3);
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+			// A successful handshake alone must not start an endless retry loop.
+			await deliverRecord(records[2], close);
+			expect(mocks.attach).toHaveBeenCalledTimes(3);
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("error");
+			expect(onHmuxSessionExit).not.toHaveBeenCalled();
+		});
+
+		it("recovers a closed carrier without treating the session as exited", async () => {
+			const { view, onRecords, resolveAttach, onHmuxSessionExit } =
+				await hidePaintedPane();
+			await deliverRecord(
+				onRecords[1],
+				closedRecord("hmux_transport_closed", "lost", "reconnect"),
+			);
+			expect(mocks.attach.mock.calls[2][0].access).toBe("hidden");
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+			await act(async () => resolveAttach(stateOnly));
+			expect(mocks.pullWaiters.get(structuredObserverId(3))).toHaveLength(1);
+			expect(onHmuxSessionExit).not.toHaveBeenCalled();
+			expect(visibleTerminalText(view.container)).toContain("last painted");
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+		});
+	});
+
 	it("delivers the Host exit receipt's code to the session-exit callback", async () => {
 		const onExit = vi.fn();
 		const onRecords = installAttachMock();
@@ -2562,6 +2783,39 @@ describe("StructuredTerminalView resize transaction", () => {
 				),
 			);
 		beforeEach(() => onExit.mockReset());
+
+		it("keeps shell alerts and the final picture even when a bell is newer", async () => {
+			mocks.workspaceActive = false;
+			const props = freeTerminal("hidden-bell");
+			const records = installAttachMock((_index, request) => {
+				request.onRecord(
+					viewportFrameRecord({ title: "build", throughEventId: 4n })
+						.buffer as ArrayBuffer,
+				);
+				return undefined;
+			});
+			const view = renderTerminalView(props);
+			await flushFrames();
+			expect(mocks.attach.mock.calls[0][0].access).toBe("alerts");
+			expect(mocks.setSessionTitle).toHaveBeenCalledWith(props.sessionId, "build");
+			await deliverRecord(records[0], bellEventRecord(5n, 3n));
+			expect(systemNotify).toHaveBeenCalledOnce();
+			await deliverViewportFrame(records[0], {
+				projectionRevision: 2n,
+				throughEventId: 4n,
+				texts: ["last line"],
+			});
+			await end(records[0]);
+			expect(onExit).toHaveBeenCalledWith({ exitCode: 3 });
+			expect(visibleTerminalText(view.container)).toContain("last line");
+			mocks.workspaceActive = true;
+			view.rerender(terminalElement(props.sessionId, props));
+			await waitFor(() =>
+				expect(onExit).toHaveBeenLastCalledWith({ exitCode: 3, repeated: true }),
+			);
+			expect(mocks.attach).toHaveBeenCalledOnce();
+			expect(visibleTerminalText(view.container)).toContain("last line");
+		});
 
 		it("shows once what it said last", async () => {
 			const props = freeTerminal("ended-hidden");
