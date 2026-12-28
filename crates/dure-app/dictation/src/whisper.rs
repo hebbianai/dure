@@ -18,10 +18,6 @@ impl WhisperEngine {
     pub const fn new(model: WhisperModel) -> Self {
         Self { model }
     }
-
-    pub const fn selected_model(self) -> WhisperModel {
-        self.model
-    }
 }
 
 /// More threads than this stop helping whisper.cpp and take the machine

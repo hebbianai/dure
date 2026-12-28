@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
 	describeDictationModelRow,
 	dictationModelMeta,
+	dictationModelSettingError,
 	hasActiveModelDownload,
 	hasInstalledActiveModel,
 } from "@/lib/dictation/dictationModels";
+import { t } from "@/lib/i18n";
 import type { DictationModelEntryWire, DictationModelsStateWire } from "@/lib/ipc/dictation";
 
 function entry(overrides: Partial<DictationModelEntryWire> & { id: string }): DictationModelEntryWire {
@@ -145,5 +147,17 @@ describe("dictationModels", () => {
 			stateKind: "not_downloaded",
 			actionKind: "download_and_use",
 		});
+	});
+
+	it("uses Settings-specific error text for missing files and save failures", () => {
+		expect(dictationModelSettingError("model_missing")).toBe(
+			t("settings.general.dictation.error.modelMissing"),
+		);
+		expect(dictationModelSettingError("model_choice_save_failed")).toBe(
+			t("settings.general.dictation.error.saveFailed"),
+		);
+		expect(dictationModelSettingError("model_corrupt")).toBe(
+			t("agents.chat.dictation.failure.corrupt"),
+		);
 	});
 });

@@ -219,4 +219,26 @@ describe("DictationModelSection", () => {
 		expect(screen.getByRole("alert").textContent).toBe(t("agents.chat.dictation.failure.unsupported"));
 		expect(screen.queryByRole("button")).toBeNull();
 	});
+
+	it("refreshes stale rows and shows Settings copy when a deleted model fails selection", async () => {
+		render(<DictationModelSection />);
+		await flush();
+
+		const smallRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-small-q5_1"]')!;
+		ipc.selectError = "model_missing";
+		ipc.state = {
+			...ipc.state!,
+			models: ipc.state!.models.map((model) =>
+				model.id === "whisper-small-q5_1" ? { ...model, installed: false } : model,
+			),
+		};
+
+		fireEvent.click(within(smallRow).getByRole("button", { name: t("settings.general.dictation.action.use") }));
+		await flush();
+
+		expect(screen.getByRole("alert").textContent).toBe(t("settings.general.dictation.error.modelMissing"));
+		expect(
+			within(smallRow).getByRole("button", { name: t("settings.general.dictation.action.downloadAndUse") }),
+		).toBeTruthy();
+	});
 });

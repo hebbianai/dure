@@ -30,12 +30,22 @@ export function useDictationModels(enabled = true): DictationModelsController {
 	const [pendingAction, setPendingAction] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const mounted = useRef(true);
+	const requestSeq = useRef(0);
+	const actionBusy = useRef(false);
+
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
 
 	const refresh = useCallback(async () => {
 		if (!enabled || !nativeDictation.available()) return;
+		const seq = ++requestSeq.current;
 		try {
 			const next = await dictationModels();
-			if (mounted.current && next && Array.isArray(next.models)) {
+			if (mounted.current && seq === requestSeq.current && next && Array.isArray(next.models)) {
 				setState(next);
 			}
 		} catch {
@@ -44,16 +54,11 @@ export function useDictationModels(enabled = true): DictationModelsController {
 	}, [enabled]);
 
 	useEffect(() => {
-		mounted.current = true;
 		if (!enabled || !nativeDictation.available()) return;
 		void refresh();
-		const stopListening = onDictationModelsChanged(() => {
+		return onDictationModelsChanged(() => {
 			void refresh();
 		});
-		return () => {
-			mounted.current = false;
-			stopListening();
-		};
 	}, [enabled, refresh]);
 
 	const downloading = hasActiveModelDownload(state);
@@ -65,25 +70,35 @@ export function useDictationModels(enabled = true): DictationModelsController {
 		return () => clearInterval(timer);
 	}, [enabled, downloading, refresh]);
 
-	const selectModel = useCallback(async (modelId: string) => {
-		setPendingAction(true);
-		setActionError(null);
-		try {
-			const next = await dictationModelSelect(modelId);
-			if (mounted.current && next && Array.isArray(next.models)) {
-				setState(next);
+	const selectModel = useCallback(
+		async (modelId: string) => {
+			if (actionBusy.current) return;
+			actionBusy.current = true;
+			setPendingAction(true);
+			setActionError(null);
+			const seq = ++requestSeq.current;
+			try {
+				const next = await dictationModelSelect(modelId);
+				if (mounted.current && seq === requestSeq.current && next && Array.isArray(next.models)) {
+					setState(next);
+				}
+			} catch (error) {
+				if (mounted.current) {
+					setActionError(typeof error === "string" ? error : "engine_failed");
+				}
+				await refresh();
+			} finally {
+				actionBusy.current = false;
+				if (mounted.current) setPendingAction(false);
 			}
-		} catch (error) {
-			if (mounted.current) {
-				setActionError(typeof error === "string" ? error : "engine_failed");
-			}
-		} finally {
-			if (mounted.current) setPendingAction(false);
-		}
-	}, []);
+		},
+		[refresh],
+	);
 
 	const downloadModel = useCallback(
 		async (modelId: string) => {
+			if (actionBusy.current) return;
+			actionBusy.current = true;
 			setPendingAction(true);
 			setActionError(null);
 			try {
@@ -93,7 +108,9 @@ export function useDictationModels(enabled = true): DictationModelsController {
 				if (mounted.current) {
 					setActionError(typeof error === "string" ? error : "model_download_failed");
 				}
+				await refresh();
 			} finally {
+				actionBusy.current = false;
 				if (mounted.current) setPendingAction(false);
 			}
 		},
@@ -101,6 +118,8 @@ export function useDictationModels(enabled = true): DictationModelsController {
 	);
 
 	const cancelDownload = useCallback(async () => {
+		if (actionBusy.current) return;
+		actionBusy.current = true;
 		setPendingAction(true);
 		setActionError(null);
 		try {
@@ -110,7 +129,9 @@ export function useDictationModels(enabled = true): DictationModelsController {
 			if (mounted.current) {
 				setActionError(typeof error === "string" ? error : "model_download_failed");
 			}
+			await refresh();
 		} finally {
+			actionBusy.current = false;
 			if (mounted.current) setPendingAction(false);
 		}
 	}, [refresh]);

@@ -1,4 +1,5 @@
-import { downloadPercent } from "@/lib/dictation/dictationText";
+import { dictationFailure, downloadPercent } from "@/lib/dictation/dictationText";
+import { t } from "@/lib/i18n";
 import type { DictationModelEntryWire, DictationModelsStateWire } from "@/lib/ipc/dictation";
 
 export interface DictationModelMeta {
@@ -52,8 +53,17 @@ export function hasActiveModelDownload(state: DictationModelsStateWire | null): 
 	return state?.models.some((model) => model.downloading) ?? false;
 }
 
-export function hasInstalledActiveModel(state: DictationModelsStateWire): boolean {
+export function hasInstalledActiveModel(
+	state: Pick<DictationModelsStateWire, "activeModelId" | "models">,
+): boolean {
 	return state.models.some((model) => model.id === state.activeModelId && model.installed);
+}
+
+/** Settings-specific failure wording (avoids composer-only microphone copy). */
+export function dictationModelSettingError(code: string): string {
+	if (code === "model_missing") return t("settings.general.dictation.error.modelMissing");
+	if (code === "model_choice_save_failed") return t("settings.general.dictation.error.saveFailed");
+	return dictationFailure(code).text;
 }
 
 /** Derives one row's state and available action from authoritative native state. */
@@ -63,7 +73,7 @@ export function describeDictationModelRow(
 ): DictationModelRowView {
 	const active = entry.id === state.activeModelId;
 	const anyDownloading = state.models.some((model) => model.downloading);
-	const installedActive = state.models.some((model) => model.id === state.activeModelId && model.installed);
+	const installedActive = hasInstalledActiveModel(state);
 	const percent = entry.downloading
 		? downloadPercent({ modelBytes: entry.bytes, receivedBytes: entry.receivedBytes })
 		: 0;
