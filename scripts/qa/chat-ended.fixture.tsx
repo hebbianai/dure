@@ -7,7 +7,9 @@
 // Chat once it ran that message, `told` a Chat whose provider Dure only
 // lost, once it ran Dure's notice of the cut, which holds the message,
 // `both` a Chat that ran two messages its provider ended on in one turn,
-// `toldBoth` a Chat that ran Dure's notice of the cut of such a turn, and
+// `toldBoth` a Chat that ran Dure's notice of the cut of such a turn,
+// `withdrawn` a Chat whose notice of such a cut Dure withdrew, as it could
+// not go on without a message its sender deleted (#5068), and
 // `stopped` a Chat whose person pressed Stop in the turn its provider ended on.
 // `unconfirmed` a message that joined a running turn and whose delivery Dure
 // could not confirm (#4301), `unconfirmedNext` the same once its person sent
@@ -249,6 +251,36 @@ const toldBoth = [
 	),
 	...both.slice(-2),
 ];
+// The sender of the second of three messages deleted it while Dure's notice
+// of the cut waited, and the store could not put the notice together again
+// (#5068): the notice left the queue unsent, and under each message that is
+// left the store says that its delivery could not be confirmed.
+const saysUnconfirmed = (sequence: number, message: string) =>
+	row(
+		sequence,
+		{
+			type: "error",
+			code: "agent_conversation_turn_unconfirmed",
+			message: DELIVERY_UNCONFIRMED_WORDS,
+		},
+		message,
+		"qa-turn",
+	);
+const withdrawn = [
+	...both.slice(0, 3),
+	row(
+		7,
+		{ type: "message", role: "user", markdown: "And send me the numbers." },
+		"qa-later",
+		"qa-turn",
+	),
+	both[4],
+	row(9, { type: "lifecycle", state: "session_ready", detail: null }),
+	row(10, { type: "queued_input", state: "queued" }, "qa-message-queued"),
+	row(11, { type: "queued_input", state: "canceled" }, "qa-message-queued"),
+	saysUnconfirmed(12, "qa-message"),
+	saysUnconfirmed(13, "qa-later"),
+];
 // The person pressed Stop in the turn, and the provider, frozen, never acted
 // on it. Dure kept the Stop, which draws nothing: the turn ends as stopped
 // when its runtime is replaced, and the message is not given again.
@@ -314,6 +346,7 @@ const SCENES: Record<string, AgentTimelineRowV1[]> = {
 	told,
 	both,
 	toldBoth,
+	withdrawn,
 	stopped,
 	unconfirmed,
 	unconfirmedNext,

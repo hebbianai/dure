@@ -1291,7 +1291,7 @@ async fn a_healthy_reading_drops_an_absence() {
 
 /// The Host of `name` healthy, reporting `conversation` for `provider` on the
 /// exact generation its checkpoint names.
-fn healthy_with_conversation(
+pub(crate) fn healthy_with_conversation(
     name: &str,
     provider: &str,
     conversation: &str,

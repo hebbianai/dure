@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::local_stream::PeerRefused;
+use crate::{ProfileTransport, SelectedProfile};
 
 /// An isolated request for which the transport could not open a connection.
 pub const BACKEND_NOT_CONNECTED: &str = "backend_transport_not_connected";
@@ -18,6 +19,10 @@ pub struct DureBackendTransportError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    /// The request's final newline never reached the SSH child. Only the
+    /// writer can establish this, including when the deadline interrupts it.
+    #[serde(skip)]
+    pub(crate) incomplete_ssh_write: bool,
 }
 
 impl DureBackendTransportError {
@@ -43,6 +48,7 @@ impl DureBackendTransportError {
             code: code.into(),
             message: message.into(),
             details: None,
+            incomplete_ssh_write: false,
         }
     }
 
@@ -85,6 +91,35 @@ impl DureBackendTransportError {
             .is_some_and(|details| details.get("routeCode").is_some())
     }
 
+    /// A native answer's SSH exchange failed without a receipt. The Host may
+    /// already have handed over the answers or typed the key. Only a clear
+    /// refusal before delivery leaves the original connection error.
+    pub fn unconfirmed_ssh_answer(
+        &self,
+        selected: &SelectedProfile,
+        operation: &str,
+    ) -> Option<Self> {
+        if matches!(selected.profile.transport, ProfileTransport::Ssh { .. })
+            && matches!(
+                operation,
+                "agent_runtime.native.answer_questions"
+                    | "agent_runtime.native.answer_question"
+                    | "agent_runtime.native.answer"
+            )
+            && !self.incomplete_ssh_write
+            && !self.of_route()
+            && !self.login_denied()
+            && self.code != BACKEND_REPLACED_CODE
+        {
+            Some(Self::new(
+                "agent_runtime_native_answer_unconfirmed",
+                &self.message,
+            ))
+        } else {
+            None
+        }
+    }
+
     /// The message for a log, a phone or another computer: of a route, only
     /// that it failed.
     pub fn message_without_route(&self) -> &str {
@@ -108,6 +143,7 @@ impl DureBackendTransportError {
             code: code.into(),
             message: message.into(),
             details,
+            incomplete_ssh_write: false,
         }
     }
 }

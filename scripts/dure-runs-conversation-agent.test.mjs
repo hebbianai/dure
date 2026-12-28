@@ -148,6 +148,20 @@ function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions
 const result = (report) => report.conversationResume;
 
 describe("resume --conversation keeps the Agent that has the conversation", () => {
+  it("refuses a superseded Agent even when the local session list misses the holder", async () => {
+    const f = fixture();
+    f.runtime.supersededBy = { agentId: "current", name: "New lead" };
+    for (const flags of [[], ["--confirm-restart"]]) {
+      const report = await f.resume("--agent", "lead", ...flags);
+      expect(result(report)).toMatchObject({ ok: false, supersededBy: f.runtime.supersededBy,
+        error: { code: "conversation_session_running" } });
+      expect(formatRunsCommand(report)).toContain("New lead [current]");
+      expect(formatRunsCommand(report)).not.toContain("--confirm-restart");
+      expect(JSON.stringify(report)).not.toContain("--confirm-restart");
+    }
+    expect(f.changes()).toEqual([]);
+  });
+
   it("gives an ended Agent a new session on the account asked for, and only if it has ended", async () => {
     const f = fixture();
     const preview = await f.resume("--account", "acc-2");

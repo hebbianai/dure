@@ -407,3 +407,28 @@
   font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
   text-align: center;
 }
+
+/* Keep each part whole. On its own line the caption fills the width
+   and the separator in the column gap falls outside the line. */
+.agent-chat-screen__machine:has(.agent-chat-screen__context) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 0.8em;
+  overflow: hidden;
+}
+
+.agent-chat-screen__context {
+  position: relative;
+  flex: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--status-warn);
+}
+
+.agent-chat-screen__context > span {
+  position: absolute;
+  inset-inline-end: 100%;
+  width: 0.8em;
+  color: var(--muted-foreground);
+}

@@ -6,6 +6,7 @@ mod brief_submit;
 mod canonical_snapshot;
 mod causal_reports;
 mod choice_keys;
+mod cli_editors;
 mod cold_history;
 mod cold_history_journal;
 mod command_bridge_markers;
@@ -32,6 +33,7 @@ mod provider_prompt;
 mod queued_turn;
 mod reported_prompt;
 mod start_hold;
+mod startup_editors;
 mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
@@ -67,7 +69,7 @@ pub use execution_location::ExecutionLocationObservation;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
-pub use left_message::DeferredPaste;
+pub use left_message::{DeferredPaste, PastePadding, SenderEditor};
 pub use process_load::ProcessLoadObservation;
 pub use program_status::ProgramStatusAdapter;
 pub use provider_prompt::{
@@ -679,6 +681,8 @@ pub struct TerminalReplay {
     // The last message a sender submitted, while its Enter may have left it on
     // the line. See `left_message`.
     sent_message: Option<left_message::SentMessage>,
+    // Outlives the sender hold. A stalled program may still read this paste.
+    unseen_paste: Option<left_message::UnseenPaste>,
     person_enter: Option<person_enter::PersonEnter>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
@@ -1105,6 +1109,7 @@ impl TerminalReplay {
             pending_controller_input: PendingControllerInput::None,
             submit_note: None,
             sent_message: None,
+            unseen_paste: None,
             person_enter: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
@@ -1435,6 +1440,9 @@ impl TerminalReplay {
         {
             self.program_status.seen_without_agent(current_until);
         }
+        if self.current_agent_provider() != observation.agent {
+            self.line_view.startup = Default::default();
+        }
         self.launch_requires_editor = observation.requires_editor;
         self.agent_identity = Some(projection);
         Ok(changed)
@@ -1684,8 +1692,9 @@ impl TerminalReplay {
         // attempt. Nor does a prompt go in before the program has taken the
         // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
-            && !target.is_fresh()
-            && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))
+            && (self.sender_editor_pending()
+                || (!target.is_fresh()
+                    && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))))
         {
             return AgentPromptAdmission::Pending;
         }
@@ -1828,10 +1837,19 @@ impl TerminalReplay {
     /// question to trust its folder. An Enter that answered such a question
     /// counts as work until its lease ends. Once the agent may be in another
     /// conversation, only the provider's report says which
-    /// (`launch_conversation_in_doubt`). A fresh brief uses its own start
-    /// check above.
+    /// (`launch_conversation_in_doubt`). A resumed Cline can start without
+    /// hooks. Its one process-observed brief also needs the empty editor
+    /// checked above, the named process and the normal runtime admission.
     fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
-        !target.is_fresh() && self.rests_before_its_first_report()
+        if target.is_fresh() {
+            return target.expected_provider_id() == Some(AgentProvider::Cline.as_str())
+                && !self.launch_conversation_in_doubt
+                && self.current_agent_provider() == Some(AgentProvider::Cline)
+                && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                    runtime.source == AgentRuntimeStateSource::ProcessLifecycle
+                });
+        }
+        self.rests_before_its_first_report()
     }
 
     /// Whether the program says that it rests at its prompt while the provider
@@ -2000,6 +2018,7 @@ impl TerminalReplay {
                 }
                 let queued = self.take_queued_prompts(&report);
                 self.settle_turn_end(report, counts_turn, queued, now);
+                self.line_view.startup.started = true;
                 let released = acknowledges_input && self.acknowledge_provider_report(true, true);
                 // A completed turn is past any question or approval it
                 // asked, and any confirmation. Its projected gate ends when
@@ -2194,6 +2213,9 @@ impl TerminalReplay {
         }
         if delivered {
             self.remember_report_causality(&report);
+            // Even a turn that cannot acknowledge newer input proves the
+            // provider is past startup.
+            self.line_view.startup.started |= reports_turn;
         }
         self.remember_turn_end(&report);
         // Where the program shows the provider's prompts, it decides. Else a
@@ -2304,7 +2326,7 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
-        if self.is_gemini() {
+        if self.is_gemini() || self.starting_editor().is_some() {
             self.follow_startup_editor(now);
         }
         self.settle_sent_message(now);
@@ -2455,6 +2477,7 @@ impl TerminalReplay {
         let previous_limit_behind_prompt = self.limit_behind_prompt.clone();
         let previous_agent_runtime_changed_at = self.agent_runtime_changed_at;
         let previous_controller_input = self.pending_controller_input;
+        let previous_unseen_paste = self.unseen_paste;
         let previous_person_enter = self.person_enter.clone();
         let previous_interrupt_requested = self.interrupt_requested;
         let previous_compaction = self.compaction;
@@ -2504,6 +2527,7 @@ impl TerminalReplay {
             self.limit_behind_prompt = previous_limit_behind_prompt;
             self.agent_runtime_changed_at = previous_agent_runtime_changed_at;
             self.pending_controller_input = previous_controller_input;
+            self.unseen_paste = previous_unseen_paste;
             self.person_enter = previous_person_enter;
             self.interrupt_requested = previous_interrupt_requested;
             self.compaction = previous_compaction;
@@ -2764,9 +2788,11 @@ impl TerminalReplay {
             self.program_status.clear();
             self.line_view.agent_exited();
             self.sent_message = None;
+            self.unseen_paste = None;
             self.forget_queued_prompts();
             self.turn_origin.clear_current();
         } else if agent_started {
+            self.line_view.startup = Default::default();
             if restarted_from_exit {
                 self.forget_exited_agents_brief();
             }

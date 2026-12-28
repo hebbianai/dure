@@ -1899,7 +1899,7 @@ impl<'a> WindowsInput<'a> {
             // with a dialog. Once it publishes, deferred_enter rechecks the
             // complete frame, dialog and settled label. Qwen can redraw
             // the spinner every 80 ms without changing the editor.
-            let read = if prepared.awaiting_editor() {
+            let read = if prepared.awaiting_editor() || prepared.needs_sender_editor(&host) {
                 if self.output_pending.load(Ordering::Acquire) {
                     ProgramStatusRead::Unsettled
                 } else {

@@ -90,7 +90,7 @@ impl TerminalReplay {
     /// and a draft-guarded write wait. Ordinary input still reaches it, and
     /// what the person's keys do to their line is read as without the menu.
     pub(super) fn dialog_holds_keys(&self) -> bool {
-        self.terminal_dialog_open() || self.menu_open()
+        self.terminal_dialog_open() || self.menu_open() || self.editor_choice()
     }
 
     /// The rows below the prompt's bottom rule (or all visible rows when a

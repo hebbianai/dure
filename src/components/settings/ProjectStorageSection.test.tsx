@@ -7,12 +7,21 @@ const mocks = vi.hoisted(() => ({
 	scan: vi.fn(),
 	inspect: vi.fn(),
 	reclaim: vi.fn(),
+	readAutoRemove: vi.fn(),
+	setAutoRemove: vi.fn(),
+	dismissAutoRemoveOffer: vi.fn(),
 	openSettingsPage: vi.fn(),
 }));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	scanReclaimableWorktrees: (path: string) => mocks.scan(path),
 	inspectCheckoutStorage: (path: string) => mocks.inspect(path),
+	readWorktreeAutoRemove: (paths: readonly string[]) =>
+		mocks.readAutoRemove(paths),
+	setWorktreeAutoRemove: (path: string, enabled: boolean) =>
+		mocks.setAutoRemove(path, enabled),
+	dismissWorktreeAutoRemoveOffer: (path: string) =>
+		mocks.dismissAutoRemoveOffer(path),
 	reclaimWorktrees: (
 		path: string,
 		instances: unknown[],
@@ -92,6 +101,13 @@ function storageOf(scan: ScanFixture) {
 
 beforeEach(() => {
 	setLang("en");
+	mocks.readAutoRemove.mockImplementation((paths: readonly string[]) =>
+		Promise.resolve(
+			Object.fromEntries(
+				paths.map((path) => [path, { enabled: false, offerDismissed: true }]),
+			),
+		),
+	);
 	useStore.setState({
 		projects: [
 			{ id: "app", name: "app", path: "/work/app", kind: "local", isRepo: true },
@@ -106,6 +122,9 @@ afterEach(() => {
 	mocks.scan.mockReset();
 	mocks.inspect.mockReset();
 	mocks.reclaim.mockReset();
+	mocks.readAutoRemove.mockReset();
+	mocks.setAutoRemove.mockReset();
+	mocks.dismissAutoRemoveOffer.mockReset();
 	mocks.openSettingsPage.mockReset();
 	useStore.setState({ projects: [] });
 	setLang("ko");
@@ -334,6 +353,66 @@ describe("ProjectStorageSection", () => {
 			await screen.findByText(
 				"agent/local-env stayed: its ignored files changed after you confirmed.",
 			),
+		).toBeTruthy();
+	});
+
+	it("offers auto-remove once above the threshold, toggles per project, and shows quiet history", async () => {
+		const bigScan: ScanFixture = {
+			repositoryPath: "/work/app",
+			checkouts: [
+				{
+					instance: instance("big"),
+					branch: "agent/big",
+					hold: null,
+					sizeBytes: 12 * GIB,
+				},
+			],
+		};
+		mocks.inspect.mockResolvedValue(storageOf(bigScan));
+		mocks.readAutoRemove.mockResolvedValue({
+			"/work/app": {
+				enabled: false,
+				offerDismissed: false,
+			},
+		});
+		mocks.dismissAutoRemoveOffer.mockResolvedValue({
+			enabled: false,
+			offerDismissed: true,
+		});
+		mocks.setAutoRemove.mockResolvedValue({
+			enabled: true,
+			offerDismissed: true,
+			lastRemoved: {
+				removedCount: 3,
+				freedBytes: 480 * MIB,
+				removedAtMs: Date.now() - 60 * 60 * 1000,
+			},
+		});
+
+		render(<ProjectStorageSection />);
+		expect(
+			await screen.findByText("1 finished worktree takes 12GB."),
+		).toBeTruthy();
+
+		// Dismissing hides the one-time offer fact line without enabling the switch.
+		fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+		await waitFor(() => {
+			expect(mocks.dismissAutoRemoveOffer).toHaveBeenCalledWith("/work/app");
+		});
+		expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+		expect(screen.queryByText("1 finished worktree takes 12GB.")).toBeNull();
+
+		// Turning on via the per-project switch updates state and displays the quiet history line.
+		const toggle = screen.getByRole("switch", {
+			name: "Remove finished worktrees",
+		});
+		expect(toggle.getAttribute("aria-checked")).toBe("false");
+		fireEvent.click(toggle);
+		await waitFor(() => {
+			expect(mocks.setAutoRemove).toHaveBeenCalledWith("/work/app", true);
+		});
+		expect(
+			await screen.findByText(/Removed 3 worktrees \(480MB\) automatically at /),
 		).toBeTruthy();
 	});
 

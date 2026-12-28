@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
 	defaults: vi.fn(),
 	open: vi.fn(),
 }));
+vi.mock("@/lib/ipc", async (original) => ({
+	...(await original<typeof import("@/lib/ipc")>()),
+	sshExecOnce: async () => ({ code: 0, stdout: "", stderr: "" }),
+}));
 vi.mock("@/lib/agents/agentRegistration", () => ({ addAgent: mocks.add }));
 vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
 	ensureRemoteManagedAgentRuntime: mocks.ensure,
