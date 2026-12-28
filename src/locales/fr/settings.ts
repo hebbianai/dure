@@ -1162,4 +1162,12 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.hold.ignoredFilesMore": "Fichiers ignorés : {files} et {count} de plus",
 	"settings.storage.worktrees.hold.ignoredFilesFallback": "Fichiers ignorés",
 	"settings.storage.worktrees.hold.unavailable": "Vérification impossible",
+	"settings.storage.worktrees.autoRemove.label": "Supprimer les worktrees terminés",
+	"settings.storage.worktrees.autoRemove.desc": "Supprime les worktrees propres et fusionnés un jour après leur dernière utilisation. Les branches, commits et fichiers ignorés sont conservés.",
+	"settings.storage.worktrees.autoRemove.offerOne": "1 worktree terminé occupe {size}. Supprimer automatiquement ceux fusionnés un jour après leur dernière utilisation ?",
+	"settings.storage.worktrees.autoRemove.offerMany": "{count} worktrees terminés occupent {size}. Supprimer automatiquement ceux fusionnés un jour après leur dernière utilisation ?",
+	"settings.storage.worktrees.autoRemove.turnOn": "Activer",
+	"settings.storage.worktrees.autoRemove.notNow": "Plus tard",
+	"settings.storage.worktrees.autoRemove.lastRemovedOne": "1 worktree supprimé automatiquement ({size}) · {when}",
+	"settings.storage.worktrees.autoRemove.lastRemovedMany": "{count} worktrees supprimés automatiquement ({size}) · {when}",
 };

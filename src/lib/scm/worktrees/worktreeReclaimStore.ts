@@ -9,9 +9,12 @@
 // this only remembers its latest answers for the window.
 
 import {
+	dismissWorktreeAutoRemoveOffer,
 	inspectCheckoutStorage,
+	readWorktreeAutoRemove,
 	reclaimWorktrees,
 	scanReclaimableWorktrees,
+	setWorktreeAutoRemove,
 } from "@/lib/ipc";
 import { createValueStore } from "@/lib/state/broadcast";
 import { useStore } from "@/store";
@@ -22,6 +25,7 @@ import {
 	removableBytes,
 	removableWorktrees,
 	summarizeWorktreeReclaim,
+	type WorktreeAutoRemoveProjectState,
 	type WorktreeReclaimScan,
 	type WorktreeReclaimSummary,
 } from "@/lib/scm/worktrees/worktreeReclaim";
@@ -60,6 +64,11 @@ export interface LowDiskSpace {
 export interface WorktreeReclaimState {
 	/** Keyed by the project's registered local path. */
 	projects: Readonly<Record<string, ProjectWorktreeReclaim>>;
+	/** Per-project automatic finished-worktree removal preferences and quiet
+	 *  last-removed summaries, keyed by registered local path (#4806). */
+	autoRemove: Readonly<Record<string, WorktreeAutoRemoveProjectState>>;
+	autoRemoveBusy: Readonly<Record<string, boolean>>;
+	autoRemoveError: Readonly<Record<string, string>>;
 	lowDisk: LowDiskSpace | null;
 	/** The person closed the notice; it returns after space recovers and runs
 	 *  low again, or after the app restarts. */
@@ -68,6 +77,9 @@ export interface WorktreeReclaimState {
 
 const store = createValueStore<WorktreeReclaimState>({
 	projects: {},
+	autoRemove: {},
+	autoRemoveBusy: {},
+	autoRemoveError: {},
 	lowDisk: null,
 	lowDiskDismissed: false,
 });
@@ -258,8 +270,78 @@ export function lowDiskOffer(state: WorktreeReclaimState): LowDiskOffer | null {
 	return offer.count > 0 ? offer : null;
 }
 
+/** Loads per-project auto-remove settings and quiet history for `paths`.
+ *  Failures leave the default off state intact rather than blocking storage. */
+export async function loadWorktreeAutoRemove(
+	paths: readonly string[],
+): Promise<void> {
+	if (paths.length === 0) return;
+	try {
+		const loaded = await readWorktreeAutoRemove(paths);
+		const state = store.get();
+		store.set({
+			...state,
+			autoRemove: { ...state.autoRemove, ...loaded },
+		});
+	} catch {
+		// Leave default off state on read failure (fail-closed).
+	}
+}
+
+async function mutateAutoRemove(
+	path: string,
+	action: () => Promise<WorktreeAutoRemoveProjectState>,
+): Promise<void> {
+	const before = store.get();
+	if (before.autoRemoveBusy[path]) return;
+	const { [path]: _cleared, ...restErrors } = before.autoRemoveError;
+	store.set({
+		...before,
+		autoRemoveBusy: { ...before.autoRemoveBusy, [path]: true },
+		autoRemoveError: restErrors,
+	});
+	try {
+		const updated = await action();
+		const state = store.get();
+		const { [path]: _busy, ...restBusy } = state.autoRemoveBusy;
+		store.set({
+			...state,
+			autoRemove: { ...state.autoRemove, [path]: updated },
+			autoRemoveBusy: restBusy,
+		});
+	} catch (cause) {
+		const state = store.get();
+		const { [path]: _busy, ...restBusy } = state.autoRemoveBusy;
+		store.set({
+			...state,
+			autoRemoveBusy: restBusy,
+			autoRemoveError: { ...state.autoRemoveError, [path]: message(cause) },
+		});
+	}
+}
+
+export function setProjectWorktreeAutoRemove(
+	path: string,
+	enabled: boolean,
+): Promise<void> {
+	return mutateAutoRemove(path, () => setWorktreeAutoRemove(path, enabled));
+}
+
+export function dismissProjectWorktreeAutoRemoveOffer(
+	path: string,
+): Promise<void> {
+	return mutateAutoRemove(path, () => dismissWorktreeAutoRemoveOffer(path));
+}
+
 /** Tests only. */
 export function resetWorktreeReclaimStoreForTest(): void {
 	scansInFlight.clear();
-	store.set({ projects: {}, lowDisk: null, lowDiskDismissed: false });
+	store.set({
+		projects: {},
+		autoRemove: {},
+		autoRemoveBusy: {},
+		autoRemoveError: {},
+		lowDisk: null,
+		lowDiskDismissed: false,
+	});
 }

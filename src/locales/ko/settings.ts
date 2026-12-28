@@ -1164,4 +1164,12 @@ export const settings: Record<string, string> = {
 	"settings.storage.worktrees.hold.ignoredFilesMore": "무시된 파일: {files} 외 {count}개",
 	"settings.storage.worktrees.hold.ignoredFilesFallback": "무시된 파일",
 	"settings.storage.worktrees.hold.unavailable": "확인할 수 없음",
+	"settings.storage.worktrees.autoRemove.label": "끝난 워크트리 자동으로 지우기",
+	"settings.storage.worktrees.autoRemove.desc": "마지막 사용 후 하루가 지난 깨끗한 병합 워크트리를 자동으로 지웁니다. 브랜치, 커밋, 무시된 파일은 남습니다.",
+	"settings.storage.worktrees.autoRemove.offerOne": "끝난 워크트리 1개가 {size}를 차지하고 있습니다. 마지막 사용 후 하루가 지난 병합 워크트리를 자동으로 지울까요?",
+	"settings.storage.worktrees.autoRemove.offerMany": "끝난 워크트리 {count}개가 {size}를 차지하고 있습니다. 마지막 사용 후 하루가 지난 병합 워크트리를 자동으로 지울까요?",
+	"settings.storage.worktrees.autoRemove.turnOn": "켜기",
+	"settings.storage.worktrees.autoRemove.notNow": "나중에",
+	"settings.storage.worktrees.autoRemove.lastRemovedOne": "워크트리 1개({size})를 자동으로 지웠습니다 · {when}",
+	"settings.storage.worktrees.autoRemove.lastRemovedMany": "워크트리 {count}개({size})를 자동으로 지웠습니다 · {when}",
 };

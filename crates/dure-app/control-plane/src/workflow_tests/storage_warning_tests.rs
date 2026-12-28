@@ -185,3 +185,113 @@ async fn receipts_go_only_while_this_backend_holds_the_store_and_then_once_a_day
         .unwrap();
     assert_eq!(kept, 1, "the next trim is a day later");
 }
+
+#[tokio::test]
+async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
+    use dure_git_checkout::auto_remove::{AUTO_REMOVE_MIN_AGE, project_states, update_pref};
+    use std::time::{Duration, SystemTime};
+
+    let (root, mut state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![], vec![]).await;
+    make_fixture_mutation_authority(&mut state);
+    let repository = crate::workspace_git::tests::repository().await;
+    let repository_root = repository.path().canonicalize().unwrap();
+    std::fs::write(repository_root.join(".gitignore"), ".env\n").unwrap();
+    let run_git = |dir: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_git(&repository_root, &["add", ".gitignore"]);
+    run_git(&repository_root, &["commit", "-m", "ignore env"]);
+    register_project(
+        &state.projects_catalog_path,
+        "app".into(),
+        "app".into(),
+        repository_root.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    let make_worktree = |name: &str| {
+        let target = repository_root.join(".worktrees").join(name);
+        let op = dure_app::OperationIdV1::new(format!("create-{name}")).unwrap();
+        let prepared = dure_git_checkout::prepare_git_checkout_creation(
+            &repository_root,
+            &target,
+            &op,
+            &dure_app::OperationIdV1::new(format!("owner-{name}")).unwrap(),
+        )
+        .unwrap();
+        run_git(
+            &repository_root,
+            &["worktree", "add", "-b", name, target.to_str().unwrap()],
+        );
+        let instance = dure_git_checkout::capture_git_checkout_instance(
+            &dure_git_checkout::GitCheckoutCaptureRequestV1 {
+                repository_path: repository_root.to_string_lossy().into_owned(),
+                checkout_path: target.to_string_lossy().into_owned(),
+            },
+        )
+        .unwrap();
+        let registration = dure_app::GitCheckoutRegistrationV1 {
+            repository_path: repository_root.to_string_lossy().into_owned(),
+            instance,
+        };
+        let _ = prepared.activate(&registration).unwrap();
+        dure_git_checkout::release_git_checkout_registration(
+            &registration,
+            &op,
+            &dure_app::OperationIdV1::new(format!("release-{name}")).unwrap(),
+        )
+        .unwrap();
+        target.canonicalize().unwrap()
+    };
+
+    let merged = make_worktree("auto-merged");
+    let kept_env = make_worktree("auto-env");
+    std::fs::write(kept_env.join(".env"), "KEEP=1\n").unwrap();
+
+    let after_day = SystemTime::now() + AUTO_REMOVE_MIN_AGE + Duration::from_secs(60);
+    // Off by default: removes nothing.
+    let removed = storage_warning::auto_remove_tick(&state, after_day, 1_700_000_000_000)
+        .await
+        .unwrap();
+    assert_eq!(removed, 0);
+    assert!(merged.exists());
+
+    // Turn on for this project in the disposable DURE_HOME.
+    update_pref(root.path(), &repository_root, |pref| {
+        pref.enabled = true;
+        pref.offer_dismissed = true;
+    })
+    .unwrap();
+
+    let removed = storage_warning::auto_remove_tick(&state, after_day, 1_700_000_000_000)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert!(!merged.exists());
+    assert!(kept_env.join(".env").exists());
+    assert!(
+        prompt_deliverer.requests().is_empty(),
+        "auto-remove sends no per-worktree notice"
+    );
+    let repo_str = repository_root.to_string_lossy().into_owned();
+    let states = project_states(root.path(), std::slice::from_ref(&repo_str));
+    let history = states
+        .get(&repo_str)
+        .and_then(|entry| entry.last_removed.as_ref())
+        .expect("quiet history recorded");
+    assert_eq!(history.removed_count, 1);
+    assert!(history.freed_bytes > 0);
+    assert_eq!(history.removed_at_ms, 1_700_000_000_000);
+}

@@ -1167,4 +1167,12 @@ export const settingsEnglishTranslations = {
 	"settings.storage.worktrees.hold.ignoredFilesMore": "Ignored files: {files} and {count} more",
 	"settings.storage.worktrees.hold.ignoredFilesFallback": "Ignored files",
 	"settings.storage.worktrees.hold.unavailable": "Couldn't be checked",
+	"settings.storage.worktrees.autoRemove.label": "Remove finished worktrees",
+	"settings.storage.worktrees.autoRemove.desc": "Removes clean, merged worktrees a day after last use. Branches, commits, and ignored files stay.",
+	"settings.storage.worktrees.autoRemove.offerOne": "1 finished worktree takes {size}. Remove merged ones automatically a day after last use?",
+	"settings.storage.worktrees.autoRemove.offerMany": "{count} finished worktrees take {size}. Remove merged ones automatically a day after last use?",
+	"settings.storage.worktrees.autoRemove.turnOn": "Turn on",
+	"settings.storage.worktrees.autoRemove.notNow": "Not now",
+	"settings.storage.worktrees.autoRemove.lastRemovedOne": "Auto-removed 1 worktree ({size}) · {when}",
+	"settings.storage.worktrees.autoRemove.lastRemovedMany": "Auto-removed {count} worktrees ({size}) · {when}",
 } satisfies EnglishTranslationDictionary;

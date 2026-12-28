@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 
+pub mod auto_remove;
 mod background;
 mod build_output_reclaim;
 #[cfg(all(test, unix))]

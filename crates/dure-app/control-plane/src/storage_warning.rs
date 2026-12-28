@@ -18,8 +18,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use dure_git_checkout::auto_remove::{
+    AUTO_REMOVE_MIN_AGE, auto_remove_repository_worktrees, read_prefs, record_history,
+    repository_key,
+};
 use dure_git_checkout::{GitCheckoutVolume, git_repository_identity, list_checkouts};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -50,6 +54,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut warnings = StorageWarnings::default();
     let mut upkeep = StoreUpkeep::default();
+    let mut auto_remove = WorktreeAutoRemove::default();
     loop {
         interval.tick().await;
         if !state.is_mutation_authority() {
@@ -57,9 +62,122 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
         }
         // First, so the reading below counts the space it frees.
         upkeep.pass(&state).await;
+        auto_remove.pass(&state).await;
         // A failed pass leaves every unsent warning to the next one.
         let _ = tick(&state, &mut warnings, dure_git_checkout::checkout_volume).await;
     }
+}
+
+/// How often the storage loop sweeps opted-in projects for finished worktrees
+/// idle for at least 24 hours (#4806).
+const AUTO_REMOVE_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const AUTO_REMOVE_SCAN_BUDGET: Duration = Duration::from_secs(15);
+const AUTO_REMOVE_MAX_PER_PROJECT: usize = 16;
+
+#[derive(Default)]
+struct WorktreeAutoRemove {
+    last_pass: Option<Instant>,
+}
+
+impl WorktreeAutoRemove {
+    async fn pass(&mut self, state: &ServiceState) {
+        if self
+            .last_pass
+            .is_some_and(|last| last.elapsed() < AUTO_REMOVE_INTERVAL)
+        {
+            return;
+        }
+        let Ok(now_ms) = now_ms() else {
+            return;
+        };
+        let _ = auto_remove_tick(state, SystemTime::now(), now_ms).await;
+        self.last_pass = Some(Instant::now());
+    }
+}
+
+/// Sweeps opted-in local projects for clean, merged finished worktrees idle
+/// for at least 24 hours. Off by default; fails closed when preferences are
+/// missing or unreadable, and sends no per-worktree notice (#4806).
+pub(crate) async fn auto_remove_tick(
+    state: &ServiceState,
+    now: SystemTime,
+    now_ms: i64,
+) -> Result<u32, BackendDispatchError> {
+    if !state.is_mutation_authority() {
+        return Ok(0);
+    }
+    let Some(dure_home) = state.projects_catalog_path.parent().map(Path::to_path_buf) else {
+        return Ok(0);
+    };
+    let prefs = read_prefs(&dure_home);
+    let enabled_keys: BTreeSet<String> = prefs
+        .into_iter()
+        .filter_map(|(key, pref)| pref.enabled.then_some(key))
+        .collect();
+    if enabled_keys.is_empty() {
+        return Ok(0);
+    }
+    let catalog = projects_catalog(state).await?;
+    let protected: Vec<PathBuf> = catalog
+        .projects()
+        .map(|project| project.root().to_path_buf())
+        .collect();
+    let roots: Vec<PathBuf> = catalog
+        .projects()
+        .map(|project| project.root().to_path_buf())
+        .collect();
+    let results = tokio::task::spawn_blocking(move || {
+        let deadline = Instant::now() + AUTO_REMOVE_SCAN_BUDGET;
+        let mut seen = BTreeSet::new();
+        let mut outcomes = Vec::new();
+        for root in roots {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let Some(key) = repository_key(&root) else {
+                continue;
+            };
+            if !enabled_keys.contains(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            if let Ok(outcome) = auto_remove_repository_worktrees(
+                &root,
+                &protected,
+                now,
+                AUTO_REMOVE_MIN_AGE,
+                AUTO_REMOVE_MAX_PER_PROJECT,
+                || Instant::now() >= deadline,
+            ) && outcome.removed_count > 0
+            {
+                outcomes.push((key, outcome));
+            }
+        }
+        outcomes
+    })
+    .await
+    .map_err(|_| BackendDispatchError::from("worktree_auto_remove_failed"))?;
+
+    let mut total_removed = 0_u32;
+    if !results.is_empty() {
+        state.credential_profiles.prune_worktree_trust().await;
+        if let Some(root) = state.canonical_descriptor_path.parent() {
+            let _ = crate::service_lifecycle::with_descriptor_transition(root, |_| {
+                if !state.is_mutation_authority() {
+                    return Err(ControlPlaneError::Invalid(
+                        "worktree_auto_remove_authority_unavailable",
+                    ));
+                }
+                for (key, outcome) in &results {
+                    let _ = record_history(&dure_home, key, *outcome, now_ms);
+                }
+                Ok(())
+            });
+        }
+        for (_, outcome) in results {
+            total_removed = total_removed.saturating_add(outcome.removed_count);
+        }
+    }
+    Ok(total_removed)
 }
 
 /// What this control plane knows between passes.
