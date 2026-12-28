@@ -2770,8 +2770,11 @@ describe("a message its sender deleted (#5097)", () => {
   it("offers no Send again for it, where the chat still holds what was not confirmed (#5076)", async () => {
     const again = t("team.notDelivered.sendAgain");
     const line = t("ipc.agentConversation.deliveryUnconfirmed");
-    // A turn that failed because nobody confirmed its message, as the chat
-    // read it before the delete.
+    // A guard. Only a message from Work can be deleted today, and the phone
+    // offers none of those (`isWorkInputId`). The rule it shares with the
+    // desktop holds for any message that a row names as deleted, so this one
+    // has a plain ID: a turn that failed because nobody confirmed its
+    // message, as the chat read it before the delete.
     const turn: Items = [
       { ...said, sequence: 4 },
       { ...unconfirmed, sequence: 5 },
