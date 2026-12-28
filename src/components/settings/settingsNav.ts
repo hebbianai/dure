@@ -26,6 +26,11 @@ function titles(prefix: string, names: string) {
   return names.split(" ").map(name => t(`settings.${prefix}.${name}.title`));
 }
 
+// Search the former labels in either language, but focus the current switch.
+function keywords(...keys: (keyof typeof settingsEnglishTranslations)[]) {
+  return keys.flatMap(key => [t(key), settingsEnglishTranslations[key]]);
+}
+
 function page(id: PageId, icon: typeof Bot, label: string, sections: Partial<Record<PageId, SearchEntry[]>>) {
   return { id, icon, label, sections };
 }
@@ -88,7 +93,10 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), t("settings.shortcuts.group.pinpoint"), "Pinpoint", ...allShortcuts().map(s => t(s.command))],
       }),
       page("notifications", Bell, t("settings.notifications.title"), {
-        notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send")],
+        notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send"),
+          { label: t("agents.nextUp.needsYou"), keywords: keywords("settings.nav.keyword.approvalRequired") },
+          { label: t("settings.notifications.event.messages.title"), keywords: keywords("settings.nav.keyword.agentMessage", "settings.nav.keyword.teamMessages") },
+          { label: t("settings.notifications.event.sessions.title"), keywords: keywords("settings.nav.keyword.sessionExited", "settings.nav.keyword.terminalBell") }],
       }),
     ] },
     { group: t("settings.nav.connections"), items: [

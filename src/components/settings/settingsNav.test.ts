@@ -129,7 +129,7 @@ describe("Settings by subject", () => {
     for (const [id, label] of [
       ["terminal", "settings.appearance.lineHeight.title"],
       ["terminal", "settings.general.autoSaveFiles.title"],
-      ["notifications", "settings.notifications.event.agentMessage.title"],
+      ["notifications", "settings.nav.keyword.agentMessage"],
       ["mobile", "settings.mobilePairing.title"],
       ["updates", "agents.update.auto.title"],
       ["updates", "settings.general.appUpdates.betaTitle"],
@@ -139,6 +139,30 @@ describe("Settings by subject", () => {
     ]) {
       const results = filterSettingsNavigation(nav, t(label)).flatMap(g => g.items);
       expect(results.some(r => (r.target ?? r.id) === id), label).toBe(true);
+    }
+  });
+
+  it.each(LANGUAGES)("finds the current notification switches by their old names in $id", async ({ id }) => {
+    const previous = currentLang();
+    await ensureLangLoaded(id);
+    setLang(id);
+    try {
+      const groups = settingsNavigationGroups(true, true, true);
+      for (const [title, keyword, query] of [
+        ["agents.nextUp.needsYou", "settings.nav.keyword.approvalRequired", "approval"],
+        ["settings.notifications.event.messages.title", "settings.nav.keyword.agentMessage", "messages from agents"],
+        ["settings.notifications.event.messages.title", "settings.nav.keyword.teamMessages", "direct messages"],
+        ["settings.notifications.event.messages.title", "settings.nav.keyword.teamMessages", "mentions"],
+        ["settings.notifications.event.sessions.title", "settings.nav.keyword.sessionExited", "session ended"],
+        ["settings.notifications.event.sessions.title", "settings.nav.keyword.terminalBell", "bell"],
+      ]) {
+        for (const term of [t(title), t(keyword), query]) {
+          const hits = filterSettingsNavigation(groups, term).flatMap(group => group.items);
+          expect.soft(hits.some(hit => hit.target === "notifications" && hit.label === t(title)), term).toBe(true);
+        }
+      }
+    } finally {
+      setLang(previous);
     }
   });
 });

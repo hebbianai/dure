@@ -219,6 +219,14 @@ describe("SettingsDialog", () => {
     expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
   });
 
+  it("focuses the grouped notification switch when searching for the former bell switch", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    fireEvent.change(input, { target: { value: "터미널 벨" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.activeElement?.getAttribute("data-setting")).toBe("세션과 터미널");
+  });
+
   it("explains a Beta-only match without changing the user's mode", () => {
     render(<SettingsDialog onClose={vi.fn()} />);
     const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
