@@ -296,15 +296,24 @@ function laptopTitles(
     if (hub.account) return 1;
     return session.presentation?.titleGiven && hosts.holder(hub, session) ? 0 : 2;
   };
-  const said = (from: readonly HubSessions[]) =>
-    from.flatMap((hub) => hub.sessions.map((session) => ({ hub, session })));
-  // Of two given titles the first by hub id, as a seat is picked.
-  const given = said([...hubs].sort((left, right) => left.hubId.localeCompare(right.hubId)));
-  for (const [turn, entries] of [given, said(hubs), said(hubs)].entries()) {
-    for (const { hub, session } of entries) {
-      const name = session.session_name?.trim();
-      if (!name || rank(hub, session) !== turn) continue;
+  // Until the Hosts answer, two boxes can share a bare key. In that
+  // case only the selected source can name the row and its actions.
+  const ambiguous = new Set<string>();
+  const said = hubs.flatMap((hub) => {
+    const seen = new Set<string>();
+    return hub.sessions.map((session) => {
       const key = hubSessionKey(hosts, hub, session);
+      if (key === session.session_id && seen.has(key)) ambiguous.add(key);
+      seen.add(key);
+      return { hub, session, key };
+    });
+  });
+  // Of two given titles the first by hub id, as a seat is picked.
+  const given = [...said].sort((left, right) => left.hub.hubId.localeCompare(right.hub.hubId));
+  for (const [turn, entries] of [given, said, said].entries()) {
+    for (const { hub, session, key } of entries) {
+      const name = session.session_name?.trim();
+      if (!name || ambiguous.has(key) || rank(hub, session) !== turn) continue;
       if (!titles.has(key)) titles.set(key, name);
     }
   }

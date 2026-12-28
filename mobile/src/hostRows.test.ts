@@ -345,7 +345,7 @@ describe("a computer's rows on a full Host's account", () => {
 
   it("does not borrow another box's actions before the Hosts have answered", () => {
     const first = onBox("s-1", { session_name: "First" });
-    const second = onBox("s-1", { box_id: "ssh:other", presentation: offers("second") });
+    const second = onBox("s-1", { box_id: "ssh:other", session_name: "Second", presentation: offers("second") });
     const input = { census: [], hubs: [laptop([first, second])], held, layout: noLayout };
     const row = homeRows(input).rows[0].row;
     expect(row.title).toBe("First");
@@ -354,6 +354,12 @@ describe("a computer's rows on a full Host's account", () => {
     expect(agentSettingActions(routes)).toEqual([]);
     expect(accountHub(routes)).toBeUndefined();
     expect(hubKnowing(routes)).toBeUndefined();
+
+    const changed = { ...input, hubs: [laptop([{ ...first, ready: false, lifecycle: "exited" }, second])] };
+    const active = homeRows(changed).rows[0].row;
+    const current = routesForRow(changed, active.key, sessionOrigin(active.source));
+    expect(active.title).toBe("Second");
+    expect(removableAgentOf(current, active)).toMatchObject({ title: "Second", agentId: "second" });
   });
 
   it("keeps both menus when one computer lists two servers with the same session ID", () => {
