@@ -223,6 +223,18 @@ function header(
   return bar;
 }
 
+/** The header over a terminal's picture while the terminal is attached again:
+ * its own, saying so where it said the place, with only its back live. */
+export function renderConnectingHeader(
+  model: Pick<SessionModel, "session" | "machineLabel" | "waiting">,
+  back: () => void,
+): HTMLElement {
+  const bar = header({ ...model, trail: [t("연결 중…")] }, { back, openSourceControl: () => {} });
+  const icons = bar.querySelector<HTMLElement>(".session__icons");
+  if (icons) icons.inert = true;
+  return bar;
+}
+
 type SessionStateModel = Pick<SessionModel, "session" | "runtime" | "unavailable">;
 
 /** The header's status mark: what the attached agent's runtime says, read

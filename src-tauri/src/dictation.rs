@@ -499,6 +499,12 @@ pub(crate) fn end<R: Runtime>(app: &AppHandle<R>) {
 }
 
 #[derive(serde::Serialize)]
+struct Words {
+    settled: String,
+    provisional: String,
+}
+
+#[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DictationStatus {
     /// `missing`, `downloading` or `ready`.
@@ -512,6 +518,7 @@ pub(crate) struct DictationStatus {
     download_failure: Option<&'static str>,
     /// The turn of the asking window whose microphone is open.
     recording: Option<u64>,
+    words: Option<Words>,
     /// How loud the microphone is now, 0 to 1.
     level: f32,
     /// Why the open recording hears nothing more: `full` or `gone`.
@@ -640,6 +647,7 @@ pub(crate) async fn dictation_model_download_cancel<R: Runtime>(
 pub(crate) async fn dictation_status<R: Runtime>(
     app: AppHandle<R>,
     webview: tauri::Webview<R>,
+    turn: Option<u64>,
 ) -> Result<DictationStatus, String> {
     let state = app.state::<DictationState>();
     let shelf = state.shelf()?;
@@ -667,6 +675,9 @@ pub(crate) async fn dictation_status<R: Runtime>(
         };
         (downloading_target, failure)
     };
+    // Take the same lock order as start. Never wait on opening or finishing
+    // a different turn, and only return words to the listening composer.
+    let mut slot = state.dictation.try_lock().ok();
     // Reading the level keeps a recording going, so only its own window does.
     let open = match &lock(&state.turns).0 {
         Some(Turn {
@@ -677,6 +688,17 @@ pub(crate) async fn dictation_status<R: Runtime>(
         }) if window == webview.label() => Some((*id, Arc::clone(meter))),
         _ => None,
     };
+    let words = open.as_ref().and_then(|(id, _)| {
+        if Some(*id) != turn {
+            return None;
+        }
+        let live = slot.as_mut()?.as_mut()?.progress().ok()?;
+        Some(Words {
+            settled: live.settled,
+            provisional: live.provisional,
+        })
+    });
+    drop(slot);
     let (model_state, model_bytes, received_bytes) = if active_installed {
         ("ready", active_model.descriptor().bytes, 0)
     } else if let Some(target) = downloading_target {
@@ -689,6 +711,7 @@ pub(crate) async fn dictation_status<R: Runtime>(
         ("missing", active_model.descriptor().bytes, 0)
     };
     Ok(DictationStatus {
+        words,
         model: model_state,
         model_bytes,
         on_graphics_chip: engine.on_graphics_chip(),

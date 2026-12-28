@@ -360,17 +360,14 @@ export async function openRemoteHmuxTerminal(
  */
 export function openRemoteHmuxTerminalDetached(
 	input: RemoteHmuxTerminalOpenInput,
-): Promise<void> {
-	return openRemoteHmuxTerminal(input)
-		.then(() => undefined)
-		.catch((error: unknown) =>
-			showSshFailureToast(error, (detail, refused) =>
-				refused
-					? detail
-					: t("hmux.remote.openFailed", {
-							host: input.hostName || input.hostId,
-							detail,
-						}),
-			),
+): Promise<RemoteHmuxTerminalOpenReceipt | undefined> {
+	return openRemoteHmuxTerminal(input).catch(async (error: unknown) => {
+		await showSshFailureToast(
+			error,
+			(detail, refused) => refused
+				? detail
+				: t("hmux.remote.openFailed", { host: input.hostName || input.hostId, detail }),
 		);
+		return undefined;
+	});
 }

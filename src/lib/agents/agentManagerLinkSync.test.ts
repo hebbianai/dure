@@ -14,6 +14,8 @@ import {
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureAgentChangeEventV1 } from "@/lib/ipc/dureAgentChanges";
 import * as manager from "@/lib/ipc/dureAgentManager";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -429,6 +431,108 @@ it("resets the real manager watch before its first batch, once per opening and a
 		vi.restoreAllMocks();
 		useStore.setState(before, true);
 		vi.useRealTimers();
+	}
+});
+
+it("watches mapped configured SSH backends that support manager links before any remote agent is listed (#5008)", async () => {
+	const before = useStore.getState();
+	const beforeCompat = useBackendCompatibilityStore.getState();
+	const buildHost = { id: "host-build", name: "build", host: "build.example.test", port: 22, user: "dure" };
+	const lateHost = { id: "host-late", name: "late", host: "late.example.test", port: 22, user: "dure" };
+	useStore.setState({ agents: [chatAgent("lead", "local")], sshHosts: [buildHost as never] });
+	useBackendCompatibilityStore.setState({
+		profiles: [
+			testDureBackendProfile("local", "local"),
+			testDureBackendProfile("build-box", "ssh", {
+				target: { source: "ssh", hostId: "build-box", appHostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dure" } },
+			}),
+			testDureBackendProfile("gone-box", "ssh", {
+				target: { source: "ssh", hostId: "gone-box", appHostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dure" } },
+			}),
+			testDureBackendProfile("unmapped-box", "ssh", {
+				target: { source: "ssh", hostId: "unmapped-box", remote: { host: "unmapped.example.test", port: 22, user: "dure" } },
+			}),
+			testDureBackendProfile("old-box", "ssh", {
+				target: { source: "ssh", hostId: "old-box", appHostId: "host-build", remote: { host: "build.example.test", port: 22, user: "dure" } },
+				missingCapabilities: ["agent_manager.v1"],
+			}),
+		],
+		backends: [{ profileId: "gone-box", remote: { host: "build.example.test", port: 22, user: "dure" }, kind: "gone" }],
+	});
+	const subscribed: string[] = [];
+	const feeds = new Map<string, (event: DureAgentChangeEventV1) => void>();
+	vi.spyOn(manager, "subscribeDureAgentManagerChanges").mockImplementation(async (profileId, send) => {
+		subscribed.push(profileId);
+		feeds.set(profileId, send);
+		return { backend: { id: profileId, generation: "one" }, close: vi.fn(async () => {}) };
+	});
+	vi.spyOn(manager, "readAgentManagerLinks").mockImplementation(async (source, ids) => ({
+		links: new Map(
+			ids
+				.filter((id) => source.profileId === "local" && source.serverProfileId === "build-box" && id === "remote-child")
+				.map((id) => [id, { runParent: { agentId: "lead" } }]),
+		),
+		unread: new Set(),
+	}));
+	let children: ReadonlyMap<string, { profile: string; lead: string }> = new Map();
+	const stop = installAgentFactSync((named) => {
+		children = named;
+	});
+	try {
+		await settle();
+		expect(subscribed.sort()).toEqual(["build-box", "local"]);
+		feeds.get("build-box")?.({ kind: "changed", agentIds: ["remote-child"] });
+		await settle();
+		expect([...children.entries()]).toEqual([["remote-child", { profile: "build-box", lead: "local\nlead" }]]);
+		// A profile added after startup (such as dure backend install) is watched once its Host is known.
+		useStore.setState({ sshHosts: [buildHost as never, lateHost as never] });
+		useBackendCompatibilityStore.setState({
+			profiles: [
+				...useBackendCompatibilityStore.getState().profiles,
+				testDureBackendProfile("late-box", "ssh", {
+					target: { source: "ssh", hostId: "late-box", appHostId: "host-late", remote: { host: "late.example.test", port: 22, user: "dure" } },
+				}),
+			],
+		});
+		await settle();
+		expect(subscribed.sort()).toEqual(["build-box", "late-box", "local"]);
+	} finally {
+		stop();
+		vi.restoreAllMocks();
+		useBackendCompatibilityStore.setState(beforeCompat, true);
+		useStore.setState(before, true);
+	}
+});
+
+it("keeps a remote child's link and runtime revival when another SSH profile announces the same child ID (#5008)", async () => {
+	const f = fixture([chatAgent("lead", "local")]);
+	answers(f, {
+		"here: build-b": { "remote-child": { runParent: { agentId: "lead" } } },
+	});
+	const children = vi.fn();
+	let runtime!: (profile: string, ids: readonly string[]) => void;
+	const stop = installAgentManagerLinkSync({ ...f.deps, children, followRuntime: (tell) => { runtime = tell; } });
+	try {
+		await f.announce("build-b", ["remote-child"]);
+		expect(children).toHaveBeenLastCalledWith(
+			new Map([["remote-child", { profile: "build-b", lead: "local\nlead" }]]),
+		);
+		// Another profile reaching the same server without a local parent record
+		// must not overwrite build-b's pending child.
+		await f.announce("build-a", ["remote-child"]);
+		expect(children).toHaveBeenLastCalledWith(
+			new Map([["remote-child", { profile: "build-b", lead: "local\nlead" }]]),
+		);
+		// Runtime revival on build-b still refreshes build-b even while build-a also holds the ID.
+		f.read.mockClear();
+		runtime("build-b", ["remote-child"]);
+		await settle();
+		expect(f.asked()).toEqual([
+			["build-b", ["remote-child"]],
+			["here: build-b", ["remote-child"]],
+		]);
+	} finally {
+		stop();
 	}
 });
 

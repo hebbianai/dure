@@ -56,6 +56,7 @@ describe("isolated QA app environment", () => {
       "BEADS_ACTOR",
       "CODEX_SESSION_ID",
       "CODEX_THREAD_ID",
+      "QWEN_CODE",
       "CLAUDECODE",
       "CLAUDE_CODE_ENTRYPOINT",
       "CLAUDE_AGENT_SDK_VERSION",

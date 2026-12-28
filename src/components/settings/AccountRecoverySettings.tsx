@@ -12,10 +12,10 @@ import { Switch } from "@/components/ui/switch";
 import { Titled } from "@/components/ui/tooltip";
 import { accountChoiceLabel, accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { recoveryMovesAccounts, supportsLimitResetContinuation } from "@/lib/agents/providers";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { accountSignInExpiryText, accountSignedOutText } from "@/lib/usage/usageLabels";
 import { cn } from "@/lib/utils";
-import { type Agent, PROVIDERS } from "@/types";
+import { type Agent, type Provider, PROVIDERS } from "@/types";
 
 const MAX_NAMED_AGENTS = 3;
 
@@ -87,6 +87,16 @@ export function RecoveryRule({ state, expanded }: {
 			/>
 		</SettingRow>
 	);
+	// Allowed on the line of a move in a chat; here it is taken back.
+	const goOnWith = state.goOnWith.length > 0 && (() => {
+		const provider = listOf([...new Set(state.goOnWith.map(({ profile }) => PROVIDERS[profile.providerId as Provider]?.label ?? profile.providerId))]);
+		const title = t("agents.chat.recovery.goOnWith", { provider });
+		return (
+			<SettingRow title={title} desc={t("settings.recovery.goOnWithDescription", { provider })}>
+				<Switch checked={state.goesOn} disabled={busy} onCheckedChange={state.setGoesOn} aria-label={title} />
+			</SettingRow>
+		);
+	})();
 	const actions = (
 		<div className="flex gap-2">
 			<Button size="sm" disabled={busy || !state.ready} onClick={() => void state.save()}>
@@ -102,6 +112,8 @@ export function RecoveryRule({ state, expanded }: {
 	const noteClass = cn("text-meta text-muted-foreground", canRecover && "pl-5");
 	const rows = (
 		<>
+			{/* In the order recovery tries them. */}
+			{goOnWith}
 			{reset}
 			{canRecover && state.ready && state.defaultLoginAgents.length > 0 && (
 				<p
@@ -242,7 +254,7 @@ export function RecoveryRule({ state, expanded }: {
 		</>
 	);
 	if (!canRecover) return <>{rows}{signIn.dialog}</>;
-	const editor = (hasAccounts || reset) && (
+	const editor = (hasAccounts || reset || goOnWith) && (
 		<Disclosure
 			label={hasAccounts ? t("settings.recovery.accounts") : `${t("settings.recovery.continueAfterReset")} · ${state.server}`}
 			open={editing}

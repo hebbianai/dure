@@ -336,7 +336,9 @@ impl GitReader {
             .clear_env()
             .capture_stderr(true)
             .on_output_limit(OutputLimitAction::TerminateProcessTree);
-        for (name, value) in std::env::vars_os().filter(|(name, _)| !is_cleared(name)) {
+        for (name, value) in hebbian_bounded_process::person_launch::environment()
+            .filter(|(name, _)| !is_cleared(name))
+        {
             command.env(name, value);
         }
         for (name, value) in FORCED_ENVIRONMENT {

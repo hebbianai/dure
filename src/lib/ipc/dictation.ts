@@ -5,7 +5,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+export interface DictationWords {
+	settled: string;
+	provisional: string;
+}
+
 export interface DictationStatusWire {
+	/** Only the window and turn following this recording receive its words. */
+	words?: DictationWords | null;
 	model: "missing" | "downloading" | "ready";
 	/** How long the model's file is. */
 	modelBytes: number;
@@ -49,7 +56,7 @@ export interface DictationModelsStateWire {
 
 export const DICTATION_MODELS_EVENT = "dictation:models-changed";
 
-export const dictationStatus = () => invoke<DictationStatusWire>("dictation_status");
+export const dictationStatus = (turn?: number) => invoke<DictationStatusWire>("dictation_status", { turn });
 
 /** Lists every supported local speech model and its installed/download state. */
 export const dictationModels = () => invoke<DictationModelsStateWire>("dictation_models");

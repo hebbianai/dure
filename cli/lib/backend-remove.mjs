@@ -92,8 +92,8 @@ export class BackendRemoveError extends Error {
   /** `step` is the last one a removal began, `reason` the server's code,
    * `lost` what the backend has lost by then, with the commands that bring it
    * back, and `then` the same in sentences of its own. */
-  constructor(code, { detail, step, reason, lost, then, profileId, ...options } = {}) {
-    super(then ? `${sentence(code, detail, profileId)}. ${then}` : sentence(code, detail, profileId), options);
+  constructor(code, { detail, step, reason, lost, then, profileId, message = sentence(code, detail, profileId), ...options } = {}) {
+    super(then ? `${message}. ${then}` : message, options);
     this.code = code;
     this.step = step;
     this.reason = reason;
@@ -116,6 +116,11 @@ async function readFacts(host) {
     maxResponseBytes: MAX_FACTS_BYTES,
   });
   if (exchange?.kind !== "success") {
+    if (exchange?.loginDenied) {
+      throw new BackendRemoveError("backend_remove_ssh_failed", {
+        message: `${describeSshFailure(exchange)} Nothing there was removed or changed.`,
+      });
+    }
     // ssh ends with 255 when it got no connection. A script that took too long
     // or wrote too much ran on a server it did reach.
     const reached =
