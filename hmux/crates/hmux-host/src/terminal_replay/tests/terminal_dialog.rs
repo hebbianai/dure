@@ -685,3 +685,29 @@ fn continue_drawn_dialog_waits_even_when_the_top_of_the_box_is_clipped() {
         );
     }
 }
+
+// Command Code 1.100.3. Shell and file approvals, question and review.
+#[test]
+fn command_code_drawn_dialog_waits_at_the_numbered_choices() {
+    let mut screens = include_str!("recorded/command-code-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row, margin) in [
+        (80, 24, 2),
+        (40, 15, 2),
+        (80, 24, 2),
+        (40, 15, 1),
+        (80, 24, 2),
+        (40, 15, 2),
+        (80, 24, 2),
+        (40, 15, 2),
+    ] {
+        check_drawn_dialog(
+            AgentProvider::CommandCode,
+            width,
+            (row, 1),
+            margin,
+            screens.next().unwrap(),
+        );
+    }
+}

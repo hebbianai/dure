@@ -134,6 +134,14 @@ impl CliEditor {
             {
                 continue_dialog(replay, row).is_some()
             }
+            Self::CommandCode
+                if column == 0
+                    && row + 1 == replay.terminal.size().0
+                    && !replay.terminal.alternate_screen()
+                    && replay.terminal.bracketed_paste() =>
+            {
+                command_code_dialog(replay, row).is_some()
+            }
             _ => false,
         }
     }
@@ -608,6 +616,89 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
         cursor: lines.first()?.len(),
         lines,
     })
+}
+
+// Command Code 1.100.3 leaves the cursor on an empty row under
+// its numbered menu. Only the shortcut line wraps below the choices.
+// A question has a progress strip above them instead.
+fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+    if !row_text(replay, cursor)?.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for row in (0..cursor).rev().take(14) {
+        let line = row_text(replay, row)?;
+        if line.starts_with('─') {
+            break;
+        }
+        lines.push(line);
+    }
+    lines.reverse();
+    let rows = lines.as_slice();
+    let rows = if rows.last()?.is_empty() {
+        &rows[..rows.len() - 1]
+    } else {
+        rows
+    };
+    let start = rows
+        .iter()
+        .rposition(|s| s.starts_with("❯ 1. ") || s.starts_with("  1. "))?;
+    let (head, options) = rows.split_at(start);
+    if !head.last()?.is_empty() {
+        return None;
+    }
+    let end = options
+        .iter()
+        .position(String::is_empty)
+        .unwrap_or(options.len());
+    let (choices, footer) = options.split_at(end);
+    let mut number = 0;
+    let mut selected = 0;
+    for line in choices {
+        let label = line.trim_start_matches([' ', '❯']);
+        if let Some((digit, _)) = label.split_once(". ")
+            && digit.len() == 1
+            && digit.as_bytes()[0].is_ascii_digit()
+        {
+            number += 1;
+            if digit.as_bytes()[0] != b'0' + number {
+                return None;
+            }
+            selected += usize::from(line.starts_with("❯ "));
+        }
+    }
+    if selected != 1 {
+        return None;
+    }
+    let strip = head.get(1)?;
+    match footer {
+        [] if number >= 3
+            && strip.starts_with("● ")
+            && strip.contains(" | ◯ ")
+            && choices.last()?.ends_with("...") =>
+        {
+            Some(())
+        }
+        [_, back]
+            if number == 2
+                && strip.starts_with("✔ ")
+                && strip.contains(" | ● ")
+                && back.starts_with("← ") =>
+        {
+            Some(())
+        }
+        [_, nav, ..]
+            if number == 3
+                && nav.starts_with("↑/↓ ")
+                && nav.contains(" · enter ")
+                && footer.len() <= 3 =>
+        {
+            let shell =
+                nav.contains(" · ctrl+e") && head.iter().any(|line| line.contains("[ctrl+e]"));
+            (shell || choices.iter().any(|line| line.ends_with("[shift+tab]"))).then_some(())
+        }
+        _ => None,
+    }
 }
 
 fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
