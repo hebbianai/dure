@@ -1102,6 +1102,7 @@ export const settings: Record<string, string> = {
 	"settings.shortcuts.list.title": "키보드 단축키",
 	"settings.general.section.navigation": "탐색",
 	"settings.general.tabOrder.title": "탭 순서",
+	"settings.shortcuts.group.composer": "메시지 입력창",
 	"settings.shortcuts.group.global": "전역",
 	"settings.shortcuts.group.pinpoint": "요소 짚기",
 	"settings.shortcuts.group.terminalEditing": "터미널 · 편집",

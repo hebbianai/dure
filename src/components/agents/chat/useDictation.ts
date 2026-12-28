@@ -25,6 +25,8 @@ const SLOW_READING_MS = 10_000;
 
 export interface Dictation {
 	available: boolean;
+	/** Starting needs an editable draft. An open microphone can always be stopped. */
+	canToggle: boolean;
 	phase: DictationPhase;
 	/** The microphone is this composer's, open or still opening. */
 	open: boolean;
@@ -250,7 +252,9 @@ export function useDictation({
 
 	const open = phase === "opening" || phase === "listening";
 	const cancellable = open || phase === "reading" || held !== undefined;
-	return { available: provider.available(), phase: held !== undefined ? "reading" : phase, open, cancellable, slow, status, toggle, download, cancel };
+	const available = provider.available();
+	const canToggle = available && (open || (!locked && phase === "idle" && held === undefined));
+	return { available, canToggle, phase: held !== undefined ? "reading" : phase, open, cancellable, slow, status, toggle, download, cancel };
 }
 
 /** Its own among all composers of all windows. */
