@@ -15,6 +15,7 @@ import { homeRows, markedAgentId } from "../src/homeProjection";
 import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
+import { routesForRow } from "../src/allSessions";
 import { agentSettingActions, agentSettingMenuItem } from "../src/agentSettings";
 import iconArrowUpRight from "../src/assets/icon-arrow-up-right.svg";
 import iconInfo from "../src/assets/icon-info.svg";
@@ -339,7 +340,8 @@ const held = menu && root.querySelector<HTMLElement>(`[data-session-id="${CSS.es
 if (menu && held) {
 	const rect = held.getBoundingClientRect();
 	const item = (id: string, label: string, icon: string): RowMenuItem => ({ id, label, icon, run: () => {} });
-	const settings = agentSettingActions(model.hubs, menu).map((action) => agentSettingMenuItem(action, () => {}));
+	const row = homeRows(model).rows.find(({ row }) => row.sessionId === menu)?.row;
+	const settings = agentSettingActions(row ? routesForRow(model, row.key) : []).map((action) => agentSettingMenuItem(action, () => {}));
 	document.body.append(
 		renderSessionRowMenu(
 			{

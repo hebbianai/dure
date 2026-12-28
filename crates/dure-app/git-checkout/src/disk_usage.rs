@@ -135,6 +135,46 @@ pub(super) fn measure(
                 incomplete = true;
                 continue;
             };
+            // While only searching for `target` folders, avoid calling
+            // `lstat` (`entry.metadata()`) on every regular file in the source
+            // tree: `file_type()` reads `d_type` directly from `readdir`
+            // without following symlinks.
+            if what == Measure::BuildOutput
+                && let Place::Searching(remaining) = place
+            {
+                let file_name = entry.file_name();
+                let name = file_name.to_str();
+                if name.is_some_and(|name| SKIPPED_DIRECTORIES.contains(&name)) {
+                    continue;
+                }
+                let is_target = name == Some(BUILD_OUTPUT_DIRECTORY);
+                if !is_target && (remaining == 0 || name.is_none()) {
+                    continue;
+                }
+                let Ok(file_type) = entry.file_type() else {
+                    incomplete = true;
+                    continue;
+                };
+                if !file_type.is_dir() {
+                    continue;
+                }
+                if is_target {
+                    let Ok(metadata) = entry.metadata() else {
+                        incomplete = true;
+                        continue;
+                    };
+                    let output_index = build_outputs.len();
+                    build_output.add(&metadata);
+                    build_outputs.push(entry.path());
+                    let mut target_bytes = AllocatedBytes::default();
+                    target_bytes.add(&metadata);
+                    per_output.push((target_bytes, false));
+                    pending.push((entry.path(), Place::BuildOutput(output_index)));
+                } else {
+                    pending.push((entry.path(), Place::Searching(remaining - 1)));
+                }
+                continue;
+            }
             let Ok(metadata) = entry.metadata() else {
                 incomplete = true;
                 continue;

@@ -584,6 +584,7 @@ async fn a_multi_step_additive_upgrade_takes_no_copy() {
         .await
         .unwrap();
     for statement in [
+        "DROP INDEX agents_given_name_idx",
         "ALTER TABLE agents DROP COLUMN given_name",
         "ALTER TABLE agents DROP COLUMN named_by",
         "DROP TABLE remote_servers",
