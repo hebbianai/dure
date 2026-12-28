@@ -303,16 +303,15 @@ export function installAgentManagerLinkSync(
 			list.push({ id, runParent, managerChoice: managerChoice ?? undefined });
 			candidatesByProfile.set(profile, list);
 		}
-		// Prefer a profile that directly recorded a Run parent before a shared
-		// server-level manager choice, with a deterministic tie-break.
-		const orderedProfiles = [...candidatesByProfile.entries()].sort(([leftProfile, left], [rightProfile, right]) => {
-			const leftRecorded = left.some((candidate) => candidate.runParent !== undefined) ? 0 : 1;
-			const rightRecorded = right.some((candidate) => candidate.runParent !== undefined) ? 0 : 1;
-			return leftRecorded - rightRecorded || leftProfile.localeCompare(rightProfile);
-		});
+		// Prefer the profile that directly recorded a child's Run parent over a
+		// shared server-level manager choice, with alphabetical tie-breaking.
+		const directRunParent = new Set<string>();
+		const orderedProfiles = [...candidatesByProfile.entries()].sort(([left], [right]) => left.localeCompare(right));
 		for (const [profile, candidates] of orderedProfiles) {
+			const recorded = new Set(candidates.filter((candidate) => candidate.runParent !== undefined).map(({ id }) => id));
 			for (const [id, lead] of unlistedChildrenOf(agents, candidates)) {
-				if (children.has(id)) continue;
+				const hasRunParent = recorded.has(id);
+				if (children.has(id) && (directRunParent.has(id) || !hasRunParent)) continue;
 				const child = missing.get(agentKey(profile, id));
 				const manager = profiles.get(lead);
 				if (child && (manager === child.profile || manager === "local")) {
@@ -321,6 +320,7 @@ export function installAgentManagerLinkSync(
 						...(child.change === undefined ? {} : { change: child.change }),
 						lead: agentKey(manager, lead),
 					});
+					if (hasRunParent) directRunParent.add(id);
 				}
 			}
 		}
