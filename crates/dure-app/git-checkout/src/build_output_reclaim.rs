@@ -19,8 +19,8 @@ use super::git_process::{GIT_TIMEOUT, capture_git_output};
 use super::ignored_files::CACHEDIR_TAG_FILE;
 use super::ignored_files::{has_valid_cachedir_tag, is_real_directory};
 use super::reclaim::{
-    GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome, Occupants,
-    repository_worktrees,
+    GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome,
+    RepositoryScanContext, repository_worktrees,
 };
 use super::{
     GitCheckoutInstanceError, GitCheckoutRegistrationV1, INSTANCE_TOKEN_FILE, observe_checkout,
@@ -145,21 +145,66 @@ fn valid_target_directory(checkout: &Path, relative: &Path) -> bool {
         && is_git_ignored(checkout, relative)
 }
 
-/// Ignored `CACHEDIR.TAG` build output folders in a merged, unused linked
-/// worktree that is not already offered for whole-worktree removal.
-pub(super) fn reclaimable_build_outputs(
-    repository: &Path,
+/// Cheap pre-walk check for whether a linked worktree (not already offered
+/// whole) could hold reclaimable ignored `CACHEDIR.TAG` build outputs (#2685),
+/// reusing the scan's preloaded authority snapshot and default-branch context.
+pub(super) fn can_have_reclaimable_build_outputs(
+    ctx: &RepositoryScanContext<'_>,
     checkout: &Path,
+    locked: bool,
     reclaim: Option<&GitCheckoutReclaimCandidate>,
-    occupants: &Occupants,
+    observed_instance: Option<
+        &Result<Option<crate::GitCheckoutInstanceV1>, GitCheckoutInstanceError>,
+    >,
+    head: Option<&str>,
+    is_named_branch: bool,
+) -> bool {
+    if locked
+        || reclaim.is_some_and(|candidate| {
+            candidate.hold.is_none()
+                || matches!(
+                    candidate.hold,
+                    Some(GitCheckoutReclaimHold::InUse | GitCheckoutReclaimHold::ContainsCheckout)
+                )
+        })
+        || ctx.occupants.hold(checkout)
+    {
+        return false;
+    }
+    let unused = match (reclaim, ctx.snapshot.as_ref()) {
+        // A Dure-created candidate that was not held as `InUse` already passed
+        // membership and working-directory claim checks in Phase 1.
+        (Some(_), _) => true,
+        (None, Some(snapshot)) => {
+            if snapshot.has_working_directory_claim(checkout) {
+                false
+            } else {
+                match observed_instance {
+                    Some(Ok(None)) => true,
+                    Some(Ok(Some(instance))) => snapshot
+                        .has_active_checkout_claims(instance)
+                        .is_ok_and(|active| !active),
+                    Some(Err(_)) => false,
+                    None => checkout_is_unused(&ctx.root, checkout, None),
+                }
+            }
+        }
+        (None, None) => checkout_is_unused(&ctx.root, checkout, None),
+    };
+    unused
+        && ctx
+            .default_branch
+            .head_is_merged(&ctx.root, checkout, head, is_named_branch)
+            .unwrap_or(false)
+}
+
+/// Ignored `CACHEDIR.TAG` build output folders for a worktree already verified
+/// as merged, unused, unlocked, non-containing, and not offered whole.
+pub(super) fn collect_reclaimable_build_outputs(
+    checkout: &Path,
     build_output_sizes: &[(PathBuf, u64)],
 ) -> Vec<GitCheckoutBuildOutputCandidate> {
-    if build_output_sizes.is_empty()
-        || reclaim.is_some_and(|candidate| candidate.hold.is_none())
-        || occupants.hold(checkout)
-        || !checkout_is_unused(repository, checkout, reclaim)
-        || !head_is_merged_into_default_branch(checkout).unwrap_or(false)
-    {
+    if build_output_sizes.is_empty() {
         return Vec::new();
     }
     let Some(checkout_path) = checkout.to_str() else {

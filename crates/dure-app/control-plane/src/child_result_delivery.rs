@@ -1126,7 +1126,7 @@ async fn deliver_outcome(
             return Ok(None);
         }
     };
-    let (recipient, moved) = recipient(state, child, &parent).await?;
+    let (recipient, moved) = recipient(state, &child.agent_id, &parent).await?;
     if first_reading && moved {
         child.note_old_news(&observed, now);
     }
@@ -1327,15 +1327,15 @@ async fn away_until(state: &ServiceState, agent_id: &AgentIdV1, now: i64) -> Opt
 /// an Agent ran in, that Agent. Message IDs stay those of the recorded parent,
 /// so what it heard before it moved isn't sent again. Returns whether the
 /// Session alone would not have been reached.
-async fn recipient(
+pub(crate) async fn recipient(
     state: &ServiceState,
-    child: &LinkedChild,
+    child: &AgentIdV1,
     parent: &ChildParent,
 ) -> Result<(ChildParent, bool), BackendDispatchError> {
     let ChildParent::Session(session) = parent else {
         return Ok((parent.clone(), false));
     };
-    let Some(agent_id) = session_lead(&state.store, session, &child.agent_id).await? else {
+    let Some(agent_id) = session_lead(&state.store, session, child).await? else {
         return Ok((parent.clone(), false));
     };
     let moved = match current_binding(state, &agent_id).await {

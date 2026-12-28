@@ -10,7 +10,7 @@ import { ProductFigure } from "/snippets/app-capture.jsx";
 ## 连接并打开项目
 
 1. 在侧栏中选择 **SSH** 打开 **Remote Explorer**，然后选择 **Add SSH host**。
-2. 输入主机信息；如果 SSH 配置中已有主机，也可以在 **Import from ~/.ssh/config** 中选择。在 **Authentication** 中选择 **Auto (ssh-agent / default key)**、**Key file** 或 **Password**。
+2. 输入主机信息；如果 SSH 配置中已有主机，也可以在 **Import from ~/.ssh/config** 中选择。在 **Authentication** 中选择 **Auto (ssh-agent / default key)**、**Key file** 或 **Password**。如果默认密钥设有口令，请在连接后端前用 `ssh-add` 将密钥添加到 SSH 代理。
 3. 连接后浏览远程目录并添加项目。
 4. 在那里启动 shell 或智能体。该机器必须有提供商 CLI 和登录配置。
 

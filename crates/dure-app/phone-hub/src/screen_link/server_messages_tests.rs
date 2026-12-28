@@ -120,6 +120,10 @@ impl Answers for Desktop {
 struct KeepsNone;
 
 impl PersonalBackend for KeepsNone {
+    fn supports_search(&self) -> bool {
+        true
+    }
+
     fn has_any(&self) -> bool {
         false
     }

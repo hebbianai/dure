@@ -6,6 +6,7 @@ import {
   flattenRows,
   hubKnowing,
   mergeLayouts,
+  routesForRow,
   notificationsMutedFor,
   pasteRoutes,
 } from "./allSessions";
@@ -72,7 +73,7 @@ describe("mergeLayouts", () => {
     const merged = mergeLayouts({
       "SHA256:b": layout({ "s-b": seat("Onchain") }, ["Onchain"]),
       "SHA256:a": layout({ "s-a": seat("Workspace") }, ["Workspace"]),
-    });
+    }, { census: [], hubs: [] });
     expect(merged.desktop_order).toEqual(["Workspace", "Onchain"]);
     expect(Object.keys(merged.placements).sort()).toEqual(["s-a", "s-b"]);
   });
@@ -82,7 +83,7 @@ describe("mergeLayouts", () => {
     const merged = mergeLayouts({
       "SHA256:b": layout({ "s-1": seat("Onchain") }, ["Onchain"]),
       "SHA256:a": layout({ "s-1": seat("Workspace") }, ["Workspace"]),
-    });
+    }, { census: [], hubs: [] });
     expect(merged.placements["s-1"].desktop).toBe("Workspace");
   });
 
@@ -90,12 +91,12 @@ describe("mergeLayouts", () => {
     const merged = mergeLayouts({
       "SHA256:a": layout({ "s-1": seat("Workspace") }, ["Workspace"]),
       "SHA256:b": layout({ "s-2": seat("Workspace") }, ["Workspace"]),
-    });
+    }, { census: [], hubs: [] });
     expect(merged.desktop_order).toEqual(["Workspace"]);
   });
 
   it("아무것도 없으면 빈 표다", () => {
-    expect(mergeLayouts({})).toEqual({ placements: {}, desktop_order: [] });
+    expect(mergeLayouts({}, { census: [], hubs: [] })).toEqual({ placements: {}, desktop_order: [] });
   });
 });
 
@@ -268,7 +269,7 @@ describe("hubKnowing", () => {
       { hubId: "SHA256:a", hubLabel: "맥북", reachable: true, sessions: [hubSession("s-both")] },
     ];
 
-    expect(hubKnowing(hubs, "s-both")).toBe("SHA256:a");
+    expect(hubKnowing(routesForRow({ census: [], hubs }, "s-both"))).toBe("SHA256:a");
   });
 
   it("여러 컴퓨터 중 그 세션을 가진 쪽을 고른다", () => {
@@ -277,12 +278,12 @@ describe("hubKnowing", () => {
       { hubId: "SHA256:b", hubLabel: "미니", reachable: true, sessions: [hubSession("s-2")] },
     ];
 
-    expect(hubKnowing(hubs, "s-2")).toBe("SHA256:b");
+    expect(hubKnowing(routesForRow({ census: [], hubs }, "s-2"))).toBe("SHA256:b");
   });
 
   /** 아무도 모르면 없다. SSH 로만 닿는 상자가 그렇다. */
   it("아무 허브도 모르면 없다", () => {
-    expect(hubKnowing([], "s-1")).toBeUndefined();
+    expect(hubKnowing([])).toBeUndefined();
   });
 });
 
@@ -472,7 +473,7 @@ describe("agents the computer's sidebar never placed", () => {
     const listing = buildUnifiedListing({
       census: [],
       hubs,
-      layout: mergeLayouts({ "SHA256:laptop": remembered }),
+      layout: mergeLayouts({ "SHA256:laptop": remembered }, { census: [], hubs }),
     });
     // Only the one it had a pane for; the two it never placed are left out.
     expect(listing.groups.flatMap((group) => group.rows.map((row) => row.sessionId))).toEqual(["session-open"]);
@@ -482,7 +483,7 @@ describe("agents the computer's sidebar never placed", () => {
     const listing = buildUnifiedListing({
       census: [],
       hubs,
-      layout: mergeLayouts({ "SHA256:laptop": table.catalogLayout }),
+      layout: mergeLayouts({ "SHA256:laptop": table.catalogLayout }, { census: [], hubs }),
     });
     expect(
       listing.groups.map((group) => [group.label, group.rows.map((row) => row.sessionId)]),

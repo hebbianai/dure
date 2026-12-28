@@ -67,6 +67,7 @@ pub(super) async fn check(program: &Path) -> Result<(), CommandError> {
     let version = timeout(
         Duration::from_secs(5),
         Command::new(program)
+            .envs(hebbian_bounded_process::person_launch::path_override())
             .arg("--version")
             .kill_on_drop(true)
             .output(),
@@ -197,6 +198,7 @@ impl CodexCloud {
                 )
             })?;
         let mut command = Command::new(&self.program);
+        command.envs(hebbian_bounded_process::person_launch::path_override());
         command.current_dir(&self.cwd).envs(login.values());
         for key in login.removals() {
             command.env_remove(key);

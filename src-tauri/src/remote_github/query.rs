@@ -199,7 +199,7 @@ pub(super) fn execute(pinned: &str, request: Value) -> GhExecOut {
     };
     let mut command = CommandSpec::new("gh");
     command.clear_env();
-    for (key, value) in std::env::vars_os() {
+    for (key, value) in hebbian_bounded_process::person_launch::environment() {
         // A debug dump must never copy local authorization headers to the SSH host.
         if key != "GH_DEBUG" && key != "GH_REPO" && !key.to_string_lossy().starts_with("GIT_") {
             command.env(key, value);

@@ -46,6 +46,9 @@ export interface AttentionBump {
  * own backend last reported it. */
 export interface AgentRecoveryFacts {
   readonly limitMoves?: readonly LimitMove[];
+  /** Agent id → backend profile → planned resume time, a reported stop, or
+   *  null for neither. A stop can still be awaiting a usage reading. */
+  readonly limitRecovery?: Record<string, Record<string, number | "stopped" | null>>;
   /** agentId → when the same account continues it after its usage limit
    *  resets (Unix ms). */
   readonly waits: Record<string, number>;
@@ -144,9 +147,10 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → whether recovery keeps the Agent on its account, as its
    *  backend last listed; absent while that is not known. */
   recoveryKept: Record<string, boolean>;
+  limitMoves: readonly LimitMove[];
+  limitRecovery: NonNullable<AgentRecoveryFacts["limitRecovery"]>;
   /** agentId → the terminal limit episode that stopped the Agent, as its
    *  backend last listed, while nothing continues it. */
-  limitMoves: readonly LimitMove[];
   recoveryLimits: Record<string, RecoveryLimitReached>;
   /** agentId → the limit that stopped a Chat Agent, for the phone's rows and
    *  for this app's card of that failure. */
@@ -283,6 +287,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   recoveryHeld: {},
   recoveryKept: {},
   limitMoves: [],
+  limitRecovery: {},
   recoveryLimits: {},
   chatLimits: {},
   waitedLimits: {},
@@ -300,6 +305,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     faults = {},
     faultsOver = {},
     limitMoves = [],
+    limitRecovery = {},
     restingSince = {},
     restingAfterFailure = {},
   }) =>
@@ -307,6 +313,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       const next: Partial<AgentAttentionStore> = {};
       if (s.limitMoves.length !== limitMoves.length ||
           limitMoves.some((offer, i) => offer !== s.limitMoves[i])) next.limitMoves = limitMoves;
+      if (!sameRecord(contentKeys(s.limitRecovery), contentKeys(limitRecovery))) next.limitRecovery = limitRecovery;
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
       if (!sameRecord(contentKeys(s.recoveryFaults), contentKeys(faults))) next.recoveryFaults = faults;
       if (!sameRecord(contentKeys(s.recoveryFaultsOver), contentKeys(faultsOver)))
@@ -466,6 +473,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         waitsForLead: filterKeys(s.waitsForLead, aliveAgentIds),
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
         switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
+        limitRecovery: filterKeys(s.limitRecovery, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
         recoveryFaults: filterKeys(s.recoveryFaults, aliveAgentIds),
         recoveryFaultsOver: filterKeys(s.recoveryFaultsOver, aliveAgentIds),

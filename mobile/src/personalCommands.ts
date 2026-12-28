@@ -8,13 +8,15 @@
 import type { TeamQuery, TeamRefused } from "@/lib/team/client/contract";
 import { type RecentListRow, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamAnswerGiven, TeamParty } from "@/lib/team/teamModel";
-import type { Document } from "@/lib/team/client/wireReaders";
+import { type Document, record } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { invoke } from "./invokeCommand";
 import { placeOf } from "./personalPlaces";
 
 /** Work can open a direct conversation even when it is absent from recent. */
 export interface PersonalTalk {
+	/** The message selected in Work, only for this opening. */
+	readonly match?: number;
 	readonly key: string;
 	readonly source: Pick<RecentListRow["source"], "id" | "label">;
 	readonly row: RecentListRow["row"] | {
@@ -41,6 +43,7 @@ export interface PersonalWire {
 	personal?: boolean;
 	/** It takes what the person chose or filled in for an agent's question. */
 	personal_answers?: boolean;
+	personal_search_v1?: boolean;
 	secret_v1?: boolean;
 	secret_until_v1?: boolean;
 	/** It says which message is a newer version of which, to a question that names that. */
@@ -97,6 +100,7 @@ export type PersonalCommand =
 /** What a phone may ask (`PersonalQuery`). */
 export type PersonalQuery =
 	| Extract<TeamQuery, { read: "recent" }>
+	| (Extract<TeamQuery, { read: "search" }> & { readonly kinds: readonly ["dm"] })
 	| (Extract<TeamQuery, { read: "timeline" }> & {
 			/** What the phone reads of a message beyond what every computer sends (`messageFeatures.ts`). */
 			readonly reads?: readonly string[];
@@ -143,5 +147,9 @@ export function readPersonal<T>(
 	read: (document: Document) => T | TeamRefused,
 ): T | TeamRefused {
 	if ("failed" in outcome) return { refused: { reason: `computer.${outcome.failed}` } };
+	// The linked server's capability refusal comes from the desktop bridge,
+	// before the workspace can return a core refusal.
+	const refusal = record(outcome.result)?.refused;
+	if (record(refusal)?.reason === "unsupported") return { refused: { reason: "unsupported" } };
 	return readHostDocument(outcome.result, read);
 }
