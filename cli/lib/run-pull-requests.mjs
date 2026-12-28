@@ -79,7 +79,7 @@ export function pullRequestObservationLines(notices, nowMs) {
 
 /** What `dure runs --help` says about following. */
 export const FOLLOW_PR_HELP = `Follow-pr shows the agent's branch and open pull requests. It is off by default.
-On a Run's branch or one claimed by an agent in a terminal, turn it on to report failed checks and
+On a Run's branch or one the agent claimed, turn it on to report failed checks and
 reviews by people who can push to the repository. Dure skips reviews by the
 pull request author and the GitHub account Dure uses. It includes failures
 and requests for changes that still stand. Use show to check other reviews
@@ -117,7 +117,7 @@ export async function requestFollowChecks({ backend, requestBackend, agentId, ch
       }
     }
     return { error: { code: NO_BRANCH, message: "This agent has no branch of its own to follow. " +
-      "An agent in a terminal can use dure claim to name its working branch." } };
+      "The agent can use dure claim to name its working branch." } };
   }
   if (result?.schemaVersion !== 1 || result.agentId !== agentId || typeof result.followChecks !== "boolean" ||
       (choice && result.followChecks !== (choice === "on"))) {

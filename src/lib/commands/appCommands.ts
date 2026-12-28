@@ -60,7 +60,7 @@ type Applies = (context: AppCommandContext) => boolean;
 const hasActivePane: Applies = (context) => context.hasActivePane;
 
 /** Why a listed command cannot be run from the palette itself.
- * - keyboard-only: it acts on a focused terminal's input.
+ * - keyboard-only: it acts on the focused input.
  * - already-open: it opens the palette. */
 export type AppCommandUnavailable = "keyboard-only" | "already-open";
 
@@ -96,6 +96,10 @@ const SHORTCUT_COMMANDS = {
 		unavailable: "already-open",
 	},
 	"quick-dispatch": { keywords: ["agent", "request", "new", "dispatch"] },
+	"toggle-dictation": {
+		keywords: ["microphone", "voice", "speech", "message"],
+		unavailable: KEYBOARD_ONLY,
+	},
 	"toggle-sidebar": { keywords: ["hide", "show", "panel"] },
 	"open-settings": { keywords: ["preferences"] },
 	"close-pane": { keywords: ["tab"], applies: hasActivePane },

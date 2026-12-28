@@ -2,11 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
 	agentSessionWindowLabel,
+	diffWindowLabel,
+	FILE_PRESENTATION_WINDOW_LABEL,
 	holdsPanes,
 	popoutWindowLabel,
 	popoutWindowSpaceId,
 	presentingWindowLabel,
 	SECONDARY_WINDOW_LABEL_PREFIX,
+	secondaryWindowLabel,
+	SOURCE_CONTROL_WINDOW_LABEL,
 	spaceWindowAccepts,
 	spaceWindowLabel,
 } from "@/lib/workspace/window/windowLabel";
@@ -65,6 +69,24 @@ describe("workspace window labels", () => {
 		expect(presentingWindowLabel(normal, "win-popout-space-x")).toBe("main");
 		expect(presentingWindowLabel(popout, "main")).toBe(
 			"win-popout-space-popout",
+		);
+	});
+
+	it("derives one canonical label for every secondary window role", () => {
+		expect(secondaryWindowLabel({ kind: "popout", desktopId: "space-1" })).toBe(
+			popoutWindowLabel("space-1"),
+		);
+		expect(secondaryWindowLabel({ kind: "diff", agentId: "agent-1" })).toBe(
+			diffWindowLabel("agent-1"),
+		);
+		expect(
+			secondaryWindowLabel({ kind: "sessionWindow", agentId: "agent-1" }),
+		).toBe(agentSessionWindowLabel("agent-1"));
+		expect(secondaryWindowLabel({ kind: "sourceControl" })).toBe(
+			SOURCE_CONTROL_WINDOW_LABEL,
+		);
+		expect(secondaryWindowLabel({ kind: "presentation" })).toBe(
+			FILE_PRESENTATION_WINDOW_LABEL,
 		);
 	});
 

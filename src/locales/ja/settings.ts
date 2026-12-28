@@ -1099,6 +1099,7 @@ export const settings: Record<string, string> = {
 	"settings.shortcuts.list.title": "キーボードショートカット",
 	"settings.general.section.navigation": "ナビゲーション",
 	"settings.general.tabOrder.title": "タブの順序",
+	"settings.shortcuts.group.composer": "メッセージ入力欄",
 	"settings.shortcuts.group.global": "グローバル",
 	"settings.shortcuts.group.pinpoint": "ピンポイント",
 	"settings.shortcuts.group.terminalEditing": "ターミナル ・編集",
