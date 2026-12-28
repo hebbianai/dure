@@ -41,12 +41,14 @@ interface AgentChatActionRequestDependencies {
 	readonly id: (scope: string) => string;
 }
 
+export type ResendIds = Pick<AgentConversationStartTurnV1, "turnId" | "clientMessageId">;
+
 interface AgentChatActionRequests {
 	startTurn(
 		runtime: AgentProviderRuntimeFenceV1,
 		input: AgentChatInput,
-		/** What its message ID starts with. */
-		messageScope?: string,
+		/** What its message ID starts with, or both IDs for a resend. */
+		identity?: string | ResendIds,
 	): AgentConversationStartTurnV1;
 	steerTurn(
 		runtime: AgentProviderRuntimeFenceV1,
@@ -71,12 +73,12 @@ export function createAgentChatActionRequests(
 ): AgentChatActionRequests {
 	const { interactionSessionId, now, id } = dependencies;
 	return {
-		startTurn: (runtime, input, messageScope = "chat-message") => ({
+		startTurn: (runtime, input, identity = "chat-message") => ({
 			schemaVersion: 1,
 			interactionSessionId,
 			runtime,
-			turnId: id("chat-turn"),
-			clientMessageId: id(messageScope),
+			turnId: typeof identity === "string" ? id("chat-turn") : identity.turnId,
+			clientMessageId: typeof identity === "string" ? id(identity) : identity.clientMessageId,
 			input,
 			requestedAtMs: now(),
 		}),

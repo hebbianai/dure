@@ -312,7 +312,7 @@ describe("durable Run commands", () => {
     expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
     expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
     expect(RUNS_HELP).toContain("pullRequests[].source");
-    expect(RUNS_HELP).toContain("an agent in a terminal");
+    expect(RUNS_HELP).toContain("one the agent claimed");
     expect(formatRunsCommand(show, 3_601_000).includes("claimed branch")).toBe(source === "claim");
   });
   it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
@@ -6221,7 +6221,9 @@ describe("Resume from a provider conversation ID", () => {
     const refused = { ...structuredClone(planned), state: "retry_required", lastSequence: 4, completed: [worktree],
       recovery: { kind: "retry_required", stage: "runtime_launch", failed_attempt: 1, error_code: CONFLICT, inputs: launchInputs,
         ...(refusalDetail ? { error_detail: refusalDetail } : {}) } };
-    const receipts = { applying: planned, succeeded, refused };
+    const failed = { ...structuredClone(planned), state: "failed", recovery: { kind: "none" },
+      terminalCode: "agent_spawn_discarded" };
+    const receipts = { applying: planned, succeeded, refused, failed };
     // The project root, for a preview that asks for it as dure run's does.
     const presentationProject = { projectId: plan.authority.projectId, rootId: plan.authority.rootId,
       repositoryId: plan.authority.repositoryId, root: "/work/dure" };
@@ -6531,6 +6533,93 @@ describe("Resume from a provider conversation ID", () => {
     const unnamed = await collectRunsCommand({ ...f, opts: unnamedOpts });
     expect(f.requestBackend.mock.calls[1][1].body).not.toHaveProperty("agentNameSupplied");
     expect(unnamed.conversationResume.continuation.apply).not.toContain("--name");
+  });
+
+  const displayName = "문서 (검토)";
+  function namedResume({ previewState, rename } = {}) {
+    const f = conversationFixture({ previewState });
+    f.backend.profile.expected.capabilities.push("agent_name.v1");
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_name.set") return rename?.() ??
+        { result: { schemaVersion: 1, name: displayName, changed: true } };
+      const response = await answer(profile, request);
+      if (request.operation === "agent_spawn.preview") f.planned.plan.request.agentName = request.body.agentName;
+      response.result.receipt.plan.request.agentName = f.planned.plan.request.agentName;
+      return response;
+    });
+    return { ...f, environment: {}, errorOutput: vi.fn(), opts: { ...f.opts, newAgent: true, name: displayName } };
+  }
+
+  it("keeps a display name in any language when resuming as a new Agent", async () => {
+    const f = namedResume();
+    const preview = await collectRunsCommand(f);
+    expect(preview).toMatchObject({ ok: true, conversationResume: { agentName: displayName } });
+    expect(operations(f)).toEqual(["agent_spawn.preview"]);
+    expect(formatRunsCommand(preview)).toContain(`--name '${displayName}'`);
+    const opts = parseRunsOptions(preview.conversationResume.continuation.apply.slice(1));
+    const applied = await collectRunsCommand({ ...f, opts });
+    expect(applied).toMatchObject({ ok: true, conversationResume: { state: "completed", agentName: displayName } });
+    expect(operations(f)).toEqual(["agent_spawn.preview", "agent_spawn.preview", "agent_name.set", "agent_spawn.apply"]);
+    const [first, second, naming] = f.requestBackend.mock.calls.map(([, request]) => request.body);
+    expect(first.agentName).toMatch(/^claude-resume-[a-f0-9]+$/u);
+    expect(second.agentName).toBe(first.agentName);
+    expect(naming).toEqual({ schemaVersion: 1, agentId: f.planned.plan.agentId, name: displayName, initial: true });
+  });
+
+  it("reports the same name on first launch, pending registration and completed replay", async () => {
+    const name = "  Re\ufeffview   " + "📚".repeat(54);
+    const kept = "Re\ufeffview " + "📚".repeat(52);
+    for (const [previewState, result] of [["applying", kept], ["applying", null], ["succeeded", null]]) {
+      const f = namedResume({ previewState, rename: () => ({ result: { schemaVersion: 1, name: result, changed: result !== null } }) });
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name, confirmRestart: true } });
+      expect(report).toMatchObject({ ok: true, conversationResume: { agentName: kept } });
+      expect(operations(f)).toEqual(previewState === "succeeded" ? ["agent_spawn.preview"]
+        : ["agent_spawn.preview", "agent_name.set", "agent_spawn.apply"]);
+    }
+  });
+
+  it("reports the original failure without naming a discarded Agent", async () => {
+    const f = namedResume({ previewState: "failed" });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, error: { code: "agent_spawn_discarded" } });
+    expect(operations(f)).toEqual(["agent_spawn.preview"]);
+  });
+
+  it.each(["agent_name_agent_not_found", "backend_request_invalid"])("does not launch if initial naming fails (%s)", async (code) => {
+    const f = namedResume({ rename: () => {
+      throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
+    } });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report.ok).toBe(false);
+    expect(formatRunsCommand(report)).toContain("--name");
+    expect(operations(f)).toEqual(["agent_spawn.preview", "agent_name.set"]);
+  });
+
+  it("keeps names starting with a dash as one option and binds a different name to a different handle", async () => {
+    const f = namedResume();
+    const first = await collectRunsCommand({ ...f, opts: { ...f.opts, name: "--test" } });
+    expect(parseRunsOptions(first.conversationResume.continuation.apply.slice(1)).name).toBe("--test");
+    await collectRunsCommand(f);
+    const [one, two] = f.requestBackend.mock.calls.map(([, request]) => request.body);
+    expect(one.agentName).not.toBe(two.agentName);
+  });
+
+  it.each(["  ", "a\nb", "a\u001bb"])("refuses an empty or unsafe --name before preview (%j)", async (name) => {
+    const f = namedResume();
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name } });
+    expect(report.ok).toBe(false);
+    expect(report.error.message).toContain("--name");
+    expect(operations(f)).toEqual([]);
+  });
+
+  it("explains --name on a backend without display names before planning", async () => {
+    const f = conversationFixture();
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, name: displayName, newAgent: true } });
+    expect(report.ok).toBe(false);
+    expect(formatRunsCommand(report)).toContain("--name");
+    expect(report.error.message).toContain("1 to 64 lowercase");
+    expect(operations(f)).toEqual([]);
   });
 
   it("confirmed resume applies that plan once and prints the new Agent and Session", async () => {
@@ -7285,5 +7374,70 @@ describe("one reader for an observed pull request", () => {
     const retry = await run(review, { state: "waiting", retried: true });
     expect(retry.text).toContain("another reader");
     expect(retry.text).toContain("again");
+  });
+});
+
+describe("the project reader", () => {
+  async function command(reader, reply, capabilities = ["projects.reader"]) {
+    const { collectProjectCommand, formatProjectCommand, projectCommandExitCode } = await import("../cli/lib/project-client.mjs");
+    const f = fixture();
+    f.entry.name = "Finch";
+    f.backend.profile.default = true;
+    f.backend.profile.expected = { capabilities };
+    const sent = [];
+    const requestBackend = async (profile, request) => {
+      if (request.operation !== "projects.reader") return f.requestBackend(profile, request);
+      sent.push(request);
+      if (reply instanceof Error) throw reply;
+      return { backend: { id: "local", generation: "one", protocol: { major: 1, minor: 0 }, capabilities },
+        result: { schemaVersion: 1, projectId: "app", readerId: f.entry.agentId, reader: "Finch", ended: false,
+          paths: ["/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"], ...reply } };
+    };
+    const report = await collectProjectCommand({ ...f, action: "reader", projectId: "app", reader, requestBackend });
+    return { text: formatProjectCommand(report), code: projectCommandExitCode(report), sent, id: f.entry.agentId, report };
+  }
+  it("resolves the whole agent ID, shows every path and distinguishes off from show", async () => {
+    const set = await command("Finch");
+    expect(set.sent).toEqual([{ operation: "projects.reader", requiredCapabilities: ["projects.reader"],
+      body: { schemaVersion: 1, projectId: "app", readerId: set.id } }]);
+    expect(set.code).toBe(0);
+    expect(set.text.split("\n")).toEqual(["Finch", "/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"]);
+    const show = await command(undefined, { ended: true });
+    expect(show.sent[0].body).toEqual({ schemaVersion: 1, projectId: "app" });
+    expect(show.text).toContain("Finch has ended. Choose another reader.");
+    const off = await command("--off", { readerId: null, reader: null, paths: ["all files (no CODEOWNERS)"] });
+    expect(off.sent[0].body).toEqual({ schemaVersion: 1, projectId: "app", off: true });
+    expect(off.text).toBe("Off\nall files (no CODEOWNERS)");
+  });
+  it("explains a missing capability before selecting an agent or after a stale profile", async () => {
+    const old = await command("Finch", {}, ["agent_runtime.pr_review.v1"]);
+    expect(old.sent).toEqual([]);
+    expect(old.code).toBe(2);
+    expect(old.text).toBe("This Dure backend can't set a project reader yet. Update it.");
+    const missing = Object.assign(new Error("missing"), { code: "backend_transport_capability_missing" });
+    expect((await command(undefined, missing)).text).toBe(old.text);
+  });
+  it("shows the reader's current question in local time and exposes the numbers in JSON", async () => {
+    const question = { number: 42, sinceMs: new Date(2026, 11, 28, 14, 5).getTime(), waiting: 12 };
+    const busy = await command(undefined, { question });
+    expect(busy.text.split("\n")[0]).toBe("Finch has PR #42 since 14:05. 12 more wait.");
+    expect(busy.report.question).toEqual(question);
+    expect((await command(undefined, { question: { ...question, waiting: 1 } })).text).toContain("1 more waits.");
+    expect((await command(undefined, { question: { ...question, waiting: 0 } })).text.split("\n")[0])
+      .toBe("Finch has PR #42 since 14:05.");
+    expect((await command(undefined, { question: { ...question, waiting: -1 } })).code).toBe(2);
+  });
+  it("shows why a selected reader cannot answer now without dropping the paths", async () => {
+    const unavailable = "Finch can't be woken by a message. Start it or choose another reader.";
+    const result = await command(undefined, { unavailable });
+    expect(result.text.split("\n")).toEqual([unavailable, "/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"]);
+    expect(result.report.unavailable).toBe(unavailable);
+  });
+  it("prints the refusal and rejects partial settings", async () => {
+    const message = "Finch has ended. Choose another reader.";
+    const refused = await command("Finch", { state: "refused", message });
+    expect(refused.text).toBe(message);
+    expect(refused.code).toBe(2);
+    expect((await command(undefined, { paths: null })).code).toBe(2);
   });
 });

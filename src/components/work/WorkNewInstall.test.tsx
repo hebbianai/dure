@@ -60,7 +60,13 @@ function New({ hostId = null, inWork = true, cause = missing }: { hostId?: strin
 	const failure = details ? { text: quickDispatchFailureMessage(cause, hostId ? "Build box" : null), details } : undefined;
 	return (
 		<WorkSignInPlace.Provider value={inWork ? setup.open : null}>
-			<WorkNewRecovery state={state} cause={cause} failure={failure} onInstalled={installed} />
+			<WorkNewRecovery
+				terminal={{ intents: [], waiting: undefined, disabled: true, start: vi.fn() }}
+				state={state}
+				cause={cause}
+				failure={failure}
+				onInstalled={installed}
+			/>
 			<WorkSignInPanel signIn={setup} behind={false} />
 		</WorkSignInPlace.Provider>
 	);

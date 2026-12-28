@@ -77,7 +77,7 @@ function Composer({
 		<div>
 			<ChatComposerDictationLine dictation={dictation} />
 			<output data-testid="draft">{draft}</output>
-			<ChatComposerDictationButton dictation={dictation} disabled={disabled} />
+			<ChatComposerDictationButton dictation={dictation} />
 		</div>
 	);
 }

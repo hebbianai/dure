@@ -77,7 +77,10 @@ const paneHealthHover = {
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
-    ["rows", "confirm-one", "confirm-many", "result"].map((state) => `${state}-${lang}`)),
+    ["rows", "confirm-one", "confirm-many", "result", "auto-remove-offer", "auto-remove-on"].map(
+      (state) => `${state}-${lang}`,
+    ),
+  ),
 };
 
 /**
@@ -330,7 +333,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "settings-storage": {
     ...settingsStorage,
     viewport: { width: 760, height: 760 },
-    about: "Settings → Storage worktrees with ignored files: rows, single and scrolling multi-worktree confirmations, and post-removal result line in English, Korean and French",
+    about: "Settings → Storage worktrees: ignored-files rows, single/multi confirmations, post-removal result, one-time auto-remove offer, and auto-remove enabled with quiet history in English, Korean and French",
   },
   "project-move": {
     page: "scripts/qa/project-move.fixture.html",
@@ -447,14 +450,20 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-goes-on": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
-    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
+    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko", "unheard", "unheard-narrow", "unheard-ko", "unheard-narrow-ko"],
+    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up; and one that restarted and never got the message to go on",
   },
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
     scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
+  },
+  "work-heavy-turn": {
+    page: "scripts/qa/work-heavy-turn.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "many", "narrow", "few-ko", "settings-auto", "settings-busy", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting line and Settings › Agents limit for dure turn: empty, few, many, narrow, and Settings Auto/Busy/Limit states",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

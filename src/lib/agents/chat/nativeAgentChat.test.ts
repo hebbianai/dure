@@ -23,6 +23,7 @@ import {
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptReadFailure,
 } from "@/lib/agents/chat/nativeAgentChat";
+import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import {
 	managedAgentFixture,
 	managedBindingFixture,
@@ -1389,6 +1390,18 @@ describe("native conversation input", () => {
 		expect(nativeAgentChatOwnerKey(unrecorded)).toBe(
 			JSON.stringify([agentRuntimePresentationOwnerKey(unrecorded), null, null]),
 		);
+	});
+
+	it("uses the server profile for prompts and their drafts", () => {
+		const agent = managedAgentFixture({
+			sessionKind: "ssh",
+			runtimeBinding: {
+				...remoteHmuxManagedBinding("session-1", "workspace-1", "host", "bridge"),
+				backendProfileId: "server",
+			},
+		});
+		expect(nativeAgentPromptBackendProfileId(agent)).toBe("server");
+		expect(nativeAgentChatDraftIdentity(agent).backendProfileId).toBe("server");
 	});
 
 	it("routes to the recorded local control plane", () => {

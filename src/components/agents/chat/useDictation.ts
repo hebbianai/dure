@@ -25,6 +25,8 @@ const SLOW_READING_MS = 10_000;
 
 export interface Dictation {
 	available: boolean;
+	/** Starting needs an editable draft. An open microphone can always be stopped. */
+	canToggle: boolean;
 	phase: DictationPhase;
 	/** The microphone is this composer's, open or still opening. */
 	open: boolean;
@@ -75,8 +77,8 @@ export function useDictation({
 	const turn = useRef(0);
 	/** Leaves the recording that is being read. */
 	const leave = useRef<(() => void) | null>(null);
-	// A second press while the first is still on its way does nothing.
-	const moving = useRef(false);
+	// A cancelled start can finish after the next turn has begun.
+	const moving = useRef<(() => Promise<void>) | null>(null);
 	const gone = useRef(false);
 
 	const failed = useCallback((code: unknown) => {
@@ -90,6 +92,7 @@ export function useDictation({
 		const open = turn.current;
 		if (!open) return;
 		turn.current = 0;
+		moving.current = null;
 		setPhase("idle");
 		void provider.cancel(open).catch(() => undefined);
 	}, [provider]);
@@ -97,9 +100,10 @@ export function useDictation({
 	const run = useCallback(
 		(step: () => Promise<void>) => {
 			if (moving.current) return;
-			moving.current = true;
+			moving.current = step;
 			step()
 				.catch((code) => {
+					if (moving.current !== step) return;
 					turn.current = 0;
 					// Another composer is dictating, or the app ended this recording
 					// itself: neither is a failure to tell.
@@ -107,7 +111,7 @@ export function useDictation({
 					else failed(code);
 				})
 				.finally(() => {
-					moving.current = false;
+					if (moving.current === step) moving.current = null;
 				});
 		},
 		[failed],
@@ -152,15 +156,18 @@ export function useDictation({
 		run(async () => {
 			if (current.current === "listening") return finish(null);
 			if (current.current !== "idle") return;
-			const read = await provider.status();
-			setStatus(read);
-			if (read.model === "missing") return setPhase("asking");
-			if (read.model === "downloading") return setPhase("downloading");
-			// The composer went away while the model was looked for.
-			if (gone.current || !seen.current) return;
+			// Escape can end the turn while the model check is still on its way.
 			const opening = newTurn();
 			turn.current = opening;
 			setPhase("opening");
+			const read = await provider.status();
+			if (turn.current !== opening) return;
+			setStatus(read);
+			if (read.model !== "ready") {
+				turn.current = 0;
+				return setPhase(read.model === "missing" ? "asking" : "downloading");
+			}
+			if (gone.current || !seen.current) return release();
 			await provider.start(opening);
 			if (turn.current === opening) setPhase("listening");
 			// Released meanwhile, and perhaps before the app had heard of it.
@@ -250,7 +257,9 @@ export function useDictation({
 
 	const open = phase === "opening" || phase === "listening";
 	const cancellable = open || phase === "reading" || held !== undefined;
-	return { available: provider.available(), phase: held !== undefined ? "reading" : phase, open, cancellable, slow, status, toggle, download, cancel };
+	const available = provider.available();
+	const canToggle = available && (open || (!locked && phase === "idle" && held === undefined));
+	return { available, canToggle, phase: held !== undefined ? "reading" : phase, open, cancellable, slow, status, toggle, download, cancel };
 }
 
 /** Its own among all composers of all windows. */

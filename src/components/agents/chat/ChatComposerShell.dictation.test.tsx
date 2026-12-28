@@ -7,8 +7,11 @@ import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { pastedPicture } from "@/test/webkitPaste";
 import { t } from "@/lib/i18n";
+import { useStore } from "@/store";
 
 const ipc = vi.hoisted(() => ({
+	model: "ready",
+	checked: Promise.resolve(),
 	recording: null as number | null,
 	words: null as { settled: string; provisional: string } | null,
 	ended: null as "full" | "gone" | null,
@@ -19,9 +22,9 @@ const ipc = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/ipc/dictation", () => ({
-	dictationStatus: async (turn?: number) => ({
+	dictationStatus: (turn?: number) => ipc.checked.then(() => ({
 		words: turn === ipc.recording ? ipc.words : null,
-		model: "ready",
+		model: ipc.model,
 		modelBytes: 1,
 		onGraphicsChip: true,
 		receivedBytes: 0,
@@ -29,7 +32,7 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		recording: ipc.recording,
 		level: 0.3,
 		ended: ipc.ended,
-	}),
+	})),
 	dictationModelDownload: async () => undefined,
 	dictationStart: async (turn: number) => {
 		ipc.calls.push("start");
@@ -85,6 +88,7 @@ function Composer({ onKeyDown, sent, scope = "A", target, composition }: {
 
 const microphone = () => document.querySelector<HTMLButtonElement>('[data-slot="chat-composer-dictation"]');
 const draft = () => screen.getByLabelText(t("agents.chat.composerLabel")) as HTMLTextAreaElement;
+const dictate = { key: "M", metaKey: true, shiftKey: true };
 const settle = async () => {
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(0);
@@ -94,6 +98,8 @@ const settle = async () => {
 describe("the composer's microphone", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		ipc.model = "ready";
+		ipc.checked = Promise.resolve();
 		ipc.recording = null;
 		ipc.ended = null;
 		ipc.words = null;
@@ -104,6 +110,7 @@ describe("the composer's microphone", () => {
 
 	afterEach(() => {
 		cleanup();
+		useStore.setState({ shortcutOverrides: {} });
 		vi.useRealTimers();
 		Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
 	});
@@ -111,6 +118,132 @@ describe("the composer's microphone", () => {
 	it("is not in a page with no app behind it", () => {
 		render(<Composer />);
 		expect(microphone()).toBeNull();
+		expect(fireEvent.keyDown(draft(), dictate)).toBe(true);
+	});
+
+	it("shares one turn between the focused field and its button, leaving the result editable", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		render(<Composer sent={sent} />);
+		fireEvent.change(draft(), { target: { value: "먼저 다음" } });
+		draft().setSelectionRange(2, 2);
+		ipc.words = { settled: "", provisional: "미리" };
+		expect(fireEvent.keyDown(document.body, dictate)).toBe(true);
+		expect(fireEvent.keyDown(draft(), { ...dictate, isComposing: true })).toBe(true);
+		await settle();
+		expect(ipc.calls).toEqual([]);
+		expect(fireEvent.keyDown(draft(), dictate)).toBe(false);
+		await settle();
+		expect(draft().value).toBe("먼저 미리 다음");
+		expect(fireEvent.keyDown(draft(), { ...dictate, repeat: true })).toBe(false);
+		await settle();
+		expect(ipc.calls).toEqual(["start"]);
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(draft().value).toBe("먼저 테스트 돌려줘 다음");
+		fireEvent.change(draft(), { target: { value: "keep" } });
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.keyDown(draft(), { key: "m", ctrlKey: true, shiftKey: true });
+		await settle();
+		expect(ipc.calls).toEqual(["start", "finish", "start", "finish"]);
+		expect(draft().value).toBe("keep 테스트 돌려줘");
+		expect(screen.getByText("notes.pdf")).toBeTruthy();
+		expect(sent).not.toHaveBeenCalled();
+	});
+
+	it("keeps the rebound shortcut out of Send while the last words arrive", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		const alternate = { key: "Enter", ctrlKey: true };
+		useStore.getState().setShortcutOverride("toggle-dictation", { key: "enter", mod: true, shift: false, alt: false });
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		render(<Composer sent={sent} />);
+		fireEvent.keyDown(draft(), alternate);
+		await settle();
+		expect(fireEvent.keyDown(draft(), { key: "Enter", repeat: true })).toBe(false);
+		await settle();
+		expect(ipc.calls).toEqual(["start"]);
+		fireEvent.keyDown(draft(), alternate);
+		await settle();
+		expect(fireEvent.keyDown(draft(), { ...alternate, repeat: true })).toBe(false);
+		finish();
+		await settle();
+		expect(draft().value).toBe("테스트 돌려줘");
+		expect(sent).not.toHaveBeenCalled();
+	});
+
+	it("requires a fresh press after the download question takes focus", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		ipc.model = "missing";
+		useStore.getState().setShortcutOverride("toggle-dictation", { key: "enter", mod: true, shift: false, alt: false });
+		render(<Composer />);
+		fireEvent.keyDown(draft(), { key: "Enter", ctrlKey: true });
+		await settle();
+		const download = screen.getByRole("button", { name: t("agents.chat.dictation.download") });
+		expect(document.activeElement).toBe(download);
+		expect(fireEvent.keyDown(download, { key: "Enter", repeat: true })).toBe(false);
+		expect(fireEvent.keyDown(download, { key: "Enter" })).toBe(true);
+	});
+
+	it("lets Escape cancel a start while the model check is pending", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		let respond = () => {};
+		ipc.checked = new Promise((resolve) => (respond = resolve));
+		render(<Composer />);
+		fireEvent.keyDown(draft(), dictate);
+		await settle();
+		expect(fireEvent.keyDown(draft(), { key: "Escape" })).toBe(false);
+		respond();
+		await settle();
+		expect(ipc.calls).toEqual(["cancel"]);
+		expect(ipc.recording).toBeNull();
+	});
+
+	it("can start again before a cancelled model check answers", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		let refuse = () => {};
+		ipc.checked = new Promise((_, reject) => (refuse = () => reject("not_recording")));
+		render(<Composer />);
+		fireEvent.keyDown(draft(), dictate);
+		await settle();
+		fireEvent.keyDown(draft(), { key: "Escape" });
+		ipc.checked = Promise.resolve();
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(ipc.calls).toEqual(["cancel", "start"]);
+		refuse();
+		await settle();
+		fireEvent.keyDown(draft(), dictate);
+		await settle();
+		expect(ipc.calls).toEqual(["cancel", "start", "finish"]);
+	});
+
+	it("follows a changed or cleared binding and leaves the saved draft alone on Escape or a switch", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const view = render(<Composer />);
+		const alternate = { key: "j", ctrlKey: true };
+		act(() => useStore.getState().setShortcutOverride("toggle-dictation", { key: "j", mod: true, shift: false, alt: false }));
+		fireEvent.change(draft(), { target: { value: "keep" } });
+		ipc.words = { settled: "heard", provisional: "" };
+		expect(fireEvent.keyDown(draft(), dictate)).toBe(true);
+		expect(fireEvent.keyDown(draft(), alternate)).toBe(false);
+		await settle();
+		expect(draft().value).toBe("keep heard");
+		fireEvent.keyDown(draft(), { key: "Escape" });
+		await settle();
+		expect(draft().value).toBe("keep");
+		fireEvent.keyDown(draft(), alternate);
+		await settle();
+		view.rerender(<Composer scope="B" />);
+		await settle();
+		expect(ipc.calls).toEqual(["start", "cancel", "start", "cancel"]);
+		expect(draft().value).toBe("keep");
+		expect(screen.getByText("notes.pdf")).toBeTruthy();
+		act(() => useStore.getState().setShortcutOverride("toggle-dictation", null));
+		expect(fireEvent.keyDown(draft(), alternate)).toBe(true);
+		expect(fireEvent.keyDown(draft(), dictate)).toBe(true);
 	});
 
 	it("replaces the guess at the cursor, announces only new settled phrases and keeps the attachment", async () => {
