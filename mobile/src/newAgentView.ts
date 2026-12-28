@@ -1,6 +1,5 @@
 /** New uses the same persistent chat frame as every phone conversation. */
 import "./newAgentView.css";
-import { loginExpiryText, signedOutText } from "./accountSwitch";
 import { newActionId } from "./actionId";
 import { renderAgentChatScreen } from "./agentChatView";
 import { createChatFrame } from "./chatFrame";
@@ -15,6 +14,7 @@ import { keptNote } from "@/lib/work/startOutcome";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
+import { accountName, inherit, permissionLabel, type RunSetting, runChoices } from "./newAgentChoices";
 import { cloudBlocked, cloudTrouble, draftCloud, failureText, mayBeThere } from "./newAgentCloud";
 import { type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
@@ -75,16 +75,7 @@ export interface NewAgentPorts {
 	back?(action: () => void): () => void;
 }
 
-type Sheet =
-	| "place"
-	| "run"
-	| "computer"
-	| "provider"
-	| "account"
-	| "model"
-	| "effort"
-	| "permissions"
-	| "reports";
+type Sheet = "place" | "run" | "computer" | RunSetting;
 export function createNewAgentView(ports: NewAgentPorts) {
 	let kept = emptyNew("");
 	let offer: NewOffer | undefined;
@@ -146,7 +137,6 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		ports.computers().find(({ id }) => id === kept.draft.hubId);
 	const defaulted = <K extends keyof NewOffer["defaults"]>(key: K) =>
 		kept.draft[key] ?? offer?.defaults[key];
-	const inherit = () => t("new.inherited");
 	const placeLabel = () => {
 		const place = kept.draft.place;
 		return place.kind === "no_project"
@@ -185,10 +175,6 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		frame.release();
 		redraw();
 	}
-	const accountName = (account: NewOffer["accounts"][number]) =>
-		account.executionProfile.kind === "provider_default"
-			? t("new.providerDefault")
-			: account.label;
 	function accountLabel(): string {
 		const profile = defaulted("executionProfile");
 		const account = offer?.accounts.find(
@@ -202,9 +188,6 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				: profile
 					? t("new.providerDefault")
 					: inherit();
-	}
-	function permissionLabel(value: NewInput["permissionOverride"]): string {
-		return value ? t(`new.permission.${value}`) : inherit();
 	}
 	const providerLabel = () =>
 		offer?.providers.find(
@@ -799,77 +782,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					);
 				});
 			}
-		} else if (active === "provider") {
-			if (offer?.defaults.providerId)
-				choose(inherit(), () =>
-					selected(
-						{
-							providerId: undefined,
-							executionProfile: undefined,
-							model: undefined,
-							effort: undefined,
-						},
-						true,
-					),
-				);
-			for (const provider of offer?.providers ?? [])
-				choose(provider.label, () =>
-					selected(
-						{
-							providerId: provider.providerId,
-							executionProfile: undefined,
-							model: undefined,
-							effort: undefined,
-						},
-						true,
-					),
-				);
-		} else if (active === "account") {
-			choose(inherit(), () => selected({ executionProfile: undefined }, true));
-			const activeProviderId = defaulted("providerId");
-			for (const account of offer?.accounts ?? [])
-				choose(
-					[
-						accountName(account),
-						account.availability === "signed_out"
-							? account.signedOut
-								? signedOutText(account.signedOut, activeProviderId)
-								: t("new.account.signed_out")
-							: undefined,
-						account.availability !== "signed_out" ? account.usage : undefined,
-						account.availability &&
-						account.availability !== "unknown" &&
-						account.availability !== "signed_out"
-							? t(`new.account.${account.availability}`)
-							: undefined,
-						account.availability !== "signed_out"
-							? (loginExpiryText(account.loginExpiresAtMs) ?? undefined)
-							: undefined,
-					]
-						.filter(Boolean)
-						.join(" · "),
-					() => selected({ executionProfile: account.executionProfile }, true),
-				);
-		} else if (active === "model") {
-			choose(inherit(), () => selected({ model: undefined }));
-			for (const model of offer?.models ?? [])
-				choose(model.label, () => selected({ model: model.id }));
-		} else if (active === "effort") {
-			choose(inherit(), () => selected({ effort: undefined }));
-			for (const effort of offer?.efforts ?? [])
-				choose(effort, () => selected({ effort }));
-		} else if (active === "permissions") {
-			choose(inherit(), () => selected({ permissionOverride: undefined }));
-			for (const permission of offer?.permissions ?? [])
-				choose(permissionLabel(permission), () =>
-					selected({ permissionOverride: permission }),
-				);
 		} else {
-			choose(t("new.nobody"), () => selected({ parentClaim: undefined }));
-			for (const agent of offer?.agents.filter(({ current }) => current) ?? [])
-				choose(agent.name, () =>
-					selected({ parentClaim: { agentId: agent.agentId } }),
-				);
+			for (const { label, change, reload } of runChoices(active, offer, defaulted("providerId")))
+				choose(label, () => selected(change, reload));
 		}
 		if (offer?.truncated)
 			panel.append(element("p", "new-agent__truncated", t("new.truncated")));
