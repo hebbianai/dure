@@ -1262,3 +1262,41 @@ fn continue_needs_bordered_rows_to_the_pane_edge_even_with_a_blank_cursor_row() 
     assert!(!replay.sent_message_untaken(Instant::now()));
     assert!(replay.deferred_paste_ready());
 }
+
+// A full row ends at the right border. Continue prints the separating
+// space at the start of the next row instead of eliding it at the wrap.
+#[test]
+fn continue_preserves_the_word_after_a_full_row_at_the_top_of_the_pane() {
+    let text = (0..=100)
+        .map(|i| format!("path{i}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+        + " pz";
+    assert_eq!(text.len(), 700);
+    let body = (46..=96)
+        .step_by(5)
+        .map(|start| {
+            let words = (start..start + 5)
+                .map(|i| format!("path{i}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("│   {words:35}│")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rows = format!(
+        "{body}\n│    pz{CARET}{}│\n╰{}╯\n                        ◉ Continue CLI",
+        " ".repeat(31),
+        "─".repeat(38)
+    );
+    let mut replay = ready_in_pane("continue", 40, 15, false);
+    draws(&mut replay, &interrupted("continue"));
+    let id = reserve(&mut replay, &text);
+    let draw = |s: &str| frame("continue", s, (15, 1));
+    draws(&mut replay, &draw(&rows.replacen("path46", "path16", 1)));
+    assert_ne!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+    assert_settles_after_redraw(&mut replay, id, &draw(&rows));
+}
