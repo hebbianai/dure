@@ -77,7 +77,10 @@ const paneHealthHover = {
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
-    ["rows", "confirm-one", "confirm-many", "result"].map((state) => `${state}-${lang}`)),
+    ["rows", "confirm-one", "confirm-many", "result", "auto-remove-offer", "auto-remove-on"].map(
+      (state) => `${state}-${lang}`,
+    ),
+  ),
 };
 
 /**
@@ -330,7 +333,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "settings-storage": {
     ...settingsStorage,
     viewport: { width: 760, height: 760 },
-    about: "Settings → Storage worktrees with ignored files: rows, single and scrolling multi-worktree confirmations, and post-removal result line in English, Korean and French",
+    about: "Settings → Storage worktrees: ignored-files rows, single/multi confirmations, post-removal result, one-time auto-remove offer, and auto-remove enabled with quiet history in English, Korean and French",
   },
   "project-move": {
     page: "scripts/qa/project-move.fixture.html",
