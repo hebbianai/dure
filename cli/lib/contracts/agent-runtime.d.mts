@@ -337,7 +337,12 @@ export interface AgreedProcessesV1 {
   readonly notice: string;
 }
 
-export function parseBackgroundProcesses(value: unknown): readonly BackgroundProcessV1[] | undefined;
+export interface BackgroundProcessesV1 {
+  readonly backgroundProcesses: readonly BackgroundProcessV1[];
+  readonly moreBackgroundProcesses: number;
+}
+
+export function parseBackgroundProcesses(result: Readonly<Record<string, unknown>>): BackgroundProcessesV1 | undefined;
 export function parseAgreedProcesses(value: unknown): AgreedProcessesV1 | undefined;
 export const MAX_BACKGROUND_PROCESSES: number;
 export function processNames(processes: readonly NamedProcessV1[]): string;

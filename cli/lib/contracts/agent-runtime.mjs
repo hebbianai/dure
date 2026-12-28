@@ -432,12 +432,14 @@ const processId = (value) => Number.isSafeInteger(value) && value > 1 && value <
  * `agent_runtime.at_rest.inspect` names them: each with its ID, its start time
  * and its program's name, never its arguments. Undefined where the backend
  * names none, as an older one does, and for a list that can't be read whole:
- * nobody can agree to a part they don't see. */
-export function parseBackgroundProcesses(value) {
+ * nobody can agree to a part they don't see. `moreBackgroundProcesses` counts
+ * those that keep running beside them. */
+export function parseBackgroundProcesses({ backgroundProcesses: value, moreBackgroundProcesses: more }) {
   return Array.isArray(value) && value.length > 0 && value.length <= MAX_BACKGROUND_PROCESSES &&
     value.every((one) => record(one) && processId(one.processId) && typeof one.startTime === "string" && START_TIME.test(one.startTime) &&
       typeof one.program === "string" && PROGRAM.test(one.program))
-    ? value.map(({ processId, startTime, program }) => ({ processId, startTime, program })) : undefined;
+    ? { backgroundProcesses: value.map(({ processId, startTime, program }) => ({ processId, startTime, program })),
+      moreBackgroundProcesses: Number.isSafeInteger(more) && more > 0 ? more : 0 } : undefined;
 }
 
 /** What became of the processes a restart carried, as its answer says it:

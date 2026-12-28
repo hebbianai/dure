@@ -74,9 +74,8 @@ export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt, every
     const { result } = await requestBackend({ ...backend.profile, deadlineMs: 10_000 }, { operation: "agent_runtime.at_rest.inspect",
       requiredCapabilities: [AGENT_RUNTIME_AT_REST_CAPABILITY], body: { schemaVersion: 1, agentId } }, backend.transportOptions);
     if (typeof result?.reasonCode !== "string") return undefined;
-    const backgroundProcesses = parseBackgroundProcesses(result.backgroundProcesses);
     return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork),
-      ...(backgroundProcesses ? { backgroundProcesses } : {}) };
+      ...parseBackgroundProcesses(result) };
   } catch (error) {
     // Only a caller that acts on each read needs to hear that there is none.
     const failure = backendRequestFailure(error, backend.profile);

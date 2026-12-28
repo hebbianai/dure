@@ -56,7 +56,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { closeSettings, openSettingsPage } from "@/lib/settings/settingsBus";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import type { BackgroundProcessV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
+import type { BackgroundProcessesV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 function AgentUpdateListRow({
 	row,
@@ -85,14 +85,14 @@ function AgentUpdateListRow({
 	// "Restart anyway" first reads which processes it stops, and then asks with
 	// their names: the person agrees to that list and no other.
 	const [stopBackground, setStopBackground] = useState<
-		"reading" | { processes: readonly BackgroundProcessV1[] | null } | null
+		"reading" | { read: BackgroundProcessesV1 | null } | null
 	>(null);
 	const reading = useRef(0);
 	const askStopBackground = async () => {
 		const read = ++reading.current;
 		setStopBackground("reading");
-		const processes = await agentBackgroundProcesses(row.agentId);
-		if (reading.current === read) setStopBackground({ processes });
+		const answer = await agentBackgroundProcesses(row.agentId);
+		if (reading.current === read) setStopBackground({ read: answer });
 	};
 	const dropStopBackground = () => {
 		reading.current += 1;
@@ -235,7 +235,7 @@ function AgentUpdateListRow({
 			{toConfirm ? (
 				<div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
 					<span className="min-w-0 text-xs break-words text-status-warn">
-						{stopBackgroundConfirmText(toConfirm.processes)}
+						{stopBackgroundConfirmText(toConfirm.read)}
 					</span>
 					<div className="flex items-center gap-1.5">
 						<Button
@@ -247,7 +247,7 @@ function AgentUpdateListRow({
 								restartAgentOverBackgroundWork(
 									row,
 									agentUpdateBackend,
-									toConfirm.processes ?? [],
+									toConfirm.read?.backgroundProcesses ?? [],
 								);
 							}}
 						>

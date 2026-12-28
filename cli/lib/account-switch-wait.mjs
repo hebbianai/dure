@@ -82,10 +82,10 @@ export function switchWithoutBackgroundWork({ agentId, mode, ids = [], processes
       const listed = work?.map(({ id }) => id).join(",");
       if (!listed || listed === offered || work.every(({ id }) => ids.includes(id)) || cannot(backend)) return undefined;
       offered = listed;
-      const { backgroundProcesses } = hold;
+      const { backgroundProcesses, moreBackgroundProcesses } = hold;
       return { withoutWork: command(WITHOUT_FLAG, listed, ...(backgroundProcesses ? [STOP_FLAG,
         backgroundProcesses.map(({ processId, startTime }) => `${processId}:${startTime}`).join(",")] : [])),
-        ...(backgroundProcesses ? { backgroundProcesses } : {}) };
+        ...(backgroundProcesses ? { backgroundProcesses, moreBackgroundProcesses } : {}) };
     },
     /** Whether it asked for the restart (`asks`), or the `error` that rules
      * it out. Neither while other work runs too or the session works again. */
@@ -118,7 +118,8 @@ export function formatAccountSwitchWaiting(event, reference) {
     `${refusalLabel(event.error)}: ${namedMessage(event.error.message, reference)}`,
     ...(event.withoutWork ? ["To switch without that work, press Ctrl-C and run: " + dureCommandLine(event.withoutWork),
       `The session then loses it and any wakeup it set. ${event.backgroundProcesses
-        ? `Dure stops these processes it started: ${processNames(event.backgroundProcesses)}. Any other script it started`
+        ? `Dure stops these processes it started: ${processNames(event.backgroundProcesses)}. ${event.moreBackgroundProcesses
+          ? `${event.moreBackgroundProcesses} more keep running. ` : ""}Any other script it started`
         : "A script it started"} may run on by itself.`] : []),
   ].join("\n");
 }

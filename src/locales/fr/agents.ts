@@ -1111,6 +1111,8 @@ export const agents: Record<string, string> = {
 	"agents.update.restartAnyway": "Redémarrer quand même",
 	"agents.update.stopBackgroundConfirm": "Le redémarre maintenant. Son travail en arrière-plan n'est pas repris, mais un script qu'il a lancé peut continuer à s'exécuter.",
 	"agents.update.stopProcessesConfirm": "Le redémarre maintenant. Son travail en arrière-plan n'est pas repris, et Dure arrête ces processus : {processes}.",
+	"agents.update.stopProcessesMore.one": "1 autre continue de s'exécuter.",
+	"agents.update.stopProcessesMore.other": "{n} autres continuent de s'exécuter.",
 	"agents.update.stopProcessesReading": "Vérification des processus à arrêter…",
 	"agents.update.stopProcessesUnread": "Dure n'a pas pu en dresser la liste.",
 	"agents.update.state.stillRuns": "Mis à jour, mais Dure n'a pas pu arrêter ces processus : {processes}. Ils s'exécutent toujours.",

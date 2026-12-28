@@ -1112,6 +1112,8 @@ export const agents: Record<string, string> = {
 	"agents.update.restartAnyway": "そのまま再起動",
 	"agents.update.stopBackgroundConfirm": "今すぐ再起動します。バックグラウンド作業は引き継がれませんが、エージェントが始めたスクリプトは動き続けることがあります。",
 	"agents.update.stopProcessesConfirm": "今すぐ再起動します。バックグラウンド作業は引き継がれず、Dure が次のプロセスを停止します: {processes}。",
+	"agents.update.stopProcessesMore.one": "ほかの 1 件は動き続けます。",
+	"agents.update.stopProcessesMore.other": "ほかの {n} 件は動き続けます。",
 	"agents.update.stopProcessesReading": "停止するプロセスを確認しています…",
 	"agents.update.stopProcessesUnread": "Dure は一覧を読み取れませんでした。",
 	"agents.update.state.stillRuns": "更新しましたが、Dure は次のプロセスを停止できませんでした: {processes}。まだ動いています。",

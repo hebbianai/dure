@@ -1111,6 +1111,8 @@ export const agents: Record<string, string> = {
 	"agents.update.restartAnyway": "仍然重启",
 	"agents.update.stopBackgroundConfirm": "会立即重启。其后台任务不会延续，但它启动的脚本可能仍在运行。",
 	"agents.update.stopProcessesConfirm": "会立即重启。其后台任务不会延续，Dure 会停止这些进程：{processes}。",
+	"agents.update.stopProcessesMore.one": "另外 1 个继续运行。",
+	"agents.update.stopProcessesMore.other": "另外 {n} 个继续运行。",
 	"agents.update.stopProcessesReading": "正在检查会停止哪些进程…",
 	"agents.update.stopProcessesUnread": "Dure 未能读取列表。",
 	"agents.update.state.stillRuns": "已更新，但 Dure 未能停止这些进程：{processes}。它们仍在运行。",

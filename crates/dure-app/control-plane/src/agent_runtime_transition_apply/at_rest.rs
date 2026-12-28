@@ -280,7 +280,8 @@ pub(super) async fn projected(
 /// Where a restart may end the background work of a terminal Agent now,
 /// `backgroundProcesses` names the processes such a restart stops when it
 /// carries them back as `stopProcesses` (#4681), also where no change waits.
-/// It is left out when there are none, or they can't be told.
+/// It is left out when there are none, or they can't be told. Beside it,
+/// `moreBackgroundProcesses` counts those that keep running, if any.
 pub(crate) async fn holding(
     state: &ServiceState,
     body: AgentRuntimeInspectBodyV1,
@@ -327,11 +328,14 @@ pub(crate) async fn holding(
         .as_ref()
         .is_some_and(|refusal| refusal_reason(refusal) != AgentBusyReason::BackgroundWork.code());
     if let Some((source, authority)) = terminal.filter(|_| !ends_no_work) {
-        let named = background_processes(state, &source, &authority).await;
+        let (named, more) = background_processes(state, &source, &authority).await;
         if !named.is_empty()
             && let Ok(named) = serde_json::to_value(named)
         {
             answer["backgroundProcesses"] = named;
+            if more > 0 {
+                answer["moreBackgroundProcesses"] = more.into();
+            }
         }
     }
     if let Some(refusal) = refusal {
@@ -353,14 +357,14 @@ async fn background_processes(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     authority: &dure_app::AgentCheckpointBindingAuthorityV1,
-) -> Vec<left_work::NamedProcessV1> {
+) -> (Vec<left_work::NamedProcessV1>, usize) {
     let Ok(inspection) = inspect_native_source(state, source, authority).await else {
-        return Vec::new();
+        return Default::default();
     };
     let admitted = inspection.is_stop_boundary() || inspection.is_settled_with_background_work();
     match inspection.live_provider_process().filter(|_| admitted) {
         Some(provider) => left_work::named(state, provider).await,
-        None => Vec::new(),
+        None => Default::default(),
     }
 }
 

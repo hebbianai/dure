@@ -279,12 +279,11 @@ describe("an agent's restart", () => {
 
 	it("names no process where the backend can't be read (#4681)", async () => {
 		const process = { processId: 4242, startTime: "17", program: "node" };
-		mocks.backgroundProcesses.mockResolvedValueOnce([process]);
-		await expect(agentBackgroundProcesses(AGENT)).resolves.toEqual([process]);
+		const read = { backgroundProcesses: [process], moreBackgroundProcesses: 0 };
+		mocks.backgroundProcesses.mockResolvedValueOnce(read);
+		await expect(agentBackgroundProcesses(AGENT)).resolves.toEqual(read);
 		mocks.backgroundProcesses.mockRejectedValueOnce(new Error("unsupported"));
 		await expect(agentBackgroundProcesses(AGENT)).resolves.toBeNull();
-		mocks.backgroundProcesses.mockResolvedValueOnce([]);
-		await expect(agentBackgroundProcesses(AGENT)).resolves.toEqual([]);
 		mocks.route.mockReturnValue(undefined);
 		await expect(agentBackgroundProcesses(AGENT)).resolves.toBeNull();
 	});

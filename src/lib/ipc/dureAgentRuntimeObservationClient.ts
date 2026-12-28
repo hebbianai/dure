@@ -17,7 +17,7 @@ import {
 	agentRuntimeHibernateBody,
 	agentRuntimeWakeBody,
 	type AgreedProcessesV1,
-	type BackgroundProcessV1,
+	type BackgroundProcessesV1,
 	parseAgreedProcesses,
 	parseBackgroundProcesses,
 	type RuntimeHibernateIntent,
@@ -37,7 +37,7 @@ export interface DureAgentRuntimeObservationClient {
 	/** The processes a restart that ends the agent's background work stops
 	 * when it carries them back (#4681). None where the backend names none,
 	 * as one from before does. */
-	backgroundProcesses(agentId: string): Promise<readonly BackgroundProcessV1[]>;
+	backgroundProcesses(agentId: string): Promise<BackgroundProcessesV1>;
 	wake(
 		request: Extract<DureAgentRuntimeInspectResultV1, { state: "dormant" }>,
 		expectedProviderConversationRef?: string,
@@ -161,7 +161,12 @@ export function createRuntimeObservationClient({
 				{ schemaVersion: 1, agentId },
 				{ kind: "complete_selected_snapshot" },
 			);
-			return parseBackgroundProcesses(result.backgroundProcesses) ?? [];
+			return (
+				parseBackgroundProcesses(result) ?? {
+					backgroundProcesses: [],
+					moreBackgroundProcesses: 0,
+				}
+			);
 		},
 		wake: async (source, expectedProviderConversationRef) => {
 			if (source.state !== "dormant" || source.stage !== "source_stopped")

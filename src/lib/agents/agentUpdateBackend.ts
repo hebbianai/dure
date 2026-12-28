@@ -39,7 +39,7 @@ import {
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { useStore } from "@/store";
-import type { BackgroundProcessV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
+import type { BackgroundProcessesV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 function runtimeProfileId(agentId: string): string | undefined {
 	const { agents, projects } = useStore.getState();
@@ -186,7 +186,7 @@ const PROCESSES_READ_MS = 10_000;
  * still run. */
 export async function agentBackgroundProcesses(
 	agentId: string,
-): Promise<readonly BackgroundProcessV1[] | null> {
+): Promise<BackgroundProcessesV1 | null> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([

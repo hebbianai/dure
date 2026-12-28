@@ -14,7 +14,7 @@ import { parkedCheckWords } from "@/lib/agents/ownLoginCause";
 import { sentences, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
-	type NamedProcessV1,
+	type BackgroundProcessesV1,
 	processNames,
 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
@@ -73,17 +73,27 @@ function stoppedText(
 
 /** What "Restart anyway" asks: it names the processes the restart stops. With
  * none to name, a script the agent started may still run; `null` is a list
- * that couldn't be read, which it says too. */
+ * that couldn't be read, which it says too. It also counts the processes that
+ * keep running, so that the names don't read as all there are. */
 export function stopBackgroundConfirmText(
-	processes: readonly NamedProcessV1[] | null,
+	read: BackgroundProcessesV1 | null,
 ): string {
-	if (processes?.length)
-		return t("agents.update.stopProcessesConfirm", {
-			processes: processNames(processes),
+	if (read?.backgroundProcesses.length) {
+		const more = read.moreBackgroundProcesses;
+		const stops = t("agents.update.stopProcessesConfirm", {
+			processes: processNames(read.backgroundProcesses),
 		});
+		if (more === 0) return stops;
+		return sentences([
+			stops,
+			more === 1
+				? t("agents.update.stopProcessesMore.one")
+				: t("agents.update.stopProcessesMore.other", { n: more }),
+		]);
+	}
 	const mayRun = t("agents.update.stopBackgroundConfirm");
-	return processes === null
-		? sentences(mayRun, t("agents.update.stopProcessesUnread"))
+	return read === null
+		? sentences([mayRun, t("agents.update.stopProcessesUnread")])
 		: mayRun;
 }
 

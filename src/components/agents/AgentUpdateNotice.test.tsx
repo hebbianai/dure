@@ -36,6 +36,7 @@ import {
 } from "@/lib/agents/agentUpdateRun";
 import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { BackgroundProcessesV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { stopBackgroundConfirmText } from "@/lib/agents/agentUpdateText";
 import { sentences, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -59,7 +60,10 @@ const fake = vi.hoisted(() => ({
 	asks: {} as Record<string, object>,
 }));
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
-	agentBackgroundProcesses: vi.fn(async () => []),
+	agentBackgroundProcesses: vi.fn(async () => ({
+		backgroundProcesses: [],
+		moreBackgroundProcesses: 0,
+	})),
 	agentUpdateBackend: {
 		message: vi.fn(async () => "sent" as const),
 		asks: () => ({ ...fake.asks }),
@@ -1459,7 +1463,7 @@ describe("Background progress indicator and restarting over background work", ()
 			startTime: `${index}`,
 			program: "node",
 		}));
-		let answer: (named: typeof processes) => void = () => {};
+		let answer: (read: BackgroundProcessesV1) => void = () => {};
 		vi.mocked(agentBackgroundProcesses).mockReturnValueOnce(
 			new Promise((resolve) => {
 				answer = resolve;
@@ -1481,7 +1485,9 @@ describe("Background progress indicator and restarting over background work", ()
 		const checking = t("agents.update.stopProcessesReading");
 		expect(screen.getByText(checking)).toBeTruthy();
 
-		await act(async () => answer(processes));
+		await act(async () =>
+			answer({ backgroundProcesses: processes, moreBackgroundProcesses: 5 }),
+		);
 		expect(screen.queryByText(checking)).toBeNull();
 		// Each process that is sent is named: nobody agrees to a hidden one.
 		const names = processes
@@ -1489,9 +1495,10 @@ describe("Background progress indicator and restarting over background work", ()
 			.join(", ");
 		expect(
 			screen.getByText(
-				t("agents.update.stopProcessesConfirm", {
-					processes: names,
-				}),
+				sentences([
+					t("agents.update.stopProcessesConfirm", { processes: names }),
+					t("agents.update.stopProcessesMore.other", { n: 5 }),
+				]),
 			),
 		).toBeTruthy();
 		expect(
@@ -1516,9 +1523,10 @@ describe("Background progress indicator and restarting over background work", ()
 
 	it("says that the processes couldn't be listed, and still lets the person restart (#4681)", () => {
 		const mayRun = t("agents.update.stopBackgroundConfirm");
-		expect(stopBackgroundConfirmText([])).toBe(mayRun);
+		const none = { backgroundProcesses: [], moreBackgroundProcesses: 0 };
+		expect(stopBackgroundConfirmText(none)).toBe(mayRun);
 		expect(stopBackgroundConfirmText(null)).toBe(
-			sentences(mayRun, t("agents.update.stopProcessesUnread")),
+			sentences([mayRun, t("agents.update.stopProcessesUnread")]),
 		);
 	});
 });

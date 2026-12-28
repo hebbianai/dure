@@ -482,18 +482,21 @@ impl<F: Clone + PartialEq> TriedStop<F> {
 /// The processes a restart that agrees to it stops: what runs under `provider`
 /// in another process session, and is the person's own and not Dure's. Empty
 /// when there are none, and where they can't be told.
-pub(super) async fn named(state: &ServiceState, provider: u32) -> Vec<NamedProcessV1> {
+/// With them, how many others keep running: those past [`MOST_AGREED`], and
+/// those Dure can't or won't stop.
+pub(super) async fn named(state: &ServiceState, provider: u32) -> (Vec<NamedProcessV1>, usize) {
     let discovery_root = state.hmux_identity.discovery_root.clone();
     read(move || read_named(provider, hosts_at(discovery_root).as_deref()))
         .await
         .unwrap_or_default()
 }
 
-fn read_named(provider: u32, hosts: Option<&[u32]>) -> Option<Vec<NamedProcessV1>> {
+fn read_named(provider: u32, hosts: Option<&[u32]>) -> Option<(Vec<NamedProcessV1>, usize)> {
     let table = table_with(provider, FRESH).ok()?;
     let mut noted = own_sessions(&table, provider, process_start_time, process_has_ended)?;
     guard(&mut noted, &table, provider, hosts);
-    let named = noted
+    let all = noted.len();
+    let named: Vec<_> = noted
         .into_iter()
         .filter(|one| !one.guarded && hold(*one).is_some())
         .take(MOST_AGREED)
@@ -501,8 +504,10 @@ fn read_named(provider: u32, hosts: Option<&[u32]>) -> Option<Vec<NamedProcessV1
             process_id: one.pid,
             start_time: one.start_time,
             program: program_in(&table, one.pid),
-        });
-    Some(named.collect())
+        })
+        .collect();
+    let more = all - named.len();
+    Some((named, more))
 }
 
 /// Stops what the person who asked for the restart `operation` makes agreed
@@ -1401,14 +1406,16 @@ mod tests {
             own_session(server);
             own_session(command);
 
-            let named = read_named(provider.id(), Some(&[])).unwrap();
+            let (named, more) = read_named(provider.id(), Some(&[])).unwrap();
+            assert_eq!(more, 0);
             let mut pids: Vec<_> = named.iter().map(|one| one.process_id).collect();
             pids.sort_unstable();
             let mut both = [server, command];
             both.sort_unstable();
             assert_eq!(pids, both, "the helper is no work");
             assert!(named.iter().all(|one| one.program == "sleep"));
-            assert_eq!(read_named(provider.id(), None).unwrap(), []);
+            // Where the Hosts can't be told, none is offered, and both go on.
+            assert_eq!(read_named(provider.id(), None).unwrap(), (Vec::new(), 2));
 
             // The person's list names the server alone.
             let after = stop_with(provider, &[as_named(server)]);

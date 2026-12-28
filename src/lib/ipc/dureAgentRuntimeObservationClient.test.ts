@@ -186,7 +186,11 @@ describe("deferred runtime observation", () => {
 			.fn()
 			.mockResolvedValueOnce({
 				...answer,
-				result: { schemaVersion: 1, backgroundProcesses: [process] },
+				result: {
+					schemaVersion: 1,
+					backgroundProcesses: [process],
+					moreBackgroundProcesses: 3,
+				},
 			})
 			.mockResolvedValueOnce({ ...answer, result: { schemaVersion: 1 } })
 			.mockResolvedValueOnce({
@@ -194,15 +198,19 @@ describe("deferred runtime observation", () => {
 				result: { ...answer.result, agreedProcesses },
 			});
 		const client = createDureAgentRuntimeClient({ invokeCommand });
-		await expect(client.backgroundProcesses("agent-1")).resolves.toEqual([
-			process,
-		]);
+		await expect(client.backgroundProcesses("agent-1")).resolves.toEqual({
+			backgroundProcesses: [process],
+			moreBackgroundProcesses: 3,
+		});
 		expect(invokeCommand.mock.calls[0]?.[1]).toMatchObject({
 			operation: "agent_runtime.at_rest.inspect",
 			body: { schemaVersion: 1, agentId: "agent-1" },
 		});
 		// An older backend answers the same read without them.
-		await expect(client.backgroundProcesses("agent-1")).resolves.toEqual([]);
+		await expect(client.backgroundProcesses("agent-1")).resolves.toEqual({
+			backgroundProcesses: [],
+			moreBackgroundProcesses: 0,
+		});
 		await expect(
 			client.hibernate({
 				agentId: "agent-1",
