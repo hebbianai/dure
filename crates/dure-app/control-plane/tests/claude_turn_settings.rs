@@ -65,9 +65,9 @@ impl ClaudeDch1Transport for FakeTransport {
 
 fn identity() -> ClaudeDch1QueryIdentity {
     ClaudeDch1QueryIdentity {
-        agent_id: "agent-claude".into(),
         runtime_generation: "runtime-claude-1".into(),
         query_epoch: "query-claude-1".into(),
+        relay_id: "relay-claude-1".into(),
     }
 }
 
@@ -87,7 +87,7 @@ async fn seed_store(db_path: &std::path::Path) -> Arc<SqliteDomainStore> {
     store
         .upsert_project(&ProjectRecordV1 {
             project_id: ProjectIdV1::new("project-1").unwrap(),
-            name: "Project".into(),
+            display_name: "Project".into(),
             root_path: "/repo".into(),
             created_at_ms: 1,
             updated_at_ms: 1,
@@ -98,8 +98,8 @@ async fn seed_store(db_path: &std::path::Path) -> Arc<SqliteDomainStore> {
         .upsert_workspace(&WorkspaceRecordV1 {
             workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
             project_id: ProjectIdV1::new("project-1").unwrap(),
-            name: "Workspace".into(),
-            cwd: "/repo".into(),
+            root_path: "/repo".into(),
+            base_commit_sha: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -110,19 +110,22 @@ async fn seed_store(db_path: &std::path::Path) -> Arc<SqliteDomainStore> {
             agent_id: AgentIdV1::new("agent-claude").unwrap(),
             workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
             provider_id: ProviderIdV1::new("claude").unwrap(),
-            name: "Claude".into(),
+            display_name: "Claude".into(),
             created_at_ms: 1,
             updated_at_ms: 1,
         })
         .await
         .unwrap();
     store
-        .upsert_agent_interaction_binding(&AgentInteractionBindingV1 {
+        .create_agent_interaction(&AgentInteractionBindingV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
             agent_id: AgentIdV1::new("agent-claude").unwrap(),
             provider_id: ProviderIdV1::new("claude").unwrap(),
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            execution_profile: AgentExecutionProfileV1::CredentialReference {
+                reference_id: "credential.claude-a".into(),
+                credential_generation: Some("credential-generation-1".into()),
+            },
             provider_conversation_ref: None,
             runtime: AgentProviderRuntimeFenceV1 {
                 runtime_generation: "runtime-claude-1".into(),
