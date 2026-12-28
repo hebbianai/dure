@@ -48,6 +48,11 @@ pub struct Reading {
     /// How many turns the agent finished in this epoch.
     #[serde(default, with = "hmux_session_protocol::json_u64")]
     pub turn_completed_count: u64,
+    /// Whether the most recently completed turn (`turn_completed_count`) was
+    /// started and fed only by prompts the person submitted at an interactive
+    /// terminal (#3242). Absent on older Hosts and for Chat readings.
+    #[serde(default)]
+    pub last_turn_by_person: bool,
     /// Beside `working`: the turn ended, and only work it left runs or waits.
     #[serde(default)]
     pub background_work: bool,
