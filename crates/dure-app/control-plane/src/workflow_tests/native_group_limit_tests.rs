@@ -58,10 +58,7 @@ async fn agy(model: &str) -> Agy {
     );
     let accounts = home.join("accounts");
     let folder = accounts.join("antigravity-account-a");
-    fs::create_dir_all(&folder).unwrap();
-    for directory in [&accounts, &folder] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&folder).unwrap();
     let login = hosts
         .state
         .credential_profiles

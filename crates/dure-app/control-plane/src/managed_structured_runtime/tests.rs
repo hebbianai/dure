@@ -6,7 +6,8 @@ use crate::json_rpc_socket_client::JsonRpcSocketClient;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -20,25 +21,32 @@ use dure_app::{
     AgentRuntimeReplacementAuthorityUpdateV1, AgentRuntimeSelectionV1,
     AgentRuntimeSourceStopPolicyV1, AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionIntentV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTurnIdV1, OperationIdV1,
+    AgentRuntimeTransitionIntentV1, AgentStartTurnIntentV1, AgentTurnIdV1, OperationIdV1,
     PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProjectIdV1, ProjectRecordV1,
     ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileRegistrationV1,
     ProviderCredentialProfileV1, ProviderIdV1, ProviderPermissionModeV1, RuntimeKindIdV1,
     SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
+#[cfg(unix)]
+use dure_app::{
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1,
+};
+use dure_backend_client::local_stream::LocalListener;
 use hmux_client::{
     EndpointDescriptor, EndpointKind, LocalProcessGenerationStatus, LocalSessionCatalog,
+    ProcessDescriptor, ProtocolVersion, SessionClass, SessionDescriptor, SessionLifecycle,
+    VersionRange, probe_local_process_generation,
+};
+#[cfg(unix)]
+use hmux_client::{
     MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedCreateReconcileBrokerResponse, ManagedStopBrokerResponse, ProcessDescriptor,
-    ProtocolVersion, SessionClass, SessionDescriptor, SessionLifecycle, VersionRange,
-    probe_local_process_generation,
+    ManagedCreateReconcileBrokerResponse, ManagedStopBrokerResponse,
 };
 use serde::Serialize;
+#[cfg(unix)]
 use tempfile::TempDir;
-use tokio::net::UnixListener;
 use tokio::time::timeout;
 use tokio_tungstenite::accept_async;
 
@@ -60,14 +68,19 @@ mod goal_conversation_smoke;
 mod left_login_tests;
 
 #[path = "forgotten_account_tests.rs"]
+#[cfg(unix)]
 mod forgotten_account_tests;
 #[path = "late_reply_tests.rs"]
+#[cfg(unix)]
 mod late_reply_tests;
 #[path = "refused_attach_tests.rs"]
+#[cfg(unix)]
 mod refused_attach_tests;
 #[path = "switch_target_login_tests.rs"]
+#[cfg(unix)]
 mod switch_target_login_tests;
 #[path = "unanswered_attach_tests.rs"]
+#[cfg(unix)]
 mod unanswered_attach_tests;
 
 use process_metrics::{
@@ -81,6 +94,7 @@ const SETTLE_WINDOW: Duration = Duration::from_secs(1);
 const IDLE_WINDOW: Duration = Duration::from_secs(3);
 const PROCESS_WAIT: Duration = Duration::from_secs(10);
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux and the control-plane driver"]
 async fn failed_codex_chat_launch_reports_only_the_driver_exit_code() {
@@ -136,8 +150,7 @@ fn official_npm_wrapper_resolves_to_the_native_binary_when_present() {
 
 #[test]
 fn a_configured_codex_executable_is_available_without_a_schema_allowlist() {
-    let root = TempDir::new().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let executable = root.path().join("codex");
     write_fixture_executable(&executable, "#!/bin/sh\nexit 97\n");
 
@@ -155,10 +168,10 @@ fn a_configured_codex_executable_is_available_without_a_schema_allowlist() {
     assert!(configuration.supports_new_sessions());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_provider_installed_or_upgraded_while_the_backend_runs_is_the_one_that_starts() {
-    let root = TempDir::new().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let root = root.path().canonicalize().unwrap();
     let launcher = root.join("launcher");
     write_fixture_executable(&launcher, "#!/bin/sh\nexit 97\n");
@@ -209,12 +222,10 @@ fn a_provider_installed_or_upgraded_while_the_backend_runs_is_the_one_that_start
     assert!(!configuration.supports_new_sessions());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_missing_codex_executable_never_recreates_a_missing_exact_descriptor() {
-    let root = tempfile::Builder::new()
-        .prefix("dcr")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
     let credential_home = root.path().join("credentials");
@@ -370,12 +381,10 @@ async fn a_missing_codex_executable_never_recreates_a_missing_exact_descriptor()
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
-    let root = tempfile::Builder::new()
-        .prefix("dcr-missing-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
     let credential_home = root.path().join("credentials");
@@ -537,12 +546,10 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
-    let root = tempfile::Builder::new()
-        .prefix("dcr-disconnected-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
     let credential_home = root.path().join("credentials");
@@ -621,10 +628,10 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
         Arc::clone(&store),
     );
 
-    let socket_path = root.path().join("bridge.sock");
-    let listener = UnixListener::bind(&socket_path).unwrap();
+    let socket_path = crate::fixture_stream::endpoint(root.path(), "bridge.sock");
+    let listener = LocalListener::bind(&socket_path).unwrap();
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = crate::fixture_stream::accepted(&listener).await;
         let _socket = accept_async(stream).await.unwrap();
     });
     let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
@@ -684,6 +691,7 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
 /// go of the connection, as the connection driver does, hold it open, or
 /// break the connection at once, before any Close, or when the test cues it.
 #[derive(Clone, Copy)]
+#[cfg(unix)]
 enum Peer {
     LetsGo,
     Holds,
@@ -691,6 +699,7 @@ enum Peer {
     BreaksOnCue,
 }
 
+#[cfg(unix)]
 struct DetachFixture {
     _root: TempDir,
     executable: PathBuf,
@@ -707,11 +716,9 @@ struct DetachFixture {
 
 /// A Codex manager with one attached runtime per peer, its files in place.
 /// The stop broker records each call beside `executable`, and refuses.
+#[cfg(unix)]
 async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
-    let root = tempfile::Builder::new()
-        .prefix("dcr-detach-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
     let credential_home = root.path().join("credentials");
@@ -767,11 +774,12 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
         };
         let binding = initial_binding(&agent, &request, "generation-1").unwrap();
         conversation_service.create(&binding).await.unwrap();
-        let socket_path = root.path().join(format!("bridge-{index}.sock"));
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path =
+            crate::fixture_stream::endpoint(root.path(), format!("bridge-{index}.sock"));
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let mut cued = cue.subscribe();
         tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             match peer {
                 Peer::Breaks => return,
@@ -846,6 +854,7 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
 }
 
 /// Waits up to 3 s for `slot` to hold no runtime.
+#[cfg(unix)]
 async fn released(slot: &RuntimeSlot) -> bool {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     while slot.lock().await.is_some() {
@@ -862,6 +871,7 @@ async fn released(slot: &RuntimeSlot) -> bool {
 /// leaves, and the provider runs on for the next backend, its files in
 /// place and its conversation not invalidated. Before, the backend's end
 /// cut the connection, and what had reached it unstored was lost.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_backend_that_goes_lets_go_of_its_provider_without_stopping_it() {
     let fixture = detach_fixture(&[Peer::LetsGo]).await;
@@ -894,6 +904,7 @@ async fn a_backend_that_goes_lets_go_of_its_provider_without_stopping_it() {
 /// before: the provider is stopped and its runtime released. The backend's
 /// log names the lost connection and what the stop found, so a provider
 /// stopped in its turn shows (#3099); this fixture's stop fails.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
     let _ = crate::backend_log::take_recorded();
@@ -933,6 +944,7 @@ async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
 /// backend's store closing under a streaming bridge, or a runtime that
 /// can't let go, such as Pi's or OpenCode's (#2467). Before, the provider
 /// was stopped in the middle of its turn, and the next backend replaced it.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_connection_that_ends_once_the_backend_is_ending_leaves_its_provider_running() {
     let fixture = detach_fixture(&[Peer::BreaksOnCue]).await;
@@ -961,6 +973,7 @@ async fn a_connection_that_ends_once_the_backend_is_ending_leaves_its_provider_r
 /// One provider that never lets go holds up no other: at the limit the
 /// backend goes on to its end, and the provider that let go in time runs
 /// on.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_provider_that_never_lets_go_holds_up_no_other_past_the_limit() {
     let fixture = detach_fixture(&[Peer::Holds, Peer::LetsGo]).await;
@@ -988,10 +1001,7 @@ async fn a_provider_that_never_lets_go_holds_up_no_other_past_the_limit() {
 /// busy launching or stopping, is not claimed.
 #[tokio::test]
 async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
-    let root = tempfile::Builder::new()
-        .prefix("dcr-hosts-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
     let credential_home = root.path().join("credentials");
@@ -1096,11 +1106,11 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         "a later runtime has a checkpoint of its own"
     );
 
-    let socket_path = root.path().join("bridge.sock");
-    let listener = UnixListener::bind(&socket_path).unwrap();
+    let socket_path = crate::fixture_stream::endpoint(root.path(), "bridge.sock");
+    let listener = LocalListener::bind(&socket_path).unwrap();
     let (close, closed) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = crate::fixture_stream::accepted(&listener).await;
         let _socket = accept_async(stream).await.unwrap();
         let _ = closed.await;
     });
@@ -1210,10 +1220,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
 
 #[tokio::test]
 async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
-    let root = tempfile::Builder::new()
-        .prefix("dcr")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
     let credential_home = root.path().join("credentials");
@@ -1436,10 +1443,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
 
 #[tokio::test]
 async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles() {
-    let root = tempfile::Builder::new()
-        .prefix("dcr-settled-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
     let credential_home = root.path().join("credentials");
@@ -1601,10 +1605,7 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
 /// refusing the earlier Chat's binding.
 #[tokio::test]
 async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timeline() {
-    let root = tempfile::Builder::new()
-        .prefix("dcr-cleared-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
     let credential_home = root.path().join("credentials");
@@ -2013,8 +2014,7 @@ fn live_descriptor(session_id: &str, workspace_id: &str) -> SessionDescriptor {
 }
 
 pub(super) fn owner_directory(path: &Path) {
-    fs::create_dir(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(path).unwrap();
 }
 
 async fn seed(store: &SqliteDomainStore, root: &Path, count: usize) {
@@ -2079,7 +2079,9 @@ async fn execution_profile(
     let profile_path = credential_home
         .join("accounts")
         .join(credential.directory_name.as_str());
-    let metadata = fs::symlink_metadata(profile_path).unwrap();
+    let (profile_device, profile_inode) = dure_private_files::Entry::at(&profile_path)
+        .unwrap()
+        .node_id();
     let registration = ProviderCredentialProfileRegistrationV1 {
         profile: ProviderCredentialProfileV1 {
             schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
@@ -2088,8 +2090,8 @@ async fn execution_profile(
             credential_generation: credential.generation.clone(),
         },
         profile_directory_name: credential.directory_name.clone(),
-        profile_device: metadata.dev(),
-        profile_inode: metadata.ino(),
+        profile_device,
+        profile_inode,
     };
     let existing = store
         .provider_credential_profile(&provider_id, &credential.reference_id)
@@ -2502,11 +2504,7 @@ fn initialized_codex_runtime_matrix_1_5_20_reattaches_backend_and_cleans_exactly
     let version = Command::new(&codex).arg("--version").output().unwrap();
     assert!(version.status.success() && version.stderr.is_empty());
     let cli_version = String::from_utf8(version.stdout).unwrap().trim().to_owned();
-    let temporary = tempfile::Builder::new()
-        .prefix("dcx-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_root();
     let root = temporary.path().to_path_buf();
     let mut scenarios = Vec::new();
     for count in COUNTS {

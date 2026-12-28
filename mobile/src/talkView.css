@@ -17,8 +17,171 @@
   margin-top: -6px;
 }
 
+.talk .chat__meta {
+  gap: 12px;
+}
+
 .talk .chat__row--agent > .chat__meta {
   justify-content: flex-start;
+  max-width: 100%;
+}
+
+.talk__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 28px;
+}
+
+/* Quiet 16 px Copy and Reply icon buttons on the time's line (#4837). Their
+   tap areas use only free space around the line — exact 6 px ceiling up to the
+   message text (never covering text selection or links), down into the gap,
+   and 14 px sideways (44 px wide each, meeting cleanly across the 28 px gap
+   without overlap). */
+.talk__action {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.talk__action::after {
+  content: "";
+  position: absolute;
+  inset: -6px -14px -10px;
+}
+
+/* On a grouped row, stop at the 6 px gap before the next message's text. */
+.talk .chat__row:has(+ .talk__row--grouped) > .chat__meta .talk__action::after {
+  bottom: -6px;
+}
+
+.talk__action:active,
+.talk__reply[aria-pressed="true"],
+.talk__copy[data-copied="true"] {
+  color: var(--foreground);
+}
+
+/* A tappable quote at the top of a reply bubble: same rule and muted tone as
+   `.chat__quote`, with ellipsis on the inner span so the button's `::after`
+   can expand the tap target up and to the sides inside the bubble without
+   overlapping the message words below it. */
+.talk__quote-link,
+.chat__row--user .talk__quote-link {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  padding-top: 0;
+  padding-right: 0;
+  padding-bottom: 0;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  background: none;
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  text-align: left;
+  overflow: visible;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.talk__quote-link::after {
+  content: "";
+  position: absolute;
+  inset: -8px -12px -6px -12px;
+}
+
+.talk__quote-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.talk__quote-link:active {
+  color: var(--foreground);
+}
+
+.talk__quote--gone {
+  font-size: calc(13 * var(--type));
+  line-height: 1.385;
+  font-style: italic;
+}
+
+/* Removable quote bar above the composer input (#4837). Sits inside `.chat__field`
+   across the top row so tapping jump or dismiss never drops the keyboard;
+   cancels `.chat__field`'s 6 px right padding so its divider reaches both edges. */
+.talk__reply-bar {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-right: -6px;
+  padding: 8px 12px 8px 14px;
+  border-bottom: 1px solid var(--glass-hairline-soft);
+  color: var(--muted-foreground);
+}
+
+.talk__reply-bar[hidden] {
+  display: none;
+}
+
+.talk__reply-bar-icon {
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.talk__reply-bar-quote {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.talk__reply-bar-quote:not(:disabled):active {
+  color: var(--foreground);
+}
+
+.talk__reply-bar-quote--gone {
+  font-style: italic;
+}
+
+.talk__reply-bar-clear {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: none;
+  color: var(--muted-foreground);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.talk__reply-bar-clear::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+
+.talk__reply-bar-clear:active {
+  color: var(--foreground);
 }
 
 /* The earlier versions of what an agent sent: the log's quiet folded row, as

@@ -124,6 +124,46 @@ it("reads which accounts keep conversations of their own still", async () => {
 	}
 });
 
+it("reads blockedProfiles for occupied account folders, and null from an older backend (#3530)", async () => {
+	const blocked = {
+		...profile,
+		check: "credential_overlay_wrong_type",
+		entries: ["sessions"],
+	};
+	const answers = [
+		{ blockedProfiles: [blocked, { ...blocked, check: "credential_overlay_wrong_target", more: 2 }] },
+		{},
+		{ blockedProfiles: [{ ...blocked, providerId: "claude" }] },
+		{ blockedProfiles: [{ ...blocked, check: "credential_overlay_io" }] },
+		{ blockedProfiles: [{ ...blocked, entries: [] }] },
+		{ blockedProfiles: [{ ...blocked, entries: ["../skills"] }] },
+		{ blockedProfiles: [{ ...blocked, entries: ["a b"] }] },
+		{ blockedProfiles: [{ ...blocked, more: -1 }] },
+	];
+	const invoke = vi.fn();
+	for (const answer of answers) {
+		invoke.mockResolvedValueOnce(
+			envelope({ policy: null, profiles: [profile], ...answer }),
+		);
+	}
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.get("codex")).resolves.toMatchObject({
+		blockedProfiles: [
+			{ profile, check: "credential_overlay_wrong_type", entries: ["sessions"], more: 0 },
+			{ profile, check: "credential_overlay_wrong_target", entries: ["sessions"], more: 2 },
+		],
+	});
+	// Older backends omit blockedProfiles; treated as unknown, never blocking.
+	await expect(client.get("codex")).resolves.toMatchObject({
+		blockedProfiles: null,
+	});
+	for (const _ of answers.slice(2)) {
+		await expect(client.get("codex")).rejects.toMatchObject({
+			code: "provider_recovery_response_invalid",
+		});
+	}
+});
+
 it("reads the names a backend keeps for its logins, and none from an older backend (#2659)", async () => {
 	const invoke = vi
 		.fn()

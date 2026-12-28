@@ -1,4 +1,8 @@
 import {
+	isAccountFolderEntryName,
+	OWN_ENTRY_CHECKS,
+} from "../../../cli/lib/contracts/account-preparation-check.mjs";
+import {
 	type AgentRecoveryRead,
 	isRecoveryHold,
 	parseRecoveryFaults,
@@ -75,6 +79,49 @@ function ownConversations(
 	return own;
 }
 
+/** An account whose folder has conflicting own entries where Dure links
+ * shared provider state (`blockedProfiles` in `provider_recovery.get`, #3530). */
+export interface BlockedProfile {
+	readonly profile: RecoveryProfile;
+	readonly check:
+		| "credential_overlay_wrong_type"
+		| "credential_overlay_wrong_target";
+	readonly entries: readonly string[];
+	readonly more: number;
+}
+
+const BLOCKED_PROFILE_CHECKS: ReadonlySet<string> = new Set(OWN_ENTRY_CHECKS);
+
+function blockedProfiles(
+	value: unknown,
+	providerId: string,
+): BlockedProfile[] | undefined {
+	if (!Array.isArray(value)) return;
+	const blocked: BlockedProfile[] = [];
+	for (const entry of value) {
+		const { check, entries, more = 0, ...rest } = asRecord(entry) ?? {};
+		const profile = parseRecoveryProfile(rest);
+		if (
+			profile?.providerId !== providerId ||
+			typeof check !== "string" ||
+			!BLOCKED_PROFILE_CHECKS.has(check) ||
+			!Array.isArray(entries) ||
+			entries.length === 0 ||
+			!entries.every(isAccountFolderEntryName) ||
+			!Number.isSafeInteger(more) ||
+			(more as number) < 0
+		)
+			return;
+		blocked.push({
+			profile,
+			check: check as BlockedProfile["check"],
+			entries: entries as string[],
+			more: more as number,
+		});
+	}
+	return blocked;
+}
+
 export interface RecoverySettingsSnapshot {
 	providerId: string;
 	policy: RecoveryPolicy | null;
@@ -85,6 +132,10 @@ export interface RecoverySettingsSnapshot {
 	/** The registered accounts that keep conversations of their own still;
 	 * null from a backend that predates sharing them. */
 	ownConversations: OwnConversations[] | null;
+	/** Registered accounts whose folder holds conflicting own entries where
+	 * Dure links shared provider state; null from a backend that predates the
+	 * list (#3530). */
+	blockedProfiles?: BlockedProfile[] | null;
 	/** What the backend observed of each login on its host, by credential
 	 * generation; null unless asked for and served. */
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
@@ -232,6 +283,10 @@ export function createAccountRecoveryClient(
 				response.result.ownConversations === undefined
 					? null
 					: ownConversations(response.result.ownConversations, providerId);
+			const blocked =
+				response.result.blockedProfiles === undefined
+					? null
+					: blockedProfiles(response.result.blockedProfiles, providerId);
 			const names = loginNames(response.result.names);
 			if (
 				policy === undefined ||
@@ -239,6 +294,7 @@ export function createAccountRecoveryClient(
 				!profiles ||
 				agentRan === undefined ||
 				own === undefined ||
+				blocked === undefined ||
 				names === undefined
 			)
 				invalid();
@@ -248,6 +304,7 @@ export function createAccountRecoveryClient(
 				profiles,
 				agentRan,
 				ownConversations: own,
+				blockedProfiles: blocked,
 				logins: registeredLoginReadings(response.result),
 				...(typeof response.result.defaultFirstSetupOpen === "boolean"
 					? { defaultFirstSetupOpen: response.result.defaultFirstSetupOpen }

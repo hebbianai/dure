@@ -1,8 +1,8 @@
 use std::sync::Mutex as StdMutex;
 
+use dure_backend_client::local_stream::LocalListener;
 use futures_util::{SinkExt, StreamExt};
 use tempfile::TempDir;
-use tokio::net::UnixListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
@@ -124,12 +124,12 @@ struct FakePi {
 }
 
 impl FakePi {
-    fn start(listener: UnixListener, transcript: std::path::PathBuf) -> Self {
+    fn start(listener: LocalListener, transcript: std::path::PathBuf) -> Self {
         let session = Arc::new(StdMutex::new(FakeSession::default()));
         let server = tokio::spawn({
             let session = Arc::clone(&session);
             async move {
-                let (stream, _) = listener.accept().await.unwrap();
+                let stream = crate::fixture_stream::accepted(&listener).await;
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
                     let request: Value = serde_json::from_str(&source).unwrap();
@@ -279,10 +279,11 @@ async fn a_running_pi_gets_longer_to_answer() {
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     tokio::time::pause();
     for (running, waits) in [(false, 30), (true, 90)] {
-        let endpoint = temporary.path().join(format!("silent-{running}.sock"));
-        let listener = UnixListener::bind(&endpoint).unwrap();
+        let endpoint =
+            crate::fixture_stream::endpoint(temporary.path(), format!("silent-{running}.sock"));
+        let listener = LocalListener::bind(&endpoint).unwrap();
         let pi = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             while let Some(Ok(_)) = socket.next().await {}
         });
@@ -315,11 +316,11 @@ async fn a_running_pi_gets_longer_to_answer() {
 #[tokio::test]
 async fn a_pi_that_never_lists_its_models_stays_attached() {
     let (temporary, service, binding) = conversation_fixture("pi", SESSION).await;
-    let endpoint = temporary.path().join("pi.sock");
+    let endpoint = crate::fixture_stream::endpoint(temporary.path(), "pi.sock");
     let transcript = temporary.path().join("session.jsonl");
     let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
-    let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
+    let pi = FakePi::start(LocalListener::bind(&endpoint).unwrap(), transcript);
     pi.session().hides_models = true;
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let login = AttachLogin::Serves {
@@ -353,11 +354,11 @@ async fn attached() -> (
     PiTimelineBridge<crate::SqliteDomainStore>,
 ) {
     let (temporary, service, binding) = conversation_fixture("pi", SESSION).await;
-    let endpoint = temporary.path().join("pi.sock");
+    let endpoint = crate::fixture_stream::endpoint(temporary.path(), "pi.sock");
     let transcript = temporary.path().join("session.jsonl");
     let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
-    let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
+    let pi = FakePi::start(LocalListener::bind(&endpoint).unwrap(), transcript);
     let (client, _events) =
         PiSessionClient::connect(&endpoint, temporary.path(), &binding, Default::default())
             .await
@@ -414,11 +415,11 @@ async fn attach_to_session(
     socket: &str,
     session: FakeSession,
 ) -> (FakePi, AttachedProviderConnection) {
-    let endpoint = temporary.path().join(socket);
+    let endpoint = crate::fixture_stream::endpoint(temporary.path(), socket);
     let transcript = temporary.path().join("session.jsonl");
     let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
-    let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
+    let pi = FakePi::start(LocalListener::bind(&endpoint).unwrap(), transcript);
     *pi.session() = session;
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let login = AttachLogin::Serves {

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stopFenceFixture } from "@/test/agentFixtures";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
 import {
+	hmuxLocalBinding,
+	hmuxManagedBinding,
 	hmuxStandaloneBinding,
 	remoteHmuxManagedBinding,
 	remoteHmuxStandaloneBinding,
@@ -95,6 +98,7 @@ vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
 import {
 	attachStructuredTerminalRecords as attachStructuredTerminalRecordsWithAccess,
 	StructuredTerminalAttachInitialFrameError,
+	structuredTerminalPaneAccess,
 	type StructuredTerminalRecordAttachRequest,
 } from "@/lib/terminal/structuredTerminalRecordAdapter";
 
@@ -902,6 +906,39 @@ describe("structured terminal record carrier", () => {
 		expect(mocks.pullRequestCounts.get("observer-a")).toBe(2);
 	});
 
+	it.each(["hidden", "writer"] as const)(
+		"requires a retained %s viewport to supply its first frame",
+		async (access) => {
+			mocks.attachLocal.mockResolvedValueOnce({
+				...receipt,
+				selectedCapabilities:
+					access === "hidden"
+						? ["terminal_viewport_projection_v1"]
+						: ["agent_runtime_state_only_v1"],
+			});
+			const attached = await attachStructuredTerminalRecordsWithAccess({
+				access,
+				observerId: "observer-without-viewport",
+				surfaceId: "surface-a",
+				binding: hmuxManagedBinding("session-a", "workspace-a"),
+				sshHosts: [],
+				requireInitialViewportFrame: true,
+			});
+			expect(() => attached.startDelivery()).toThrow(
+				StructuredTerminalAttachInitialFrameError,
+			);
+		},
+	);
+
+	it.each([
+		hmuxLocalBinding("observed", "workspace-a"),
+		hmuxManagedBinding("shell", "dure-local-shells-v1"),
+		remoteHmuxStandaloneBinding("remote", "workspace-a", "server", "nonce"),
+	])("keeps shell alerts for a hidden $runtime pane", (binding) => {
+		expect(structuredTerminalPaneAccess(binding, "hidden")).toBe("alerts");
+		expect(structuredTerminalPaneAccess(binding, "writer")).toBe("writer");
+	});
+
 	it("enforces the Host receipt's complete initial-frame contract for retained recovery", async () => {
 		mocks.attachLocal.mockResolvedValueOnce({
 			...receipt,
@@ -1221,6 +1258,55 @@ describe("structured terminal record carrier", () => {
 		);
 		expect(onAttachReceipt).not.toHaveBeenCalled();
 	});
+
+	it.each([true, false])(
+		"uses the hidden SSH gateway's negotiated mode (state only: %s)",
+		async (accepted) => {
+			const fence = stopFenceFixture({ terminalEpoch: receipt.terminalEpoch });
+			const binding = remoteHmuxManagedBinding(
+				"session-r",
+				"workspace-r",
+				"host-r",
+				"bridge-r",
+				"create-r",
+				fence,
+			);
+			const capabilities = [
+				"agent_runtime_state_only_v1",
+				"agent_runtime_state_v1",
+			];
+			const session = { ...fence, sessionClass: "managed", capabilities };
+			mocks.resolveRemote.mockResolvedValue({
+				target: { hostId: binding.hostId },
+				session,
+			});
+			mocks.attachRemote.mockImplementationOnce((request) => {
+				if (!accepted) request.onRecord(viewportFrameRecord(1n).buffer);
+				return {
+					...receipt,
+					stateRevision: accepted ? "0" : "1",
+					selectedCapabilities: accepted
+						? capabilities
+						: ["terminal_viewport_projection_v1"],
+				};
+			});
+			const attached = await attachStructuredTerminalRecordsWithAccess({
+				observerId: "observer-r",
+				surfaceId: "surface-r",
+				access: structuredTerminalPaneAccess(binding, "hidden"),
+				binding,
+				sshHosts: [],
+				requireInitialViewportFrame: true,
+			});
+			expect(mocks.attachRemote).toHaveBeenCalledWith(
+				expect.objectContaining({ access: "hidden", session }),
+			);
+			expect(attached.runtimeStateOnly).toBe(accepted);
+			expect(attached.startDelivery().map((r) => r.kind)).toEqual(
+				accepted ? [] : ["terminal"],
+			);
+		},
+	);
 
 	it("changes only the SSH carrier while preserving the record surface", async () => {
 		const binding = remoteHmuxStandaloneBinding(

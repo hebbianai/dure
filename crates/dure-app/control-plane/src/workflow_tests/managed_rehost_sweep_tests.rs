@@ -664,6 +664,7 @@ async fn inspection_does_not_repair_a_missing_admission_lock() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn inspection_allows_shared_readers_and_gives_a_writer_one_second() {
     use std::os::fd::AsRawFd;
