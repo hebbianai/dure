@@ -399,31 +399,18 @@ pub(super) async fn deliver_batch(
             return;
         }
     }
-    let ids = InboxMessageIds {
-        interaction_id: batch_message_id,
-        input_id: format!("child-results-{digest}"),
+    let message = InboxMessage {
+        ids: InboxMessageIds {
+            interaction_id: batch_message_id,
+            input_id: format!("child-results-{digest}"),
+        },
+        title,
+        markdown,
+        from: None,
+        hearing: Hearing::NextStep,
+        chat_notice: None,
     };
-    #[cfg(test)]
-    let fail_delivery = FAIL_BATCH_DELIVERY.try_with(|_| ()).is_ok();
-    #[cfg(not(test))]
-    let fail_delivery = false;
-    let delivered = if fail_delivery {
-        Err(BackendDispatchError::from("batch_delivery_failed_in_test"))
-    } else {
-        inbox
-            .deliver(
-                state,
-                InboxMessage {
-                    ids,
-                    title,
-                    markdown,
-                    from: None,
-                    hearing: Hearing::NextStep,
-                    chat_notice: None,
-                },
-            )
-            .await
-    };
+    let delivered = deliver_batch_message(state, inbox, message).await;
     #[cfg(test)]
     if delivered.is_ok() && STOP_AFTER_BATCH_OPEN.try_with(|_| ()).is_ok() {
         return;
@@ -445,6 +432,18 @@ pub(super) async fn deliver_batch(
             }
         }
     }
+}
+
+async fn deliver_batch_message(
+    state: &ServiceState,
+    inbox: AgentInbox,
+    message: InboxMessage,
+) -> Result<(), BackendDispatchError> {
+    #[cfg(test)]
+    if FAIL_BATCH_DELIVERY.try_with(|_| ()).is_ok() {
+        return Err(BackendDispatchError::from("batch_delivery_failed_in_test"));
+    }
+    inbox.deliver(state, message).await
 }
 
 fn batch_digest(parent: &TerminalParentKey, entries: &[(&str, &str)]) -> String {

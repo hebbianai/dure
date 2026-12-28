@@ -1,5 +1,5 @@
 use super::super::inbox_digest_tests::worker_read;
-use super::stops::{finish_chat_turn, stop_terminal, stop_via_api};
+use super::stops::{Boundary, finish_chat_turn, stop_terminal, stop_via_api};
 use super::*;
 
 async fn spawn_for_session(
@@ -62,15 +62,15 @@ async fn several_children_ending_together_send_one_message_and_one_wake_to_termi
     let _repository = register_child_project(&state).await;
     let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
 
-    let (a, auth_a) = spawn_for_session(&state, "worker-a").await;
-    let (b, auth_b) = spawn_for_session(&state, "worker-b").await;
+    let (_a, auth_a) = spawn_for_session(&state, "worker-a").await;
+    let (_b, auth_b) = spawn_for_session(&state, "worker-b").await;
     let (_c, auth_c) = spawn_for_session(&state, "worker-c").await;
 
     // Mix of Stopped (a, b) and Exited (c) ending together.
     report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
     report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
-    stop_terminal(&mut state, &a.plan.agent_id, &auth_a).await;
-    stop_terminal(&mut state, &b.plan.agent_id, &auth_b).await;
+    stop_terminal(&mut state, &auth_a, Boundary::Unfenced).await;
+    stop_terminal(&mut state, &auth_b, Boundary::Unfenced).await;
     report_child(&state, &auth_c, "exited", "waiting", ("none", None), "1");
 
     let mut deliveries = ChildResultDeliveries::new(&state);
@@ -132,7 +132,7 @@ async fn children_ending_shortly_apart_while_a_sibling_works_coalesce_after_the_
     let _repository = register_child_project(&state).await;
     let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
 
-    let (alpha, auth_alpha) = spawn_for_session(&state, "alpha").await;
+    let (_alpha, auth_alpha) = spawn_for_session(&state, "alpha").await;
     let (_beta, auth_beta) = spawn_for_session(&state, "beta").await;
     let (gamma, auth_gamma) = spawn_for_session(&state, "gamma").await;
 
@@ -145,7 +145,7 @@ async fn children_ending_shortly_apart_while_a_sibling_works_coalesce_after_the_
     let mut pass = HostPass::default();
 
     // Tick 1: alpha stops while beta and gamma still work -> held.
-    stop_terminal(&mut state, &alpha.plan.agent_id, &auth_alpha).await;
+    stop_terminal(&mut state, &auth_alpha, Boundary::Unfenced).await;
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -369,11 +369,11 @@ async fn an_open_request_is_not_delayed_or_merged_into_an_ending_batch() {
     let _repository = register_child_project(&state).await;
     let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
 
-    let (ended, auth_ended) = spawn_for_session(&state, "ended").await;
+    let (_ended, auth_ended) = spawn_for_session(&state, "ended").await;
     let (asking, auth_asking) = spawn_for_session(&state, "asking").await;
 
     report_child(&state, &auth_ended, "ready", "working", ("none", None), "0");
-    stop_terminal(&mut state, &ended.plan.agent_id, &auth_ended).await;
+    stop_terminal(&mut state, &auth_ended, Boundary::Unfenced).await;
     report_child(
         &state,
         &auth_asking,
@@ -490,12 +490,12 @@ async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_re
         let _repository = register_child_project(&state).await;
         let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
 
-        let (a, auth_a) = spawn_for_session(&state, "sup-a").await;
+        let (_a, auth_a) = spawn_for_session(&state, "sup-a").await;
         let (_b, auth_b) = spawn_for_session(&state, "sup-b").await;
         let (c, auth_c) = spawn_for_session(&state, "sup-c").await;
 
         report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
-        stop_terminal(&mut state, &a.plan.agent_id, &auth_a).await;
+        stop_terminal(&mut state, &auth_a, Boundary::Unfenced).await;
         report_child(&state, &auth_b, "exited", "waiting", ("none", None), "0");
         report_child(&state, &auth_c, "ready", "working", ("none", None), "0");
 
@@ -548,7 +548,7 @@ async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_re
         let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
 
         let (chat_a, _) = spawn_for_session(&state, "sub-a").await;
-        let (b, auth_b) = spawn_for_session(&state, "sub-b").await;
+        let (_b, auth_b) = spawn_for_session(&state, "sub-b").await;
 
         let mut conv_a = ChatConversation {
             binding: move_child_to_chat(&state, &chat_a.plan.agent_id).await,
@@ -564,7 +564,7 @@ async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_re
             )
             .await;
         report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
-        stop_terminal(&mut state, &b.plan.agent_id, &auth_b).await;
+        stop_terminal(&mut state, &auth_b, Boundary::Unfenced).await;
 
         child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
             .await
@@ -612,13 +612,13 @@ async fn a_lead_that_read_a_coalesced_batch_in_terminal_is_not_retold_after_movi
     let _repository = register_child_project(&state).await;
     let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
 
-    let (a, auth_a) = spawn_for_session(&state, "move-a").await;
-    let (b, auth_b) = spawn_for_session(&state, "move-b").await;
+    let (_a, auth_a) = spawn_for_session(&state, "move-a").await;
+    let (_b, auth_b) = spawn_for_session(&state, "move-b").await;
 
     report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
     report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
-    stop_terminal(&mut state, &a.plan.agent_id, &auth_a).await;
-    stop_terminal(&mut state, &b.plan.agent_id, &auth_b).await;
+    stop_terminal(&mut state, &auth_a, Boundary::Unfenced).await;
+    stop_terminal(&mut state, &auth_b, Boundary::Unfenced).await;
 
     child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
@@ -664,12 +664,12 @@ async fn an_interrupted_pass_after_opening_a_batch_only_reports_a_new_third_chil
     let _repository = register_child_project(&state).await;
     let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
 
-    let (a, auth_a) = spawn_for_session(&state, "cut-a").await;
+    let (_a, auth_a) = spawn_for_session(&state, "cut-a").await;
     let (_b, auth_b) = spawn_for_session(&state, "cut-b").await;
     let (c, auth_c) = spawn_for_session(&state, "cut-c").await;
 
     report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
-    stop_terminal(&mut state, &a.plan.agent_id, &auth_a).await;
+    stop_terminal(&mut state, &auth_a, Boundary::Unfenced).await;
     report_child(&state, &auth_b, "exited", "waiting", ("none", None), "0");
     report_child(&state, &auth_c, "ready", "working", ("none", None), "0");
 

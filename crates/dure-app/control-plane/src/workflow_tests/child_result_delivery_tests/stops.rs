@@ -38,22 +38,6 @@ pub(super) async fn stop(state: &ServiceState, agent: &AgentIdV1) {
         .unwrap();
 }
 
-pub(super) async fn stop_terminal(
-    state: &mut ServiceState,
-    agent: &AgentIdV1,
-    authority: &AgentCheckpointBindingAuthorityV1,
-) {
-    let attempt_id = format!("stop-{agent}");
-    let intent =
-        agent_runtime_close_apply::prepare_close_intent(state, &attempt_id, &stop_body(agent))
-            .await
-            .unwrap();
-    let op = &intent.operation_id;
-    let receipt = stop_receipt(authority, op, Boundary::Unfenced);
-    let _calls = install_stop_broker(state, op, receipt, Boundary::Unfenced);
-    stop(state, agent).await;
-}
-
 pub(super) async fn finish_chat_turn(
     state: &mut ServiceState,
     agent: &AgentIdV1,
@@ -385,7 +369,7 @@ async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_st
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Boundary {
+pub(super) enum Boundary {
     Resting,
     Unfenced,
     OlderBroker,
@@ -395,7 +379,7 @@ enum Boundary {
 
 /// The fixture broker accepts only the expected stop identity. A child that
 /// resumed between inspection and stop refuses the idle fence first.
-async fn stop_terminal(
+pub(super) async fn stop_terminal(
     state: &mut ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     boundary: Boundary,
