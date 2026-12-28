@@ -4,7 +4,7 @@
 //! started. Dure can't read those, so a provider with no turn running is kept
 //! too (#3100). One that refuses for longer is replaced as before.
 
-use super::left_login_tests::{Fixture, fixture};
+use super::left_login_tests::{Fixture, chat_fixture, fixture};
 use super::*;
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentStartTurnIntentV1, AgentTurnIdV1,
@@ -16,26 +16,31 @@ use dure_app::{
 async fn refusing_chat(busy: bool) -> Fixture {
     let fixture = fixture(None, if busy { "inProgress" } else { "completed" }).await;
     if busy {
-        fixture
-            .manager
-            .store
-            .record_agent_turn_intent(
-                &AgentStartTurnIntentV1 {
-                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                    interaction_session_id: fixture.binding.interaction_session_id.clone(),
-                    runtime: fixture.binding.runtime.clone(),
-                    turn_id: AgentTurnIdV1::new("turn-running").unwrap(),
-                    client_message_id: AgentClientMessageIdV1::new("message-running").unwrap(),
-                    input: "a long task".into(),
-                    requested_at_ms: 10,
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        run_turn(&fixture).await;
     }
     fixture.refused.send_replace(Some("thread/resume"));
     fixture
+}
+
+/// A turn of `fixture`'s conversation that Dure started and nothing ended.
+async fn run_turn(fixture: &Fixture) {
+    fixture
+        .manager
+        .store
+        .record_agent_turn_intent(
+            &AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: fixture.binding.interaction_session_id.clone(),
+                runtime: fixture.binding.runtime.clone(),
+                turn_id: AgentTurnIdV1::new("turn-running").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("message-running").unwrap(),
+                input: "a long task".into(),
+                requested_at_ms: 10,
+            },
+            None,
+        )
+        .await
+        .unwrap();
 }
 
 async fn attach(fixture: &Fixture) -> Result<AgentInteractionBindingV1, Error> {
@@ -101,6 +106,38 @@ async fn a_provider_that_refuses_for_long_is_replaced_even_in_a_turn() {
 
     assert!(fixture.stopped(), "{}", fixture.hmux_calls());
     assert!(replaced(&fixture).await);
+}
+
+/// The driver that Dure 0.3.93 and older ran OpenCode behind answers a
+/// connection with its server's address and speaks no ACP. With no turn
+/// running it is replaced at once, and with one after the usual while.
+#[tokio::test]
+async fn an_idle_opencode_of_an_older_dure_is_replaced_at_once() {
+    for busy in [false, true] {
+        let fixture = chat_fixture(ManagedProviderKind::OpenCode, None, Some("completed")).await;
+        let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
+        fs::remove_file(&files.endpoint).unwrap();
+        let older = tokio::net::UnixListener::bind(&files.endpoint).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = older.accept().await {
+                let address = br#"{"version":1,"port":4242,"password":"fixture"}"#;
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, address).await;
+            }
+        });
+        if busy {
+            run_turn(&fixture).await;
+        }
+
+        let refused = attach(&fixture).await.unwrap_err();
+
+        assert_eq!(
+            refused.code == "managed_provider_attach_pending",
+            busy,
+            "{refused:?}"
+        );
+        assert_eq!(fixture.stopped(), !busy, "{}", fixture.hmux_calls());
+        assert_eq!(replaced(&fixture).await, !busy);
+    }
 }
 
 /// What the conversation loop tells `fixture`'s Agent now of a turn its

@@ -123,14 +123,15 @@ pub(super) async fn wait_completed(
     .await;
 }
 
-/// The timeline once it holds a boundary of `turn` that is `expected`.
+/// The timeline once it holds a boundary of `turn` that is `expected`. A turn
+/// that reads a 52 MB file took 38 seconds on a hosted runner.
 async fn wait_for_boundary(
     service: &AgentConversationService<SqliteDomainStore>,
     binding: &AgentInteractionBindingV1,
     turn: &AgentTurnIdV1,
     expected: fn(&AgentTimelineLifecycleStateV1) -> bool,
 ) -> AgentTimelinePageV1 {
-    timeout(Duration::from_secs(20), async {
+    timeout(Duration::from_secs(120), async {
         loop {
             let page = page(service, binding).await;
             if page.rows.iter().any(|row| {

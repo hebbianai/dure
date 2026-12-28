@@ -2003,9 +2003,9 @@ describe("file presentation window", () => {
     expect(JSON.parse(result.stderr).error).toMatchObject({ code: "file_presentation_failed", message: "window creation failed" });
   });
 
-  it("discovers window presentation in offline help and the shipped guides", async () => {
+  it("discovers window presentation in offline help and the shipped guide", async () => {
     const { environment } = isolatedHome();
-    for (const args of [["--help"], ["client", "pane", "open", "--help"], ["skills", "get", "dure"], ["skills", "get", "dure-cli"]]) {
+    for (const args of [["--help"], ["client", "pane", "open", "--help"], ["skills", "get", "dure"]]) {
       const result = await runCli(args, environment);
       expect(result.code, result.stderr).toBe(0);
       expect(result.stdout).toMatch(/pane open file \S+ --window/);

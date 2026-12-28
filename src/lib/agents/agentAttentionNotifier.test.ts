@@ -428,6 +428,18 @@ describe("diffEpisodeBumps", () => {
 });
 
 describe("desktop notification policy", () => {
+  it("uses approvalRequired independently of exit and message alerts", async () => {
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: false, agentExited: true, agentMessage: true });
+    for (const kind of ["approval", "input", "signIn", "failure"] as const) {
+      const receipt = await notifyAgentEvent("agent-a", kind, "Waiting", { eventId: kind });
+      expect(receipt.desktop).toEqual({ status: "disabled" });
+    }
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: true, agentExited: false, agentMessage: false });
+    expect((await notifyAgentEvent("agent-a", "approval", "Waiting", { eventId: "next" })).desktop)
+      .toEqual({ status: "shown" });
+  });
+
   it("prefers an actual mounted Agent pane over a stale preferred saved Space", () => {
     const api = mountedPane("moved-slot");
     mocks.mountedDockviewEntries.mockReturnValue([["desktop-b", api]]);

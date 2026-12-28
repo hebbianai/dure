@@ -6,14 +6,12 @@
 //! Claude's hook replaces itself with this broker once its report is taken,
 //! so one process waits for each question: Claude started it, and reads what
 //! it prints.
-mod parent_process;
-
 use dure_provider_hooks::native_question::{
     claude_answerable_question, claude_question_answer_output,
 };
 use hmux_client::{
     ClientError, HOST_START_TIMEOUT, LocalSession, LocalSessionCatalog, ManagedAttachRequest,
-    prepare_managed_attach_receipt,
+    prepare_managed_attach_receipt_before,
 };
 use hmux_host::local_protocol::AgentQuestionWaitOutcome;
 use hmux_runtime_contract::{
@@ -29,7 +27,7 @@ const REQUEST_INVALID: &str = "hmux_managed_attach_request_invalid";
 
 pub(crate) fn broker() -> crate::Result<()> {
     // Without a parent to follow, this could outlive its hook: no wait then.
-    parent_process::exit_with()?;
+    hmux_local_platform::parent_process::exit_with()?;
     let request = read_managed_question_wait_request(&mut io::stdin());
     if let Some(event) = request.as_ref().ok().and_then(|request| request.event()) {
         let event = event.as_object().cloned().unwrap_or_default();
@@ -98,7 +96,7 @@ fn wait(request: ManagedQuestionWaitRequest) -> Result<AgentQuestionWaitOutcome,
     let deadline = Instant::now() + HOST_START_TIMEOUT;
     loop {
         // A grant opens one connection, so every attempt gets its own.
-        let receipt = prepare_managed_attach_receipt(&catalog, &attach);
+        let receipt = prepare_managed_attach_receipt_before(&catalog, &attach, deadline);
         let waited = receipt.and_then(|receipt| {
             let session = LocalSession::from_manifest(receipt.manifest().clone())?;
             if !session.descriptor().matches_fence(&fence) {

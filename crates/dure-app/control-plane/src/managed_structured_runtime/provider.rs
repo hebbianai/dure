@@ -1,3 +1,5 @@
+use dure_app::ProviderPermissionModeV1;
+
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,20 +67,14 @@ impl ManagedProviderKind {
                 )
                 .await
             }
-            // OpenCode and Pi run only on their own default login
-            // (`credential_home`), which no attach checks and no launch can
-            // find failed, so `login` only says how long they may take.
+            // Pi runs only on its own default login (`credential_home`), which
+            // no attach checks and no launch can find failed, so `login` only
+            // says how long it may take.
             Self::Pi => {
                 crate::pi_timeline_bridge::attach(binding, endpoint, cwd, login, settings, service)
                     .await
             }
-            Self::OpenCode => {
-                crate::opencode_timeline_bridge::attach(
-                    binding, endpoint, cwd, login, settings, service,
-                )
-                .await
-            }
-            Self::Antigravity => {
+            Self::OpenCode | Self::Antigravity => {
                 crate::acp_timeline_bridge::attach(binding, endpoint, cwd, login, settings, service)
                     .await
             }
@@ -180,24 +176,30 @@ impl ManagedProviderExecutable {
                     command.extend(["--thinking".into(), effort.as_str().into()]);
                 }
             }
-            ManagedProviderKind::OpenCode => command.extend([
-                "opencode-connection-driver".into(),
-                "--endpoint".into(),
-                files.endpoint.to_string_lossy().into_owned(),
-                "--session".into(),
-                crate::opencode_session_client::SessionId::for_binding(binding)
-                    .map_err(|_| invalid())?
-                    .as_str()
-                    .into(),
-                "--permission-mode".into(),
-                serde_json::to_value(&settings.permission_mode)
-                    .map_err(|_| invalid())?
-                    .as_str()
-                    .ok_or_else(invalid)?
-                    .into(),
-                "--".into(),
-                executable.to_string_lossy().into_owned(),
-            ]),
+            // OpenCode keeps the conversation too. It opens a loopback server
+            // for itself, which only the driver's secret keeps other local
+            // processes out of, and it has no permission modes, so the driver
+            // gives the approvals the launch's mode allows.
+            ManagedProviderKind::OpenCode => {
+                command.push("acp-connection-driver".into());
+                let allowed = match settings.permission_mode {
+                    ProviderPermissionModeV1::Default | ProviderPermissionModeV1::Plan => None,
+                    ProviderPermissionModeV1::AutoEdit => Some("edits"),
+                    ProviderPermissionModeV1::SkipPermissions => Some("everything"),
+                };
+                if let Some(allowed) = allowed {
+                    command.extend(["--allow".into(), allowed.into()]);
+                }
+                command.extend([
+                    "--secret".into(),
+                    "OPENCODE_SERVER_PASSWORD".into(),
+                    "--endpoint".into(),
+                    files.endpoint.to_string_lossy().into_owned(),
+                    "--".into(),
+                    executable.to_string_lossy().into_owned(),
+                    "acp".into(),
+                ]);
+            }
             // The driver moves agy onto the launch's Dure account, if any,
             // and agy keeps the conversation: the bridge opens or loads it.
             ManagedProviderKind::Antigravity => {

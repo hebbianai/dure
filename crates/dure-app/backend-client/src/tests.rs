@@ -1730,6 +1730,11 @@ fn a_single_request_has_the_same_envelope_without_persistence_and_never_grows_pa
     regular.as_object_mut().unwrap().remove("connection");
     assert!(serde_json::from_slice::<Value>(&request.0).unwrap() == regular);
     assert!(regular["body"] == body);
+    let scoped =
+        serialize_request_alone_in_scope(&selected, "one", operation, &body, &[], Some("chosen"))
+            .unwrap();
+    regular["expected"]["scopeId"] = json!("chosen");
+    assert!(serde_json::from_slice::<Value>(&scoped.0).unwrap() == regular);
     let large = json!({"value":"x".repeat(MAX_REQUEST_BYTES)});
     assert!(serialize_request_alone(&selected, "two", operation, &large, &[]).is_err());
 }

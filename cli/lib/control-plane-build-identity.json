@@ -85,6 +85,7 @@
       "agent_runtime.transition.at_rest.goes_on.v1",
       "agent_runtime.transition.only_if_ended.v1",
       "agent_runtime.transition.provider_move.v1",
+      "agent_runtime.transition.provider_move.terminal.v1",
       "agent_runtime.transition.keep_current_login.v1",
       "agent_runtime.wake",
       "agent_runtime.wake.message.v1",
@@ -93,7 +94,9 @@
       "agent_secret.send_first.v1",
       "agent_secret.until.v1",
       "agent_secret.send_first_until.v1",
+      "apps.list.v1",
       "apps.read.v1",
+      "apps.search.v1",
       "agent_spawn.account_choice.v1",
       "agent_spawn.account_choice.v2",
       "agent_spawn.account_choice.v3",
@@ -222,6 +225,9 @@
       "provider_launch_defaults.features.v1"
     ],
     "platformCapabilities": {
+      "macos": [
+        "apps.relay.v1"
+      ],
       "linux": [
         "account_usage.collect.claude.v1",
         "account_usage.collect.codex.v1",

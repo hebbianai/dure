@@ -91,10 +91,12 @@ fn follows_only_new_bytes_including_a_split_boundary_and_resets_on_replacement()
         line.len() - 22
     );
     assert_eq!(reader.stops.len(), 2);
+    // Release the fixture's writer before replacing its file on Windows.
+    let path = file.into_temp_path();
     let mut replacement = tempfile::NamedTempFile::new().unwrap();
     writeln!(replacement, "{}", " ".repeat(line.len() * 3)).unwrap();
-    replacement.persist(file.path()).unwrap();
-    reader.read(file.path(), END - WINDOW).unwrap();
+    replacement.persist(&path).unwrap();
+    reader.read(&path, END - WINDOW).unwrap();
     assert!(reader.stops.is_empty());
 }
 
