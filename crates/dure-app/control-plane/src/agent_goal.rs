@@ -216,7 +216,7 @@ pub(crate) async fn advance(
         .as_ref()
         .is_some_and(|receipt| receipt.state == AgentTurnEffectStateV1::Failed)
     {
-        return Err("agent_goal_start_unconfirmed");
+        return Err(dure_app::AGENT_GOAL_START_UNCONFIRMED_DETAIL);
     }
     Ok(())
 }
