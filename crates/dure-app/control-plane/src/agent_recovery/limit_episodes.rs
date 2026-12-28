@@ -695,50 +695,48 @@ mod tests {
 
     #[test]
     fn dialog_decision_maps_each_limit_decision_state() {
+        use DialogDecisionV1 as O;
+        use LimitDecisionV1 as I;
         let (limits, a) = (LimitEpisodes::default(), agent("a"));
         let check = |ep, at| limits.dialog_decision(&a, "t1", ep, at);
-        assert_eq!(check("d1", 1_000), DialogDecisionV1::Pending);
-        limits.decide(
-            &a,
-            "t1",
-            "d1",
-            LimitDecisionV1::Unread {
-                first_looked_at_ms: 1_000,
-            },
-            None,
-        );
-        assert_eq!(check("d1", 1_000), DialogDecisionV1::Pending);
-        limits.decide(
-            &a,
-            "t1",
-            "d1",
-            LimitDecisionV1::Undecided { read_at_ms: None },
-            None,
-        );
-        assert_eq!(
-            check("d1", 1_000),
-            DialogDecisionV1::Confirmed {
-                models: None,
-                resets_at_ms: None
-            }
-        );
-        limits.decide(&a, "t1", "d1", reached(9_000), None);
-        assert_eq!(
-            check("d1", 1_000),
-            DialogDecisionV1::Confirmed {
-                models: Some("Gemini Models".into()),
-                resets_at_ms: Some(9_000)
-            }
-        );
-        assert_eq!(
-            check("d1", 9_000),
-            DialogDecisionV1::Confirmed {
-                models: Some("Gemini Models".into()),
-                resets_at_ms: None
-            }
-        );
-        assert_eq!(check("d2", 1_000), DialogDecisionV1::Pending);
-        limits.decide(&a, "t1", "d1", LimitDecisionV1::NeverALimit, None);
-        assert_eq!(check("d1", 1_000), DialogDecisionV1::NotALimit);
+        assert_eq!(check("d1", 1_000), O::Pending);
+        for (input, at, want) in [
+            (
+                I::Unread {
+                    first_looked_at_ms: 1_000,
+                },
+                1_000,
+                O::Pending,
+            ),
+            (
+                I::Undecided { read_at_ms: None },
+                1_000,
+                O::Confirmed {
+                    models: None,
+                    resets_at_ms: None,
+                },
+            ),
+            (
+                reached(9_000),
+                1_000,
+                O::Confirmed {
+                    models: Some("Gemini Models".into()),
+                    resets_at_ms: Some(9_000),
+                },
+            ),
+            (
+                reached(9_000),
+                9_000,
+                O::Confirmed {
+                    models: Some("Gemini Models".into()),
+                    resets_at_ms: None,
+                },
+            ),
+            (I::NeverALimit, 1_000, O::NotALimit),
+        ] {
+            limits.decide(&a, "t1", "d1", input, None);
+            assert_eq!(check("d1", at), want);
+        }
+        assert_eq!(check("d2", 1_000), O::Pending);
     }
 }

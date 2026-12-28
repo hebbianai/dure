@@ -267,24 +267,23 @@ pub(crate) async fn terminal_reading(
             }
             _ => None,
         });
-    // `agent_recovery::limit_dialog` is the single classifier for Claude dialogs.
-    let dialog_limit = match shown.terminal_dialog().filter(|_| {
-        dure_provider_profile::transcript::writes_api_errors(selection.provider_id.as_str())
-    }) {
-        Some(attention_id) => match state.native_limits.dialog_decision(
-            &selection.agent_id,
-            epoch,
-            attention_id,
-            now_ms,
-        ) {
-            DialogDecisionV1::Confirmed {
-                models,
-                resets_at_ms,
-            } => Some((models, resets_at_ms)),
-            DialogDecisionV1::NotALimit | DialogDecisionV1::Pending => None,
-        },
-        None => None,
-    };
+    let dialog_limit = shown
+        .terminal_dialog()
+        .filter(|_| {
+            dure_provider_profile::transcript::writes_api_errors(selection.provider_id.as_str())
+        })
+        .and_then(|att| {
+            match state
+                .native_limits
+                .dialog_decision(&selection.agent_id, epoch, att, now_ms)
+            {
+                DialogDecisionV1::Confirmed {
+                    models,
+                    resets_at_ms,
+                } => Some((models, resets_at_ms)),
+                DialogDecisionV1::NotALimit | DialogDecisionV1::Pending => None,
+            }
+        });
     let login = state
         .credential_profiles
         .observe_profile_login(&selection.provider_id, &selection.execution_profile, now_ms)

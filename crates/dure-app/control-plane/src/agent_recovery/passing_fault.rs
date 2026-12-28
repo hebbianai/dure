@@ -261,8 +261,12 @@ pub(crate) async fn dialog_calls_person(
     age_ms: u64,
     now_ms: i64,
 ) -> Result<FaultCallV1, DomainStoreErrorV1> {
-    let agent = state.store.agent(agent_id).await?;
-    if !agent.is_some_and(|agent| writes_api_errors(agent.provider_id.as_str())) {
+    if !state
+        .store
+        .agent(agent_id)
+        .await?
+        .is_some_and(|agent| writes_api_errors(agent.provider_id.as_str()))
+    {
         return Ok(FaultCallV1::Now);
     }
     Ok(
@@ -272,13 +276,12 @@ pub(crate) async fn dialog_calls_person(
         {
             DialogDecisionV1::NotALimit => FaultCallV1::Now,
             DialogDecisionV1::Confirmed { .. } => FaultCallV1::Never,
-            DialogDecisionV1::Pending => {
-                if age_ms >= PASSING_FAULT_DECIDED_WITHIN_MS.unsigned_abs() {
-                    FaultCallV1::Now
-                } else {
-                    FaultCallV1::NotYet
-                }
+            DialogDecisionV1::Pending
+                if age_ms >= PASSING_FAULT_DECIDED_WITHIN_MS.unsigned_abs() =>
+            {
+                FaultCallV1::Now
             }
+            DialogDecisionV1::Pending => FaultCallV1::NotYet,
         },
     )
 }
