@@ -92,6 +92,11 @@ struct State {
     active: Option<TurnContext>,
     /// Stop has cancelled the active turn.
     stopping: bool,
+    /// The agent's ID of the newest message it wrote.
+    message: Option<String>,
+    /// The messages that joined the active turn since: the agent reads them
+    /// before it writes the next one, and a Stop drops those it hasn't read.
+    joined: Vec<AgentClientMessageIdV1>,
     pending: BTreeMap<String, Pending>,
 }
 
@@ -246,6 +251,8 @@ where
             projection: Projection::new(&session, &existing),
             active: active.clone(),
             stopping: false,
+            message: None,
+            joined: Vec::new(),
             pending: BTreeMap::new(),
         }),
         watches,
@@ -567,6 +574,11 @@ where
     ) -> Result<(), Error> {
         match (event.method.as_str(), event.id) {
             ("session/update", None) => {
+                let message = event.params["update"]["messageId"].as_str();
+                if message.is_some() && message != state.message.as_deref() {
+                    state.message = message.map(str::to_owned);
+                    state.joined.clear();
+                }
                 // An update with no row to show for it is left out, rather
                 // than ending the Chat at each replay of it.
                 let Ok(changes) = state.projection.update(
@@ -740,6 +752,7 @@ where
         }
         state.active = None;
         state.stopping = false;
+        state.joined.clear();
         state
             .pending
             .retain(|_, pending| pending.turn.as_ref() != Some(turn));
@@ -955,10 +968,10 @@ where
         Box::pin(async move {
             self.exact_binding(binding)?;
             let turn = {
-                let state = self.state.lock().await;
+                let mut state = self.state.lock().await;
                 let active = state
                     .active
-                    .as_ref()
+                    .clone()
                     .ok_or_else(|| Error::new("turn_not_active", "The agent runs no Dure turn"))?;
                 if active.turn_id != intent.turn_id {
                     return Err(Error::new(
@@ -966,7 +979,8 @@ where
                         "The agent's running turn is not the one the message joins",
                     ));
                 }
-                active.client_message_id.clone()
+                state.joined.push(intent.client_message_id.clone());
+                active.client_message_id
             };
             // The agent refuses it while it waits for an approval.
             let steer = json!({
@@ -974,13 +988,16 @@ where
                 "prompt": [{"type": "text", "text": intent.input}],
                 "joinsClientMessageId": turn,
             });
-            let taken = self.client.request_once(STEER_METHOD, steer).await;
-            taken.map_err(|lost| {
-                if lost.unanswered {
-                    steer_unanswered("The agent")
-                } else {
-                    agent_error(lost.error)
-                }
+            let lost = match self.client.request_once(STEER_METHOD, steer).await {
+                Ok(taken) => return Ok(taken),
+                Err(lost) => lost,
+            };
+            let mut state = self.state.lock().await;
+            state.joined.retain(|id| *id != intent.client_message_id);
+            Err(if lost.unanswered {
+                steer_unanswered("The agent")
+            } else {
+                agent_error(lost.error)
             })
         })
     }
@@ -1054,7 +1071,7 @@ where
                     .await;
             }
             self.reconcile(&mut state).await?;
-            Ok(json!({}))
+            Ok(json!({"cancelledClientMessageIds": state.joined}))
         })
     }
 }
