@@ -456,8 +456,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
-    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
+    scenes: ["limit", "unsent", "unread", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, and the settings' row for each kind it is on for",
   },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",

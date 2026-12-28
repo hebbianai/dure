@@ -163,6 +163,7 @@ async fn enable(state: &ServiceState, account: dure_app::ProviderRecoveryAccount
                 continue_after_reset: true,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             1,
         )

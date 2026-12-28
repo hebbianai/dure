@@ -85,6 +85,7 @@ impl FakeHosts {
                     continue_after_reset: false,
                     groups: Vec::new(),
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )
@@ -1291,7 +1292,7 @@ async fn a_healthy_reading_drops_an_absence() {
 
 /// The Host of `name` healthy, reporting `conversation` for `provider` on the
 /// exact generation its checkpoint names.
-fn healthy_with_conversation(
+pub(crate) fn healthy_with_conversation(
     name: &str,
     provider: &str,
     conversation: &str,

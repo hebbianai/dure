@@ -104,6 +104,12 @@ pub(crate) const ADD_LAUNCH_FEATURES: &str =
 pub(crate) const ADD_STARTED_BY_AGENT: &str =
     "ALTER TABLE agent_spawn_events ADD COLUMN started_by_agent INTEGER";
 
+/// The subfolder inside a checkout that a resumed Claude terminal Run starts
+/// in (#2062). Frozen beside the plan at preview so every retry sends the same
+/// Hmux create request, and omitted on plans recorded before this step.
+pub(crate) const ADD_START_FOLDER: &str =
+    "ALTER TABLE agent_spawn_events ADD COLUMN start_folder TEXT";
+
 /// The Agent and the name each Run was planned with, as columns an index can
 /// hold: a lookup by either would otherwise read every Run's JSON. Virtual, so
 /// the JSON stays the only copy. A row whose JSON is not valid has none.
@@ -156,6 +162,7 @@ pub(crate) async fn append_planned_resolving_provider_defaults<F>(
     event_id: OperationEventIdV1,
     recorded_at_ms: i64,
     started_by_agent: bool,
+    start_folder: Option<&str>,
     admit: F,
 ) -> Result<AgentSpawnJournalReceiptV1, DomainStoreErrorV1>
 where
@@ -196,6 +203,13 @@ where
                 reason: error.to_string(),
             })?;
         let operation_id = plan.operation_id.clone();
+        let start_folder = matches!(
+            plan.launch,
+            dure_app::AgentSpawnLaunchPlanV1::NativeCli { .. }
+        )
+        .then_some(start_folder)
+        .flatten()
+        .filter(|folder| !folder.is_empty());
         let features = defaults.launch_features(&plan.request.provider_id).clone();
         let event = AgentSpawnJournalEventV1 {
             event_id,
@@ -208,18 +222,19 @@ where
             recorded_at_ms,
         };
         let receipt = append_event_on(&mut transaction, &event).await?;
-        if started_by_agent || !features.is_empty() {
+        if started_by_agent || !features.is_empty() || start_folder.is_some() {
             let features_json = (!features.is_empty())
                 .then(|| serde_json::to_string(&features))
                 .transpose()
                 .map_err(|error| serialization("agent_spawn_launch_features", error))?;
             sqlx::query(
-                "UPDATE agent_spawn_events SET launch_features_json = ?2, started_by_agent = ?3 \
+                "UPDATE agent_spawn_events SET launch_features_json = ?2, started_by_agent = ?3, start_folder = ?4 \
                  WHERE operation_id = ?1 AND sequence = 1",
             )
             .bind(operation_id.as_str())
             .bind(features_json)
             .bind(started_by_agent.then_some(true))
+            .bind(start_folder)
             .execute(&mut *transaction)
             .await
             .map_err(|error| map_sqlx("preview_agent_spawn", error))?;
@@ -228,6 +243,23 @@ where
     }
     .await;
     commit_or_rollback(transaction, "preview_agent_spawn", result).await
+}
+
+/// The subfolder inside a checkout recorded at preview for Run `operation_id`,
+/// or `None` when the Run starts at its workspace root or predates this field.
+pub(crate) async fn start_folder(
+    pool: &SqlitePool,
+    operation_id: &OperationIdV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    let folder: Option<String> = sqlx::query_scalar(
+        "SELECT start_folder FROM agent_spawn_events WHERE operation_id = ?1 AND sequence = 1",
+    )
+    .bind(operation_id.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| map_sqlx("read_agent_spawn_start_folder", error))?
+    .flatten();
+    Ok(folder.filter(|folder| !folder.is_empty()))
 }
 
 /// The launch features the plan of Run `operation_id` resolved; none for a Run

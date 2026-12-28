@@ -874,7 +874,7 @@ async fn hub_message(
             "agent_conversation.start_turn",
             intent,
             Duration::from_secs(10),
-            origin,
+            origin.map(dure_phone_hub::agent_chat::ChatHint::Input),
             dure_phone_hub::permission::Asks::Reads,
         )
     })

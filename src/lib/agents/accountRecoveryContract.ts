@@ -301,10 +301,14 @@ export interface RecoveryHeldDetail {
 	readonly groupAccounts: readonly RecoveryGroupAccountStatus[];
 }
 
-/** A waiting Agent that recovery keeps on its own account, and why. */
+/** What holds a terminal Agent's move to another provider (#2857): text its
+ * person typed there and has not sent. It says nothing of its account. */
+export const HELD_FOR_UNSENT_TEXT = "unsent_text";
+
+/** An Agent that recovery keeps where it is, and why. */
 export interface RecoveryHeld {
 	agentId: string;
-	held: RecoveryHold;
+	held: RecoveryHold | typeof HELD_FOR_UNSENT_TEXT;
 }
 
 /** What one backend's recovery does for its Agents without a person. */
@@ -522,7 +526,9 @@ export function parseRecoveryHeld(value: unknown): RecoveryHeld[] | undefined {
 	if (!Array.isArray(value)) return;
 	return value.flatMap((entry) => {
 		const held = asRecord(entry);
-		return held && isDureDomainIdV1(held.agentId) && isRecoveryHold(held.held)
+		return held &&
+			isDureDomainIdV1(held.agentId) &&
+			(held.held === HELD_FOR_UNSENT_TEXT || isRecoveryHold(held.held))
 			? [{ agentId: held.agentId, held: held.held }]
 			: [];
 	});
