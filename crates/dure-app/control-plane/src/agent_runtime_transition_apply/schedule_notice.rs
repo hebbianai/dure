@@ -1,6 +1,7 @@
-//! A missed schedule handoff is an unfinished delivery, independent of the
-//! committed move. Its operation receipt holds only delivery state. The
-//! transition still owns the schedules and the exact intended recipient.
+//! A missed schedule handoff, or a missed handover to another provider's
+//! terminal (#2857), is an unfinished delivery, independent of the committed
+//! move. Its operation receipt holds only delivery state. The transition
+//! still owns what is told and the exact intended recipient.
 use super::*;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, OperationEventBodyV1 as Event, OperationEventIdV1,
@@ -16,6 +17,10 @@ const UNCONFIRMED: &str = "agent_runtime_native_input_unconfirmed";
 pub(super) struct ScheduleNotice {
     state: Delivery,
     revision: i64,
+    /// What was not told is the handover to another provider's terminal,
+    /// without which its agent knows nothing of the work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    handover: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -88,7 +93,8 @@ pub(super) async fn pending(
     transition: &AgentRuntimeTransitionRecordV1,
     authority: &AgentRuntimeBindingAuthorityV1,
 ) -> Result<Option<ScheduleNotice>, String> {
-    if transition.intent.pending_scheduled_prompts.is_none()
+    if (transition.intent.pending_scheduled_prompts.is_none()
+        && !transition.intent.moves_provider())
         || transition.state != AgentRuntimeTransitionStateV1::Committed
         || transition.target_authority.as_ref() != Some(authority)
         || !matches!(authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. })
@@ -107,6 +113,7 @@ pub(super) async fn pending(
     Ok(
         (receipt.state == OperationReceiptStateV1::Running).then_some(ScheduleNotice {
             revision: receipt.last_sequence,
+            handover: transition.intent.moves_provider(),
             state: match receipt.current_stage.as_deref() {
                 Some("failed") => Delivery::Failed,
                 _ => Delivery::Uncertain,
@@ -137,16 +144,28 @@ pub(crate) async fn retry(
         .await?
         .filter(|notice| notice.revision == revision)
         .ok_or(CHANGED)?;
-    let conversation = authority
-        .binding
-        .provider_conversation_id
-        .as_ref()
-        .ok_or(CHANGED)?;
+    let conversation = authority.binding.provider_conversation_id.as_ref();
     let intent = &transition.intent;
-    let prompts = intent.pending_scheduled_prompts.as_deref().ok_or(CHANGED)?;
     let id = delivery_id(native::target_attempt_operation_id(&transition));
-    // What runs now, not what ran when the notice was first sent (#4681).
-    let left_work = left_work::look_again(state, &transition).await;
+    let handoff = if intent.moves_provider() {
+        successor_prompt::moved_target_handover(state, &transition, &binding)
+            .await
+            .text
+    } else {
+        let prompts = intent.pending_scheduled_prompts.as_deref().ok_or(CHANGED)?;
+        conversation.ok_or(CHANGED)?;
+        // The resumed transcript may already describe a later wakeup.
+        // Use only the move's schedule list and the generic wakeup guidance.
+        source_background_work::scheduled_prompts_notice(
+            prompts,
+            source_background_work::RestartGap::of(state, &transition).await,
+            None,
+            &[],
+            0,
+        )
+        // What runs now, not what ran when the notice was first sent (#4681).
+            + &left_work::look_again(state, &transition).await.text()
+    };
     let request = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: authority.binding.runtime_kind_id.clone(),
         delivery_idempotency_key: format!("{}-{revision}", id.as_str()),
@@ -154,18 +173,14 @@ pub(crate) async fn retry(
             authority,
             &selection.provider_id,
         ),
-        intent: WorkflowPromptDeliveryIntentV1::ExistingConversation {
-            provider_conversation_id: conversation.clone(),
+        intent: match conversation {
+            Some(conversation) => WorkflowPromptDeliveryIntentV1::ExistingConversation {
+                provider_conversation_id: conversation.clone(),
+            },
+            // A moved terminal that was told nothing has no conversation yet.
+            None => WorkflowPromptDeliveryIntentV1::FreshAgent,
         },
-        // The resumed transcript may already describe a later wakeup.
-        // Use only the move's schedule list and the generic wakeup guidance.
-        handoff: source_background_work::scheduled_prompts_notice(
-            prompts,
-            source_background_work::RestartGap::of(state, &transition).await,
-            None,
-            &[],
-            0,
-        ) + &left_work.text(),
+        handoff,
         start_wait: None,
     };
     // Consume the revision before the write. A lost response, even across

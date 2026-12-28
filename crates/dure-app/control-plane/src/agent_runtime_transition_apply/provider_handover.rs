@@ -1,16 +1,21 @@
 //! What an Agent moved to another provider is told first (#2857). The new
-//! provider has none of the conversation, so it is given, from Dure's own
-//! records of the Chat, what a fresh agent loses: the person's words, what
-//! the last turn did and where it stopped, and that what reached other
-//! people already happened. The old provider is never asked.
+//! provider has none of the conversation, so it is given what a fresh agent
+//! loses: the person's words, what the last turn did and where it stopped,
+//! and that what reached other people already happened. A Chat's are Dure's
+//! own records; a terminal's are the transcript its provider wrote. The old
+//! provider is never asked.
 
 use dure_app::{
-    AgentInteractionBindingV1, AgentTimelineCursorV1, AgentTimelineItemBodyV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
-    AgentTimelineToolStateV1, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+    AgentInteractionBindingV1, AgentRuntimeSelectionV1, AgentTimelineCursorV1,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineRowV1, AgentTimelineStore as _, AgentTimelineToolStateV1,
+    MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
 };
-use dure_provider_profile::transcript::TOOL_SUMMARY_FIELDS;
+use dure_provider_profile::transcript::{
+    self, ConversationTurnRole, ProviderConversationActivity, ProviderToolState,
+    TOOL_SUMMARY_FIELDS, TranscriptEntryOrigin,
+};
 use serde_json::Value;
 
 use super::ServiceState;
@@ -33,8 +38,8 @@ const LAST_WORDS_CHARS: usize = 1500;
 pub(super) async fn read(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
-) -> Option<Vec<AgentTimelineRowV1>> {
-    let mut rows = Vec::new();
+) -> Option<Vec<AgentTimelineItemBodyV1>> {
+    let mut rows: Vec<AgentTimelineRowV1> = Vec::new();
     let mut cursor = None;
     for _ in 0..PAGES {
         let read = state
@@ -73,18 +78,112 @@ pub(super) async fn read(
             None => break,
         }
     }
-    Some(rows)
+    Some(rows.into_iter().map(|row| row.item.body).collect())
+}
+
+/// The same of the terminal conversation `source` had, from its provider's
+/// transcript. `None` when that can't be read or holds nothing.
+pub(super) async fn read_terminal(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<Vec<AgentTimelineItemBodyV1>> {
+    let roots = crate::agent_runtime_native_io::native_transcript_roots(state, source)
+        .await
+        .ok()?;
+    let provider = source.provider_id.as_str().to_owned();
+    let conversation = conversation.to_owned();
+    let activity = tokio::task::spawn_blocking(move || {
+        transcript::read_roots_activity(&roots, &provider, &conversation)
+    })
+    .await
+    .ok()?
+    .ok()?;
+    let bodies = transcript_bodies(activity);
+    (!bodies.is_empty()).then_some(bodies)
+}
+
+/// A provider's transcript as a Chat records a conversation, with the marks
+/// of its last turn: from the newest input, whoever sent it, to the
+/// provider's final response when it gave one.
+fn transcript_bodies(activity: ProviderConversationActivity) -> Vec<AgentTimelineItemBodyV1> {
+    let lifecycle = |state| AgentTimelineItemBodyV1::Lifecycle {
+        state,
+        detail: None,
+    };
+    let entries = activity.transcript.entries;
+    if entries.is_empty() && activity.tools.is_empty() {
+        return Vec::new();
+    }
+    // A summary the provider wrote is no input. Where the read reaches no
+    // input at all, it is one long turn.
+    let turn = entries
+        .iter()
+        .rposition(|entry| {
+            entry.role == ConversationTurnRole::User
+                && !matches!(
+                    entry.origin,
+                    Some(TranscriptEntryOrigin::ConversationSummary { .. })
+                )
+        })
+        .unwrap_or_default();
+    let mut tools = activity.tools.into_iter().peekable();
+    let mut bodies = Vec::new();
+    for index in 0..=entries.len() {
+        while let Some(call) = tools.next_if(|call| call.after_entries <= index) {
+            bodies.push(AgentTimelineItemBodyV1::Tool {
+                tool_call_id: call.call_id,
+                name: call.name,
+                state: match call.state {
+                    ProviderToolState::Running => AgentTimelineToolStateV1::Running,
+                    ProviderToolState::Completed => AgentTimelineToolStateV1::Completed,
+                    ProviderToolState::Failed => AgentTimelineToolStateV1::Failed,
+                    ProviderToolState::Canceled => AgentTimelineToolStateV1::Canceled,
+                },
+                input: Some(call.input),
+                output: None,
+            });
+        }
+        if index == turn {
+            bodies.push(lifecycle(AgentTimelineLifecycleStateV1::TurnStarted));
+        }
+        // What neither the person nor the agent said, such as Dure's own wake.
+        let Some(entry) = entries.get(index).filter(|entry| entry.origin.is_none()) else {
+            continue;
+        };
+        bodies.push(AgentTimelineItemBodyV1::Message {
+            role: match entry.role {
+                ConversationTurnRole::User => AgentTimelineMessageRoleV1::User,
+                ConversationTurnRole::Agent => AgentTimelineMessageRoleV1::Assistant,
+            },
+            markdown: entry.text.clone(),
+        });
+    }
+    if activity.transcript.final_response.is_some() {
+        bodies.push(lifecycle(AgentTimelineLifecycleStateV1::TurnCompleted));
+    }
+    bodies
+}
+
+/// Where the new provider reads the whole conversation.
+#[derive(Clone, Copy)]
+pub(super) enum Whole<'a> {
+    /// The Chat goes on in the same timeline, which `dure transcript` reads
+    /// under the Agent's name.
+    Chat { agent: &'a str },
+    /// `dure transcript` now reads the terminal's new conversation.
+    Terminal,
 }
 
 /// The text the new provider is told first: `rows` are the conversation's,
-/// oldest first; `agent` names the Agent for `dure transcript`, and
-/// `by_itself` says that Dure moved it at a limit rather than its person.
+/// oldest first; `whole` says where the rest of it is, and `by_itself` that
+/// Dure moved it at a limit rather than its person.
 pub(super) fn text(
     source_provider: &str,
     target_provider: &str,
-    agent: &str,
+    whole: Whole<'_>,
     by_itself: bool,
-    rows: Option<&[AgentTimelineRowV1]>,
+    rows: Option<&[AgentTimelineItemBodyV1]>,
 ) -> String {
     let rows = rows.unwrap_or_default();
     let source = dure_app::provider_display_name(source_provider);
@@ -98,18 +197,18 @@ pub(super) fn text(
         "You are this agent, going on with its work. Until now it ran on {source}; {moved}. To \
          the person you are the same agent: don't introduce yourself and don't start over."
     )];
-    let messages: Vec<&str> = rows
-        .iter()
-        .filter_map(|row| person_message(&row.item.body))
-        .collect();
+    let messages: Vec<&str> = rows.iter().filter_map(person_message).collect();
     if !messages.is_empty() {
         let kept = &messages[messages.len().saturating_sub(MESSAGES)..];
         let left_out = messages.len() - kept.len();
         let mut part = String::from("The person's messages, in their words, oldest first");
         if left_out > 0 {
-            part.push_str(&format!(
-                " (the {left_out} before them are in the transcript)"
-            ));
+            part.push_str(&match whole {
+                Whole::Chat { .. } => {
+                    format!(" (the {left_out} before them are in the transcript)")
+                }
+                Whole::Terminal => format!(" ({left_out} came before them)"),
+            });
         }
         part.push_str(":\n");
         for (index, message) in kept.iter().enumerate() {
@@ -165,10 +264,16 @@ pub(super) fn text(
          `git status` and read them before you build on them."
             .to_owned(),
     );
-    parts.push(format!(
-        "The whole conversation, every step with its result: `dure transcript {agent} --all`. \
-         Read it when you need more than this."
-    ));
+    parts.push(match whole {
+        Whole::Chat { agent } => format!(
+            "The whole conversation, every step with its result: `dure transcript {agent} \
+             --all`. Read it when you need more than this."
+        ),
+        Whole::Terminal => format!(
+            "This is all you have of the conversation on {source}. If the work needs something \
+             from it that is not here, ask the person."
+        ),
+    });
     parts.push(if turn.finished || !turn.started {
         "Answer in one sentence that you have the work, then wait for the person.".to_owned()
     } else {
@@ -205,22 +310,19 @@ struct LastTurn {
 
 /// The newest turn in `rows`: what it ran, how its last step ended, and
 /// whether it finished.
-fn last_turn(rows: &[AgentTimelineRowV1]) -> LastTurn {
+fn last_turn(rows: &[AgentTimelineItemBodyV1]) -> LastTurn {
     let start = rows
         .iter()
         .rposition(|row| {
             matches!(
-                row.item.body,
+                row,
                 AgentTimelineItemBodyV1::Lifecycle {
                     state: AgentTimelineLifecycleStateV1::TurnStarted,
                     ..
                 }
             )
         })
-        .or_else(|| {
-            rows.iter()
-                .rposition(|row| person_message(&row.item.body).is_some())
-        });
+        .or_else(|| rows.iter().rposition(|row| person_message(row).is_some()));
     let Some(start) = start else {
         return LastTurn::default();
     };
@@ -229,7 +331,7 @@ fn last_turn(rows: &[AgentTimelineRowV1]) -> LastTurn {
         ..LastTurn::default()
     };
     for row in &rows[start..] {
-        match &row.item.body {
+        match row {
             body @ AgentTimelineItemBodyV1::Tool {
                 tool_call_id,
                 input,
@@ -416,6 +518,10 @@ mod tests {
             .collect()
     }
 
+    fn bodies(rows: &[AgentTimelineRowV1]) -> Vec<AgentTimelineItemBodyV1> {
+        rows.iter().map(|row| row.item.body.clone()).collect()
+    }
+
     fn person(text: &str) -> AgentTimelineItemBodyV1 {
         AgentTimelineItemBodyV1::Message {
             role: AgentTimelineMessageRoleV1::User,
@@ -474,7 +580,15 @@ mod tests {
             ),
             lifecycle(AgentTimelineLifecycleStateV1::TurnFailed),
         ]);
-        let told = text("claude", "codex", "fix-refunds", false, Some(&rows));
+        let told = text(
+            "claude",
+            "codex",
+            Whole::Chat {
+                agent: "fix-refunds",
+            },
+            false,
+            Some(&bodies(&rows)),
+        );
         assert!(told.starts_with(
             "You are this agent, going on with its work. Until now it ran on Claude Code; the \
              person moved it to Codex."
@@ -515,7 +629,13 @@ mod tests {
             let mut bodies = vec![lifecycle(AgentTimelineLifecycleStateV1::TurnStarted)];
             bodies.extend(call);
             let rows = rows(bodies);
-            let told = text("claude", "codex", "agent-1", false, Some(&rows));
+            let told = text(
+                "claude",
+                "codex",
+                Whole::Chat { agent: "agent-1" },
+                false,
+                Some(&bodies(&rows)),
+            );
             assert!(told.contains(
                 "ran 1 step and stopped before it finished:\n- [done] Bash: cargo test\n"
             ));
@@ -539,7 +659,13 @@ mod tests {
                 Some("OK"),
             ),
         ]);
-        let told = text("claude", "codex", "agent-1", false, Some(&rows));
+        let told = text(
+            "claude",
+            "codex",
+            Whole::Chat { agent: "agent-1" },
+            false,
+            Some(&bodies(&rows)),
+        );
         assert!(told.contains(
             "\n- [no result] Bash: git push\n- [done] Bash: cargo test\nThe end of its last step's \
              result:\n```\nOK\n```"
@@ -554,7 +680,13 @@ mod tests {
             agent("The totals per category."),
             lifecycle(AgentTimelineLifecycleStateV1::TurnCompleted),
         ]);
-        let told = text("claude", "codex", "agent-1", false, Some(&rows));
+        let told = text(
+            "claude",
+            "codex",
+            Whole::Chat { agent: "agent-1" },
+            false,
+            Some(&bodies(&rows)),
+        );
         assert!(!told.contains("Its last turn ran"));
         assert!(
             told.ends_with(
@@ -574,7 +706,13 @@ mod tests {
             Some(&long),
         ));
         let rows = rows(bodies);
-        let told = text("claude", "codex", "agent-1", false, Some(&rows));
+        let told = text(
+            "claude",
+            "codex",
+            Whole::Chat { agent: "agent-1" },
+            false,
+            Some(&bodies(&rows)),
+        );
         assert!(told.contains("oldest first (the 2 before them are in the transcript):"));
         assert!(!told.contains("message 2\n"));
         assert!(told.contains("--- message 8 ---\nmessage 10\n"));
@@ -584,10 +722,74 @@ mod tests {
 
     #[test]
     fn unread_rows_still_point_to_the_transcript() {
-        let told = text("claude", "codex", "agent-1", false, None);
+        let told = text(
+            "claude",
+            "codex",
+            Whole::Chat { agent: "agent-1" },
+            false,
+            None,
+        );
         assert!(told.contains("`dure transcript agent-1 --all`"));
         assert!(
             told.ends_with(
+                "Answer in one sentence that you have the work, then wait for the person."
+            )
+        );
+    }
+
+    /// A terminal's conversation is read from the file its provider wrote,
+    /// with the turn a limit stopped told as stopped.
+    #[test]
+    fn a_terminals_transcript_hands_over_the_same() {
+        let line = |value: Value| format!("{value}\n");
+        let user = |text: &str| {
+            line(json!({
+                "type": "user", "message": { "role": "user", "content": text }
+            }))
+        };
+        let assistant = |content: Value, stop: &str| {
+            line(json!({
+                "type": "assistant",
+                "message": { "role": "assistant", "stop_reason": stop, "content": content }
+            }))
+        };
+        let read = |text: String| {
+            let home = tempfile::tempdir().unwrap();
+            let folder = home.path().join("projects/-work");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("conversation-1.jsonl"), text).unwrap();
+            transcript_bodies(
+                transcript::read_roots_activity(
+                    &transcript::TranscriptRoots::in_state_directory(home.path()),
+                    "claude",
+                    "conversation-1",
+                )
+                .unwrap(),
+            )
+        };
+        let started = user("Fix the refund bug.")
+            + &assistant(
+                json!([{ "type": "tool_use", "id": "call-1", "name": "Bash",
+                    "input": { "command": "cargo test" } }]),
+                "tool_use",
+            );
+        let told = |bodies: &[AgentTimelineItemBodyV1]| {
+            text("claude", "codex", Whole::Terminal, false, Some(bodies))
+        };
+        let stopped = told(&read(started.clone()));
+        assert!(stopped.contains("--- message 1 ---\nFix the refund bug.\n"));
+        assert!(stopped.contains(
+            "Its last turn ran 1 step and stopped before it finished:\n- [no result] Bash: cargo test"
+        ));
+        assert!(stopped.ends_with("Go on from where the last turn stopped."));
+        // `dure transcript` reads the new conversation there.
+        assert!(!stopped.contains("dure transcript"));
+        let finished = told(&read(
+            started + &assistant(json!([{ "type": "text", "text": "Fixed." }]), "end_turn"),
+        ));
+        assert!(finished.contains("Its last words to the person: \"Fixed.\""));
+        assert!(
+            finished.ends_with(
                 "Answer in one sentence that you have the work, then wait for the person."
             )
         );

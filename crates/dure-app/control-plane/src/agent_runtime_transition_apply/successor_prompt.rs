@@ -57,8 +57,8 @@ use super::native::target_attempt_operation_id;
 use super::provider_handover;
 use super::session_settings::{provider_home, unwritten_before};
 use super::source_background_work::{
-    RestartGap, cut_off_workflows, dropped_wakeup, restored_session_notice, restored_work,
-    scheduled_prompts_notice, session_continuation_addons,
+    RestartGap, cut_off_workflows, dropped_wakeup, ended_prompts_notice, restored_session_notice,
+    restored_work, scheduled_prompts_notice, session_continuation_addons,
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::{ACCOUNT_MOVE_ENDED, SESSION_RESTART_ENDED};
@@ -74,11 +74,11 @@ use crate::limit_stop::is_limit;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 
 /// What the new session or Chat is told: one prompt, or one Message.
-struct SuccessorNotice {
+pub(super) struct SuccessorNotice {
     /// The Message's title, should a terminal's Host take no prompt; a Chat
     /// takes the text alone.
     title: &'static str,
-    text: String,
+    pub(super) text: String,
     /// The line a Chat shows for it instead of the person's message: a
     /// move's notice, when it continues a turn a stop ended or hands the
     /// work to another provider.
@@ -506,22 +506,64 @@ pub(crate) async fn tell_moved_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
 ) {
-    let Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
-        committed.target_authority.as_ref()
-    else {
+    let Some(target) = committed.target_authority.as_ref() else {
         return;
     };
-    let rows = provider_handover::read(state, binding).await;
-    let by_itself = recovery_continues(state, &committed.intent).await;
-    let mut notice = moved_target_notice(&committed.intent, by_itself, rows.as_deref());
+    let notice = moved_target_handover(state, committed, target).await;
+    let operation_id = target_attempt_operation_id(committed);
+    match target {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            tell_conversation(state, binding, notice, operation_id).await;
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            if let Some(uncertain) = send_successor_prompt(
+                state,
+                notice,
+                &authority.binding.runtime_kind_id,
+                &WorkflowSessionGenerationV1::from_checkpoint_authority(
+                    authority,
+                    committed.intent.target_provider_id(),
+                ),
+                operation_id,
+                None,
+                true,
+            )
+            .await
+            {
+                // The move has committed, and the new session knows nothing.
+                let _ = super::schedule_notice::missed(state, operation_id, uncertain).await;
+            }
+        }
+    }
+}
+
+/// The whole handover for `target`, with what the source left running.
+pub(super) async fn moved_target_handover(
+    state: &ServiceState,
+    committed: &AgentRuntimeTransitionRecordV1,
+    target: &AgentRuntimeBindingAuthorityV1,
+) -> SuccessorNotice {
+    let intent = &committed.intent;
+    let rows = match target {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            provider_handover::read(state, binding).await
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { .. } => {
+            match intent.provider_conversation_ref.as_option() {
+                Some(conversation) => {
+                    provider_handover::read_terminal(state, &intent.source, conversation).await
+                }
+                None => None,
+            }
+        }
+    };
+    let by_itself = recovery_continues(state, intent).await;
+    let mut notice = moved_target_notice(intent, by_itself, rows.as_deref());
+    if let Some(prompts) = intent.pending_scheduled_prompts.as_deref() {
+        notice.text += &ended_prompts_notice(prompts);
+    }
     notice.text += &left_work::look_again(state, committed).await.text();
-    tell_conversation(
-        state,
-        binding,
-        notice,
-        target_attempt_operation_id(committed),
-    )
-    .await;
+    notice
 }
 
 /// The handover `intent` gives the provider it moved the Agent to, which the
@@ -531,14 +573,19 @@ pub(crate) async fn tell_moved_target(
 fn moved_target_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     by_itself: bool,
-    rows: Option<&[dure_app::AgentTimelineRowV1]>,
+    rows: Option<&[dure_app::AgentTimelineItemBodyV1]>,
 ) -> SuccessorNotice {
     SuccessorNotice {
         title: "Your work goes on here",
         text: provider_handover::text(
             intent.source.provider_id.as_str(),
             intent.target_provider_id().as_str(),
-            intent.source.agent_id.as_str(),
+            match intent.target_interaction_profile {
+                AgentInteractionProfileV1::StructuredProtocol => provider_handover::Whole::Chat {
+                    agent: intent.source.agent_id.as_str(),
+                },
+                AgentInteractionProfileV1::NativeCli => provider_handover::Whole::Terminal,
+            },
             by_itself,
             rows,
         ),

@@ -116,7 +116,8 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
     /// Another provider the Agent goes on with, on `target_execution_profile`,
     /// one of that provider's logins (#2857). A backend that takes it
-    /// declares `agent_runtime.transition.provider_move.v1`; one that
+    /// declares `agent_runtime.transition.provider_move.v1`, and
+    /// `…provider_move.terminal.v1` when it takes a terminal's too; one that
     /// predates it refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_provider_id: Option<ProviderIdV1>,

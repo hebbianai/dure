@@ -597,6 +597,16 @@ async fn load_or_admit(
                         .await?
                     }
                 };
+                if let Some(target_provider) = &target_provider {
+                    provider_move::admit_terminal(
+                        state,
+                        &source,
+                        target_provider,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await?;
+                }
                 if provider_conversation_ref.as_option().is_none()
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
                 {

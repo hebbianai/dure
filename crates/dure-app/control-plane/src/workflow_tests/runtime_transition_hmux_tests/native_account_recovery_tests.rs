@@ -2777,3 +2777,129 @@ fn told(prompts: &FakePromptDeliverer, session: &WorkflowSessionGenerationV1, ti
         last.handoff
     );
 }
+
+/// A Claude terminal at its limit goes on in a Codex terminal by its person's
+/// own act (#2857): refused, with nothing stopped, while its conversation
+/// can't be read, and else handed over once from the transcript.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("provider-move", 3 * 60 * 60 * 1000).await;
+    let root = fixture
+        .account
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let executable = root.join("codex-move-fixture");
+    write_fixture_executable(&executable, "#!/bin/sh\nexec sleep 300\n");
+    let executable = executable.to_str().unwrap();
+    fixture.state.agent_providers =
+        Arc::new(provider_extension::test_terminal_provider_registry(&[
+            ("dure.test.claude", "claude", executable),
+            ("dure.test.codex", "codex", executable),
+        ]));
+    super::super::provider_move_tests::use_personal_logins(&mut fixture.state, &root);
+    let folder = fixture.account.with_file_name("codex-work");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let login = fixture
+        .state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "codex".into(),
+                reference_id: "codex-work".into(),
+                profile_directory_name: "codex-work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let ask = || agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: fixture.agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(AgentExecutionProfileV1::CredentialReference {
+            reference_id: login.reference_id.clone(),
+            credential_generation: Some(login.credential_generation.clone()),
+        }),
+        target_launch_selection: None,
+        target_provider_id: Some(ProviderIdV1::new("codex").unwrap()),
+    };
+    let state = &fixture.state;
+    let original = fixture.hmux.session(&fixture.source);
+
+    let unread = agent_runtime_transition_apply::apply(state, "move-unread", ask())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unread.code,
+        "agent_runtime_provider_conversation_unavailable"
+    );
+    assert!(
+        fixture
+            .hmux
+            .session(&fixture.source)
+            .same_generation(&original)
+    );
+    assert_eq!(fixture.hmux.requests().len(), 1);
+
+    fixture.write_records(&[
+        serde_json::json!({ "type": "user", "sessionId": CONVERSATION,
+            "message": { "role": "user", "content": "Export as CSV with semicolons." } }),
+        serde_json::json!({ "type": "assistant", "sessionId": CONVERSATION,
+            "message": { "role": "assistant", "stop_reason": "tool_use", "content": [
+                { "type": "tool_use", "id": "call-1", "name": "Bash",
+                  "input": { "command": "cargo test" } }] } }),
+    ]);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", ask())
+        .await
+        .unwrap();
+    RealHmux::assert_exited(&original).await;
+    let selection = state
+        .store
+        .agent_runtime_selection(&fixture.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.provider_id.as_str(), "codex");
+    assert_eq!(
+        selection.interaction_profile,
+        AgentInteractionProfileV1::NativeCli
+    );
+    let requests = fixture.hmux.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].provider_id.as_str(), "codex");
+    assert_eq!(requests[1].provider_conversation_ref, None);
+    let typed = fixture.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session.provider_id.as_str(), "codex");
+    assert_eq!(
+        typed[0].intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    for told in [
+        "Until now it ran on Claude Code; the person moved it to Codex.",
+        "Export as CSV with semicolons.",
+        "- [no result] Bash: cargo test",
+        "Go on from where the last turn stopped.",
+    ] {
+        assert!(typed[0].handoff.contains(told), "{}", typed[0].handoff);
+    }
+
+    // The same request again moves nothing and tells nothing twice.
+    agent_runtime_transition_apply::apply(state, "move-to-codex", ask())
+        .await
+        .unwrap();
+    assert_eq!(fixture.hmux.requests().len(), 2);
+    assert_eq!(fixture.prompts.requests().len(), 1);
+    fixture.close("provider-move").await;
+}

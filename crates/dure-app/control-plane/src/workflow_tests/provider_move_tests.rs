@@ -1,5 +1,7 @@
-//! A Chat agent goes on with another provider (#2857), as
-//! `dure runtime switch AGENT chat --provider codex --account ACCOUNT` asks.
+//! An agent goes on with another provider (#2857), as
+//! `dure runtime switch AGENT chat|terminal --provider codex --account ACCOUNT`
+//! asks. A terminal's whole move runs on a real Host, in
+//! `native_account_recovery_tests`.
 
 use super::*;
 use crate::provider_credential_profile::{
@@ -216,6 +218,24 @@ fn company(id: &str) -> Option<ProviderOrganizationV1> {
     organization(id, ProviderOrganizationKindV1::Company)
 }
 
+/// Has `state` read both providers' logins as one person's own, from the
+/// account folders under `root`.
+#[cfg(unix)]
+pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) {
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.to_path_buf(),
+        Arc::clone(&state.store),
+        Arc::new(Logins {
+            claude: personal("user-claude"),
+            codex: personal("user-codex"),
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.to_path_buf(),
+                Some(root.to_path_buf()),
+            ),
+        }),
+    ));
+}
+
 struct Fixture {
     root: TempDir,
     _destination: TempDir,
@@ -231,12 +251,17 @@ async fn fixture(
     claude: Option<ProviderOrganizationV1>,
     codex: Option<ProviderOrganizationV1>,
 ) -> Fixture {
-    let (root, destination, mut state, _) = super::project_move_tests::setup_provider_mode(
-        Vec::new(),
-        "claude",
-        AgentInteractionProfileV1::StructuredProtocol,
-    )
-    .await;
+    fixture_in(AgentInteractionProfileV1::StructuredProtocol, claude, codex).await
+}
+
+/// The same with the agent in this kind of view.
+async fn fixture_in(
+    view: AgentInteractionProfileV1,
+    claude: Option<ProviderOrganizationV1>,
+    codex: Option<ProviderOrganizationV1>,
+) -> Fixture {
+    let (root, destination, mut state, _) =
+        super::project_move_tests::setup_provider_mode(Vec::new(), "claude", view).await;
     state.agent_providers = Arc::new(
         provider_extension::test_local_agent_provider_registry_with_chat(&["claude", "codex"]),
     );
@@ -707,6 +732,63 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     )
     .await
     .unwrap();
+}
+
+/// A terminal keeps its person's unsent text, also at its limit, where a
+/// change of account goes over it; and it never goes on in a Chat.
+#[tokio::test]
+async fn a_terminal_with_unsent_text_or_asked_into_a_chat_is_left_as_it_was() {
+    let terminal = AgentInteractionProfileV1::NativeCli;
+    let mut fixture = fixture_in(terminal, personal("user-claude"), personal("user-codex")).await;
+    make_fixture_mutation_authority(&mut fixture.state);
+    let at_limit = serde_json::json!({
+        "attention": "error", "attention_id": "attention-4", "turn_failure": "usage_limit"
+    });
+    super::project_move_tests::write_restart_inspection_for(
+        &mut fixture.state,
+        "claude",
+        at_limit,
+        true,
+        None,
+        "conversation-1",
+    );
+    let ask = |view| AgentRuntimeTransitionApplyBodyV1 {
+        target_interaction_profile: view,
+        ..go_on_with_codex(&fixture.codex_login)
+    };
+    let unsent = agent_runtime_transition_apply::apply(&fixture.state, "unsent", ask(terminal))
+        .await
+        .unwrap_err();
+    assert_eq!(unsent.code, "agent_runtime_source_busy");
+    assert_eq!(
+        unsent.details.as_ref().unwrap()["reasonCode"],
+        "controller_input_pending"
+    );
+    assert!(
+        unsent
+            .message
+            .contains("Send or clear it, then go on with Codex."),
+        "{}",
+        unsent.message
+    );
+    let into_chat = agent_runtime_transition_apply::apply(
+        &fixture.state,
+        "into-chat",
+        ask(AgentInteractionProfileV1::StructuredProtocol),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(into_chat.code, "agent_runtime_transition_request_invalid");
+    assert_eq!(selected_provider(&fixture.state).await, "claude");
+    assert!(
+        fixture
+            .state
+            .store
+            .active_agent_runtime_transition(&agent())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// The source's provider stops the source and the target's starts the

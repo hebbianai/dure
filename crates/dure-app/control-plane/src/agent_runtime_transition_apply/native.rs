@@ -103,8 +103,12 @@ pub(super) async fn stop_source(
         {
             let policy = &transition.intent.source_stop_policy;
             let starts_now = transition.deferred_target.is_none();
-            limit_change_goes_over(policy, starts_now, inspection).is_some()
-                || stop_reads_limit(state, transition).await
+            // A move to another provider ends no unsent text (#2857), so a
+            // settled session takes the fenced stop, which its Host refuses
+            // once a key is typed.
+            !(transition.intent.moves_provider() && inspection.is_stop_boundary())
+                && (limit_change_goes_over(policy, starts_now, inspection).is_some()
+                    || stop_reads_limit(state, transition).await)
         }
         _ => false,
     };
@@ -442,6 +446,9 @@ fn admit_stop(
         inspection,
     )
     .map_err(|_| KeptCause::NotAsPlanned)?;
+    if transition.intent.moves_provider() && inspection.holds_unsent_text() {
+        return Err(kept_busy(AgentBusyReason::InputPending));
+    }
     // A restart that accepted ending background work at admission still checks
     // at stop time that no foreground turn, open attention, or unsent text
     // appeared in between (including across recovery).
@@ -1278,8 +1285,9 @@ async fn target_launch(
     prepared_profile: &PreparedProviderCredentialLaunchV1,
 ) -> Result<NativeTargetLaunch, TargetStartFailure> {
     let source = &transition.intent.source;
+    let target_provider = transition.intent.target_provider_id();
     let provider_home = crate::provider_credential_profile::provider_state_directory(
-        &source.provider_id,
+        target_provider,
         prepared_profile.resolved(),
     );
     let launch = super::session_settings::successor_launch_selection(
@@ -1295,7 +1303,7 @@ async fn target_launch(
             transition.intent.moves_account()
                 || state
                     .store
-                    .conversation_moved_account(&source.provider_id, conversation)
+                    .conversation_moved_account(target_provider, conversation)
                     .await
                     .map_err(|error| TargetStartFailure::retryable(store_error(error)))?
         }
@@ -1309,14 +1317,14 @@ async fn target_launch(
         .await
         .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
     let request = dure_app::AgentProviderSessionLaunchRequestV1 {
-        provider_id: &source.provider_id,
+        provider_id: target_provider,
         permission_mode: &permission_mode,
         model: launch.model.as_ref(),
         effort: launch.effort.as_ref(),
         provider_conversation_ref: target_conversation.as_option(),
         conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
         account_moved,
-        launch_features: provider_defaults.launch_features(&source.provider_id),
+        launch_features: provider_defaults.launch_features(target_provider),
     };
     let mut provider = match &transition.intent.workspace_move {
         Some(movement) => state.agent_providers.project_move_session_launch_plan(
@@ -1373,7 +1381,7 @@ async fn target_launch(
         launch_idempotency_key: identity.launch_idempotency_key,
         session_id: identity.session_id,
         workspace_id,
-        provider_id: source.provider_id.clone(),
+        provider_id: target_provider.clone(),
         provider_conversation_ref: transition
             .intent
             .target_conversation_plan()
@@ -1505,7 +1513,7 @@ async fn finish_target_start(
         .await);
     }
     let provider_conversation_id = match validate_target_observation(
-        &transition.intent.source,
+        transition.intent.target_provider_id(),
         &transition.intent.target_conversation_plan(),
         &inspection,
     ) {
@@ -1678,11 +1686,11 @@ async fn target_authority(
 }
 
 fn validate_target_observation(
-    source: &AgentRuntimeSelectionV1,
+    target_provider: &dure_app::ProviderIdV1,
     provider_conversation: &AgentProviderConversationPlanV1,
     inspection: &HmuxSessionInspection,
 ) -> Result<Option<String>, ()> {
-    if inspection.provider_id != source.provider_id.as_str() {
+    if inspection.provider_id != target_provider.as_str() {
         return Err(());
     }
     // Hmux forgets the live identity projection after an immediate provider
@@ -1855,7 +1863,7 @@ mod tests {
 
         assert!(
             validate_target_observation(
-                &structured_source(),
+                &structured_source().provider_id,
                 &AgentProviderConversationPlanV1::resume("conversation-1").unwrap(),
                 &inspection,
             )
