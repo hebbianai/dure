@@ -43,6 +43,7 @@ import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-r
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
+import { PARENT_OPTIONS, RUNS_ACTIONS, runsUsage, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
 
 export const RUNS_HELP = `Usage:
@@ -343,16 +344,15 @@ export function parseRunsOptions(args) {
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
-  if (values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) {
-    throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
-  }
+  const unreadable = () => Object.assign(new Error(runsUsage(values, positionals, RUNS_HELP, SWITCH_VALUES)), { code: "runs_request_invalid" });
+  if (values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) throw unreadable();
   let stay;
   if (values["expected-operation-id"] !== undefined || values["expected-revision"] !== undefined) {
     const operationId = values["expected-operation-id"];
     const journalRevision = Number(values["expected-revision"]);
     if (positionals[0] !== "switch-account" || values.conversation !== undefined || values["confirm-restart"] ||
         !isDureDomainIdV1(operationId) || !Number.isSafeInteger(journalRevision) || journalRevision < 1) {
-      throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
+      throw unreadable();
     }
     stay = { operationId, journalRevision };
   }
@@ -360,21 +360,18 @@ export function parseRunsOptions(args) {
   if (positionals[0] === "parent"
     ? Object.keys(values).some((option) => !PARENT_OPTIONS.has(option))
     : values.parent !== undefined || values["no-parent"] !== undefined || values["run-parent"] !== undefined) {
-    throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
+    throw unreadable();
   }
   // A conversation resume starts a new Agent, so the project selects where;
   // every other resume keeps its original workspace.
   if (positionals[0] !== "move" && values.conversation === undefined) assertNoConversationProjectOptions({ ...values,
     projectSpecified: Object.hasOwn(values, "project"), pathSpecified: Object.hasOwn(values, "path") });
-  if (values.conversation === undefined && (values.agent !== undefined || values["new-agent"])) {
-    throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
-  }
+  if (values.conversation === undefined && (values.agent !== undefined || values["new-agent"])) throw unreadable();
   return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: checkedIdempotencyKey(values["idempotency-key"]), rest: positionals,
     noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), stopProcesses: values["stop-processes"], shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
 
-const PARENT_OPTIONS = new Set(["parent", "no-parent", "run-parent", "backend", "json"]);
 
 /** The actions that act on an Agent's runtime, each with its refusal of a
  * runtime it cannot act on, also when the backend records none. */
@@ -399,9 +396,6 @@ const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recover
   "keep-awake": KEEP_AWAKE_SWITCHES, "follow-pr": ["on", "off"], "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
 // What a person types to select one Agent or registered account: a name or ID.
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
-/** How long --when-idle waits by default, and at most, in seconds. */
-const WHEN_IDLE_MAX_SECONDS = 86_400;
-const validWaitSeconds = (value) => /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= WHEN_IDLE_MAX_SECONDS;
 
 /** Unwraps `backend_transport_remote_error` on a backend refusal so scripts
  * reading `.error.code` get the backend's typed refusal code (for example
@@ -446,7 +440,7 @@ export async function collectRunsCommand({
     if (selectors.length === 0 || !selectors.every((value) => SELECTOR.test(value)) ||
         [opts.parent !== undefined, opts.noParent === true, opts.runParent === true].filter(Boolean).length !== 1 ||
         (opts.parent !== undefined && !SELECTOR.test(opts.parent))) {
-      return failure({ code: "runs_request_invalid", message: RUNS_HELP });
+      return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, RUNS_HELP, SWITCH_VALUES) });
     }
     let backend;
     try {
@@ -459,8 +453,7 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "follow-pr", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]
-        .includes(action) ||
+      !RUNS_ACTIONS.includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
         : opts.rest.length !== ({ list: 1, rename: 3 }[action] ?? 2)) ||
@@ -477,7 +470,7 @@ export async function collectRunsCommand({
       (opts.stopProcesses !== undefined && (!opts.withoutWork || !parseStopProcesses(opts.stopProcesses))) ||
       (action === "move" ? (!SELECTOR.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
-    return failure({ code: "runs_request_invalid", message: RUNS_HELP });
+    return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, RUNS_HELP, SWITCH_VALUES) });
   }
   const byAgent = opts.shareConversations ? await refuseSharingByAgent({ environment, loadRegistry }) : null;
   if (byAgent) return failure(byAgent);
@@ -669,7 +662,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||
         (opts.agent !== NO_AGENT && opts.idempotencyKey !== undefined)))) {
-    return failure({ code: "runs_request_invalid", message: RUNS_HELP });
+    return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, RUNS_HELP, SWITCH_VALUES) });
   }
   const byAgent = opts.shareConversations ? await refuseSharingByAgent({ environment, loadRegistry }) : null;
   if (byAgent) return failure(byAgent);

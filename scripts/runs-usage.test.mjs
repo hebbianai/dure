@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import { RUNS_HELP, collectRunsCommand, parseRunsOptions } from "../cli/lib/runs-command.mjs";
+import { runsUsage } from "../cli/lib/runs-usage.mjs";
+
+/** What `dure runs ARGS` says when it can't be read; null when it is read. */
+async function said(args) {
+  let opts;
+  try {
+    opts = parseRunsOptions(args);
+  } catch (error) {
+    if (error.code !== "runs_request_invalid") throw error;
+    return error.message;
+  }
+  const report = await collectRunsCommand({
+    opts, resolveBackend: async () => ({ error: { code: "no_backend_in_this_test" } }),
+    loadRegistry: () => ({ state: "absent", agents: [] }), environment: {}, errorOutput: () => {},
+  });
+  return report.error?.code === "runs_request_invalid" ? report.error.message : null;
+}
+
+describe("a dure runs command that can't be read", () => {
+  it.each([
+    [["--json"], "dure runs needs an action: list, show, open, resume, switch-account, move, notify, recovery, keep-awake, "
+      + "follow-pr, follow-checks, lifecycle, response, rename, handover, compact, parent."],
+    [["restart", "worker"], "dure runs has no restart. To start a stopped agent again: dure runs resume AGENT --confirm-restart."],
+    [["stop", "worker"], "dure runs has no stop. To stop an agent: dure stop AGENT."],
+    [["frobnicate", "worker"], "dure runs has no frobnicate. Its actions: list, show, open, resume, switch-account, move, notify, "
+      + "recovery, keep-awake, follow-pr, follow-checks, lifecycle, response, rename, handover, compact, parent."],
+    [["show"], "dure runs show needs an agent: its name, project/name or ID."],
+    [["show", "worker", "other"], "dure runs show takes one agent, not 2."],
+    [["list", "worker"], "dure runs list takes no agent: dure runs show AGENT shows one."],
+    [["list", "--cursor", "not a cursor"], "--cursor takes the nextCursor that dure runs list --json printed."],
+    [["open", "worker"], "dure runs open needs the Space for the pane: --space ID|NAME. dure spaces list prints both."],
+    [["show", "worker", "--space", "desk"], "--space goes with dure runs open."],
+    [["resume"], "dure runs resume needs an agent: its name, project/name or ID."],
+    [["resume", "worker", "--new-agent"], "--agent and --new-agent go with dure runs resume --conversation ID --provider ID."],
+    [["resume", "worker", "--provider", "claude"], "--provider goes with dure runs resume --conversation ID --provider ID."],
+    [["resume", "worker", "--permission-override", "yolo"], "--permission-override takes require_approvals, auto_edit or bypass_approvals."],
+    [["resume", "worker", "--timeout", "60"], "--timeout goes with --when-idle."],
+    [["resume", "--conversation", "conversation-1"],
+      "dure runs resume --conversation needs the provider that owns the conversation: --provider ID, as claude or codex."],
+    [["resume", "worker", "--conversation", "conversation-1", "--provider", "claude"],
+      "--conversation goes with dure runs resume and names no agent: dure runs resume --conversation ID --provider ID."],
+    [["resume", "--conversation", "conversation-1", "--provider", "claude", "--cwd", "/srv/app"],
+      "--cwd doesn't go with dure runs resume --conversation."],
+    [["move", "worker"], "dure runs move needs the project to move to: --project PROJECT."],
+    [["move", "worker", "--project", "api", "--path", "/srv/api"],
+      "dure runs move takes a registered project, --project PROJECT, and no --path or --cwd."],
+    [["move", "worker", "--project", "api", "--confirm-restart"],
+      "--confirm-restart applies a plan: preview with dure runs move AGENT --project PROJECT, then run the Apply command it returns."],
+    [["move", "worker", "--project", "api", "--move-plan", "plan-1"],
+      "--move-plan goes with --confirm-restart, as in the Apply command the preview returned."],
+    [["switch-account", "worker"], "dure runs switch-account needs the account: --account ACCOUNT|default. dure accounts list shows them."],
+    [["switch-account", "worker", "--account", "work", "--when-idle"],
+      "--when-idle goes with dure runs switch-account AGENT --account ACCOUNT --confirm-restart."],
+    [["switch-account", "worker", "--account", "work", "--confirm-restart", "--when-idle", "--timeout", "0"],
+      "--timeout takes 1 to 86400 seconds."],
+    [["switch-account", "worker", "--account", "work", "--expected-operation-id", "operation-1"],
+      "--expected-operation-id and --expected-revision go together, as in the command a switch returned."],
+    [["show", "worker", "--anyway"], "--anyway goes with dure runs switch-account."],
+    [["show", "worker", "--confirm-restart"], "--confirm-restart goes with resume, switch-account and move."],
+    [["notify", "worker", "loud"], 'dure runs notify takes all, attention or none, not "loud".'],
+    [["keep-awake", "worker", "never"], 'dure runs keep-awake takes on or off, not "never".'],
+    [["rename", "worker"], "dure runs rename needs the new name: dure runs rename AGENT NAME."],
+    [["rename", "worker", "Phone", "messages"], 'dure runs rename takes the new name as one word: quote it, as "Phone messages".'],
+    [["parent", "worker"], "dure runs parent needs one of --parent AGENT, --no-parent or --run-parent."],
+    [["parent", "--no-parent"], "dure runs parent needs the agents to put somewhere else: their names or IDs."],
+    [["parent", "worker", "--parent", "lead", "--space", "desk"],
+      "dure runs parent takes no --space: only --parent AGENT, --no-parent or --run-parent, with --backend and --json."],
+    [["show", "worker", "--parent", "lead"], "--parent, --no-parent and --run-parent go with dure runs parent."],
+  ])("names what is wrong with dure runs %j", async (args, problem) => {
+    expect((await said(args)).split("\n")[0]).toBe(problem);
+  });
+
+  it("prints the forms of that action and not the whole help", async () => {
+    const message = await said(["resume"]);
+    expect(message.split("\n").slice(1)).toEqual([
+      "",
+      "  dure runs resume <agent> [--permission-override require_approvals|auto_edit|bypass_approvals]",
+      "                   [--confirm-restart] [--backend ID] [--json]",
+      "  dure runs resume --conversation ID --provider ID [--agent AGENT_ID] [--account ACCOUNT_ID|default]",
+      "                   [--confirm-restart [--share-conversations]] [--backend ID] [--json]",
+      "  dure runs resume --conversation ID --provider ID --new-agent [--project PROJECT | --path PATH]",
+      "                   [--worktree PATH] [--name NAME] [--account ACCOUNT_ID|default]",
+      "                   [--idempotency-key KEY] [--confirm-restart] [--backend ID] [--json]",
+      "",
+      "dure runs --help has the rest.",
+    ]);
+    expect(RUNS_HELP.length).toBeGreaterThan(20 * message.length);
+    // An action the help lists under another name, and one it doesn't have.
+    expect(await said(["follow-checks", "worker", "maybe"])).toContain("  dure runs follow-pr <agent> [on|off]");
+    expect(await said(["restart", "worker"])).toBe("dure runs has no restart. To start a stopped agent again: "
+      + "dure runs resume AGENT --confirm-restart.\n\ndure runs --help has the rest.");
+  });
+
+  it("reads the options as the command keeps them too", () => {
+    const words = ["resume", "worker"];
+    expect(runsUsage({ rest: words, confirmRestart: true, whenIdle: true }, words, RUNS_HELP).split("\n")[0])
+      .toBe("--when-idle goes with dure runs switch-account AGENT --account ACCOUNT --confirm-restart.");
+    expect(runsUsage({ rest: ["parent", "worker"] }, ["parent", "worker"], RUNS_HELP).split("\n")[0])
+      .toBe("dure runs parent needs one of --parent AGENT, --no-parent or --run-parent.");
+    // A mistake the table doesn't know gets the forms and no false reason.
+    expect(runsUsage({ rest: ["show", "worker"] }, ["show", "worker"], RUNS_HELP).split("\n")[0])
+      .toBe("This dure runs show can't be read.");
+  });
+
+  it.each([
+    [["list"]], [["show", "worker"]], [["open", "worker", "--space", "desk"]], [["resume", "worker", "--confirm-restart"]],
+    [["move", "worker", "--project", "api"]], [["switch-account", "worker", "--account", "work"]],
+    [["notify", "worker", "attention"]], [["rename", "worker", "Phone messages"]], [["parent", "worker", "--no-parent"]],
+    [["resume", "--conversation", "conversation-1", "--provider", "claude"]],
+  ])("reads dure runs %j", async (args) => {
+    expect(await said(args)).toBeNull();
+  });
+});

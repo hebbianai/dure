@@ -30,7 +30,9 @@ use dure runs resume <agent>.
 Only a Host the operating system proves is gone is replaced. An agent that is
 running, or a Host that is not answering but may still be alive, is left alone.
 Run it again at any time: restored agents then report as already running, and an
-attempt interrupted earlier continues the same operation.
+attempt interrupted earlier continues the same operation. A restored Claude terminal
+agent whose own records name a cron job or a pending wakeup gets one first prompt
+that says what to check and what to set again; no other restored agent gets a prompt.
 
 Agents that cannot be restored are listed with a reason, never dropped:
 hibernating or deliberately closed agents, Chat agents (open them to continue),
@@ -76,6 +78,14 @@ const REFUSAL_SKIP_REASONS = {
   hmux_managed_rehost_identity_mismatch: "conversation_mismatch",
   hmux_managed_rehost_source_changed: "source_changed",
 };
+
+/** What `dure resume` says of a command it can't read. */
+function resumeUsage({ rest }) {
+  const one = "For one agent: dure runs resume AGENT --confirm-restart.";
+  return rest.length > 0
+    ? `dure resume restores every agent whose Host is gone and names none: dure resume --all. ${one}`
+    : `dure resume needs --all: it restores every agent whose Host is gone. ${one}`;
+}
 
 export function parseResumeOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: {
@@ -225,7 +235,7 @@ export async function collectResumeAll({
 }) {
   const base = { schemaVersion: 1, apiVersion: "dure.resume/v1", action: "resume_all", dryRun: Boolean(opts.dryRun) };
   const failure = (error) => ({ ...base, ok: false, error });
-  if (!opts.all || opts.rest.length !== 0) return failure({ code: "resume_request_invalid", message: RESUME_HELP });
+  if (!opts.all || opts.rest.length !== 0) return failure({ code: "resume_request_invalid", message: resumeUsage(opts) });
   let backend;
   try {
     backend = await resolveBackend();
