@@ -1,10 +1,11 @@
 use super::{backend, cli, envelope};
+use dure_backend_client::local_stream::LocalStream;
 use dure_control_plane::ControlPlaneEndpoint;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, UnixStream},
+    net::TcpListener,
     sync::Mutex,
     time::{Duration, timeout},
 };
@@ -192,7 +193,7 @@ pub(super) async fn exercise(
         let control = &shown["result"]["control"];
         let current_page = shown["result"]["pages"].as_array().unwrap().iter().find(|entry|entry["page"]["page_id"]==page).unwrap()["page"].clone();
         let lost = json!({"kind":"action","caller":"agent-proof","authority":{"lease":control["controller"],"page":current_page,"operation_id":"headers-lost-client","command_sequence":control["next_command_sequence"]},"action":{"kind":"environment","action":{"kind":"headers","headers":{"x-dure-policy":"lost"}}}});
-        let mut socket = UnixStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
+        let mut socket = LocalStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
         socket.write_all(format!("{}\n",envelope(endpoint,"browser.resource",lost.clone())).as_bytes()).await.map_err(|e|e.to_string())?;
         drop(socket);
         timeout(Duration::from_secs(10),async {

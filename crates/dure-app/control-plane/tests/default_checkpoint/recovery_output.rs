@@ -6,6 +6,7 @@ const SWITCHING: &str =
 const OWNER_RUNS: &str = "the local backend is running but doesn't answer, as when this computer is \
      overloaded; run the same command again in a minute, or see `dure backend status`";
 /// When what it waits for is the process of the backend being replaced (#1995).
+#[cfg(unix)]
 const PREVIOUS_RUNS: &str = "an older Dure backend is still running and doesn't answer, so the \
      current one can't take over; `dure backend previous` shows it";
 
@@ -52,6 +53,7 @@ pub(super) fn waits_for_a_silent_owner(output: &Output) -> bool {
 }
 
 /// `recovering`, naming the older backend that still runs.
+#[cfg(unix)]
 pub(super) fn waits_for_an_older_backend(output: &Output) -> bool {
     refused_with(output, PREVIOUS_RUNS)
 }
@@ -84,10 +86,13 @@ pub(super) fn output_past_slow_start(command: &mut Command, reached: impl Fn() -
     loop {
         let started = Instant::now();
         let output = command.output().unwrap();
+        if !is_recovering_output(&output) || reached() {
+            return output;
+        }
         // The backend may have got ready just as the CLI gave up on it.
         let outlasted =
             backend_is_starting(command) || started.elapsed() >= Duration::from_secs(15);
-        if !is_recovering_output(&output) || reached() || !outlasted {
+        if !outlasted {
             return output;
         }
         assert!(
@@ -118,11 +123,30 @@ fn backend_is_starting(command: &Command) -> bool {
     };
     let serve = format!(" serve --home {} ", home.to_str().unwrap());
     // Listed first: one that publishes in between is then seen as ready.
+    #[cfg(unix)]
     let listed = Command::new("ps")
         .args(["-A", "-ww", "-o", "pid=,args="])
         .output()
         .unwrap();
-    assert!(listed.status.success(), "{listed:?}");
+    // Windows quotes paths containing spaces. Report only fixture processes,
+    // in the same PID and command format as ps.
+    #[cfg(windows)]
+    let listed = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Get-CimInstance Win32_Process -Filter "Name='dure-control-plane.exe'" -ErrorAction Stop |
+    ForEach-Object { "$($_.ProcessId) $($_.CommandLine.Replace('"', ''))" }"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "process listing failed: {}",
+        listed.status
+    );
     let ready = published_processes(Path::new(home));
     String::from_utf8_lossy(&listed.stdout)
         .lines()
@@ -158,7 +182,8 @@ fn reconcile_receipt_retries_once_and_preserves_nonrecovering_failures() {
         &script,
         r#"
 import fs from "node:fs";
-const { runBackendReconcileFromCli } = await import(process.argv[2]);
+import { pathToFileURL } from "node:url";
+const { runBackendReconcileFromCli } = await import(pathToFileURL(process.argv[2]));
 const [counter, code, failUntil] = process.argv.slice(3);
 const attempt = fs.existsSync(counter) ? Number(fs.readFileSync(counter)) + 1 : 1;
 fs.writeFileSync(counter, String(attempt));
