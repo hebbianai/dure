@@ -5,6 +5,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { projectWords, wholeProjectId } from "./project-selector.mjs";
 import { listRunRecords } from "./run-agent-selection.mjs";
 import { shortId } from "./short-id.mjs";
+import { conversationLines } from "./storage-conversations.mjs";
 
 const STORAGE_CAPABILITY = "storage.v1";
 /** The backend takes `timeLimitMs`: it answers by then with what it measured
@@ -13,6 +14,11 @@ const TIME_LIMIT_CAPABILITY = "storage.time_limit.v1";
 /** The backend accepts `partialBuildOutput: true` and keeps checked worktrees
  * whose size walk did not finish in `checkouts` with `buildOutputIncomplete`. */
 const PARTIAL_BUILD_OUTPUT_CAPABILITY = "storage.partial_build_output.v1";
+/** The backend measures provider conversation sizes and dates (#4898). */
+const CONVERSATIONS_CAPABILITY = "storage.conversations.v1";
+/** Minimum remaining budget before `dure storage` walks conversations instead
+ * of reading the cached snapshot. */
+const MIN_CONVERSATIONS_MEASURE_MS = 5_000;
 /** Measuring every checkout reads every file of its build output; the backend
  * allows these requests its long response deadline. */
 const STORAGE_DEADLINE_MS = 180_000;
@@ -32,9 +38,10 @@ const STORAGE_HELP = `dure storage — free space and build output on the backen
   dure storage reclaim [--project PROJECT] [--yes] [--include-ignored] [--backend ID] [--json]
 
 dure storage shows the free space of the volumes holding the backend's
-registered projects, the space used by store migration backups, and, for each
-repository, the build output (target folders) of its main checkout and every
-linked worktree, largest first.
+registered projects, the space used by store migration backups, for each
+repository the build output (target folders) of its main checkout and every
+linked worktree (largest first), and the space used by agents' conversations
+in each provider's folder (reading only file sizes and dates, never contents).
 --all lists every worktree. --project measures one project, by its name or ID
 (dure projects list shows both). Nothing is measured in the background.
 
@@ -393,10 +400,17 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
  * `timeLimitMs` how long it was asked to measure. */
 /** `holderId` gives each stopped holder's ID as the hint that removes it names it
  * (holderIds); whole when not given. */
-export function formatStorage(result, { all = false, backendId, timeLimitMs, holderId = (id) => id } = {}) {
+export function formatStorage(
+  result,
+  { all = false, backendId, timeLimitMs, conversationsError, holderId = (id) => id } = {},
+) {
   const backupLines = storeBackupLines(result);
   if (result.repositories.length === 0) {
-    return [...backupLines, "No projects are registered on this backend."].join("\n");
+    return [
+      ...backupLines,
+      "No projects are registered on this backend.",
+      ...conversationLines(result.conversations, conversationsError, formatBytes),
+    ].join("\n");
   }
   const lines = [...volumeLines(result), ...backupLines];
   const hasUnmeasured = result.repositories.some((repository) => unmeasured(repository).length > 0);
@@ -415,6 +429,7 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs, hol
   for (const repository of result.repositories) {
     lines.push("", ...repositoryLines(result, repository, { all, backendId, holderId }));
   }
+  lines.push(...conversationLines(result.conversations, conversationsError, formatBytes));
   const hasClean = reclaimableWorktrees(result).length > 0 || reclaimableBuildOutputs(result).length > 0;
   if (hasClean) {
     lines.push("", "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).");
@@ -727,6 +742,7 @@ export async function runStorageCommand(
     }
     const deadlineMs = Math.min(STORAGE_DEADLINE_MS, backend.profile.deadlineMs);
     const timeLimitMs = timeLimit(backend.profile, deadlineMs);
+    const startedAt = Date.now();
     const partialBuildOutput = backend.profile.expected.capabilities.includes(
       PARTIAL_BUILD_OUTPUT_CAPABILITY,
     );
@@ -748,8 +764,42 @@ export async function runStorageCommand(
       `Measuring build output. This can take up to ${seconds(timeLimitMs ?? deadlineMs)} on a large host.`,
     )));
     if (parsed.action === "inspect") {
-      output(parsed.json ? JSON.stringify(inspected) : formatStorage(inspected, { ...parsed, backendId: backend.profile.id,
-        timeLimitMs, holderId: await holderIds(inspected, { backend, requestBackend, registry: loadRegistry() }) }));
+      let conversations;
+      let conversationsError;
+      if (backend.profile.expected.capabilities.includes(CONVERSATIONS_CAPABILITY)) {
+        const remainingMs = timeLimitMs === undefined
+          ? undefined
+          : Math.max(0, timeLimitMs - (Date.now() - startedAt));
+        const mode = remainingMs !== undefined && remainingMs < MIN_CONVERSATIONS_MEASURE_MS
+          ? "cached"
+          : "measure";
+        try {
+          conversations = await request(
+            "storage.conversations.inspect",
+            {
+              schemaVersion: 1,
+              mode,
+              ...(project.projectId ? { projectId: project.projectId } : {}),
+              ...(mode === "measure" && remainingMs !== undefined ? { timeLimitMs: remainingMs } : {}),
+            },
+            [CONVERSATIONS_CAPABILITY],
+          );
+        } catch (error) {
+          conversationsError = errorText(
+            backendRequestErrorReport(error, backend.profile),
+            "measure conversations",
+            backend.profile,
+          );
+        }
+      }
+      const combined = conversations ? { ...inspected, conversations } : inspected;
+      output(parsed.json ? JSON.stringify(combined) : formatStorage(combined, {
+        ...parsed,
+        backendId: backend.profile.id,
+        timeLimitMs,
+        conversationsError,
+        holderId: await holderIds(inspected, { backend, requestBackend, registry: loadRegistry() }),
+      }));
       return 0;
     }
     const rows = reclaimableWorktrees(inspected);

@@ -25,6 +25,7 @@
 use crate::hub_client;
 use crate::hub_conversation::{self, AgentChatTarget, HubStream, SessionInput};
 use crate::CommandError;
+use dure_hub_protocol::agent_context::LoadUpdate;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::watch::WatchSignal;
 use dure_hub_protocol::{agent_chat, conversation, personal};
@@ -37,13 +38,19 @@ use tauri::ipc::Channel;
 use tauri::Manager;
 
 /// What the chat hears from its watch.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WatchNotice {
     /// Read again.
     Changed,
     /// The watch is over. Always the last notice.
     Ended,
+    /// A fresh watch resets the previous reading, including on older hubs.
+    #[serde(untagged)]
+    Load {
+        agent_load_v1: bool,
+        agent_load: LoadUpdate,
+    },
 }
 
 /// What stops one open watch: true once it was stopped.
@@ -83,31 +90,51 @@ impl HubWatches {
 
 /// Reads the next frame's signal of one document's watch; `None` once the
 /// stream is broken, closed or of another version.
-type ReadSignal<S> = fn(&mut S) -> Option<WatchSignal>;
+type ReadSignal<S> = fn(&mut S) -> Option<(WatchSignal, LoadUpdate)>;
 
-fn agent_chat_signal<S: Read>(stream: &mut S) -> Option<WatchSignal> {
+fn agent_chat_signal<S: Read>(stream: &mut S) -> Option<(WatchSignal, LoadUpdate)> {
     agent_chat::read_watch_event(stream)
         .ok()
-        .map(|event| event.signal)
+        .map(|event| (event.signal, event.agent_load))
 }
 
-fn conversation_signal<S: Read>(stream: &mut S) -> Option<WatchSignal> {
+fn conversation_signal<S: Read>(stream: &mut S) -> Option<(WatchSignal, LoadUpdate)> {
     conversation::read_watch_event(stream)
         .ok()
-        .map(|event| event.signal)
+        .map(|event| (event.signal, event.agent_load))
 }
 
-fn personal_signal<S: Read>(stream: &mut S) -> Option<WatchSignal> {
+fn personal_signal<S: Read>(stream: &mut S) -> Option<(WatchSignal, LoadUpdate)> {
     personal::read_watch_event(stream)
         .ok()
-        .map(|event| event.signal)
+        .map(|event| (event.signal, LoadUpdate::Same))
 }
 
 /// Read a watch until it is over, telling `notify` what the chat should do.
 /// `notify` returns false once nobody listens, which stops reading at once;
 /// otherwise [`WatchNotice::Ended`] is the last thing it hears.
-fn relay<S: Read>(stream: &mut S, read: ReadSignal<S>, notify: impl Fn(WatchNotice) -> bool) {
-    while let Some(signal) = read(stream) {
+fn relay<S: Read>(
+    stream: &mut S,
+    read: ReadSignal<S>,
+    load: Option<bool>,
+    notify: impl Fn(WatchNotice) -> bool,
+) {
+    while let Some((signal, update)) = read(stream) {
+        if let Some(offered) = load {
+            let agent_load = match (offered, update) {
+                (true, value @ LoadUpdate::Changed(_)) => value,
+                _ if signal == WatchSignal::Watching => LoadUpdate::Changed(None),
+                _ => LoadUpdate::Same,
+            };
+            if !agent_load.unchanged()
+                && !notify(WatchNotice::Load {
+                    agent_load_v1: offered,
+                    agent_load,
+                })
+            {
+                return;
+            }
+        }
         match signal {
             WatchSignal::Quiet => {}
             WatchSignal::Refused => break,
@@ -134,8 +161,13 @@ async fn watch(
 ) -> Result<u64, CommandError> {
     let handle = app.clone();
     hub_conversation::with_stream(&app, &id, move |mut stream, token| {
-        hub_client::handshake_for(&mut stream, token, request)
+        let chat = matches!(
+            request,
+            HubRequest::AgentChatWatchV1 { .. } | HubRequest::ConversationWatchV1 { .. }
+        );
+        let ack = hub_client::handshake_for(&mut stream, token, request)
             .map_err(|error| hub_conversation::client_error(&error))?;
+        let load = chat.then_some(ack.agent_load_v1);
         let closer = stream.closer().map_err(|error| {
             hub_conversation::client_error(&hub_client::HubClientError::Unreachable(
                 error.to_string(),
@@ -145,7 +177,9 @@ async fn watch(
             .state::<HubWatches>()
             .open(Box::new(move || closer.close()));
         std::thread::spawn(move || {
-            relay(&mut stream, read, |notice| channel.send(notice).is_ok());
+            relay(&mut stream, read, load, |notice| {
+                channel.send(notice).is_ok()
+            });
             handle.state::<HubWatches>().forget(watch_id);
         });
         Ok(watch_id)
@@ -226,7 +260,7 @@ mod tests {
 
     fn heard_as<'a>(incoming: &'a [u8], read: ReadSignal<&'a [u8]>) -> Vec<WatchNotice> {
         let notices = RefCell::new(Vec::new());
-        relay(&mut &incoming[..], read, |notice| {
+        relay(&mut &incoming[..], read, None, |notice| {
             notices.borrow_mut().push(notice);
             true
         });
@@ -328,10 +362,15 @@ mod tests {
     fn nobody_listening_stops_the_reader() {
         let notices = RefCell::new(Vec::new());
         let incoming = frames(&[WatchSignal::Watching, WatchSignal::Changed]);
-        relay(&mut incoming.as_slice(), agent_chat_signal, |notice| {
-            notices.borrow_mut().push(notice);
-            false
-        });
+        relay(
+            &mut incoming.as_slice(),
+            agent_chat_signal,
+            None,
+            |notice| {
+                notices.borrow_mut().push(notice);
+                false
+            },
+        );
         assert_eq!(notices.into_inner(), [WatchNotice::Changed]);
     }
 
@@ -343,5 +382,26 @@ mod tests {
         assert!(watches.stop(id));
         assert!(!watches.stop(id), "already stopped");
         assert_eq!(closes.iter().count(), 1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn both_phone_watches_relay_a_load_clear_once() {
+    use dure_hub_protocol::agent_context::LoadUpdate;
+    let mut chat = agent_chat::HubAgentChatWatchEvent::signal(WatchSignal::Changed);
+    chat.agent_load = LoadUpdate::Changed(None);
+    let mut terminal = conversation::HubConversationWatchEvent::signal(WatchSignal::Changed);
+    terminal.agent_load = LoadUpdate::Changed(None);
+    let chat = agent_chat::encode_watch_event(&chat).unwrap();
+    let terminal = conversation::encode_watch_event(&terminal).unwrap();
+    for reading in [
+        agent_chat_signal(&mut chat.as_slice()),
+        conversation_signal(&mut terminal.as_slice()),
+    ] {
+        assert_eq!(
+            reading,
+            Some((WatchSignal::Changed, LoadUpdate::Changed(None)))
+        );
     }
 }

@@ -58,6 +58,7 @@
 //! it keeps apart, without a secret, and only while the hub is on and a phone
 //! is paired or may still redeem a code (`kept_boxes.rs`).
 
+mod agent_context;
 mod alerts;
 mod answer_block;
 pub(crate) mod answer_files;
@@ -75,6 +76,8 @@ mod lead_wait;
 mod library_troubles;
 mod live_states;
 mod local_box;
+#[cfg(test)]
+pub(crate) use local_box::terminal_prompt;
 mod mutes;
 mod new_agents;
 pub(crate) mod notice_record;
@@ -875,6 +878,13 @@ impl PhoneHubService {
         self.alerting()
             .map(|alerting| alerting.rows.unconfirmed())
             .unwrap_or_default()
+    }
+
+    /// Whether any watched terminal row currently shows an expired sign-in
+    /// ([`WatchedRows::has_signed_out`]).
+    pub(super) fn has_signed_out_terminal(&self) -> bool {
+        self.alerting()
+            .is_some_and(|alerting| alerting.rows.has_signed_out())
     }
 
     /// The name the person knows one of this backend's Agents by (#3088),
@@ -1753,6 +1763,7 @@ impl PhoneHubService {
         let follows = Arc::clone(&own_chats);
         // And takes a phone's choice for those that go on after a fault.
         let faults = Arc::clone(&own_chats);
+        let contexts = Arc::clone(&own_chats);
         // And removes its own agents when asked from a paired phone.
         let removals = Arc::clone(&own_chats);
         // And keeps what they say to the person.
@@ -1807,6 +1818,7 @@ impl PhoneHubService {
             owner: Arc::clone(&hosting.alerts),
             nudges: self.nudges.clone(),
         }))
+        .serving_agent_contexts(contexts)
         .serving_agent_chats(Arc::new(BackendAgentChats {
             agents: chats.clone(),
             backend: chats,

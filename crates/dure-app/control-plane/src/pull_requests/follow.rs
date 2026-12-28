@@ -8,7 +8,10 @@ use crate::agent_inbox::{
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, BackendRequest};
-use dure_app::{AgentIdV1, AgentSpawnWorktreePolicyV1, PullRequestCheckStateV1, PullRequestRefV1};
+use dure_app::{
+    AgentIdV1, AgentSpawnWorktreePolicyV1, DomainStore, PullRequestCheckStateV1,
+    PullRequestEventSubjectV1, PullRequestRefV1,
+};
 use dure_source_control::forge::{HeadPullRequest, HeadReview, HeadReviews};
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, PoisonError};
@@ -48,6 +51,58 @@ impl From<SetFollowError> for BackendDispatchError {
     }
 }
 
+/// Whether `agent` has a branch it can follow right now (either its Run's own
+/// branch or an active, untaken work claim), and any newer claimant who took
+/// its branch over.
+async fn branch_eligibility(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Result<(bool, Option<AgentIdV1>), SetFollowError> {
+    let observations = state.pull_requests.observations();
+    let own = state
+        .store
+        .check_branch(agent)
+        .await
+        .map_err(|_| SetFollowError::Unavailable)?
+        .is_some_and(|(dir, branch)| {
+            observations.learned().default_branches.get(&dir) != Some(&branch)
+        });
+    if own {
+        return Ok((true, None));
+    }
+    let claims = &observations.failures.claims;
+    let now = crate::now_ms().map_err(|_| SetFollowError::Unavailable)?;
+    let mut taken = None;
+    for (claim, _) in claims
+        .active(state.store.as_ref(), now, Some(agent))
+        .await
+        .map_err(|_| SetFollowError::Unavailable)?
+    {
+        taken = claims.taken_by(&claim);
+        if taken.is_none() {
+            return Ok((true, None));
+        }
+    }
+    Ok((false, taken))
+}
+
+async fn write_follow(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    on: bool,
+) -> Result<(), SetFollowError> {
+    state
+        .store
+        .follow_checks(agent, on)
+        .await
+        .map_err(|e| match e {
+            DomainStoreErrorV1::NotFound { .. } => SetFollowError::AgentNotFound,
+            _ => SetFollowError::Unavailable,
+        })?;
+    state.pull_requests.observations().failures.resume(agent);
+    Ok(())
+}
+
 /// Turns pull request following on or off for one Agent on this backend.
 /// Shared by `agent_runtime.follow_checks.set` and the backend's phone hub so
 /// both apply the same branch check, store write and delivery wake.
@@ -56,7 +111,6 @@ pub(crate) async fn set_follow(
     agent: &AgentIdV1,
     on: bool,
 ) -> Result<(), SetFollowError> {
-    let observations = state.pull_requests.observations();
     if on {
         if !state
             .store
@@ -66,46 +120,57 @@ pub(crate) async fn set_follow(
         {
             return Err(SetFollowError::AgentNotFound);
         }
-        if state
-            .store
-            .check_branch(agent)
-            .await
-            .map_err(|_| SetFollowError::Unavailable)?
-            .is_none_or(|(dir, branch)| {
-                observations.learned().default_branches.get(&dir) == Some(&branch)
-            })
-        {
+        let (can_follow, _) = branch_eligibility(state, agent).await?;
+        if !can_follow {
             return Err(SetFollowError::NoBranch);
         }
     }
-    state
-        .store
-        .follow_checks(agent, on)
-        .await
-        .map_err(|e| match e {
-            DomainStoreErrorV1::NotFound { .. } => SetFollowError::AgentNotFound,
-            _ => SetFollowError::Unavailable,
-        })?;
-    observations.failures.resume(agent);
-    Ok(())
+    write_follow(state, agent, on).await
 }
 
 /// For each present Agent in `agents` that either follows its pull request or
-/// has a non-default branch it can follow: whether following is currently on.
+/// has a non-default branch (or active claimed branch) it can follow: whether
+/// following is currently on.
 pub(crate) async fn statuses(
     state: &ServiceState,
     agents: &[&str],
 ) -> Result<std::collections::HashMap<String, bool>, DomainStoreErrorV1> {
     let (following, branches) = state.store.follow_check_branches(agents).await?;
-    let learned = state.pull_requests.observations().learned();
+    let observations = state.pull_requests.observations();
     let mut out = std::collections::HashMap::with_capacity(following.len() + branches.len());
-    for (agent_id, (dir, branch)) in branches {
-        if learned.default_branches.get(&dir) != Some(&branch) {
-            out.insert(agent_id, false);
+    {
+        let learned = observations.learned();
+        for (agent_id, (dir, branch)) in branches {
+            if learned.default_branches.get(&dir) != Some(&branch) {
+                out.insert(agent_id, false);
+            }
         }
     }
     for agent_id in following {
         out.insert(agent_id, true);
+    }
+    if out.len() < agents.len()
+        && let Ok(now) = crate::now_ms()
+    {
+        let wanted: std::collections::HashSet<&str> = agents
+            .iter()
+            .copied()
+            .filter(|id| !out.contains_key(*id))
+            .collect();
+        if !wanted.is_empty()
+            && let Ok(claims) = observations
+                .failures
+                .claims
+                .active(state.store.as_ref(), now, None)
+                .await
+        {
+            for (claim, _) in claims {
+                let id = claim.agent_id.as_str();
+                if wanted.contains(id) {
+                    out.insert(id.to_owned(), false);
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -120,21 +185,41 @@ pub(crate) async fn dispatch(
     if body.schema_version != 1 || (request.operation == SET) != body.follow_checks.is_some() {
         return Err(invalid());
     }
+    let unavailable = || BackendDispatchError::from("agent_runtime_store_failed");
+    let (can_follow, taken) = branch_eligibility(state, agent).await?;
     let on = if let Some(on) = body.follow_checks {
-        set_follow(state, agent, on).await?;
+        if on && !can_follow {
+            if !state
+                .store
+                .agent_present(agent)
+                .await
+                .map_err(|_| unavailable())?
+            {
+                return Err(SetFollowError::AgentNotFound.into());
+            }
+            return Err(SetFollowError::NoBranch.into());
+        }
+        write_follow(state, agent, on).await?;
         on
     } else {
         state
             .store
             .follows_checks(agent)
             .await
-            .map_err(|_| BackendDispatchError::from("agent_runtime_store_failed"))?
+            .map_err(|_| unavailable())?
     };
-    Ok(json!({ "schemaVersion": 1, "agentId": agent, "followChecks": on }))
+    let mut answer = json!({ "schemaVersion": 1, "agentId": agent, "followChecks": on, "canFollow": can_follow });
+    if let Some(owner) = taken
+        && let Some(record) = state.store.agent(&owner).await.map_err(|_| unavailable())?
+    {
+        answer["claimedBy"] = json!(record.display_name);
+    }
+    Ok(answer)
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Failures {
+    pub(super) claims: claims::Cache,
     // A missing answer is unknown while the watch is open.
     answers: Mutex<BTreeMap<String, Answer>>,
     pauses: Mutex<BTreeMap<AgentIdV1, Pause>>,
@@ -144,6 +229,7 @@ pub(crate) struct Failures {
 #[derive(Clone, Debug)]
 struct Answer {
     dir: String,
+    claim_owner: Option<PullRequestEventSubjectV1>,
     pr: PullRequestRefV1,
     failed: Option<String>,
     closed: bool,
@@ -225,7 +311,10 @@ impl Answer {
         let Some(offset) = self.review_offset_ms else {
             return Ok(());
         };
-        let Some((agent, _)) = store.check_recipient(url, "").await? else {
+        let Some((agent, _)) = store
+            .check_recipient(url, "", self.claim_owner.as_ref())
+            .await?
+        else {
             return Ok(());
         };
         let Some(since) = store.review_start(&agent).await? else {
@@ -296,7 +385,10 @@ impl Answer {
                 .collect::<Vec<_>>()
                 .join(",");
             let head = format!("reviews:{ids}");
-            if let Some((agent, attempt)) = store.check_recipient(url, &head).await? {
+            if let Some((agent, attempt)) = store
+                .check_recipient(url, &head, self.claim_owner.as_ref())
+                .await?
+            {
                 if group.len() > 5 {
                     group.sort_by_key(|r| !r.changes);
                 }
@@ -326,8 +418,8 @@ struct Pause {
 #[derive(Clone)]
 pub(crate) struct Delivery {
     attempt: i64,
-    pub(super) agent: AgentIdV1,
-    pub(super) url: String,
+    pub(crate) agent: AgentIdV1,
+    pub(crate) url: String,
     number: u64,
     head: String,
     reviews: Vec<HeadReview>,
@@ -438,10 +530,16 @@ impl Failures {
         self.changed.notify_one();
     }
 
-    pub(super) fn retain(&self, keep: impl Fn(&str, &str) -> bool) {
+    pub(super) fn retain(&self, keep: impl Fn(&str, &str, Option<&AgentIdV1>) -> bool) {
         let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
         let before = answers.len();
-        answers.retain(|_, a| keep(&a.dir, &a.pr.head_branch));
+        answers.retain(|_, a| {
+            keep(
+                &a.dir,
+                &a.pr.head_branch,
+                a.claim_owner.as_ref().map(|owner| &owner.agent_id),
+            )
+        });
         if answers.len() != before {
             self.changed.notify_one();
         }
@@ -456,6 +554,18 @@ impl Failures {
             }
         }
         self.changed.notify_one();
+    }
+
+    // Watches are keyed by Git directory but answers by URL. A different
+    // clone can return the same URL. Keep the Run's answer while it is watched.
+    pub(super) fn prefer_runs(&self, events: &mut Vec<PullRequestEventV1>) {
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        events.retain(|event| {
+            event.source == PullRequestSourceV1::Run
+                || answers
+                    .get(&event.pull_request.url)
+                    .is_none_or(|answer| answer.claim_owner.is_some())
+        });
     }
 
     pub(crate) fn observe(
@@ -475,8 +585,7 @@ impl Failures {
                 a.refused = false;
             }
         }
-        // Each PR's lifecycle facts precede its current rollup. A later
-        // answer about the same URL wins even from a different clone.
+        // Each PR's lifecycle facts precede its current rollup.
         for event in events {
             let pr = &event.pull_request;
             let failed = event
@@ -497,10 +606,10 @@ impl Failures {
             let page = pull
                 .filter(|p| !closed && p.state == "OPEN")
                 .and_then(|p| p.reviews.as_ref());
-            let mut reviews = answers
-                .remove(&pr.url)
-                .map(|a| a.reviews)
-                .unwrap_or_default();
+            let previous = answers.remove(&pr.url);
+            let claim_owner =
+                (event.source == PullRequestSourceV1::Claim).then(|| event.subject.clone());
+            let mut reviews = previous.map(|a| a.reviews).unwrap_or_default();
             if closed {
                 reviews.clear();
             } else if let Some(page) = page {
@@ -513,6 +622,7 @@ impl Failures {
                 pr.url.clone(),
                 Answer {
                     dir: dir.into(),
+                    claim_owner,
                     pr: pr.clone(),
                     failed,
                     closed,
@@ -557,7 +667,10 @@ impl Failures {
                 error = Some(e);
             }
             let Some(head) = answer.failed else { continue };
-            match store.check_recipient(&url, &head).await {
+            match store
+                .check_recipient(&url, &head, answer.claim_owner.as_ref())
+                .await
+            {
                 Ok(Some((agent, attempt))) => due.push(Delivery {
                     agent,
                     url,
@@ -582,7 +695,7 @@ impl Failures {
         Ok(due)
     }
 
-    pub(super) async fn current(
+    pub(crate) async fn current(
         &self,
         store: &SqliteDomainStore,
         f: &Delivery,
@@ -590,8 +703,37 @@ impl Failures {
         if f.since.is_some() && store.review_start(&f.agent).await? != f.since {
             return Ok(false);
         }
+        let answer = self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&f.url)
+            .cloned();
+        let Some(answer) = answer else {
+            return Ok(false);
+        };
+        if let Some(owner) = &answer.claim_owner {
+            let Ok(now) = crate::now_ms() else {
+                return Ok(false);
+            };
+            if owner.agent_id != f.agent
+                || !self
+                    .claims
+                    .active(store, now, Some(&f.agent))
+                    .await?
+                    .iter()
+                    .any(|(claim, _)| {
+                        claim.run == owner.run
+                            && claim.branch == answer.pr.head_branch
+                            && claim.git_common_dir == answer.dir
+                            && self.claims.taken_by(claim).is_none()
+                    })
+            {
+                return Ok(false);
+            }
+        }
         Ok(store
-            .check_recipient(&f.url, &f.head)
+            .check_recipient(&f.url, &f.head, answer.claim_owner.as_ref())
             .await?
             .is_some_and(|(id, n)| id == f.agent && n == f.attempt)
             && self.matches(&f.url, &f.head) == Some(true))
@@ -599,6 +741,38 @@ impl Failures {
 
     pub(crate) async fn pass(&self, state: &ServiceState) -> Result<bool, DomainStoreErrorV1> {
         let store = &state.store;
+        let waiting = store.waiting_claim_deliveries().await?;
+        if !waiting.is_empty() {
+            let Ok(now) = crate::now_ms() else {
+                return Ok(true);
+            };
+            let claims = self.claims.active(store.as_ref(), now, None).await?;
+            self.retain(|dir, branch, owner| {
+                owner.is_none_or(|id| {
+                    claims.iter().any(|(c, _)| {
+                        c.agent_id == *id && c.branch == branch && c.git_common_dir == dir
+                    })
+                })
+            });
+            for (agent, url, head, branch, queued) in waiting {
+                if !state.is_mutation_authority() {
+                    return Ok(true);
+                }
+                if !claims
+                    .iter()
+                    .any(|(claim, _)| claim.agent_id == agent && claim.branch == branch)
+                {
+                    store
+                        .record_check_delivery(
+                            &agent,
+                            &url,
+                            &head,
+                            if queued { "withdrawing" } else { "withdrawn" },
+                        )
+                        .await?;
+                }
+            }
+        }
         // Finish every withdrawal before looking up a possibly slow Host.
         let mut blocked = std::collections::BTreeSet::new();
         for (agent, url, head, attempt, withdrawing, start) in
@@ -810,6 +984,15 @@ pub(crate) async fn attach(
             && !matches!(branch.as_str(), "" | "(detached)")
         {
             info["branch"] = json!(branch);
+        } else {
+            let learned = observations.learned();
+            if let Some(claim) = learned
+                .claims
+                .iter()
+                .find(|claim| claim.agent_id == receipt.plan.agent_id && learned.eligible(claim))
+            {
+                info["branch"] = json!(claim.branch);
+            }
         }
         if entry.is_some()
             && let Some(prs) = run["pullRequests"].as_array()
@@ -850,7 +1033,7 @@ pub(crate) async fn attach(
                 let status = match status.as_str() {
                     "waiting" | "waiting_agent" | "retry" | "unavailable" | "queued" => {
                         match observations.failures.matches(url, head) {
-                            None if expired(receipt.created_at_ms)
+                            None if (pr["source"] != "claim" && expired(receipt.created_at_ms))
                                 || matches!(pr["state"].as_str(), Some("closed" | "merged")) =>
                             {
                                 "withdrawn"

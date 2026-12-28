@@ -1,4 +1,4 @@
-//! Pull requests the backend observes for the Runs it started.
+//! Pull requests the backend observes for Runs and active work claims.
 //!
 //! A Run's own branch is watched for up to 30 days. A merge ends the watch,
 //! as does a week with all pull requests closed or removal of a worktree
@@ -13,8 +13,8 @@
 //!
 //! The observer runs only on the backend that holds mutation authority, with
 //! the app open or not. It sleeps until its next scheduled ask, or until a Run
-//! succeeds. Each time it wakes it reads only the Runs whose receipts changed
-//! since it last looked. With nothing watched it does nothing else, and wakes
+//! succeeds or a claim changes. Each wake refreshes claims and reads Runs changed
+//! since it last looked. With nothing watched it wakes
 //! a quarter of an hour later at the latest.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use dure_app::{
     AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1,
-    PullRequestEventKindV1, PullRequestEventV1, listed_pull_request_facts,
+    PullRequestEventKindV1, PullRequestEventV1, PullRequestSourceV1, listed_pull_request_facts,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_source_control::forge::{Forge, HeadPullRequestQuery, MAX_HEAD_BRANCHES};
@@ -34,6 +34,7 @@ use tokio::sync::Notify;
 use crate::ServiceState;
 
 mod cadence;
+mod claims;
 mod derive;
 pub(crate) mod follow;
 mod forge;
@@ -62,7 +63,7 @@ const STORE_RETRY_MS: i64 = 60 * 1000;
 /// this far for one that committed after the last read.
 const LATE_COMMIT_MS: i64 = 60 * 1000;
 /// Runs older than this are not watched.
-const WATCH_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+pub(crate) const WATCH_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// Requests one wake may send.
 const MAX_REQUESTS_PER_PASS: usize = 5;
 
@@ -109,7 +110,8 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             // takes over.
             if observer.take().is_some() {
                 service.observations.retain(|_| false);
-                service.observations.failures.retain(|_, _| false);
+                *service.observations.learned() = Learned::default();
+                service.observations.failures.retain(|_, _, _| false);
             }
             AUTHORITY_CHECK
         };
@@ -164,6 +166,8 @@ pub(super) struct PassIo<'a> {
 pub(super) struct PullRequestObserver {
     /// The watch window's branch Runs, by Run.
     runs: BTreeMap<OperationIdV1, BranchRunV1>,
+    removed: BTreeSet<String>,
+    claims: Vec<BranchRunV1>,
     /// Lifecycle history and the last checks per pull request.
     events: Vec<PullRequestEventV1>,
     /// Where the next Run read starts; `None` before the first.
@@ -182,7 +186,7 @@ struct Schedule {
     /// watched branches than one request holds is asked about in turns.
     rotation: usize,
     /// In an active repository an idle branch skips the faster polls.
-    idle_until: BTreeMap<OperationIdV1, i64>,
+    idle_until: BTreeMap<(OperationIdV1, String), i64>,
 }
 
 impl PullRequestObserver {
@@ -197,8 +201,19 @@ impl PullRequestObserver {
         if !changed && self.next_ask_ms.is_none_or(|at| at > now_ms) {
             return Ok(self.next_ask_ms);
         }
+        // A removed agent's Run keeps its branch, and the merge on it, until
+        // another agent claims that branch.
+        let taken_over = |run: &BranchRunV1| {
+            self.removed.contains(run.agent_id.as_str())
+                && self.claims.iter().any(|claim| {
+                    claim.git_common_dir == run.git_common_dir && claim.branch == run.branch
+                })
+        };
         let watches = watch::watches(
-            self.runs.values(),
+            self.runs
+                .values()
+                .filter(|run| !taken_over(run))
+                .chain(&self.claims),
             &self.events,
             &io.observations.learned(),
             now_ms,
@@ -211,9 +226,13 @@ impl PullRequestObserver {
         };
         self.schedules.retain(|repository, _| watched(repository));
         io.observations.retain(watched);
-        io.observations.failures.retain(|dir, branch| {
+        io.observations.failures.retain(|dir, branch, owner| {
             watches.iter().any(|watch| {
-                watch.git_common_dir == dir && watch.branches.iter().any(|b| b.branch == branch)
+                watch.git_common_dir == dir
+                    && watch
+                        .branches
+                        .iter()
+                        .any(|b| b.branch == branch && b.claim_owner() == owner)
             })
         });
         if self.budget.held(now_ms).is_none() {
@@ -267,17 +286,82 @@ impl PullRequestObserver {
             .store
             .branch_runs_changed_since(since, window_start)
             .await?;
-        let new: Vec<OperationIdV1> = changes
+        // Removal need not change a receipt. Check both cached and new Runs
+        // before deciding which claims to skip without asking Git.
+        let runs = self
+            .runs
+            .values()
+            .chain(&changes.runs)
+            .filter(|run| run.started_at_ms >= window_start);
+        let agents: Vec<_> = runs.clone().map(|run| run.agent_id.as_str()).collect();
+        let removed = io.store.removed_branch_agents(&agents).await?;
+        io.observations.learned().run_branches = runs
+            .filter(|run| !removed.contains(run.agent_id.as_str()))
+            .map(|run| (run.git_common_dir.clone(), run.branch.clone()))
+            .collect();
+        let candidates = io
+            .observations
+            .failures
+            .claims
+            .active(io.store, now_ms, None)
+            .await?;
+        io.observations.learned().claims =
+            candidates.iter().map(|(claim, _)| claim.clone()).collect();
+        let mut new: BTreeSet<OperationIdV1> = changes
             .runs
             .iter()
             .filter(|run| !self.runs.contains_key(&run.run))
             .map(|run| run.run.clone())
             .collect();
-        if !new.is_empty() {
-            let records = io.store.pull_request_events_of_runs(&new).await?;
+        for (claim, _) in &candidates {
+            if !self.claims.iter().any(|old| {
+                old.run == claim.run
+                    && old.git_common_dir == claim.git_common_dir
+                    && old.branch == claim.branch
+            }) {
+                new.insert(claim.run.clone());
+            }
+        }
+        let new: Vec<_> = new.into_iter().collect();
+        for ids in new.chunks(2048) {
+            let records = io.store.pull_request_events_of_runs(ids).await?;
             self.remember(records.into_iter().map(|record| record.event));
         }
-        let mut changed = !new.is_empty();
+        let mut claims = Vec::with_capacity(candidates.len());
+        for (mut claim, first) in candidates {
+            // A refresh extends the window without moving the start. When
+            // restarting, an observation on this branch is evidence it was
+            // already watched before a later refresh of the same row.
+            if let Some(previous) = self
+                .claims
+                .iter()
+                .find(|old| old.run == claim.run && old.git_common_dir == claim.git_common_dir)
+            {
+                if previous.branch == claim.branch && first <= previous.started_at_ms {
+                    claim.started_at_ms = previous.started_at_ms;
+                }
+            } else {
+                let prior = self.events.iter().filter(|event| {
+                    event.source == PullRequestSourceV1::Claim
+                        && event.subject.run == claim.run
+                        && event.subject.agent_id == claim.agent_id
+                        && event.observed_at_ms >= first
+                });
+                if let Some(start) = prior
+                    .clone()
+                    .filter(|e| e.pull_request.head_branch == claim.branch)
+                    .map(|e| e.observed_at_ms)
+                    .min()
+                {
+                    claim.started_at_ms = claim.started_at_ms.min(start);
+                } else if prior.count() == 0 {
+                    claim.started_at_ms = first;
+                }
+            }
+            claims.push(claim);
+        }
+        let mut changed = !new.is_empty() || self.removed != removed;
+        self.removed = removed;
         for run in changes.runs {
             if self.runs.get(&run.run) != Some(&run) {
                 changed = true;
@@ -286,7 +370,8 @@ impl PullRequestObserver {
         }
         let known = self.runs.len();
         self.runs.retain(|_, run| run.started_at_ms >= window_start);
-        if self.runs.len() != known {
+        if self.runs.len() != known || self.claims != claims {
+            self.claims = claims;
             changed = true;
             // Keep the whole history of each URL a Run in the watch window owns.
             // Checks alone own none: the opening is then derived again, for a
@@ -296,7 +381,11 @@ impl PullRequestObserver {
                 .iter()
                 .filter(|event| {
                     event.kind != PullRequestEventKindV1::Checks
-                        && self.runs.contains_key(&event.subject.run)
+                        && (self.runs.contains_key(&event.subject.run)
+                            || self
+                                .claims
+                                .iter()
+                                .any(|claim| claim.run == event.subject.run))
                 })
                 .map(|event| event.pull_request.url.clone())
                 .collect();
@@ -358,7 +447,7 @@ impl PullRequestObserver {
             .skip(rotation)
             .take(watch.branches.len())
             .inspect(|_| visited += 1)
-            .filter(|branch| !schedule.idle_until.contains_key(&branch.newest().run))
+            .filter(|branch| !schedule.idle_until.contains_key(&branch.key()))
             .take(MAX_HEAD_BRANCHES)
             .collect();
         let mut query =
@@ -416,6 +505,7 @@ impl PullRequestObserver {
                         ));
                     }
                 }
+                io.observations.failures.prefer_runs(&mut events);
                 let recorded = io.store.record_pull_request_events(&events).await;
                 // Use this answer, including repeated rollups and branches
                 // without checks. Neither is in the appended events.
@@ -456,10 +546,9 @@ impl PullRequestObserver {
                     match branch.pace(&self.events, now_ms) {
                         Pace::Active => active = true,
                         Pace::Closed if query.branches().contains(&branch.branch) => {
-                            schedule.idle_until.insert(
-                                branch.newest().run.clone(),
-                                now_ms + cadence::IDLE_INTERVAL_MS,
-                            );
+                            schedule
+                                .idle_until
+                                .insert(branch.key(), now_ms + cadence::IDLE_INTERVAL_MS);
                         }
                         _ => {}
                     }

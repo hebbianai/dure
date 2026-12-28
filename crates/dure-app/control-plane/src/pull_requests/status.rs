@@ -53,15 +53,12 @@ struct Entry {
 #[derive(Debug, Default)]
 pub(crate) struct PullRequestObservations {
     pub(crate) failures: super::follow::Failures,
-    learned: Mutex<super::Learned>,
     notices: Mutex<BTreeMap<String, Entry>>,
 }
 
 impl PullRequestObservations {
     pub(super) fn learned(&self) -> std::sync::MutexGuard<'_, super::Learned> {
-        self.learned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.failures.claims.learned()
     }
 
     #[cfg(test)]
