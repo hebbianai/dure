@@ -172,7 +172,8 @@ export interface CloudQuestion {
 function branchSentence(copy: string, branch: string): HTMLElement {
 	const [before, after = ""] = t(copy, { branch: "\u0000" }).split("\u0000");
 	const name = element("span", "chat__branch");
-	branch.split(/(?<=\/)/).forEach((part, at) => {
+	// No lookbehind: the oldest iOS the app runs on can't read one.
+	(branch.match(/[^/]*\/|[^/]+/g) ?? []).forEach((part, at) => {
 		if (at > 0) name.append(element("wbr"));
 		name.append(element("span", undefined, part));
 	});

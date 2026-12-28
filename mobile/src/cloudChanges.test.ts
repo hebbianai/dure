@@ -184,6 +184,9 @@ describe("a cloud agent's changes on the phone (#4429)", () => {
 			t("chat.cloudChanges.here", { branch: BRANCH }),
 			t("chat.cloudChanges.ownCommits", { branch: BRANCH }),
 		]);
+		// A long name breaks only after a slash.
+		const name = container.querySelector(".chat__branch");
+		expect([...(name?.children ?? [])].map((each) => (each.tagName === "WBR" ? "|" : each.textContent)).join("")).toMatch(/^codex\/\|dure-1/);
 	});
 
 	it("leaves out an answer that was only the line about them", () => {
