@@ -1092,3 +1092,45 @@ test("a subagent, an unknown event or an unfenced terminal reports nothing", () 
   const { rootConversationId: _, ...legacy } = event("PreInvocation");
   assert.equal(normalizeAntigravityReport(legacy, fence).report.activity, "working");
 });
+
+/** agy's folder as its terminal keeps it, with the conversations it opened there. */
+function agyFolder(t, ...opened) {
+  const { home } = scratch(t, "dure-agy-presence-", { runtime: false });
+  const agy = path.join(home, ".gemini/antigravity-cli");
+  if (opened.length > 0) fs.mkdirSync(path.join(agy, "presence"), { recursive: true });
+  for (const id of opened) fs.writeFileSync(path.join(agy, "presence", `${id}.lock`), "");
+  return (hookEventName, id, fields = {}) => event(hookEventName, { conversationId: id, rootConversationId: id,
+    artifactDirectoryPath: path.join(agy, "brain", id), ...fields });
+}
+const another = "0b0b0b0b-1b1a-4923-93fb-2d0ab52d9a51";
+
+test("a turn in a conversation opened in agy's terminal names the agy process that moved there", (t) => {
+  const on = agyFolder(t, conversationId, another);
+  for (const id of [conversationId, another]) {
+    const begun = normalizeAntigravityReport(on("PreInvocation", id, { invocationNum: 0 }), fence);
+    assert.equal(begun.announcedByProcess, process.ppid);
+    assert.equal(begun.schemaVersion, 1);
+    assert.equal(begun.report.conversation_identity.conversation_id, id);
+  }
+  // A turn that goes on after the person opened another one brings nobody back.
+  for (const input of [on("PreInvocation", conversationId, { invocationNum: 1 }), on("PostToolUse", conversationId),
+    on("Stop", conversationId, { terminationReason: "NO_TOOL_CALL", fullyIdle: true })]) {
+    const request = normalizeAntigravityReport(input, fence);
+    assert.equal("announcedByProcess" in request, false, input.hookEventName);
+    assert.equal(request.report.conversation_identity.conversation_id, conversationId);
+  }
+});
+
+test("a side question reports nothing", (t) => {
+  const on = agyFolder(t, conversationId);
+  for (const [name, fields] of [["PreInvocation", { invocationNum: 0 }], ["PostToolUse", {}],
+    ["Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: true }]]) {
+    assert.equal(normalizeAntigravityReport(on(name, another, fields), fence), undefined, name);
+  }
+});
+
+test("an agy that doesn't say what its terminal opened reports as before, and announces nothing", (t) => {
+  const request = normalizeAntigravityReport(agyFolder(t)("PreInvocation", conversationId, { invocationNum: 0 }), fence);
+  assert.equal(request.report.activity, "working");
+  assert.equal("announcedByProcess" in request, false);
+});
