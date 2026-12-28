@@ -28,10 +28,14 @@ extern void dure_alert_text_free(char *text);
         _contentHandler = [contentHandler copy];
         _delivered = delivered;
     }
-    // The answer crosses the network: never on the thread iOS called us on.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        [self finish:[NotificationService rewritten:delivered] ?: delivered];
-    });
+    [[UNUserNotificationCenter currentNotificationCenter]
+        getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            BOOL previews = settings.showPreviewsSetting != UNShowPreviewsSettingNever;
+            // The answer crosses the network: never on the thread iOS called us on.
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                [self finish:[NotificationService rewritten:delivered previews:previews] ?: delivered];
+            });
+        }];
 }
 
 // iOS gives up on the alert soon: it is shown as the relay sent it.
@@ -53,7 +57,7 @@ extern void dure_alert_text_free(char *text);
     if (handler) handler(content);
 }
 
-+ (UNNotificationContent *)rewritten:(UNNotificationContent *)delivered {
++ (UNNotificationContent *)rewritten:(UNNotificationContent *)delivered previews:(BOOL)previews {
     NSDictionary *info = delivered.userInfo;
     if (![NSJSONSerialization isValidJSONObject:info]) return nil;
     NSData *payload = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
@@ -76,7 +80,12 @@ extern void dure_alert_text_free(char *text);
     if ([subtitle isKindOfClass:[NSString class]]) content.subtitle = subtitle;
     // Which actions the new text allows: Allow once only beside a whole request,
     // and none (an empty name) when the computer takes no answer to it.
-    if ([category isKindOfClass:[NSString class]]) content.categoryIdentifier = category;
+    // While the phone shows no previews, the request can't be read on the
+    // alert: a tap opens the app, where it can be answered.
+    if ([category isKindOfClass:[NSString class]]) {
+        BOOL answersRequest = [category hasSuffix:@".request"] || [category hasSuffix:@".request.whole"];
+        content.categoryIdentifier = !previews && answersRequest ? @"" : category;
+    }
     // The messages of one conversation stand in one stack.
     if ([thread isKindOfClass:[NSString class]]) content.threadIdentifier = thread;
     return content;
