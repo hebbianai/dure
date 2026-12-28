@@ -9,6 +9,7 @@ function port(value) {
 function destination(value, loginUser, explicitPort) {
   if (!value || value.startsWith("-") || value.includes("\0")) return undefined;
   const separator = value.lastIndexOf("@");
+  if (separator === 0) return undefined;
   const user = loginUser ?? (separator > 0 ? value.slice(0, separator) : undefined);
   let host = separator > 0 ? value.slice(separator + 1) : value;
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);

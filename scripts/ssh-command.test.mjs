@@ -44,6 +44,9 @@ describe("plain interactive ssh classifier", () => {
       ["-l", "runner", "-p2222", "dev@build.example.test", "-p", "2200"],
       ["-lrunner", "-p", "2222", "-l", "dev", "-p2200", "build.example.test"],
       ["runner@build.example.test", "-ldev", "-p2222"],
+      ["runner@build.example.test", "-l", "dev", "-p", "2222"],
+      ["build.example.test", "-l", "runner", "-l", "dev", "-p", "2222"],
+      ["-l", "runner", "build.example.test", "-l", "dev", "-p", "2222"],
     ]) {
       expect(parsePlainInteractiveSsh(argv)).toEqual({
         kind: "handoff",
@@ -72,6 +75,17 @@ describe("plain interactive ssh classifier", () => {
     expect(parsePlainInteractiveSsh(["-p", "70000", "server"]).kind).toBe(
       "fallback",
     );
+    expect(
+      parsePlainInteractiveSsh(["-p", "70000", "-p", "2222", "build.example.test"])
+        .kind,
+    ).toBe("fallback");
+    for (const argv of [
+      ["@host"],
+      ["@host", "-l", "alice"],
+      ["-l", "alice", "@host"],
+    ]) {
+      expect(parsePlainInteractiveSsh(argv).kind).toBe("fallback");
+    }
     expect(parsePlainInteractiveSsh(["one", "two"]).kind).toBe("fallback");
   });
 });
