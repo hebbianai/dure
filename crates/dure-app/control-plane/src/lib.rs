@@ -4650,10 +4650,14 @@ async fn dispatch_authorized(
         }
         storage_api::INSPECT_OPERATION
         | storage_api::RECLAIM_OPERATION
-        | storage_api::CONVERSATIONS_INSPECT_OPERATION
-        | storage_api::CONVERSATIONS_REMOVE_OPERATION => {
+        | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
+        // Served on this computer's socket alone (`handle_connection`), where
+        // the calling desktop window process is verified (#4898).
+        storage_api::CONVERSATIONS_REMOVE_OPERATION => Err(BackendDispatchError::terminal(
+            "backend_operation_unavailable",
+        )),
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {
                 child_result_policy::invoke(state, &request.operation, &request.body)
@@ -5429,15 +5433,17 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
     let request = async {
         let mut stream = stream.check().await?;
         // Which process connected, and when it started: an agent's secret goes
-        // only to its own session (#2843).
+        // only to its own session (#2843), and conversation removal only to the
+        // person's desktop window (#4898).
         let peer = agent_process::peer_of(&stream);
+        let desktop_peer = agent_process::desktop_peer_of(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
-        io::Result::Ok((stream, peer))
+        io::Result::Ok((stream, peer, desktop_peer))
     };
     let Ok(request) = timeout(REQUEST_IO_TIMEOUT, request).await else {
         return Ok(());
     };
-    let (stream, peer) = request?;
+    let (stream, peer, desktop_peer) = request?;
     let mut reader = BufReader::new(stream);
     let mut first = Some(first);
     let mut persistent = false;
@@ -5548,8 +5554,19 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let started = std::time::Instant::now();
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
+                        let remove_conversations =
+                            request.operation == storage_api::CONVERSATIONS_REMOVE_OPERATION;
+                        let desktop_peer_for_request = remove_conversations
+                            .then(|| {
+                                let current = agent_process::desktop_peer_of(reader.get_ref());
+                                desktop_peer
+                                    .clone()
+                                    .filter(|initial| current.as_ref() == Some(initial))
+                            })
+                            .flatten();
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
+                                || remove_conversations
                                 || (alone
                                     && (mail
                                         || request.operation == pull_requests::review::ANSWER)))
@@ -5559,6 +5576,38 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
                                 // caller's process is known.
+                                if remove_conversations {
+                                    if !dispatch_state.is_mutation_authority()
+                                        || !request
+                                            .expected
+                                            .required_capabilities
+                                            .iter()
+                                            .any(|c| c == "storage.conversations.remove.v1")
+                                        || request
+                                            .expected
+                                            .required_capabilities
+                                            .iter()
+                                            .any(|c| c == "backend.transport.ssh_gateway")
+                                        || agent_process::verify_desktop_caller(
+                                            &dispatch_state,
+                                            desktop_peer_for_request.as_ref(),
+                                            peer.as_ref(),
+                                        )
+                                        .await
+                                        .is_err()
+                                    {
+                                        return Err(BackendDispatchError::terminal(
+                                            "backend_operation_unavailable",
+                                        ));
+                                    }
+                                    return boxed_operation(|| {
+                                        storage_api::remove_conversations(
+                                            &dispatch_state,
+                                            &request.body,
+                                        )
+                                    })
+                                    .await;
+                                }
                                 if request.operation == pull_requests::review::ANSWER {
                                     return boxed_operation(|| {
                                         pull_requests::review::dispatch(

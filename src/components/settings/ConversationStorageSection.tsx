@@ -125,6 +125,11 @@ function RemovalResultNotice({
 }) {
 	const countFmt = new Intl.NumberFormat(currentLang());
 	const size = formatSize(result.freedBytes);
+	const nothingElseHappened =
+		result.removedConversations === 0 &&
+		result.keptConversations === 0 &&
+		result.failedConversations === 0 &&
+		result.remainingConversations === 0;
 	const removedLine =
 		result.removedConversations > 0
 			? result.removedConversations === 1
@@ -137,11 +142,24 @@ function RemovalResultNotice({
 						project: result.projectName,
 						size,
 					})
-			: result.keptConversations === 0 && result.failedConversations === 0
+			: nothingElseHappened && !result.unverifiedTerminals
 				? t("settings.storage.conversations.removedNone", {
 						project: result.projectName,
 					})
 				: null;
+	const unverifiedLine = result.unverifiedTerminals
+		? nothingElseHappened
+			? t("settings.storage.conversations.unverifiedTerminalsNone")
+			: t("settings.storage.conversations.unverifiedTerminalsPartial")
+		: null;
+	const remainingLine =
+		result.remainingConversations > 0
+			? result.remainingConversations === 1
+				? t("settings.storage.conversations.remainingOne")
+				: t("settings.storage.conversations.remainingMany", {
+						count: countFmt.format(result.remainingConversations),
+					})
+			: null;
 	const keptLine =
 		result.keptConversations > 0
 			? result.keptConversations === 1
@@ -163,13 +181,23 @@ function RemovalResultNotice({
 						message: failedMessage,
 					})
 			: null;
-	if (!removedLine && !keptLine && !failedLine) return null;
+	if (
+		!removedLine &&
+		!unverifiedLine &&
+		!remainingLine &&
+		!keptLine &&
+		!failedLine
+	) {
+		return null;
+	}
 	return (
 		<div
 			role="status"
 			className="flex flex-col gap-1 text-xs text-muted-foreground"
 		>
 			{removedLine ? <p>{removedLine}</p> : null}
+			{unverifiedLine ? <p>{unverifiedLine}</p> : null}
+			{remainingLine ? <p>{remainingLine}</p> : null}
 			{keptLine ? <p>{keptLine}</p> : null}
 			{failedLine ? (
 				<ErrorText className="text-xs">{failedLine}</ErrorText>
@@ -180,6 +208,7 @@ function RemovalResultNotice({
 
 function ConversationRow({
 	row,
+	allowRemoval,
 	busy,
 	confirming,
 	anyConfirming,
@@ -188,6 +217,7 @@ function ConversationRow({
 	onConfirmRemove,
 }: {
 	row: ConversationRowModel;
+	allowRemoval: boolean;
 	busy: boolean;
 	confirming: boolean;
 	anyConfirming: boolean;
@@ -196,9 +226,11 @@ function ConversationRow({
 	onConfirmRemove: (projectId: string, projectName: string) => void;
 }) {
 	const canRemove =
+		allowRemoval &&
 		row.projectId !== null &&
 		row.oldSize !== null &&
-		row.oldConversationCount > 0;
+		row.oldConversationCount > 0 &&
+		row.oldProviderIds.length > 0;
 	const confirmQuestion =
 		canRemove && confirming
 			? row.oldConversationCount === 1
@@ -370,15 +402,19 @@ function SnapshotBody({
 		: [];
 	const empty =
 		snapshot !== null && snapshot.totalBytes === 0 && snapshot.fileCount === 0;
-	const activeConfirmProjectId = rows.some(
-		(row) =>
-			row.projectId !== null &&
-			row.projectId === confirmingProjectId &&
-			row.oldSize !== null &&
-			row.oldConversationCount > 0,
-	)
-		? confirmingProjectId
-		: null;
+	const allowRemoval = snapshot !== null && !snapshot.stoppedEarly;
+	const activeConfirmProjectId =
+		allowRemoval &&
+		rows.some(
+			(row) =>
+				row.projectId !== null &&
+				row.projectId === confirmingProjectId &&
+				row.oldSize !== null &&
+				row.oldConversationCount > 0 &&
+				row.oldProviderIds.length > 0,
+		)
+			? confirmingProjectId
+			: null;
 
 	return (
 		<div className="flex flex-col gap-3">
@@ -428,6 +464,7 @@ function SnapshotBody({
 						<ConversationRow
 							key={row.key}
 							row={row}
+							allowRemoval={allowRemoval}
 							busy={busy}
 							confirming={
 								row.projectId !== null &&

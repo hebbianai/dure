@@ -463,6 +463,8 @@ bridge.invoke = async (command, args = {}) => {
 				removedFiles: 24_200,
 				freedBytes: 30 * GIB,
 				keptConversations: 1,
+				remainingConversations: 0,
+				unverifiedTerminals: false,
 				failedConversations: 0,
 				errors: [],
 			},

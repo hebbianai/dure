@@ -68,6 +68,8 @@ export interface ConversationRowModel {
 	readonly size: string;
 	readonly oldSize: string | null;
 	readonly oldConversationCount: number;
+	/** Canonical provider IDs that hold old conversations for this project. */
+	readonly oldProviderIds: readonly string[];
 	/** Display names of providers that hold old conversations for this project. */
 	readonly oldProviderLabels: readonly string[];
 	/** Present only when more than one provider contributes to this row. */
@@ -86,15 +88,16 @@ function providerBreakdown(
 		.join(", ");
 }
 
-function oldProviderLabels(
+function oldProviderIds(
 	providers: readonly ConversationProviderBytes[],
 ): string[] {
 	return providers
-		.filter((entry) => entry.oldBytes > 0 || entry.oldConversationCount > 0)
-		.map((entry) => conversationProviderLabel(entry.provider));
+		.filter((entry) => entry.oldConversationCount > 0)
+		.map((entry) => entry.provider);
 }
 
 function projectRow(project: ConversationProjectBytes): ConversationRowModel {
+	const oldProviders = oldProviderIds(project.providers);
 	return {
 		key: `project:${project.projectId}`,
 		projectId: project.projectId,
@@ -103,7 +106,8 @@ function projectRow(project: ConversationProjectBytes): ConversationRowModel {
 		size: formatSize(project.totalBytes),
 		oldSize: project.oldBytes > 0 ? formatSize(project.oldBytes) : null,
 		oldConversationCount: project.oldConversationCount,
-		oldProviderLabels: oldProviderLabels(project.providers),
+		oldProviderIds: oldProviders,
+		oldProviderLabels: oldProviders.map(conversationProviderLabel),
 		providersBreakdown: providerBreakdown(project.providers),
 	};
 }
@@ -120,6 +124,7 @@ function otherRow(
 		size: formatSize(other.totalBytes),
 		oldSize: other.oldBytes > 0 ? formatSize(other.oldBytes) : null,
 		oldConversationCount: other.oldConversationCount,
+		oldProviderIds: [],
 		oldProviderLabels: [],
 		providersBreakdown: providerBreakdown(other.providers),
 	};

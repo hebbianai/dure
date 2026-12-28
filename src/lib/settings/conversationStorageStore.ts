@@ -6,6 +6,8 @@
 
 import {
 	CONVERSATION_MEASURE_TIME_LIMIT_MS,
+	CONVERSATION_POST_REMOVE_MEASURE_TIME_LIMIT_MS,
+	CONVERSATION_REMOVE_TIME_LIMIT_MS,
 	type ConversationStorageReport,
 	inspectConversationStorage,
 	removeProjectOldConversations,
@@ -20,6 +22,8 @@ export interface LastConversationRemoval {
 	readonly removedFiles: number;
 	readonly freedBytes: number;
 	readonly keptConversations: number;
+	readonly remainingConversations: number;
+	readonly unverifiedTerminals: boolean;
 	readonly failedConversations: number;
 	readonly errors: readonly string[];
 }
@@ -133,14 +137,25 @@ export function refreshConversationStorage(): Promise<void> {
 }
 
 /** Removes old (>14d) unprotected conversations of one registered project
- * after explicit confirmation in Settings → Storage. */
+ * after explicit confirmation in Settings → Storage. Never removes against a
+ * missing or stopped-early snapshot, and binds the request to the measurement
+ * timestamp, conversation count, and providers shown in the confirmation. */
 export function removeConversationStorageProject(
 	projectId: string,
 	projectName: string,
 ): Promise<void> {
 	if (inFlight) return inFlight;
 	const previous = store.get().report;
-	if (!previous) return Promise.resolve();
+	const snapshot = previous?.snapshot;
+	if (!previous || !snapshot || snapshot.stoppedEarly) return Promise.resolve();
+	const project = snapshot.projects.find(
+		(entry) => entry.projectId === projectId,
+	);
+	if (!project || project.oldConversationCount <= 0) return Promise.resolve();
+	const providers = project.providers
+		.filter((entry) => entry.oldConversationCount > 0)
+		.map((entry) => entry.provider);
+	if (providers.length === 0) return Promise.resolve();
 	store.set({
 		status: "removing",
 		removingProjectId: projectId,
@@ -149,7 +164,11 @@ export function removeConversationStorageProject(
 	});
 	const run = removeProjectOldConversations({
 		projectId,
-		timeLimitMs: CONVERSATION_MEASURE_TIME_LIMIT_MS,
+		measuredAtMs: snapshot.measuredAtMs,
+		expectedConversations: project.oldConversationCount,
+		providers,
+		removeTimeLimitMs: CONVERSATION_REMOVE_TIME_LIMIT_MS,
+		timeLimitMs: CONVERSATION_POST_REMOVE_MEASURE_TIME_LIMIT_MS,
 	})
 		.then((result) => {
 			store.set({
@@ -162,6 +181,8 @@ export function removeConversationStorageProject(
 					removedFiles: result.removedFiles,
 					freedBytes: result.freedBytes,
 					keptConversations: result.keptConversations,
+					remainingConversations: result.remainingConversations,
+					unverifiedTerminals: result.unverifiedTerminals,
 					failedConversations: result.failedConversations,
 					errors: result.errors,
 				},

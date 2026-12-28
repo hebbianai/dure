@@ -26,6 +26,10 @@ vi.mock("@/lib/ipc/dureStorage", async (importOriginal) => ({
 	}) => mocks.inspect(options),
 	removeProjectOldConversations: (options: {
 		projectId: string;
+		measuredAtMs: number;
+		expectedConversations: number;
+		providers: readonly string[];
+		removeTimeLimitMs?: number;
 		timeLimitMs?: number;
 	}) => mocks.remove(options),
 }));
@@ -307,11 +311,12 @@ describe("ConversationStorageSection", () => {
 		expect(screen.queryByText(/Gemini CLI removes/)).toBeNull();
 	});
 
-	it("confirms per-project removal with the approved warning, never offers Other folders, and reports freed and kept counts", async () => {
-		mocks.inspect.mockResolvedValueOnce(report());
+	it("confirms per-project removal with the approved warning, binds the request to the shown measurement, never offers Other folders, and reports freed and kept counts", async () => {
+		const initial = report();
+		mocks.inspect.mockResolvedValueOnce(initial);
 		const afterReport = report({
 			snapshot: {
-				...report().snapshot!,
+				...initial.snapshot!,
 				totalBytes: 15 * GIB,
 				fileCount: 140,
 				oldBytes: 2 * GIB,
@@ -355,6 +360,8 @@ describe("ConversationStorageSection", () => {
 			removedFiles: 180,
 			freedBytes: 30 * GIB,
 			keptConversations: 1,
+			remainingConversations: 0,
+			unverifiedTerminals: false,
 			failedConversations: 0,
 			errors: [],
 			report: afterReport,
@@ -380,7 +387,7 @@ describe("ConversationStorageSection", () => {
 		expect(screen.queryByRole("alertdialog")).toBeNull();
 		expect(mocks.remove).not.toHaveBeenCalled();
 
-		// Confirm removes and shows updated snapshot + freed & kept notice.
+		// Confirm removes and sends the exact measurement timestamp, count, and providers.
 		fireEvent.click(
 			screen.getByRole("button", { name: "Remove old · 30 GB" }),
 		);
@@ -389,7 +396,11 @@ describe("ConversationStorageSection", () => {
 		await waitFor(() =>
 			expect(mocks.remove).toHaveBeenCalledWith({
 				projectId: "dure",
-				timeLimitMs: 30_000,
+				measuredAtMs: initial.snapshot!.measuredAtMs,
+				expectedConversations: 16,
+				providers: ["claude", "codex"],
+				removeTimeLimitMs: 20_000,
+				timeLimitMs: 12_000,
 			}),
 		);
 		expect(
@@ -453,6 +464,16 @@ describe("ConversationStorageSection", () => {
 		);
 
 		fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+		await waitFor(() =>
+			expect(mocks.remove).toHaveBeenCalledWith({
+				projectId: "dure",
+				measuredAtMs: single.snapshot!.measuredAtMs,
+				expectedConversations: 1,
+				providers: ["claude"],
+				removeTimeLimitMs: 20_000,
+				timeLimitMs: 12_000,
+			}),
+		);
 		expect(
 			await screen.findByText("Couldn't remove old conversations: storage_busy"),
 		).toBeTruthy();
@@ -460,5 +481,84 @@ describe("ConversationStorageSection", () => {
 		expect(
 			screen.getByRole("button", { name: "Remove old · 1 GB" }),
 		).toBeTruthy();
+	});
+
+	it("offers no removal button when a measurement stopped early even if old bytes were found", async () => {
+		const stopped = report({
+			snapshot: {
+				...report().snapshot!,
+				stoppedEarly: true,
+			},
+		});
+		mocks.inspect.mockResolvedValueOnce(stopped);
+		render(<ConversationStorageSection />);
+
+		expect(await screen.findByText(/At least 45 GB/)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /Remove old ·/ })).toBeNull();
+	});
+
+	it("reports remaining count when removal stops early between two conversations", async () => {
+		const initial = report();
+		mocks.inspect.mockResolvedValueOnce(initial);
+		mocks.remove.mockResolvedValueOnce({
+			schemaVersion: 1,
+			projectId: "dure",
+			removedConversations: 13,
+			removedFiles: 120,
+			freedBytes: 24 * GIB,
+			keptConversations: 0,
+			remainingConversations: 3,
+			unverifiedTerminals: false,
+			failedConversations: 0,
+			errors: [],
+			report: initial,
+		});
+
+		render(<ConversationStorageSection />);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Remove old · 30 GB" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+		expect(
+			await screen.findByText(
+				"Removed 13 old conversations from dure and freed 24 GB.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText("Stopped early with 3 old conversations left."),
+		).toBeTruthy();
+	});
+
+	it("states truthfully that Dure couldn't check every running terminal when nothing was removed", async () => {
+		const initial = report();
+		mocks.inspect.mockResolvedValueOnce(initial);
+		mocks.remove.mockResolvedValueOnce({
+			schemaVersion: 1,
+			projectId: "dure",
+			removedConversations: 0,
+			removedFiles: 0,
+			freedBytes: 0,
+			keptConversations: 0,
+			remainingConversations: 0,
+			unverifiedTerminals: true,
+			failedConversations: 0,
+			errors: [],
+			report: initial,
+		});
+
+		render(<ConversationStorageSection />);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Remove old · 30 GB" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+		expect(
+			await screen.findByText(
+				"Dure couldn't check every running terminal, so nothing was removed.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByText(/in use or changed recently/)).toBeNull();
+		expect(screen.queryByText(/No old conversations remained/)).toBeNull();
 	});
 });

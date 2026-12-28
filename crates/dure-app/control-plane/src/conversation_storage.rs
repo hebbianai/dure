@@ -10,12 +10,49 @@ use std::path::{Path, PathBuf};
 pub(crate) use dure_provider_profile::conversation_storage::{
     ConversationInventory, ConversationProjectRoot, ConversationRemovalSummaryV1,
     ConversationRoots, ConversationStorageSnapshotV1, OLD_CONVERSATION_CUTOFF_DAYS,
-    ProviderRetentionSettingsV1, RemovalProtection, collect_project_old_conversations,
-    filter_snapshot_for_project, measure_conversations, read_retention,
-    remove_conversation_bundles,
+    ProviderRetentionSettingsV1, RemovalProtection, RemovalSession,
+    collect_project_old_conversations, ended_within_cutoff, filter_snapshot_for_project,
+    is_removable_conversation_provider, live_claude_session_protection, measure_conversations,
+    old_conversation_cutoff_secs, read_retention, remove_conversation_batch,
 };
 
-use crate::{ControlPlaneError, ServiceState, now_ms};
+use dure_app::AgentIdV1;
+
+use crate::{BackendDispatchError, ControlPlaneError, ServiceState, now_ms};
+
+/// Loads durable conversation attribution, stop times, and protection from
+/// SQLite, adding the `agent_runtime_stake::manages` (active children) check
+/// shared with `agent_lifecycle.rs` so measurement and removal agree (#4898).
+pub(crate) async fn load_inventory(
+    state: &ServiceState,
+    failure_code: &'static str,
+) -> Result<dure_app_sqlite::ConversationStorageInventoryV1, BackendDispatchError> {
+    let mut inventory = state
+        .store
+        .conversation_storage_inventory()
+        .await
+        .map_err(|_| BackendDispatchError::from(failure_code))?;
+    let candidates: Vec<(String, Vec<(String, String)>)> = inventory
+        .unprotected_agent_conversations
+        .iter()
+        .map(|(agent_id, conversations)| (agent_id.clone(), conversations.clone()))
+        .collect();
+    for (agent_id, conversations) in candidates {
+        let manages_children = match AgentIdV1::new(agent_id) {
+            Ok(parsed) => match crate::agent_runtime_stake::manages(state, &parsed).await {
+                Ok(count) => count > 0,
+                // Fail safe if a managed child's runtime state cannot be read.
+                Err(_) => true,
+            },
+            // Fail safe if a stored agent identifier cannot be parsed.
+            Err(_) => true,
+        };
+        if manages_children {
+            inventory.protected_conversations.extend(conversations);
+        }
+    }
+    Ok(inventory)
+}
 
 const SNAPSHOT_FILE: &str = "conversation-storage-v1.json";
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024;
@@ -53,41 +90,63 @@ fn classify_live_hmux_sessions<'a>(
     let mut protection = RemovalProtection::default();
     for session in sessions {
         let descriptor_provider = session.descriptor_provider.trim();
-        if let Some((reported_provider, conversation_id)) = session.identity {
-            let provider = {
+        let identity = session
+            .identity
+            .and_then(|(reported_provider, conversation_id)| {
+                let id = conversation_id.trim();
                 let reported = reported_provider.trim();
-                if reported.is_empty() {
+                let provider = if reported.is_empty() {
                     descriptor_provider
                 } else {
                     reported
-                }
-            };
-            if !provider.is_empty() && !conversation_id.is_empty() {
-                protection
-                    .conversations
-                    .insert((provider.to_owned(), conversation_id.to_owned()));
-            }
+                };
+                (!provider.is_empty() && !id.is_empty()).then_some((provider, id))
+            });
+        if let Some((provider, conversation_id)) = identity {
+            protection
+                .conversations
+                .insert((provider.to_owned(), conversation_id.to_owned()));
             continue;
         }
-        let definitely_not_running = match session.health {
-            hmux_client::SessionHealth::Healthy | hmux_client::SessionHealth::Exited => true,
+        match session.health {
+            hmux_client::SessionHealth::Exited => {}
+            // A healthy provider session that has not yet reported a
+            // conversation ID is genuinely running an agent of that provider:
+            // mark the provider in use (NOT unverified). A plain shell with no
+            // reported provider identity stays unprotected.
+            hmux_client::SessionHealth::Healthy => {
+                if is_known_conversation_provider(descriptor_provider) {
+                    protection
+                        .active_providers
+                        .insert(descriptor_provider.to_owned());
+                }
+            }
             // `StaleTransport` covers non-timeout probe errors on live Hosts too,
             // so treat it as exited only when both recorded processes are proven
             // absent by the OS generation probe.
             hmux_client::SessionHealth::StaleTransport => {
-                process_absent(session.host_process) && process_absent(session.provider_process)
+                if !(process_absent(session.host_process)
+                    && process_absent(session.provider_process))
+                {
+                    if is_known_conversation_provider(descriptor_provider) {
+                        protection
+                            .uninspected_providers
+                            .insert(descriptor_provider.to_owned());
+                    } else {
+                        protection.protect_all = true;
+                    }
+                }
             }
             hmux_client::SessionHealth::Unprobed
             | hmux_client::SessionHealth::IncompatibleProtocol
-            | hmux_client::SessionHealth::GenerationChanged => false,
-        };
-        if !definitely_not_running {
-            if is_known_conversation_provider(descriptor_provider) {
-                protection
-                    .uninspected_providers
-                    .insert(descriptor_provider.to_owned());
-            } else {
-                protection.protect_all = true;
+            | hmux_client::SessionHealth::GenerationChanged => {
+                if is_known_conversation_provider(descriptor_provider) {
+                    protection
+                        .uninspected_providers
+                        .insert(descriptor_provider.to_owned());
+                } else {
+                    protection.protect_all = true;
+                }
             }
         }
     }
@@ -206,6 +265,21 @@ pub(crate) fn save_snapshot_after_removal(
     removed_any: bool,
 ) -> Result<(), ControlPlaneError> {
     write_snapshot(state, snapshot, removed_any)
+}
+
+pub(crate) fn clear_snapshot(state: &ServiceState) {
+    let Some(path) = snapshot_path(state) else {
+        return;
+    };
+    let Some(root) = path.parent() else {
+        return;
+    };
+    let _ = crate::service_lifecycle::with_descriptor_transition(root, |_| {
+        if state.is_mutation_authority() {
+            let _ = std::fs::remove_file(&path);
+        }
+        Ok(())
+    });
 }
 
 pub(crate) fn current_wall_ms() -> Result<i64, crate::BackendDispatchError> {
@@ -333,5 +407,75 @@ mod tests {
             live_hmux_protection(&not_a_dir).is_err(),
             "unreadable discovery root must fail closed"
         );
+    }
+
+    #[test]
+    fn healthy_provider_without_identity_protects_that_provider_while_plain_shell_does_not() {
+        let host = proc_desc(100);
+        let provider_proc = proc_desc(101);
+
+        for provider in ["claude", "codex", "antigravity", "gemini", "pi"] {
+            let protected = classify_live_hmux_sessions(
+                [ObservedHmuxSession {
+                    descriptor_provider: provider,
+                    health: SessionHealth::Healthy,
+                    host_process: &host,
+                    provider_process: &provider_proc,
+                    identity: None,
+                }],
+                |_| false,
+            );
+            assert!(
+                protected.is_in_use(provider, "any-conv"),
+                "healthy {provider} session without identity must mark {provider} in use"
+            );
+            assert!(
+                !protected.is_unverified(provider),
+                "healthy {provider} session answered and is in use, not unverified"
+            );
+            assert!(
+                !protected.protect_all,
+                "healthy {provider} session without identity must not block other providers"
+            );
+            let other = if provider == "claude" {
+                "codex"
+            } else {
+                "claude"
+            };
+            assert!(!protected.is_protected(other, "any-conv"));
+        }
+
+        // Blank conversation ID must behave like missing identity.
+        let blank_id = classify_live_hmux_sessions(
+            [ObservedHmuxSession {
+                descriptor_provider: "claude",
+                health: SessionHealth::Healthy,
+                host_process: &host,
+                provider_process: &provider_proc,
+                identity: Some(("claude", "   ")),
+            }],
+            |_| false,
+        );
+        assert!(blank_id.is_protected("claude", "any-conv"));
+
+        // Plain shells with Healthy + no reported identity stay unprotected.
+        for shell in ["local-shell", "shell", ""] {
+            let plain = classify_live_hmux_sessions(
+                [ObservedHmuxSession {
+                    descriptor_provider: shell,
+                    health: SessionHealth::Healthy,
+                    host_process: &host,
+                    provider_process: &provider_proc,
+                    identity: None,
+                }],
+                |_| false,
+            );
+            assert!(
+                !plain.protect_all,
+                "plain shell {shell:?} must not protect_all"
+            );
+            assert!(!plain.is_protected("claude", "any-conv"));
+            assert!(!plain.is_protected("codex", "any-conv"));
+        }
     }
 }

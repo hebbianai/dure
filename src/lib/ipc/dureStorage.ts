@@ -13,6 +13,15 @@ import { asRecord as record } from "@/lib/payloadGuards";
  * inside the local backend transport's default 45-second deadline. */
 export const CONVERSATION_MEASURE_TIME_LIMIT_MS = 30_000;
 
+/** Bounded unlink budget for one removal request so a huge removal stops
+ * cleanly between two conversations and reports progress + remaining count
+ * well inside the desktop transport's 45-second deadline (#4898). */
+export const CONVERSATION_REMOVE_TIME_LIMIT_MS = 20_000;
+
+/** Bounded post-removal re-measure budget paired with
+ * `CONVERSATION_REMOVE_TIME_LIMIT_MS` (20s + 12s = 32s < 45s). */
+export const CONVERSATION_POST_REMOVE_MEASURE_TIME_LIMIT_MS = 12_000;
+
 interface ClaudeRetentionSettings {
 	readonly present: boolean;
 	readonly cleanupPeriodDays: number;
@@ -90,6 +99,8 @@ export interface ConversationRemovalResult {
 	readonly removedFiles: number;
 	readonly freedBytes: number;
 	readonly keptConversations: number;
+	readonly remainingConversations: number;
+	readonly unverifiedTerminals: boolean;
 	readonly failedConversations: number;
 	readonly errors: readonly string[];
 	readonly report: ConversationStorageReport;
@@ -348,6 +359,16 @@ export function parseConversationRemovalResult(
 	const removedFiles = nonNegativeInt(value.removedFiles);
 	const freedBytes = nonNegativeInt(value.freedBytes);
 	const keptConversations = nonNegativeInt(value.keptConversations);
+	const remainingConversations =
+		value.remainingConversations === undefined
+			? 0
+			: nonNegativeInt(value.remainingConversations);
+	const unverifiedTerminals =
+		value.unverifiedTerminals === undefined
+			? false
+			: typeof value.unverifiedTerminals === "boolean"
+				? value.unverifiedTerminals
+				: null;
 	const failedConversations = nonNegativeInt(value.failedConversations);
 	const rawErrors = value.errors ?? [];
 	const report = parseConversationStorageReport(value);
@@ -356,6 +377,8 @@ export function parseConversationRemovalResult(
 		removedFiles === null ||
 		freedBytes === null ||
 		keptConversations === null ||
+		remainingConversations === null ||
+		unverifiedTerminals === null ||
 		failedConversations === null ||
 		!Array.isArray(rawErrors) ||
 		rawErrors.some((entry) => typeof entry !== "string") ||
@@ -370,6 +393,8 @@ export function parseConversationRemovalResult(
 		removedFiles,
 		freedBytes,
 		keptConversations,
+		remainingConversations,
+		unverifiedTerminals,
 		failedConversations,
 		errors: rawErrors as string[],
 		report,
@@ -377,15 +402,27 @@ export function parseConversationRemovalResult(
 }
 
 /** Removes old (>14d) unprotected conversations of one registered local
- * project after explicit confirmation in Settings → Storage (#4898). */
+ * project after explicit confirmation in Settings → Storage (#4898).
+ * Sends the measurement timestamp, conversation count, and provider IDs the
+ * person confirmed so the backend never removes beyond that agreement. */
 export async function removeProjectOldConversations(options: {
 	projectId: string;
+	measuredAtMs: number;
+	expectedConversations: number;
+	providers: readonly string[];
+	removeTimeLimitMs?: number;
 	timeLimitMs?: number;
 }): Promise<ConversationRemovalResult> {
 	const body: Record<string, unknown> = {
 		schemaVersion: 1,
 		projectId: options.projectId,
+		measuredAtMs: options.measuredAtMs,
+		expectedConversations: options.expectedConversations,
+		providers: [...options.providers],
 	};
+	if (options.removeTimeLimitMs !== undefined) {
+		body.removeTimeLimitMs = options.removeTimeLimitMs;
+	}
 	if (options.timeLimitMs !== undefined) {
 		body.timeLimitMs = options.timeLimitMs;
 	}

@@ -12,13 +12,12 @@ use std::ffi::OsString;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dure_private_files::open_without_following;
 use dure_provider_transcript::person_home::VARIABLE as PERSON_HOME_VARIABLE;
 use dure_provider_transcript::{
-    TranscriptRoots, account_profile_directories_in, claude_project_key, gemini_config_dir,
-    pi_project_directory_name, transcript_plain_name,
+    TranscriptRoots, account_profile_directories_in, gemini_config_dir, transcript_plain_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,32 +30,76 @@ const OLD_CONVERSATION_CUTOFF_SECS: u64 = OLD_CONVERSATION_CUTOFF_DAYS * 24 * 60
 const CLAUDE_DEFAULT_CLEANUP_DAYS: u64 = 30;
 const GEMINI_DEFAULT_MAX_AGE: &str = "30d";
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+const MAX_LIVE_SESSION_BYTES: u64 = 64 * 1024;
 const MAX_PROJECT_MARKER_BYTES: u64 = 4096;
 const STOP_CHECK_INTERVAL: usize = 256;
 const MAX_SUBDIR_DEPTH: usize = 16;
 const MAX_REMOVAL_ERRORS: usize = 5;
 
+/// Providers whose old conversations can be attributed and protected from
+/// filesystem metadata and Dure's durable records alone.
+///
+/// Gemini CLI's chat filenames do not carry its full `sessionId` (which lives
+/// inside the JSON file), so Gemini is measured for total size only and never
+/// counted as removable old or deleted (#4898).
+pub fn is_removable_conversation_provider(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex" | "antigravity" | "pi")
+}
+
+/// Computes the 14-day Unix-seconds cutoff anchored at `now_ms`.
+pub fn old_conversation_cutoff_secs(now_ms: i64) -> u64 {
+    let now_secs = u64::try_from(now_ms.max(0)).unwrap_or(0) / 1000;
+    now_secs.saturating_sub(OLD_CONVERSATION_CUTOFF_SECS)
+}
+
+/// Whether an agent stop timestamp (`ended_at_ms`) falls inside the 14-day
+/// keep window anchored at `cutoff_secs`.
+pub fn ended_within_cutoff(ended_at_ms: i64, cutoff_secs: u64) -> bool {
+    let ended_secs = u64::try_from(ended_at_ms.max(0)).unwrap_or(0) / 1000;
+    ended_secs >= cutoff_secs
+}
+
 /// Live protection state checked right before deleting each conversation bundle.
 #[derive(Clone, Debug, Default)]
 pub struct RemovalProtection {
     /// Specific `(provider, conversation_id)` pairs protected by durable SQLite
-    /// state or live Hmux sessions.
+    /// state, live Hmux sessions, or Claude Code live session records.
     pub conversations: BTreeSet<(String, String)>,
-    /// Providers with an uninspected live Hmux session: no conversation of
-    /// these providers may be deleted until that session can be inspected.
+    /// Providers with a healthy live Hmux session that has not yet reported a
+    /// conversation ID: genuinely in use, so no conversation of these providers
+    /// may be removed.
+    pub active_providers: BTreeSet<String>,
+    /// Providers with an uninspected live Hmux session or unreadable session
+    /// registry: Dure could not verify them, so they fail closed without
+    /// claiming the files are in use.
     pub uninspected_providers: BTreeSet<String>,
-    /// An uninspected live Hmux session had no provider name: protect every
-    /// provider.
+    /// An uninspected live Hmux shell/unknown session did not answer: protect
+    /// every provider and report that terminals could not be checked.
     pub protect_all: bool,
 }
 
 impl RemovalProtection {
-    pub fn is_protected(&self, provider: &str, id: &str) -> bool {
-        self.protect_all
-            || self.uninspected_providers.contains(provider)
+    pub fn is_unverified(&self, provider: &str) -> bool {
+        self.protect_all || self.uninspected_providers.contains(provider)
+    }
+
+    pub fn is_in_use(&self, provider: &str, id: &str) -> bool {
+        self.active_providers.contains(provider)
             || self
                 .conversations
                 .contains(&(provider.to_owned(), id.to_owned()))
+    }
+
+    pub fn is_protected(&self, provider: &str, id: &str) -> bool {
+        self.is_unverified(provider) || self.is_in_use(provider, id)
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.conversations.extend(other.conversations);
+        self.active_providers.extend(other.active_providers);
+        self.uninspected_providers
+            .extend(other.uninspected_providers);
+        self.protect_all |= other.protect_all;
     }
 }
 
@@ -91,9 +134,66 @@ pub struct ConversationRemovalSummaryV1 {
     pub removed_files: u64,
     pub freed_bytes: u64,
     pub kept_conversations: u64,
+    #[serde(default)]
+    pub remaining_conversations: u64,
+    #[serde(default)]
+    pub unverified_terminals: bool,
     pub failed_conversations: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+}
+
+impl ConversationRemovalSummaryV1 {
+    pub fn merge(&mut self, other: Self) {
+        self.removed_conversations = self
+            .removed_conversations
+            .saturating_add(other.removed_conversations);
+        self.removed_files = self.removed_files.saturating_add(other.removed_files);
+        self.freed_bytes = self.freed_bytes.saturating_add(other.freed_bytes);
+        self.kept_conversations = self
+            .kept_conversations
+            .saturating_add(other.kept_conversations);
+        self.unverified_terminals |= other.unverified_terminals;
+        self.failed_conversations = self
+            .failed_conversations
+            .saturating_add(other.failed_conversations);
+        for error in other.errors {
+            if self.errors.len() >= MAX_REMOVAL_ERRORS {
+                break;
+            }
+            self.errors.push(error);
+        }
+    }
+}
+
+/// Cross-batch state for one conversation removal run (tracks hard-linked
+/// inodes on Unix so freed bytes are not double-counted across batches).
+#[derive(Default)]
+pub struct RemovalSession {
+    #[cfg(unix)]
+    seen_inodes: HashSet<(u64, u64)>,
+}
+
+impl RemovalSession {
+    fn count_regular_file(&mut self, metadata: &Metadata) -> u64 {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() > 1 && !self.seen_inodes.insert((metadata.dev(), metadata.ino())) {
+                return 0;
+            }
+            let allocated = metadata.blocks().saturating_mul(512);
+            if allocated > 0 {
+                allocated
+            } else {
+                metadata.len()
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            metadata.len()
+        }
+    }
 }
 
 /// One registered project root for conversation attribution.
@@ -109,6 +209,7 @@ pub struct ConversationProjectRoot {
 pub struct ConversationInventory<'a> {
     pub project_roots: &'a BTreeMap<String, Vec<String>>,
     pub conversation_projects: &'a BTreeMap<(String, String), String>,
+    pub conversation_ended_at_ms: &'a BTreeMap<(String, String), i64>,
     pub protected_conversations: &'a BTreeSet<(String, String)>,
 }
 
@@ -118,6 +219,9 @@ pub struct ConversationInventory<'a> {
 #[derive(Clone, Debug)]
 pub struct ConversationRoots {
     pub claude_config: PathBuf,
+    /// Default Claude config dir plus all Claude account profile dirs, each of
+    /// which may hold a `sessions/` registry of live Claude Code processes.
+    pub claude_configs: Vec<PathBuf>,
     pub claude_projects: Vec<PathBuf>,
     pub codex_sessions: Vec<PathBuf>,
     pub antigravity_states: Vec<PathBuf>,
@@ -166,6 +270,9 @@ impl ConversationRoots {
         let codex_accounts = account_profiles(&account_roots, "codex");
         let antigravity_accounts = account_profiles(&account_roots, "antigravity");
 
+        let claude_configs = unique_dirs_iter(
+            std::iter::once(claude_config.clone()).chain(claude_accounts.iter().cloned()),
+        );
         let claude_projects = canonical_unique_dirs(
             std::iter::once(transcripts.claude_projects)
                 .chain(claude_accounts.into_iter().map(|dir| dir.join("projects"))),
@@ -189,6 +296,7 @@ impl ConversationRoots {
 
         Self {
             claude_config,
+            claude_configs,
             claude_projects,
             codex_sessions,
             antigravity_states,
@@ -199,6 +307,10 @@ impl ConversationRoots {
 }
 
 fn unique_dirs<const N: usize>(candidates: [PathBuf; N]) -> Vec<PathBuf> {
+    unique_dirs_iter(candidates)
+}
+
+fn unique_dirs_iter(candidates: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for path in candidates {
@@ -396,6 +508,137 @@ fn read_json_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
         .cloned()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudeLiveSessionRecord {
+    pid: u32,
+    session_id: String,
+    #[serde(default)]
+    proc_start: Option<String>,
+}
+
+fn decode_claude_live_session(payload: &[u8]) -> Option<ClaudeLiveSessionRecord> {
+    serde_json::from_slice(payload).ok().or_else(|| {
+        // Claude Code 2.1.220 can overwrite a shorter session record without
+        // truncating the previous payload, leaving one stale trailing `}`.
+        payload
+            .strip_suffix(b"}")
+            .and_then(|candidate| serde_json::from_slice(candidate).ok())
+    })
+}
+
+fn claude_proc_start_label(process_start_time: u64) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        return Some(process_start_time.to_string());
+    }
+    let unix_ms = hebbian_process_sampler::process_start_unix_ms(process_start_time)?;
+    let seconds = i64::try_from(unix_ms / 1_000).ok()?;
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|started| started.format("%a %b %e %H:%M:%S %Y").to_string())
+}
+
+/// Inspects Claude Code's `sessions/<pid>.json` live-session registries across
+/// every configured Claude profile so conversations open in external Claude
+/// Code processes, other Dure channels, or terminals without hooks stay
+/// protected (#4898).
+pub fn live_claude_session_protection(roots: &ConversationRoots) -> RemovalProtection {
+    live_claude_session_protection_with(roots, hebbian_process_sampler::process_start_time)
+}
+
+fn live_claude_session_protection_with(
+    roots: &ConversationRoots,
+    process_start: impl Fn(u32) -> Option<u64>,
+) -> RemovalProtection {
+    let mut protection = RemovalProtection::default();
+    let mut visited = HashSet::new();
+    for config_dir in &roots.claude_configs {
+        let sessions_dir = config_dir.join("sessions");
+        let meta = match fs::symlink_metadata(&sessions_dir) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                protection.uninspected_providers.insert("claude".to_owned());
+                continue;
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            protection.uninspected_providers.insert("claude".to_owned());
+            continue;
+        }
+        let Ok(canonical_dir) = dunce::canonicalize(&sessions_dir) else {
+            protection.uninspected_providers.insert("claude".to_owned());
+            continue;
+        };
+        if !visited.insert(canonical_dir.clone()) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&canonical_dir) else {
+            protection.uninspected_providers.insert("claude".to_owned());
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                protection.uninspected_providers.insert("claude".to_owned());
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() || !kind.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if stem.starts_with('.') {
+                continue;
+            }
+            let file_pid = stem.parse::<u32>().ok();
+            let Some(bytes) = read_bounded_bytes(&path, MAX_LIVE_SESSION_BYTES) else {
+                if file_pid.is_some_and(|pid| process_start(pid).is_some()) {
+                    protection.uninspected_providers.insert("claude".to_owned());
+                }
+                continue;
+            };
+            let Some(record) = decode_claude_live_session(&bytes) else {
+                if file_pid.is_some_and(|pid| process_start(pid).is_some()) {
+                    protection.uninspected_providers.insert("claude".to_owned());
+                }
+                continue;
+            };
+            let session_id = record.session_id.trim();
+            if session_id.is_empty() {
+                continue;
+            }
+            let Some(actual_start) = process_start(record.pid) else {
+                continue;
+            };
+            let matches_generation = match record
+                .proc_start
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(recorded_start) => {
+                    claude_proc_start_label(actual_start).as_deref() == Some(recorded_start)
+                }
+                // Fail safe if a live PID's session file omitted `procStart`.
+                None => true,
+            };
+            if matches_generation {
+                protection
+                    .conversations
+                    .insert(("claude".to_owned(), session_id.to_owned()));
+            }
+        }
+    }
+    protection
+}
+
 /// Reads only the small provider retention settings files; never walks
 /// conversation directories.
 pub fn read_retention(roots: &ConversationRoots) -> ProviderRetentionSettingsV1 {
@@ -483,17 +726,37 @@ struct BundleStats {
     total_bytes: u64,
     file_count: u64,
     helper_bytes: u64,
-    newest_mtime_secs: u64,
+    newest_mtime_secs: Option<u64>,
+    has_unknown_mtime: bool,
 }
 
 impl BundleStats {
-    fn add_file(&mut self, bytes: u64, mtime_secs: u64, is_helper: bool) {
+    fn add_file(&mut self, bytes: u64, mtime_secs: Option<u64>, is_helper: bool) {
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.file_count = self.file_count.saturating_add(1);
         if is_helper {
             self.helper_bytes = self.helper_bytes.saturating_add(bytes);
         }
-        self.newest_mtime_secs = self.newest_mtime_secs.max(mtime_secs);
+        match mtime_secs {
+            Some(secs) => {
+                self.newest_mtime_secs = Some(
+                    self.newest_mtime_secs
+                        .map_or(secs, |current| current.max(secs)),
+                );
+            }
+            None => {
+                self.has_unknown_mtime = true;
+            }
+        }
+    }
+
+    /// True only when at least one file was seen, every file had a readable
+    /// post-epoch modification time, and the newest file is strictly older
+    /// than `cutoff_secs`.
+    fn is_older_than(&self, cutoff_secs: u64) -> bool {
+        self.file_count > 0
+            && !self.has_unknown_mtime
+            && is_older_than_cutoff(self.newest_mtime_secs, cutoff_secs)
     }
 }
 
@@ -614,39 +877,54 @@ impl<'a, F: Fn() -> bool> WalkGuard<'a, F> {
     }
 }
 
-fn mtime_secs(metadata: &Metadata) -> u64 {
-    metadata
-        .modified()
+/// Returns a file's modification time in seconds since UNIX_EPOCH, or `None`
+/// if unreadable, pre-1970, or literally epoch 0 (1970-01-01T00:00:00Z).
+/// An unreadable timestamp must never be treated as old: it means "keep".
+fn mtime_secs_from_result(modified: std::io::Result<SystemTime>) -> Option<u64> {
+    modified
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+        .filter(|secs| *secs > 0)
+}
+
+fn mtime_secs(metadata: &Metadata) -> Option<u64> {
+    mtime_secs_from_result(metadata.modified())
+}
+
+fn is_older_than_cutoff(mtime: Option<u64>, cutoff_secs: u64) -> bool {
+    mtime.is_some_and(|secs| secs < cutoff_secs)
 }
 
 /// Project attribution lookup built from registered project folders and Dure's
 /// durable SQLite workspace/checkout history.
+///
+/// Used only for exact unencoded paths (Gemini's `projects.json` and
+/// `.project_root`). Claude and Pi folder names are lossy (`my.app` and
+/// `my-app`, or Korean names of equal length, collide), so Claude and Pi
+/// conversations are attributed solely by Dure's durable conversation records
+/// (`inventory.conversation_projects`); anything unclear counts as Other folders.
 struct ProjectIndex {
     names: HashMap<String, String>,
-    claude_exact: HashMap<String, String>,
-    /// `(prefix, project_id)` sorted longest-prefix first for deleted
-    /// `.worktrees/*` checkouts.
-    claude_worktree_prefixes: Vec<(String, String)>,
-    pi_exact: HashMap<String, String>,
-    /// Canonicalized & raw root paths sorted longest-first for Gemini project
-    /// matching.
-    path_prefixes: Vec<(PathBuf, String)>,
+    /// Each registered project's own root (canonical + raw when distinct).
+    /// Always takes precedence over any project's historical extra roots.
+    own_roots: Vec<(PathBuf, String)>,
+    /// Historical workspace/checkout roots from SQLite (`inventory.project_roots`).
+    extra_roots: Vec<(PathBuf, String)>,
 }
 
 impl ProjectIndex {
     fn build(projects: &[ConversationProjectRoot], inventory: &ConversationInventory<'_>) -> Self {
         let mut names = HashMap::new();
-        let mut claude_exact = HashMap::new();
-        let mut claude_prefixes = HashMap::<String, String>::new();
-        let mut pi_exact = HashMap::new();
-        let mut path_prefixes = Vec::new();
-        let mut seen_paths = HashSet::new();
+        let mut own_roots = Vec::new();
+        let mut extra_roots = Vec::new();
+        let mut seen_own = HashSet::new();
+        let mut seen_extra = HashSet::new();
 
-        let mut add_root = |project_id: &str, root: &Path, include_worktree_prefix: bool| {
+        let push_variants = |out: &mut Vec<(PathBuf, String)>,
+                             seen: &mut HashSet<(PathBuf, String)>,
+                             project_id: &str,
+                             root: &Path| {
             let mut variants = vec![root.to_path_buf()];
             if let Ok(canonical) = dunce::canonicalize(root)
                 && canonical != root
@@ -654,93 +932,140 @@ impl ProjectIndex {
                 variants.push(canonical);
             }
             for path in variants {
-                if let Some(text) = path.to_str() {
-                    let key = claude_project_key(text);
-                    claude_exact
-                        .entry(key.clone())
-                        .or_insert_with(|| project_id.to_owned());
-                    if include_worktree_prefix {
-                        claude_prefixes
-                            .entry(format!("{key}--worktrees-"))
-                            .or_insert_with(|| project_id.to_owned());
-                    }
-                }
-                pi_exact
-                    .entry(pi_project_directory_name(&path))
-                    .or_insert_with(|| project_id.to_owned());
-                if seen_paths.insert((path.clone(), project_id.to_owned())) {
-                    path_prefixes.push((path, project_id.to_owned()));
+                if seen.insert((path.clone(), project_id.to_owned())) {
+                    out.push((path, project_id.to_owned()));
                 }
             }
         };
 
         for project in projects {
             names.insert(project.project_id.clone(), project.display_name.clone());
-            add_root(&project.project_id, &project.root, true);
-            if let Some(extra_roots) = inventory.project_roots.get(&project.project_id) {
-                for extra in extra_roots {
-                    add_root(&project.project_id, Path::new(extra), false);
+            push_variants(
+                &mut own_roots,
+                &mut seen_own,
+                &project.project_id,
+                &project.root,
+            );
+        }
+        // Only allow Dure-created worktree paths in `extra_roots`, and never
+        // allow a path that is a strict ancestor of any registered project's
+        // own root (Point 9).
+        for project in projects {
+            if let Some(extras) = inventory.project_roots.get(&project.project_id) {
+                for extra in extras {
+                    let extra_path = Path::new(extra);
+                    let extra_canonical = dunce::canonicalize(extra_path).ok();
+                    let is_ancestor_of_any_project = own_roots.iter().any(|(own, _)| {
+                        (own != extra_path && own.starts_with(extra_path))
+                            || extra_canonical
+                                .as_deref()
+                                .is_some_and(|canon| own != canon && own.starts_with(canon))
+                    });
+                    if is_ancestor_of_any_project {
+                        continue;
+                    }
+                    push_variants(
+                        &mut extra_roots,
+                        &mut seen_extra,
+                        &project.project_id,
+                        extra_path,
+                    );
                 }
             }
         }
 
-        let mut claude_worktree_prefixes: Vec<(String, String)> =
-            claude_prefixes.into_iter().collect();
-        claude_worktree_prefixes.sort_by(|left, right| {
-            right
-                .0
-                .len()
-                .cmp(&left.0.len())
-                .then_with(|| left.0.cmp(&right.0))
-        });
-
-        path_prefixes.sort_by(|left, right| {
-            right
-                .0
-                .as_os_str()
-                .len()
-                .cmp(&left.0.as_os_str().len())
-                .then_with(|| left.0.cmp(&right.0))
-        });
+        let sort_roots = |roots: &mut Vec<(PathBuf, String)>| {
+            roots.sort_by(|left, right| {
+                right
+                    .0
+                    .components()
+                    .count()
+                    .cmp(&left.0.components().count())
+                    .then_with(|| right.0.as_os_str().len().cmp(&left.0.as_os_str().len()))
+                    .then_with(|| left.0.cmp(&right.0))
+                    .then_with(|| left.1.cmp(&right.1))
+            });
+        };
+        sort_roots(&mut own_roots);
+        sort_roots(&mut extra_roots);
 
         Self {
             names,
-            claude_exact,
-            claude_worktree_prefixes,
-            pi_exact,
-            path_prefixes,
+            own_roots,
+            extra_roots,
         }
     }
 
-    fn claude_project(&self, folder_key: &str) -> Option<&str> {
-        if let Some(id) = self.claude_exact.get(folder_key) {
-            return Some(id.as_str());
-        }
-        for (prefix, id) in &self.claude_worktree_prefixes {
-            if folder_key.starts_with(prefix) {
-                return Some(id.as_str());
+    fn unique_deepest_match<'a>(
+        roots: &'a [(PathBuf, String)],
+        candidate: &Path,
+    ) -> Option<&'a str> {
+        let mut best_depth: Option<usize> = None;
+        let mut winner: Option<&'a str> = None;
+        let mut ambiguous = false;
+
+        for (root, id) in roots {
+            if candidate != root && !candidate.starts_with(root) {
+                continue;
+            }
+            let depth = root.components().count();
+            match best_depth {
+                None => {
+                    best_depth = Some(depth);
+                    winner = Some(id.as_str());
+                }
+                Some(current) if depth > current => {
+                    best_depth = Some(depth);
+                    winner = Some(id.as_str());
+                    ambiguous = false;
+                }
+                Some(current) if depth == current => {
+                    if winner != Some(id.as_str()) {
+                        ambiguous = true;
+                    }
+                }
+                Some(_) => {}
             }
         }
-        None
+
+        (!ambiguous).then_some(winner).flatten()
     }
 
-    fn pi_project(&self, folder_name: &str) -> Option<&str> {
-        self.pi_exact.get(folder_name).map(String::as_str)
+    fn match_tier<'a>(
+        roots: &'a [(PathBuf, String)],
+        cwd: &Path,
+        canonical: Option<&Path>,
+    ) -> Option<&'a str> {
+        // Check canonical path first when resolvable (so `/var` and `/private/var`
+        // match consistently), falling back to raw path for deleted checkouts.
+        if let Some(canonical) = canonical
+            && let Some(id) = Self::unique_deepest_match(roots, canonical)
+        {
+            return Some(id);
+        }
+        Self::unique_deepest_match(roots, cwd)
     }
 
+    /// Attributes an exact unencoded `cwd` path to a registered project.
+    ///
+    /// A project's own root always beats another project's historical extra
+    /// root, and a nested project's deeper root beats its enclosing project's
+    /// root regardless of catalog listing order. Exact ties between distinct
+    /// projects are ambiguous and return `None` (`Other folders`).
     fn project_for_cwd(&self, cwd: &Path) -> Option<&str> {
         let canonical = dunce::canonicalize(cwd).ok();
-        for (root, id) in &self.path_prefixes {
-            if cwd == root || cwd.starts_with(root) {
-                return Some(id.as_str());
-            }
-            if let Some(canonical) = &canonical
-                && (canonical == root || canonical.starts_with(root))
-            {
-                return Some(id.as_str());
-            }
+        if Self::has_any_match(&self.own_roots, cwd, canonical.as_deref()) {
+            return Self::match_tier(&self.own_roots, cwd, canonical.as_deref());
         }
-        None
+        Self::match_tier(&self.extra_roots, cwd, canonical.as_deref())
+    }
+
+    fn has_any_match(roots: &[(PathBuf, String)], cwd: &Path, canonical: Option<&Path>) -> bool {
+        roots.iter().any(|(root, _)| {
+            cwd == root
+                || cwd.starts_with(root)
+                || canonical.is_some_and(|path| path == root || path.starts_with(root))
+        })
     }
 }
 
@@ -752,6 +1077,7 @@ enum BundleSink<'a> {
     },
     CollectRemovable {
         target_project_id: &'a str,
+        allowed_providers: &'a BTreeSet<String>,
         out: &'a mut Vec<RemovableConversationBundle>,
     },
 }
@@ -788,11 +1114,14 @@ impl BundleSink<'_> {
             },
             Self::CollectRemovable {
                 target_project_id,
+                allowed_providers,
                 out,
             } => {
                 if is_old
                     && stats.file_count > 0
                     && project_id == Some(*target_project_id)
+                    && is_removable_conversation_provider(provider)
+                    && allowed_providers.contains(provider)
                     && !artifacts.is_empty()
                 {
                     out.push(RemovableConversationBundle {
@@ -807,19 +1136,43 @@ impl BundleSink<'_> {
     }
 }
 
+fn conversation_is_old(
+    inventory: &ConversationInventory<'_>,
+    live_claude: &RemovalProtection,
+    provider: &str,
+    id: &str,
+    stats: &BundleStats,
+    cutoff_secs: u64,
+) -> bool {
+    let key = (provider.to_owned(), id.to_owned());
+    if inventory.protected_conversations.contains(&key)
+        || live_claude.is_protected(provider, id)
+        || !stats.is_older_than(cutoff_secs)
+    {
+        return false;
+    }
+    if let Some(&ended_at_ms) = inventory.conversation_ended_at_ms.get(&key)
+        && ended_within_cutoff(ended_at_ms, cutoff_secs)
+    {
+        return false;
+    }
+    true
+}
+
 fn scan_all_providers<F: Fn() -> bool>(
     roots: &ConversationRoots,
     index: &ProjectIndex,
     inventory: &ConversationInventory<'_>,
+    live_claude: &RemovalProtection,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
     sink: &mut BundleSink<'_>,
 ) {
-    scan_claude(roots, index, inventory, cutoff_secs, guard, sink);
-    scan_codex(roots, inventory, cutoff_secs, guard, sink);
-    scan_antigravity(roots, inventory, cutoff_secs, guard, sink);
-    scan_gemini(roots, index, inventory, cutoff_secs, guard, sink);
-    scan_pi(roots, index, inventory, cutoff_secs, guard, sink);
+    scan_claude(roots, inventory, live_claude, cutoff_secs, guard, sink);
+    scan_codex(roots, inventory, live_claude, cutoff_secs, guard, sink);
+    scan_antigravity(roots, inventory, live_claude, cutoff_secs, guard, sink);
+    scan_gemini(roots, index, guard, sink);
+    scan_pi(roots, inventory, live_claude, cutoff_secs, guard, sink);
 }
 
 /// Measures all provider conversation directories using sizes and dates only.
@@ -833,9 +1186,9 @@ pub fn measure_conversations(
     stopped: impl Fn() -> bool + Sync,
 ) -> ConversationStorageSnapshotV1 {
     let started = Instant::now();
-    let now_secs = u64::try_from(measured_at_ms.max(0)).unwrap_or(0) / 1000;
-    let cutoff_secs = now_secs.saturating_sub(OLD_CONVERSATION_CUTOFF_SECS);
+    let cutoff_secs = old_conversation_cutoff_secs(measured_at_ms);
     let index = ProjectIndex::build(projects, inventory);
+    let live_claude = live_claude_session_protection(roots);
 
     let mut project_buckets: HashMap<String, BucketAccum> = HashMap::new();
     let mut other_bucket = BucketAccum::default();
@@ -847,7 +1200,15 @@ pub fn measure_conversations(
             projects: &mut project_buckets,
             other: &mut other_bucket,
         };
-        scan_all_providers(roots, &index, inventory, cutoff_secs, &mut guard, &mut sink);
+        scan_all_providers(
+            roots,
+            &index,
+            inventory,
+            &live_claude,
+            cutoff_secs,
+            &mut guard,
+            &mut sink,
+        );
     }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -976,27 +1337,48 @@ pub fn filter_snapshot_for_project(
     snapshot
 }
 
-/// Collects removable old conversation bundles attributed to `project_id`,
-/// reusing the same single-owner provider discovery and protection rules as
-/// [`measure_conversations`].
+/// Collects removable old conversation bundles attributed to `project_id` and
+/// restricted to `allowed_providers` and the 14-day cutoff anchored at
+/// `bound_now_ms`, reusing the same single-owner provider discovery and
+/// protection rules as [`measure_conversations`].
 pub fn collect_project_old_conversations(
     roots: &ConversationRoots,
     projects: &[ConversationProjectRoot],
     inventory: &ConversationInventory<'_>,
     project_id: &str,
-    now_ms: i64,
+    allowed_providers: &BTreeSet<String>,
+    bound_now_ms: i64,
     stopped: impl Fn() -> bool + Sync,
 ) -> Vec<RemovableConversationBundle> {
-    let now_secs = u64::try_from(now_ms.max(0)).unwrap_or(0) / 1000;
-    let cutoff_secs = now_secs.saturating_sub(OLD_CONVERSATION_CUTOFF_SECS);
+    let cutoff_secs = old_conversation_cutoff_secs(bound_now_ms);
     let index = ProjectIndex::build(projects, inventory);
+    let live_claude = live_claude_session_protection(roots);
+    // Exclude conversations proven live outside Dure (so candidate counts match
+    // measurement), but let `uninspected_providers` flow into the removal phase
+    // where fail-closed inspection reports `unverifiedTerminals: true` instead
+    // of silently dropping candidates (#4898).
+    let live_claude_in_use = RemovalProtection {
+        conversations: live_claude.conversations,
+        active_providers: live_claude.active_providers,
+        uninspected_providers: BTreeSet::new(),
+        protect_all: false,
+    };
     let mut guard = WalkGuard::new(&stopped);
     let mut out = Vec::new();
     let mut sink = BundleSink::CollectRemovable {
         target_project_id: project_id,
+        allowed_providers,
         out: &mut out,
     };
-    scan_all_providers(roots, &index, inventory, cutoff_secs, &mut guard, &mut sink);
+    scan_all_providers(
+        roots,
+        &index,
+        inventory,
+        &live_claude_in_use,
+        cutoff_secs,
+        &mut guard,
+        &mut sink,
+    );
     // Never return partially scanned bundles for deletion if the walk stopped
     // early (sibling directories or newer files in a bundle might be unread).
     if guard.halted {
@@ -1087,7 +1469,7 @@ fn verify_dir_for_removal(
             if entry_meta.is_dir() {
                 stack.push((path, depth + 1));
             } else if entry_meta.is_file() {
-                if mtime_secs(&entry_meta) >= cutoff_secs {
+                if !is_older_than_cutoff(mtime_secs(&entry_meta), cutoff_secs) {
                     return Ok(false);
                 }
                 files.push(path);
@@ -1124,7 +1506,7 @@ fn verify_bundle_for_removal(
                 };
                 if meta.file_type().is_symlink()
                     || !meta.is_file()
-                    || mtime_secs(&meta) >= cutoff_secs
+                    || !is_older_than_cutoff(mtime_secs(&meta), cutoff_secs)
                 {
                     return VerifyBundle::Keep;
                 }
@@ -1149,26 +1531,50 @@ fn verify_bundle_for_removal(
     VerifyBundle::Ready { files, dirs }
 }
 
-/// Removes verified old conversation bundles after re-checking live SQLite/Hmux
-/// protection, provider open locks, symlink safety, allowed roots, and the
-/// 14-day modification cutoff right before every unlink.
-pub fn remove_conversation_bundles(
+/// Removes up to `max_bundles` (or until `max_elapsed` passes after at least
+/// one bundle) from `candidates` using `protection`, returning the partial
+/// summary and the number of candidates consumed so callers can re-read live
+/// SQLite and Hmux protection between batches during long removals (#4898).
+#[allow(clippy::too_many_arguments)]
+pub fn remove_conversation_batch(
     candidates: &[RemovableConversationBundle],
     protection: &RemovalProtection,
-    now_ms: i64,
+    allowed_providers: &BTreeSet<String>,
+    cutoff_secs: u64,
+    max_bundles: usize,
+    max_elapsed: Duration,
+    session: &mut RemovalSession,
     stopped: impl Fn() -> bool + Sync,
-) -> ConversationRemovalSummaryV1 {
-    let now_secs = u64::try_from(now_ms.max(0)).unwrap_or(0) / 1000;
-    let cutoff_secs = now_secs.saturating_sub(OLD_CONVERSATION_CUTOFF_SECS);
-    let mut guard = WalkGuard::new(&stopped);
+) -> (ConversationRemovalSummaryV1, usize) {
+    let started = Instant::now();
+    let max_bundles = max_bundles.max(1);
     let mut summary = ConversationRemovalSummaryV1::default();
+    let mut processed = 0usize;
 
     for bundle in candidates {
-        if guard.check_now() {
+        if stopped() {
             break;
         }
-        if protection.is_protected(bundle.provider, &bundle.conversation_id) {
+        if processed > 0 && (processed >= max_bundles || started.elapsed() >= max_elapsed) {
+            break;
+        }
+        processed += 1;
+
+        if !is_removable_conversation_provider(bundle.provider)
+            || !allowed_providers.contains(bundle.provider)
+        {
             summary.kept_conversations = summary.kept_conversations.saturating_add(1);
+            continue;
+        }
+        if protection.is_in_use(bundle.provider, &bundle.conversation_id) {
+            summary.kept_conversations = summary.kept_conversations.saturating_add(1);
+            continue;
+        }
+        if protection.is_unverified(bundle.provider) {
+            // Do not increment `kept_conversations` (which says "in use or
+            // changed recently"): report truthfully that terminals could not be
+            // verified (#4898).
+            summary.unverified_terminals = true;
             continue;
         }
         if bundle.provider == "antigravity"
@@ -1212,12 +1618,14 @@ pub fn remove_conversation_bundles(
                     continue;
                 }
             };
-            if meta.file_type().is_symlink() || !meta.is_file() || mtime_secs(&meta) >= cutoff_secs
+            if meta.file_type().is_symlink()
+                || !meta.is_file()
+                || !is_older_than_cutoff(mtime_secs(&meta), cutoff_secs)
             {
                 bundle_kept = true;
                 continue;
             }
-            let bytes = guard.count_regular_file(&meta);
+            let bytes = session.count_regular_file(&meta);
             match fs::remove_file(file) {
                 Ok(()) => {
                     bundle_removed_files = bundle_removed_files.saturating_add(1);
@@ -1273,7 +1681,48 @@ pub fn remove_conversation_bundles(
         }
     }
 
-    summary
+    (summary, processed)
+}
+
+/// Removes verified old conversation bundles, calling `refresh_protection`
+/// before each batch (at most `recheck_every` bundles or `recheck_interval`
+/// apart) so an agent resumed mid-removal is protected before its files are
+/// unlinked. Stops fail-closed if `refresh_protection` returns an error.
+#[allow(clippy::too_many_arguments)]
+pub fn remove_conversation_bundles(
+    candidates: &[RemovableConversationBundle],
+    allowed_providers: &BTreeSet<String>,
+    bound_now_ms: i64,
+    recheck_every: usize,
+    recheck_interval: Duration,
+    mut refresh_protection: impl FnMut() -> Result<RemovalProtection, String>,
+    stopped: impl Fn() -> bool + Sync,
+) -> Result<ConversationRemovalSummaryV1, String> {
+    let cutoff_secs = old_conversation_cutoff_secs(bound_now_ms);
+    let mut session = RemovalSession::default();
+    let mut summary = ConversationRemovalSummaryV1::default();
+    let mut index = 0usize;
+
+    while index < candidates.len() && !stopped() {
+        let protection = refresh_protection()?;
+        let (batch_summary, processed) = remove_conversation_batch(
+            &candidates[index..],
+            &protection,
+            allowed_providers,
+            cutoff_secs,
+            recheck_every,
+            recheck_interval,
+            &mut session,
+            &stopped,
+        );
+        summary.merge(batch_summary);
+        if processed == 0 {
+            break;
+        }
+        index = index.saturating_add(processed);
+    }
+
+    Ok(summary)
 }
 
 fn walk_bundle_dir<F: Fn() -> bool>(
@@ -1326,8 +1775,8 @@ struct ClaudeBundleEntry {
 
 fn scan_claude<F: Fn() -> bool>(
     roots: &ConversationRoots,
-    index: &ProjectIndex,
     inventory: &ConversationInventory<'_>,
+    live_claude: &RemovalProtection,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
     sink: &mut BundleSink<'_>,
@@ -1356,7 +1805,6 @@ fn scan_claude<F: Fn() -> bool>(
             if folder_key.starts_with('.') {
                 continue;
             }
-            let path_project = index.claude_project(&folder_key);
             let mut bundles: HashMap<String, ClaudeBundleEntry> = HashMap::new();
             let mut candidate_dirs: Vec<(String, PathBuf)> = Vec::new();
             let Ok(entries) = fs::read_dir(project_entry.path()) else {
@@ -1427,22 +1875,28 @@ fn scan_claude<F: Fn() -> bool>(
                 if bundle.stats.file_count == 0 {
                     continue;
                 }
-                let project_id = path_project.or_else(|| {
-                    inventory
-                        .conversation_projects
-                        .get(&("claude".to_owned(), id.clone()))
-                        .map(String::as_str)
-                });
-                let protected = inventory
-                    .protected_conversations
-                    .contains(&("claude".to_owned(), id.clone()))
-                    || bundle.stats.newest_mtime_secs >= cutoff_secs;
+                // Claude's encoded folder name is lossy (`my.app` and `my-app`
+                // and equal-length Unicode names collide). Attribute only by
+                // Dure's durable conversation record; anything unclear counts
+                // as Other folders and is never offered for removal.
+                let project_id = inventory
+                    .conversation_projects
+                    .get(&("claude".to_owned(), id.clone()))
+                    .map(String::as_str);
+                let is_old = conversation_is_old(
+                    inventory,
+                    live_claude,
+                    "claude",
+                    &id,
+                    &bundle.stats,
+                    cutoff_secs,
+                );
                 sink.record(
                     project_id,
                     "claude",
                     id,
                     &bundle.stats,
-                    !protected,
+                    is_old,
                     Vec::new(),
                     bundle.artifacts,
                 );
@@ -1494,6 +1948,7 @@ struct CollectedBundle {
 fn scan_codex<F: Fn() -> bool>(
     roots: &ConversationRoots,
     inventory: &ConversationInventory<'_>,
+    live_claude: &RemovalProtection,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
     sink: &mut BundleSink<'_>,
@@ -1560,16 +2015,20 @@ fn scan_codex<F: Fn() -> bool>(
             .conversation_projects
             .get(&("codex".to_owned(), id.clone()))
             .map(String::as_str);
-        let protected = inventory
-            .protected_conversations
-            .contains(&("codex".to_owned(), id.clone()))
-            || bundle.stats.newest_mtime_secs >= cutoff_secs;
+        let is_old = conversation_is_old(
+            inventory,
+            live_claude,
+            "codex",
+            &id,
+            &bundle.stats,
+            cutoff_secs,
+        );
         sink.record(
             project_id,
             "codex",
             id,
             &bundle.stats,
-            !protected,
+            is_old,
             Vec::new(),
             bundle.artifacts,
         );
@@ -1579,6 +2038,7 @@ fn scan_codex<F: Fn() -> bool>(
 fn scan_antigravity<F: Fn() -> bool>(
     roots: &ConversationRoots,
     inventory: &ConversationInventory<'_>,
+    live_claude: &RemovalProtection,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
     sink: &mut BundleSink<'_>,
@@ -1689,17 +2149,21 @@ fn scan_antigravity<F: Fn() -> bool>(
                 .conversation_projects
                 .get(&("antigravity".to_owned(), id.clone()))
                 .map(String::as_str);
-            let protected = open_lock
-                || inventory
-                    .protected_conversations
-                    .contains(&("antigravity".to_owned(), id.clone()))
-                || bundle.stats.newest_mtime_secs >= cutoff_secs;
+            let is_old = !open_lock
+                && conversation_is_old(
+                    inventory,
+                    live_claude,
+                    "antigravity",
+                    &id,
+                    &bundle.stats,
+                    cutoff_secs,
+                );
             sink.record(
                 project_id,
                 "antigravity",
                 id,
                 &bundle.stats,
-                !protected,
+                is_old,
                 if wants_artifacts {
                     all_state_roots.clone()
                 } else {
@@ -1714,13 +2178,15 @@ fn scan_antigravity<F: Fn() -> bool>(
 fn scan_gemini<F: Fn() -> bool>(
     roots: &ConversationRoots,
     index: &ProjectIndex,
-    inventory: &ConversationInventory<'_>,
-    cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
     sink: &mut BundleSink<'_>,
 ) {
-    let wants_artifacts = sink.wants_artifacts();
-    if guard.check_now() {
+    // Gemini CLI names chat files `session-<timestamp>-<prefix>.json`, while
+    // Dure protects the full `sessionId` stored inside the JSON content.
+    // Because conversation storage never reads file contents, Gemini cannot be
+    // matched against protected agent IDs and is measured for size only (never
+    // marked old or collected for removal).
+    if sink.wants_artifacts() || guard.check_now() {
         return;
     }
     let Some(tmp_root) = real_directory(&roots.gemini_home.join("tmp")) else {
@@ -1798,32 +2264,14 @@ fn scan_gemini<F: Fn() -> bool>(
                 mtime_secs(&metadata),
                 false,
             );
-            let project_id = path_project.or_else(|| {
-                inventory
-                    .conversation_projects
-                    .get(&("gemini".to_owned(), id.clone()))
-                    .map(String::as_str)
-            });
-            let protected = inventory
-                .protected_conversations
-                .contains(&("gemini".to_owned(), id.clone()))
-                || stats.newest_mtime_secs >= cutoff_secs;
-            let artifacts = if wants_artifacts {
-                vec![BundleArtifact::File {
-                    path,
-                    allowed_root: chats_dir.clone(),
-                }]
-            } else {
-                Vec::new()
-            };
             sink.record(
-                project_id,
+                path_project,
                 "gemini",
                 id,
                 &stats,
-                !protected,
+                false,
                 Vec::new(),
-                artifacts,
+                Vec::new(),
             );
         }
     }
@@ -1831,8 +2279,8 @@ fn scan_gemini<F: Fn() -> bool>(
 
 fn scan_pi<F: Fn() -> bool>(
     roots: &ConversationRoots,
-    index: &ProjectIndex,
     inventory: &ConversationInventory<'_>,
+    live_claude: &RemovalProtection,
     cutoff_secs: u64,
     guard: &mut WalkGuard<'_, F>,
     sink: &mut BundleSink<'_>,
@@ -1844,7 +2292,7 @@ fn scan_pi<F: Fn() -> bool>(
     let Some(pi_root) = real_directory(&roots.pi_sessions) else {
         return;
     };
-    let mut dirs: Vec<(PathBuf, Option<&str>)> = vec![(pi_root.clone(), None)];
+    let mut dirs: Vec<PathBuf> = vec![pi_root.clone()];
     if let Ok(entries) = fs::read_dir(&pi_root) {
         for entry in entries.flatten() {
             if guard.tick() {
@@ -1853,15 +2301,13 @@ fn scan_pi<F: Fn() -> bool>(
             if entry
                 .file_type()
                 .is_ok_and(|kind| !kind.is_symlink() && kind.is_dir())
-                && let Some(name) = entry.file_name().to_str()
             {
-                let project = index.pi_project(name);
-                dirs.push((entry.path(), project));
+                dirs.push(entry.path());
             }
         }
     }
 
-    for (dir, folder_project) in dirs {
+    for dir in dirs {
         if guard.check_now() {
             return;
         }
@@ -1898,16 +2344,16 @@ fn scan_pi<F: Fn() -> bool>(
                 mtime_secs(&metadata),
                 false,
             );
-            let project_id = folder_project.or_else(|| {
-                inventory
-                    .conversation_projects
-                    .get(&("pi".to_owned(), id.clone()))
-                    .map(String::as_str)
-            });
-            let protected = inventory
-                .protected_conversations
-                .contains(&("pi".to_owned(), id.clone()))
-                || stats.newest_mtime_secs >= cutoff_secs;
+            // Pi's encoded folder name collapses `/`, `\`, and `:` to `-` and
+            // is lossy (`my-app` and `my/app` collide). Attribute only by
+            // Dure's durable conversation record; anything unclear counts as
+            // Other folders and is never offered for removal.
+            let project_id = inventory
+                .conversation_projects
+                .get(&("pi".to_owned(), id.clone()))
+                .map(String::as_str);
+            let is_old =
+                conversation_is_old(inventory, live_claude, "pi", &id, &stats, cutoff_secs);
             let artifacts = if wants_artifacts {
                 vec![BundleArtifact::File {
                     path,
@@ -1916,15 +2362,7 @@ fn scan_pi<F: Fn() -> bool>(
             } else {
                 Vec::new()
             };
-            sink.record(
-                project_id,
-                "pi",
-                id,
-                &stats,
-                !protected,
-                Vec::new(),
-                artifacts,
-            );
+            sink.record(project_id, "pi", id, &stats, is_old, Vec::new(), artifacts);
         }
     }
 }
@@ -1932,13 +2370,22 @@ fn scan_pi<F: Fn() -> bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_provider_transcript::{claude_project_key, pi_project_directory_name};
     use std::fs::FileTimes;
     use std::time::{Duration, SystemTime};
+
+    fn all_removable_providers() -> BTreeSet<String> {
+        ["claude", "codex", "antigravity", "pi"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
 
     #[derive(Default)]
     struct TestInventory {
         project_roots: BTreeMap<String, Vec<String>>,
         conversation_projects: BTreeMap<(String, String), String>,
+        conversation_ended_at_ms: BTreeMap<(String, String), i64>,
         protected_conversations: BTreeSet<(String, String)>,
     }
 
@@ -1947,6 +2394,7 @@ mod tests {
             ConversationInventory {
                 project_roots: &self.project_roots,
                 conversation_projects: &self.conversation_projects,
+                conversation_ended_at_ms: &self.conversation_ended_at_ms,
                 protected_conversations: &self.protected_conversations,
             }
         }
@@ -2145,12 +2593,19 @@ mod tests {
         );
 
         let mut inventory = TestInventory::default();
-        inventory
-            .conversation_projects
-            .insert(("codex".into(), codex_uuid.into()), "dure".into());
-        inventory
-            .conversation_projects
-            .insert(("antigravity".into(), "agy-1".into()), "tools".into());
+        for (provider, id, project) in [
+            ("claude", "conv-old", "dure"),
+            ("claude", "conv-old-wt", "dure"),
+            ("claude", "conv-protected", "dure"),
+            ("claude", "conv-recent", "dure"),
+            ("codex", codex_uuid, "dure"),
+            ("antigravity", "agy-1", "tools"),
+            ("pi", "pi-1", "tools"),
+        ] {
+            inventory
+                .conversation_projects
+                .insert((provider.into(), id.into()), project.into());
+        }
         inventory
             .protected_conversations
             .insert(("claude".into(), "conv-protected".into()));
@@ -2455,12 +2910,13 @@ mod tests {
         write_dated_file(&agy_dure_ann, 4_096, 20, now_secs);
         write_dated_file(&agy_tools_pb, 8_192, 20, now_secs);
 
-        // Gemini for `dure` (removed) with `.project_root` kept intact.
+        // Gemini for `dure`: measured for total size only, never marked old or
+        // removed because its filename does not carry its full `sessionId`.
         let gemini_slug = home.join(".gemini/tmp/slug-dure");
         fs::create_dir_all(gemini_slug.join("chats")).unwrap();
         let gemini_marker = gemini_slug.join(".project_root");
         fs::write(&gemini_marker, repo_a.to_str().unwrap()).unwrap();
-        let gemini_old = gemini_slug.join("chats/gem-1.json");
+        let gemini_old = gemini_slug.join("chats/session-2026-12-01T10-00-deadbeef.json");
         write_dated_file(&gemini_old, 8_192, 20, now_secs);
 
         // Pi for `dure` (removed) and `tools` (untouched).
@@ -2476,15 +2932,21 @@ mod tests {
         write_dated_file(&pi_b, 8_192, 20, now_secs);
 
         let mut inventory = TestInventory::default();
-        inventory
-            .conversation_projects
-            .insert(("codex".into(), codex_uuid.into()), "dure".into());
-        inventory
-            .conversation_projects
-            .insert(("antigravity".into(), "agy-dure".into()), "dure".into());
-        inventory
-            .conversation_projects
-            .insert(("antigravity".into(), "agy-tools".into()), "tools".into());
+        for (provider, id, project) in [
+            ("claude", "conv-old", "dure"),
+            ("claude", "conv-wt", "dure"),
+            ("claude", "conv-recent", "dure"),
+            ("claude", "conv-protected", "dure"),
+            ("codex", codex_uuid, "dure"),
+            ("antigravity", "agy-dure", "dure"),
+            ("antigravity", "agy-tools", "tools"),
+            ("pi", "pi-a", "dure"),
+            ("pi", "pi-b", "tools"),
+        ] {
+            inventory
+                .conversation_projects
+                .insert((provider.into(), id.into()), project.into());
+        }
         inventory
             .protected_conversations
             .insert(("claude".into(), "conv-protected".into()));
@@ -2495,20 +2957,37 @@ mod tests {
             project_root("tools", "tools", repo_b),
         ];
         let view = inventory.as_view();
-        let candidates =
-            collect_project_old_conversations(&roots, &projects, &view, "dure", now_ms, || false);
-        assert_eq!(candidates.len(), 6);
+        let allowed = all_removable_providers();
+        let candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "dure",
+            &allowed,
+            now_ms,
+            || false,
+        );
+        assert_eq!(candidates.len(), 5);
 
         let protection = RemovalProtection {
             conversations: inventory.protected_conversations.clone(),
             ..Default::default()
         };
-        let summary = remove_conversation_bundles(&candidates, &protection, now_ms, || false);
-        assert_eq!(summary.removed_conversations, 6);
-        assert_eq!(summary.removed_files, 10);
+        let summary = remove_conversation_bundles(
+            &candidates,
+            &allowed,
+            now_ms,
+            16,
+            Duration::from_secs(10),
+            || Ok(protection.clone()),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(summary.removed_conversations, 5);
+        assert_eq!(summary.removed_files, 9);
         assert!(
             summary.freed_bytes
-                >= 16_384 + 8_192 + 16_384 + 8_192 + 4_096 + 16_384 + 8_192 + 4_096 + 8_192 + 8_192
+                >= 16_384 + 8_192 + 16_384 + 8_192 + 4_096 + 16_384 + 8_192 + 4_096 + 8_192
         );
         assert_eq!(summary.kept_conversations, 0);
         assert_eq!(summary.failed_conversations, 0);
@@ -2529,10 +3008,10 @@ mod tests {
         assert!(!home.join(".gemini/antigravity-cli/brain/agy-dure").exists());
         assert!(!agy_dure_pb.exists());
         assert!(!agy_dure_ann.exists());
-        assert!(!gemini_old.exists());
         assert!(!pi_a.exists());
 
-        // Recent, protected, memory, unrelated dir, marker, other project, and Other folders survive!
+        // Gemini, recent, protected, memory, unrelated dir, marker, other project, and Other folders survive!
+        assert!(gemini_old.exists());
         assert!(claude_recent.exists());
         assert!(claude_protected.exists());
         assert!(claude_memory.exists());
@@ -2573,22 +3052,30 @@ mod tests {
         write_dated_file(&agy_locked_brain, 8_192, 20, now_secs);
 
         let mut inventory = TestInventory::default();
-        inventory.conversation_projects.insert(
-            (
-                "codex".into(),
-                "019a0b1c-2d3e-7f40-8123-456789abcdef".into(),
-            ),
-            "app".into(),
-        );
-        inventory
-            .conversation_projects
-            .insert(("antigravity".into(), "agy-locked".into()), "app".into());
+        for (provider, id) in [
+            ("claude", "conv-now-live"),
+            ("claude", "conv-touched"),
+            ("codex", "019a0b1c-2d3e-7f40-8123-456789abcdef"),
+            ("antigravity", "agy-locked"),
+        ] {
+            inventory
+                .conversation_projects
+                .insert((provider.into(), id.into()), "app".into());
+        }
 
         let roots = ConversationRoots::resolve(&home, &dure, |_| None);
         let projects = vec![project_root("app", "app", repo)];
         let view = inventory.as_view();
-        let candidates =
-            collect_project_old_conversations(&roots, &projects, &view, "app", now_ms, || false);
+        let allowed = all_removable_providers();
+        let candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "app",
+            &allowed,
+            now_ms,
+            || false,
+        );
         assert_eq!(candidates.len(), 4);
 
         // Simulate races happening AFTER discovery and BEFORE deletion:
@@ -2612,11 +3099,22 @@ mod tests {
             .insert(("claude".into(), "conv-now-live".into()));
         protection.uninspected_providers.insert("codex".into());
 
-        let summary = remove_conversation_bundles(&candidates, &protection, now_ms, || false);
+        let summary = remove_conversation_bundles(
+            &candidates,
+            &allowed,
+            now_ms,
+            16,
+            Duration::from_secs(10),
+            || Ok(protection.clone()),
+            || false,
+        )
+        .unwrap();
         assert_eq!(summary.removed_conversations, 0);
         assert_eq!(summary.removed_files, 0);
         assert_eq!(summary.freed_bytes, 0);
-        assert_eq!(summary.kept_conversations, 4);
+        // 3 bundles kept for in-use/changed/locked; 1 skipped for unverified terminal.
+        assert_eq!(summary.kept_conversations, 3);
+        assert!(summary.unverified_terminals);
         assert_eq!(summary.failed_conversations, 0);
 
         assert!(newly_protected.exists());
@@ -2651,10 +3149,21 @@ mod tests {
 
         let roots = ConversationRoots::resolve(&home, &dure, |_| None);
         let projects = vec![project_root("app", "app", repo)];
-        let empty = TestInventory::default();
-        let view = empty.as_view();
-        let candidates =
-            collect_project_old_conversations(&roots, &projects, &view, "app", now_ms, || false);
+        let mut inventory = TestInventory::default();
+        inventory
+            .conversation_projects
+            .insert(("claude".into(), "conv-race".into()), "app".into());
+        let view = inventory.as_view();
+        let allowed = all_removable_providers();
+        let candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "app",
+            &allowed,
+            now_ms,
+            || false,
+        );
         assert_eq!(candidates.len(), 1);
 
         // Plant a symlink inside the bundle directory after discovery.
@@ -2664,10 +3173,16 @@ mod tests {
         )
         .unwrap();
 
-        let summary =
-            remove_conversation_bundles(&candidates, &RemovalProtection::default(), now_ms, || {
-                false
-            });
+        let summary = remove_conversation_bundles(
+            &candidates,
+            &allowed,
+            now_ms,
+            16,
+            Duration::from_secs(10),
+            || Ok(RemovalProtection::default()),
+            || false,
+        )
+        .unwrap();
         assert_eq!(summary.removed_conversations, 0);
         assert_eq!(summary.kept_conversations, 1);
         assert!(outside_secret.exists());
@@ -2703,16 +3218,824 @@ mod tests {
         let roots = ConversationRoots::resolve(&home, &dure, |_| None);
         let retention = read_retention(&roots);
         let projects = vec![project_root("app", "app", repo)];
-        let empty = TestInventory::default();
-        let view = empty.as_view();
+        let mut inventory = TestInventory::default();
+        inventory
+            .conversation_projects
+            .insert(("claude".into(), "old".into()), "app".into());
+        let view = inventory.as_view();
 
         let snapshot =
             measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
         assert_eq!(snapshot.file_count, 2);
 
         // If `stopped()` triggers during discovery, zero bundles are emitted for removal.
-        let halted =
-            collect_project_old_conversations(&roots, &projects, &view, "app", now_ms, || true);
+        let allowed = all_removable_providers();
+        let halted = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "app",
+            &allowed,
+            now_ms,
+            || true,
+        );
         assert!(halted.is_empty());
+    }
+
+    #[test]
+    fn gemini_real_session_filename_is_never_counted_old_or_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+
+        // Real Gemini CLI session file: filename carries timestamp + short hash,
+        // while Dure protects the full `sessionId` stored inside the JSON body.
+        let gemini_slug = home.join(".gemini/tmp/slug-app");
+        fs::create_dir_all(gemini_slug.join("chats")).unwrap();
+        fs::write(gemini_slug.join(".project_root"), repo.to_str().unwrap()).unwrap();
+        let chat = gemini_slug.join("chats/session-2026-12-01T10-00-1a2b3c4d.json");
+        fs::write(
+            &chat,
+            r#"{"sessionId":"1a2b3c4d-5678-90ab-cdef-1234567890ab","messages":[]}"#,
+        )
+        .unwrap();
+        let old_time = UNIX_EPOCH + Duration::from_secs(now_secs.saturating_sub(20 * 86_400));
+        OpenOptions::new()
+            .write(true)
+            .open(&chat)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(old_time))
+            .unwrap();
+
+        let mut inventory = TestInventory::default();
+        inventory.protected_conversations.insert((
+            "gemini".into(),
+            "1a2b3c4d-5678-90ab-cdef-1234567890ab".into(),
+        ));
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        let projects = vec![project_root("app", "app", repo)];
+        let view = inventory.as_view();
+
+        let snapshot =
+            measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].file_count, 1);
+        assert!(snapshot.projects[0].total_bytes > 0);
+        assert_eq!(snapshot.projects[0].old_bytes, 0);
+        assert_eq!(snapshot.projects[0].old_conversation_count, 0);
+
+        let mut allowed = all_removable_providers();
+        allowed.insert("gemini".into());
+        let candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "app",
+            &allowed,
+            now_ms,
+            || false,
+        );
+        assert!(candidates.is_empty());
+        assert!(chat.exists());
+    }
+
+    #[test]
+    fn lossy_claude_and_pi_folder_names_never_attribute_or_remove_another_folders_conversations() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let dot_repo = dir.path().join("work/my.app");
+        let dash_repo = dir.path().join("work/my-app");
+        let korean_repo = dir.path().join("work/프로젝트");
+        let other_korean_repo = dir.path().join("work/비밀폴더");
+        fs::create_dir_all(&dot_repo).unwrap();
+        fs::create_dir_all(&dash_repo).unwrap();
+        fs::create_dir_all(&korean_repo).unwrap();
+        fs::create_dir_all(&other_korean_repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+
+        // Verify the underlying encodings truly collide.
+        let shared_claude_key = claude_project_key(dot_repo.to_str().unwrap());
+        assert_eq!(
+            shared_claude_key,
+            claude_project_key(dash_repo.to_str().unwrap())
+        );
+        let shared_korean_key = claude_project_key(korean_repo.to_str().unwrap());
+        assert_eq!(
+            shared_korean_key,
+            claude_project_key(other_korean_repo.to_str().unwrap())
+        );
+
+        let dash_claude = home.join(format!(
+            ".claude/projects/{shared_claude_key}/conv-dash.jsonl"
+        ));
+        let external_claude = home.join(format!(
+            ".claude/projects/{shared_claude_key}/conv-external.jsonl"
+        ));
+        let other_korean_claude = home.join(format!(
+            ".claude/projects/{shared_korean_key}/conv-secret-korean.jsonl"
+        ));
+        let shared_pi_dir = pi_project_directory_name(&dash_repo);
+        let dash_pi = home.join(format!(
+            ".pi/agent/sessions/{shared_pi_dir}/2026-12-01_pi-dash.jsonl"
+        ));
+        let external_pi = home.join(format!(
+            ".pi/agent/sessions/{shared_pi_dir}/2026-12-01_pi-external.jsonl"
+        ));
+
+        write_dated_file(&dash_claude, 8_192, 20, now_secs);
+        write_dated_file(&external_claude, 8_192, 20, now_secs);
+        write_dated_file(&other_korean_claude, 8_192, 20, now_secs);
+        write_dated_file(&dash_pi, 8_192, 20, now_secs);
+        write_dated_file(&external_pi, 8_192, 20, now_secs);
+
+        // Dure only recorded `conv-dash` and `pi-dash` under `my-dash`.
+        let mut inventory = TestInventory::default();
+        inventory
+            .conversation_projects
+            .insert(("claude".into(), "conv-dash".into()), "my-dash".into());
+        inventory
+            .conversation_projects
+            .insert(("pi".into(), "pi-dash".into()), "my-dash".into());
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        // List `my-dot` and `korean-a` BEFORE `my-dash`.
+        let projects = vec![
+            project_root("my-dot", "my.app", dot_repo),
+            project_root("korean-a", "프로젝트", korean_repo),
+            project_root("my-dash", "my-app", dash_repo),
+        ];
+        let view = inventory.as_view();
+        let snapshot =
+            measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+
+        // Only `my-dash` gets its recorded conversations; `my-dot` and `korean-a`
+        // get none, and every unrecorded conversation goes to Other folders.
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].project_id, "my-dash");
+        assert_eq!(snapshot.projects[0].file_count, 2);
+        assert_eq!(snapshot.projects[0].old_conversation_count, 2);
+        let other = snapshot
+            .other
+            .as_ref()
+            .expect("unrecorded conversations count as Other folders");
+        assert_eq!(other.file_count, 3);
+
+        let allowed = all_removable_providers();
+        // Removing `my-dot` or `korean-a` touches nothing.
+        assert!(
+            collect_project_old_conversations(
+                &roots,
+                &projects,
+                &view,
+                "my-dot",
+                &allowed,
+                now_ms,
+                || false,
+            )
+            .is_empty()
+        );
+        assert!(
+            collect_project_old_conversations(
+                &roots,
+                &projects,
+                &view,
+                "korean-a",
+                &allowed,
+                now_ms,
+                || false,
+            )
+            .is_empty()
+        );
+
+        // Removing `my-dash` removes ONLY its recorded conversations, keeping
+        // unrecorded files in the same lossy folders untouched.
+        let candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "my-dash",
+            &allowed,
+            now_ms,
+            || false,
+        );
+        assert_eq!(candidates.len(), 2);
+        let summary = remove_conversation_bundles(
+            &candidates,
+            &allowed,
+            now_ms,
+            16,
+            Duration::from_secs(10),
+            || Ok(RemovalProtection::default()),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(summary.removed_conversations, 2);
+        assert!(!dash_claude.exists());
+        assert!(!dash_pi.exists());
+        assert!(external_claude.exists());
+        assert!(other_korean_claude.exists());
+        assert!(external_pi.exists());
+    }
+
+    #[test]
+    fn nested_project_own_root_beats_outer_project_regardless_of_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let outer_root = dir.path().join("repo");
+        let inner_root = outer_root.join("packages/web");
+        fs::create_dir_all(&inner_root).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+
+        // Gemini chat whose `.project_root` is the nested project's own root.
+        let gemini_slug = home.join(".gemini/tmp/slug-inner");
+        fs::create_dir_all(gemini_slug.join("chats")).unwrap();
+        fs::write(
+            gemini_slug.join(".project_root"),
+            inner_root.to_str().unwrap(),
+        )
+        .unwrap();
+        write_dated_file(
+            &gemini_slug.join("chats/session-2026-12-01T10-00-aaaa1111.json"),
+            8_192,
+            20,
+            now_secs,
+        );
+
+        // Outer project is listed FIRST and even has `inner_root` in its
+        // historical `inventory.project_roots`. Inner project's own root must win!
+        let mut inventory = TestInventory::default();
+        inventory.project_roots.insert(
+            "outer".into(),
+            vec![inner_root.to_string_lossy().into_owned()],
+        );
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        let projects = vec![
+            project_root("outer", "Outer", outer_root.clone()),
+            project_root("inner", "Inner", inner_root.clone()),
+        ];
+        let view = inventory.as_view();
+        let snapshot =
+            measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].project_id, "inner");
+        assert!(snapshot.other.is_none());
+
+        // Two distinct projects registered at the exact same root are ambiguous
+        // and count under Other folders instead of going to whichever came first.
+        let duplicate_projects = vec![
+            project_root("first", "First", inner_root.clone()),
+            project_root("second", "Second", inner_root),
+        ];
+        let ambiguous = measure_conversations(
+            &roots,
+            &retention,
+            &duplicate_projects,
+            &view,
+            now_ms,
+            || false,
+        );
+        assert!(ambiguous.projects.is_empty());
+        assert_eq!(ambiguous.other.as_ref().unwrap().file_count, 1);
+    }
+
+    #[test]
+    fn removal_refreshes_protection_mid_batch_and_keeps_newly_resumed_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+        let key = claude_project_key(repo.to_str().unwrap());
+
+        let first = home.join(format!(".claude/projects/{key}/conv-1.jsonl"));
+        let second = home.join(format!(".claude/projects/{key}/conv-2.jsonl"));
+        let third = home.join(format!(".claude/projects/{key}/conv-3.jsonl"));
+        write_dated_file(&first, 8_192, 20, now_secs);
+        write_dated_file(&second, 8_192, 20, now_secs);
+        write_dated_file(&third, 8_192, 20, now_secs);
+
+        let mut inventory = TestInventory::default();
+        for id in ["conv-1", "conv-2", "conv-3"] {
+            inventory
+                .conversation_projects
+                .insert(("claude".into(), id.into()), "app".into());
+        }
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let projects = vec![project_root("app", "app", repo)];
+        let view = inventory.as_view();
+        let allowed = all_removable_providers();
+        let mut candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "app",
+            &allowed,
+            now_ms,
+            || false,
+        );
+        candidates.sort_by(|left, right| left.conversation_id.cmp(&right.conversation_id));
+        assert_eq!(candidates.len(), 3);
+
+        // Simulate `conv-2` being resumed right after `conv-1` is removed, and
+        // protection becoming unreadable before `conv-3` (must fail closed).
+        let mut reads = 0usize;
+        let result = remove_conversation_bundles(
+            &candidates,
+            &allowed,
+            now_ms,
+            1,
+            Duration::from_secs(60),
+            || {
+                reads += 1;
+                match reads {
+                    1 => Ok(RemovalProtection::default()),
+                    2 => {
+                        let mut p = RemovalProtection::default();
+                        p.conversations.insert(("claude".into(), "conv-2".into()));
+                        Ok(p)
+                    }
+                    _ => Err("hmux catalog unreadable".into()),
+                }
+            },
+            || false,
+        );
+        assert!(
+            result.is_err(),
+            "unreadable protection mid-batch must stop fail-closed"
+        );
+        assert_eq!(reads, 3);
+        assert!(!first.exists(), "conv-1 was removed before conv-2 resumed");
+        assert!(
+            second.exists(),
+            "conv-2 was kept after mid-batch protection refresh"
+        );
+        assert!(third.exists(), "conv-3 was untouched after refresh error");
+    }
+
+    #[test]
+    fn unreadable_or_epoch_mtime_is_never_counted_old_or_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+        let cutoff = old_conversation_cutoff_secs(now_ms);
+
+        // Unreadable mtime (`Err`) and epoch 0 (`UNIX_EPOCH`) must mean "keep".
+        assert_eq!(
+            mtime_secs_from_result(Err(std::io::Error::other("unsupported"))),
+            None
+        );
+        assert_eq!(mtime_secs_from_result(Ok(UNIX_EPOCH)), None);
+        assert!(!is_older_than_cutoff(None, cutoff));
+        let mut stats = BundleStats::default();
+        stats.add_file(4_096, Some(cutoff - 10), false);
+        stats.add_file(4_096, None, false);
+        assert!(
+            !stats.is_older_than(cutoff),
+            "a single file with unknown mtime must keep the whole bundle"
+        );
+
+        // Real file on disk whose mtime is epoch 0 (1970-01-01T00:00:00Z).
+        let key = claude_project_key(repo.to_str().unwrap());
+        let epoch_file = home.join(format!(".claude/projects/{key}/conv-epoch.jsonl"));
+        fs::create_dir_all(epoch_file.parent().unwrap()).unwrap();
+        fs::write(&epoch_file, vec![b'x'; 8_192]).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&epoch_file)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(UNIX_EPOCH))
+            .unwrap();
+
+        let mut inventory = TestInventory::default();
+        inventory
+            .conversation_projects
+            .insert(("claude".into(), "conv-epoch".into()), "app".into());
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        let projects = vec![project_root("app", "app", repo)];
+        let view = inventory.as_view();
+        let snapshot =
+            measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].file_count, 1);
+        assert_eq!(snapshot.projects[0].old_bytes, 0);
+        assert_eq!(snapshot.projects[0].old_conversation_count, 0);
+
+        let allowed = all_removable_providers();
+        assert!(
+            collect_project_old_conversations(
+                &roots,
+                &projects,
+                &view,
+                "app",
+                &allowed,
+                now_ms,
+                || false,
+            )
+            .is_empty()
+        );
+
+        // Even if passed directly into removal verification, it must be kept.
+        let forced = vec![RemovableConversationBundle {
+            provider: "claude",
+            conversation_id: "conv-epoch".into(),
+            antigravity_state_roots: Vec::new(),
+            artifacts: vec![BundleArtifact::File {
+                path: epoch_file.clone(),
+                allowed_root: roots.claude_projects[0].clone(),
+            }],
+        }];
+        let summary = remove_conversation_bundles(
+            &forced,
+            &allowed,
+            now_ms,
+            16,
+            Duration::from_secs(10),
+            || Ok(RemovalProtection::default()),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(summary.removed_conversations, 0);
+        assert_eq!(summary.kept_conversations, 1);
+        assert!(epoch_file.exists());
+    }
+
+    #[test]
+    fn stop_time_anchors_14_day_cutoff_after_older_file_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+        let key = claude_project_key(repo.to_str().unwrap());
+
+        // Both files were last modified 21 days ago, but `conv-stopped-yesterday`
+        // was only stopped 1 day ago (`dure stop --keep`) while `conv-stopped-20d`
+        // was stopped 20 days ago.
+        let recent_stop_file = home.join(format!(
+            ".claude/projects/{key}/conv-stopped-yesterday.jsonl"
+        ));
+        let old_stop_file = home.join(format!(".claude/projects/{key}/conv-stopped-20d.jsonl"));
+        write_dated_file(&recent_stop_file, 8_192, 21, now_secs);
+        write_dated_file(&old_stop_file, 8_192, 21, now_secs);
+
+        let mut inventory = TestInventory::default();
+        inventory.conversation_projects.insert(
+            ("claude".into(), "conv-stopped-yesterday".into()),
+            "app".into(),
+        );
+        inventory
+            .conversation_projects
+            .insert(("claude".into(), "conv-stopped-20d".into()), "app".into());
+        inventory.conversation_ended_at_ms.insert(
+            ("claude".into(), "conv-stopped-yesterday".into()),
+            now_ms - 86_400 * 1000,
+        );
+        inventory.conversation_ended_at_ms.insert(
+            ("claude".into(), "conv-stopped-20d".into()),
+            now_ms - 20 * 86_400 * 1000,
+        );
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        let projects = vec![project_root("app", "app", repo)];
+        let view = inventory.as_view();
+
+        let snapshot =
+            measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+        assert_eq!(snapshot.projects[0].file_count, 2);
+        assert_eq!(snapshot.projects[0].old_conversation_count, 1);
+
+        let allowed = all_removable_providers();
+        let candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "app",
+            &allowed,
+            now_ms,
+            || false,
+        );
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].conversation_id, "conv-stopped-20d");
+    }
+
+    #[test]
+    fn live_claude_session_files_protect_running_sessions_and_ignore_recycled_or_dead_pids() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let sessions = home.join(".claude/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+
+        let live_start: u64 = 1_750_000_000_000_000;
+        let live_label = claude_proc_start_label(live_start).unwrap();
+        let other_label = claude_proc_start_label(live_start + 5_000_000_000).unwrap();
+
+        // 1. Live PID with matching `procStart` -> protected.
+        fs::write(
+            sessions.join("1001.json"),
+            format!(r#"{{"pid":1001,"sessionId":"conv-live","procStart":"{live_label}"}}"#),
+        )
+        .unwrap();
+        // 2. Live PID with Claude 2.1.220 trailing `}` -> still protected.
+        fs::write(
+            sessions.join("1002.json"),
+            format!(
+                r#"{{"pid":1002,"sessionId":"conv-trailing-brace","procStart":"{live_label}"}}}}"#
+            ),
+        )
+        .unwrap();
+        // 3. Recycled PID (`procStart` differs) -> NOT protected.
+        fs::write(
+            sessions.join("1003.json"),
+            format!(r#"{{"pid":1003,"sessionId":"conv-recycled","procStart":"{other_label}"}}"#),
+        )
+        .unwrap();
+        // 4. Dead PID -> NOT protected.
+        fs::write(
+            sessions.join("9999.json"),
+            format!(r#"{{"pid":9999,"sessionId":"conv-dead","procStart":"{live_label}"}}"#),
+        )
+        .unwrap();
+        // 5. Non-JSON `.key` file -> ignored.
+        fs::write(sessions.join("1001.abc.key"), b"key-material").unwrap();
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let protection = live_claude_session_protection_with(&roots, |pid| match pid {
+            1001..=1003 => Some(live_start),
+            _ => None,
+        });
+        assert!(protection.is_in_use("claude", "conv-live"));
+        assert!(protection.is_in_use("claude", "conv-trailing-brace"));
+        assert!(!protection.is_protected("claude", "conv-recycled"));
+        assert!(!protection.is_protected("claude", "conv-dead"));
+        assert!(!protection.is_unverified("claude"));
+
+        // Malformed file of a currently running PID fails closed on Claude.
+        fs::write(sessions.join("1004.json"), b"{truncated").unwrap();
+        let failed_closed = live_claude_session_protection_with(&roots, |pid| match pid {
+            1001..=1004 => Some(live_start),
+            _ => None,
+        });
+        assert!(failed_closed.is_unverified("claude"));
+        assert!(!failed_closed.is_unverified("codex"));
+    }
+
+    #[test]
+    fn parent_folder_in_extra_roots_is_never_attributed_to_child_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let parent_dir = dir.path().join("work");
+        let project_dir = parent_dir.join("dure");
+        let worktree_dir = dir.path().join("dure-wt-1");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::create_dir_all(&worktree_dir).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+
+        // Gemini chat in parent folder `/work` (above `/work/dure`).
+        let slug_parent = home.join(".gemini/tmp/slug-parent");
+        fs::create_dir_all(slug_parent.join("chats")).unwrap();
+        fs::write(
+            slug_parent.join(".project_root"),
+            parent_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        write_dated_file(
+            &slug_parent.join("chats/session-parent.json"),
+            8_192,
+            20,
+            now_secs,
+        );
+
+        // Gemini chat in Dure-created worktree `/dure-wt-1`.
+        let slug_wt = home.join(".gemini/tmp/slug-wt");
+        fs::create_dir_all(slug_wt.join("chats")).unwrap();
+        fs::write(
+            slug_wt.join(".project_root"),
+            worktree_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        write_dated_file(&slug_wt.join("chats/session-wt.json"), 8_192, 20, now_secs);
+
+        let mut inventory = TestInventory::default();
+        // Even if a parent path is handed to `ProjectIndex`, it must be rejected.
+        inventory.project_roots.insert(
+            "dure".into(),
+            vec![
+                parent_dir.to_string_lossy().into_owned(),
+                worktree_dir.to_string_lossy().into_owned(),
+            ],
+        );
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        let projects = vec![project_root("dure", "dure", project_dir)];
+        let view = inventory.as_view();
+        let snapshot =
+            measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].project_id, "dure");
+        assert_eq!(
+            snapshot.projects[0].file_count, 1,
+            "only the worktree belongs to dure; the parent folder must not"
+        );
+        assert_eq!(
+            snapshot
+                .other
+                .as_ref()
+                .expect("parent goes to other")
+                .file_count,
+            1
+        );
+    }
+
+    #[test]
+    fn unverified_terminal_sets_unverified_terminals_without_claiming_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+        let key = claude_project_key(repo.to_str().unwrap());
+        let old_file = home.join(format!(".claude/projects/{key}/conv-1.jsonl"));
+        write_dated_file(&old_file, 8_192, 20, now_secs);
+
+        let mut inventory = TestInventory::default();
+        inventory
+            .conversation_projects
+            .insert(("claude".into(), "conv-1".into()), "app".into());
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let projects = vec![project_root("app", "app", repo)];
+        let view = inventory.as_view();
+        let allowed = all_removable_providers();
+        let candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "app",
+            &allowed,
+            now_ms,
+            || false,
+        );
+        assert_eq!(candidates.len(), 1);
+
+        let protection = RemovalProtection {
+            protect_all: true,
+            ..Default::default()
+        };
+        let summary = remove_conversation_bundles(
+            &candidates,
+            &allowed,
+            now_ms,
+            16,
+            Duration::from_secs(10),
+            || Ok(protection.clone()),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(summary.removed_conversations, 0);
+        assert_eq!(summary.kept_conversations, 0);
+        assert!(summary.unverified_terminals);
+        assert!(old_file.exists());
+    }
+
+    #[test]
+    #[ignore = "real-size ~50,000 files benchmark; run explicitly on the build VM"]
+    fn real_size_50k_files_measure_and_remove_benchmark() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+        let old_time = UNIX_EPOCH + Duration::from_secs(now_secs.saturating_sub(20 * 86_400));
+        let key = claude_project_key(repo.to_str().unwrap());
+        let project_dir = home.join(format!(".claude/projects/{key}"));
+        fs::create_dir_all(&project_dir).unwrap();
+
+        // 5,000 conversations × 10 files each (1 main .jsonl + 9 subagent files) = 50,000 files.
+        let mut inventory = TestInventory::default();
+        let setup_start = Instant::now();
+        for c in 0..5_000u32 {
+            let conv_id = format!("00000000-0000-4000-8000-{c:012}");
+            let main_path = project_dir.join(format!("{conv_id}.jsonl"));
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&main_path)
+                .unwrap();
+            file.set_times(FileTimes::new().set_modified(old_time))
+                .unwrap();
+            let sub_dir = project_dir.join(&conv_id).join("subagents");
+            fs::create_dir_all(&sub_dir).unwrap();
+            for s in 0..9u32 {
+                let sub_path = sub_dir.join(format!("agent-{s}.jsonl"));
+                let sf = OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .open(&sub_path)
+                    .unwrap();
+                sf.set_times(FileTimes::new().set_modified(old_time))
+                    .unwrap();
+            }
+            inventory
+                .conversation_projects
+                .insert(("claude".into(), conv_id), "app".into());
+        }
+        let setup_ms = setup_start.elapsed().as_millis();
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        let projects = vec![project_root("app", "app", repo)];
+        let view = inventory.as_view();
+
+        let measure_start = Instant::now();
+        let snapshot =
+            measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+        let measure_ms = measure_start.elapsed().as_millis();
+        assert!(!snapshot.stopped_early);
+        assert_eq!(snapshot.file_count, 50_000);
+        assert_eq!(snapshot.old_conversation_count, 5_000);
+
+        let allowed = all_removable_providers();
+        let discover_start = Instant::now();
+        let candidates = collect_project_old_conversations(
+            &roots,
+            &projects,
+            &view,
+            "app",
+            &allowed,
+            now_ms,
+            || false,
+        );
+        let discover_ms = discover_start.elapsed().as_millis();
+        assert_eq!(candidates.len(), 5_000);
+
+        let remove_start = Instant::now();
+        let summary = remove_conversation_bundles(
+            &candidates,
+            &allowed,
+            now_ms,
+            64,
+            Duration::from_secs(1),
+            || Ok(RemovalProtection::default()),
+            || false,
+        )
+        .unwrap();
+        let remove_ms = remove_start.elapsed().as_millis();
+        assert_eq!(summary.removed_conversations, 5_000);
+        assert_eq!(summary.removed_files, 50_000);
+        assert_eq!(summary.failed_conversations, 0);
+
+        let remeasure_start = Instant::now();
+        let after = measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+        let remeasure_ms = remeasure_start.elapsed().as_millis();
+        assert_eq!(after.file_count, 0);
+
+        eprintln!(
+            "real_size_50k: setup={setup_ms}ms measure={measure_ms}ms discover={discover_ms}ms remove={remove_ms}ms remeasure={remeasure_ms}ms"
+        );
     }
 }

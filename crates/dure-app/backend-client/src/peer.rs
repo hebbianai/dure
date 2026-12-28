@@ -169,6 +169,54 @@ pub fn desktop(stream: &LocalStream) -> Option<Exact> {
     None
 }
 
+/// Whether this running `dure-control-plane` executable carries the official
+/// macOS Developer ID release signature.
+#[cfg(target_os = "macos")]
+pub fn self_is_release_backend() -> bool {
+    use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
+    let Ok(requirement) = RELEASE.parse::<SecRequirement>() else {
+        return false;
+    };
+    SecCode::for_self(Flags::NONE)
+        .and_then(|code| code.check_validity(Flags::NONE, &requirement))
+        .is_ok()
+}
+
+/// Executable path of a macOS audit-token peer (`proc_pidpath_audittoken`).
+#[cfg(target_os = "macos")]
+pub fn executable_path(peer: &Exact) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    unsafe extern "C" {
+        fn proc_pidpath_audittoken(
+            token: *const [u32; 8],
+            buffer: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    let mut buffer = [0u8; 4096];
+    // SAFETY: `peer.0` is an 8-word macOS audit token and `buffer` is writable
+    // for its full length.
+    let length = unsafe {
+        proc_pidpath_audittoken(&peer.0, buffer.as_mut_ptr().cast(), buffer.len() as u32)
+    };
+    let length = usize::try_from(length).ok()?;
+    (length > 0 && length <= buffer.len())
+        .then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..length])))
+}
+
+/// Executable path of a Linux peer process (`/proc/<pid>/exe`), refusing
+/// deleted binaries.
+#[cfg(target_os = "linux")]
+pub fn process_executable_path(process: &ProcessDescriptor) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let running = format!("/proc/{}/exe", process.process_id);
+    let link = std::fs::read_link(&running).ok()?;
+    if link.as_os_str().as_bytes().ends_with(b" (deleted)") {
+        return None;
+    }
+    Some(link)
+}
+
 /// The backend program expected at the other end of a local connection.
 #[cfg(target_os = "linux")]
 pub struct BackendProgram {
