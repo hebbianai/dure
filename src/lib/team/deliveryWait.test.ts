@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { followDeliveryWait } from "./deliveryWait";
+import { editGoesToAgent, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "./deliveryWait";
 
 afterEach(() => vi.useRealTimers());
 
@@ -20,4 +20,28 @@ it("reads only a visible waiting page, without overlapping, and stops after rele
 	finish();
 	await vi.advanceTimersByTimeAsync(60_000);
 	expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("polls only until the agent takes the retraction", () => {
+	for (const retractionTaken of [false, true]) {
+		const deleted = {
+			id: "m", conversation: "c", seq: 1, author: "mina", body: "", mentions: [], clientId: "q", createdAtMs: 1,
+			replies: 0, deletedAtMs: 2, agentDelivery: { previouslyTaken: true, retractionTaken },
+		};
+		expect(hasDeliveryWait([deleted])).toBe(!retractionTaken);
+		expect(hasUnansweredReceipt([deleted])).toBe(!retractionTaken);
+	}
+});
+
+it("only promises edits for routed messages, including temporary holds", () => {
+	const message = {
+		id: "m", conversation: "c", seq: 1, author: "mina", body: "Hello", mentions: [], clientId: "q", createdAtMs: 1, replies: 0,
+	};
+	for (const receipt of ["read", "answered"] as const) expect(editGoesToAgent({ ...message, receipt })).toBe(false);
+	const routed = { ...message, agentDelivery: { previouslyTaken: false } };
+	for (const reason of ["agent.step", "agent.approval", "agent.question", "delivery.waiting"]) {
+		expect(editGoesToAgent({ ...routed, notDelivered: [{ agent: "ray", reason }] })).toBe(true);
+	}
+	for (const receipt of ["none", "waits"] as const) expect(editGoesToAgent({ ...routed, receipt })).toBe(false);
+	expect(editGoesToAgent({ ...routed, notDelivered: [{ agent: "ray", reason: "delivery.failed" }] })).toBe(false);
 });

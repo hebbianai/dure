@@ -31,13 +31,13 @@
  * ticked" for a row nobody could tick.
  */
 
-import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconGitBranch from "./assets/icon-git-branch.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import { element, fadeWhileScrollable, glyph, loader } from "./dom";
 import type { SourceControlOutcome } from "./ipc";
 import { t } from "./i18n";
+import { backButton } from "./listBack";
 
 /** One changed file, as the laptop reported it. */
 export interface ChangedFile {
@@ -200,12 +200,7 @@ function liveBranch(model: SourceControlModel): string | undefined {
 function header(model: SourceControlModel, actions: SourceControlActions): HTMLElement {
   const bar = element("header", "session__header");
 
-  const back = element("button", "icon-tap");
-  back.type = "button";
-  back.setAttribute("aria-label", t("뒤로"));
-  back.append(glyph(iconChevronLeft, 20));
-  back.addEventListener("click", actions.back);
-  bar.append(back);
+  bar.append(backButton(actions.back));
 
   const text = element("div", "session__heading");
   // "Source control", in English, on the Korean screen too: the frame

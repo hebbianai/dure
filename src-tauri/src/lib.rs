@@ -104,6 +104,8 @@ mod managed_provider_launch;
 mod menu_bar;
 mod mobile_pairing;
 mod native_title_bar;
+#[cfg(any(target_os = "macos", windows, test))]
+mod notification_activation;
 mod notification_click_qa;
 mod notification_withdrawal;
 mod provider_extension;
@@ -2333,9 +2335,10 @@ pub fn run() {
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());
+            #[cfg(any(target_os = "macos", windows))]
+            notification_activation::register_app_handle(app.handle());
             #[cfg(target_os = "macos")]
             {
-                macos_notification_center::register_app_handle(app.handle());
                 let main = objc2::MainThreadMarker::new().expect("app setup runs on the main thread");
                 if let Err(error) = durable_window_exit::quit_request::observe(main) {
                     eprintln!("[quit-request] quit requests will not name their sender: {error}");
