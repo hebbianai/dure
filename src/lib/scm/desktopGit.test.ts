@@ -658,6 +658,18 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		expect(untracked).toContain("+new");
 	});
 
+	it("shows new files before the first commit, staged or untracked", async () => {
+		const root = scratch();
+		git(root, "init", "-q", "-b", "main");
+		writeFileSync(join(root, "first.txt"), "first draft\n");
+		git(root, "add", "first.txt");
+		writeFileSync(join(root, "other.txt"), "other draft\n");
+
+		const repo = project(root);
+		expect.soft(await readFileDiff(repo, "first.txt")).toContain("+first draft");
+		expect.soft(await readFileDiff(repo, "other.txt")).toContain("+other draft");
+	});
+
 	it("reads a commit's message apart from its stat and patch", async () => {
 		const { root } = repository();
 		writeFileSync(join(root, "a.txt"), "after\n");
