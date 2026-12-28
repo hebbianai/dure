@@ -11,7 +11,7 @@ use dure_app::{
 };
 
 use crate::ServiceState;
-use crate::agent_runtime_session_lookup::session_agent;
+use crate::agent_runtime_session_lookup::session_owners;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 
 /// The parent fields a Run's request records.
@@ -103,40 +103,59 @@ pub(crate) async fn for_preview(
             Ok(ParentFields::of(&receipt.plan.request))
         }
         Some(_) => Err("agent_spawn_idempotency_conflict".into()),
-        None => Ok(record(state, claim).await),
+        None => record(state, claim).await,
+    }
+}
+
+/// A caller naming just its Session may still be running a background
+/// command after a move. Consult history only if the Session is unbound.
+pub(crate) async fn caller_session_agent(
+    state: &ServiceState,
+    session: &AgentSpawnParentV1,
+) -> Result<Option<AgentIdV1>, String> {
+    let owners = session_owners(state, &session.session_id, Some(&session.workspace_id), 2)
+        .await
+        .ok_or("agent_spawn_store_failed")?;
+    match owners.as_slice() {
+        [owner] => Ok(Some(owner.binding.agent_id.clone())),
+        [] => crate::agent_spawn_parents::session_agent(&state.store, session).await,
+        _ => Ok(None),
     }
 }
 
 /// The parent a new Run records for `claim`. An Agent is recorded when the
 /// backend has a record of it, with the Session its current binding names
 /// (none on a chat runtime; the claimed one while it has no binding). A
-/// Session-only claim records that Session and the one Agent bound to it.
+/// Session-only claim records that Session and its caller when known.
 /// An Agent the backend has no record of is recorded as the caller reported
 /// it.
-async fn record(state: &ServiceState, claim: &AgentSpawnParentClaimV1) -> ParentFields {
+async fn record(
+    state: &ServiceState,
+    claim: &AgentSpawnParentClaimV1,
+) -> Result<ParentFields, String> {
     let Some(agent_id) = &claim.agent_id else {
         let session = claim.session.clone();
         let parent_agent = match &session {
-            Some(session) => session_agent(state, &session.session_id, &session.workspace_id).await,
+            Some(session) => caller_session_agent(state, session).await?,
             None => None,
         };
-        return ParentFields {
+        return Ok(ParentFields {
             parent: session,
             parent_agent: parent_agent.map(|agent_id| AgentSpawnParentAgentV1 { agent_id }),
-        };
+        });
     };
     let parent = match current_binding(state, agent_id).await {
         CurrentBinding::Terminal(session) => Some(session),
         CurrentBinding::Chat => None,
         CurrentBinding::Unbound => claim.session.clone(),
-        CurrentBinding::Unknown => return claim.as_reported(),
+        CurrentBinding::Unknown => return Ok(claim.as_reported()),
     };
-    ParentFields {
+    Ok(ParentFields {
         parent,
         parent_agent: Some(AgentSpawnParentAgentV1 {
             agent_id: agent_id.clone(),
         }),
-    }
+    })
 }
 
 /// The Agent's runtime selection says whether it runs on a chat runtime; its

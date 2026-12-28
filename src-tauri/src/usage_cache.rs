@@ -23,6 +23,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use crate::usage::LogSources;
 pub use dure_provider_profile::usage_scan::{
     for_each_marked_line, for_each_marked_line_from, head_fingerprint, resume_at, scan_plan,
     visit_recent_jsonl, ClaudeRecord, FileStamp, Resume, ResumePlan,
@@ -775,46 +776,30 @@ impl UsageScanCache {
         }
     }
 
-    // Only cached paths can need pruning. Check those directly instead of
-    // retaining a second inventory of every log in the statistics window.
-    pub fn retain_recent(&mut self, since: SystemTime) {
-        let recent = |key: &String| {
-            let path = Path::new(key);
-            (fs::metadata(path).and_then(|m| m.modified()).ok()? >= since)
-                .then(|| path.to_path_buf())
-        };
-        let claude = self.claude.keys().filter_map(recent).collect::<Vec<_>>();
-        let codex = self.codex.keys().filter_map(recent).collect::<Vec<_>>();
-        self.retain_seen(&claude, &codex);
+    // Check only cached paths belonging to this report. The other provider
+    // may still have warm entries for the recent usage windows.
+    pub fn retain_recent(&mut self, since: SystemTime, sources: LogSources) {
+        self.retain_seen(sources, |key| {
+            fs::metadata(key)
+                .and_then(|m| m.modified())
+                .is_ok_and(|modified| modified >= since)
+        });
     }
 
-    /// 이번 스캔에서 본 파일만 남긴다. 지우지 않으면 캐시가 삭제된 세션까지
-    /// 영원히 안고 커진다.
-    pub fn retain_seen(&mut self, claude_seen: &[PathBuf], codex_seen: &[PathBuf]) {
-        let keep = |seen: &[PathBuf]| -> std::collections::HashSet<String> {
-            seen.iter().filter_map(|p| p.to_str().map(String::from)).collect()
+    fn retain_seen(&mut self, sources: LogSources, seen: impl Fn(&str) -> bool) {
+        let keep = |key: &String, dirty: &mut BTreeSet<String>| {
+            if seen(key) {
+                return true;
+            }
+            dirty.insert(key.clone());
+            false
         };
-        let c = keep(claude_seen);
-        let x = keep(codex_seen);
-        let removed_claude = self
-            .claude
-            .keys()
-            .filter(|key| !c.contains(*key))
-            .cloned()
-            .collect::<Vec<_>>();
-        let removed_codex = self
-            .codex
-            .keys()
-            .filter(|key| !x.contains(*key))
-            .cloned()
-            .collect::<Vec<_>>();
-        self.claude.retain(|k, _| c.contains(k));
-        self.codex.retain(|k, _| x.contains(k));
-        for key in removed_claude {
-            self.mark_claude_dirty(&key);
+        if sources.claude {
+            self.claude
+                .retain(|key, _| keep(key, &mut self.dirty_claude));
         }
-        for key in removed_codex {
-            self.mark_codex_dirty(&key);
+        if sources.codex {
+            self.codex.retain(|key, _| keep(key, &mut self.dirty_codex));
         }
     }
 
@@ -1088,6 +1073,11 @@ fn compact_claude(records: Vec<ClaudeRecord>) -> Vec<ClaudeRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BOTH: LogSources = LogSources {
+        claude: true,
+        codex: true,
+    };
 
     #[derive(Default)]
     struct CountingWriter {
@@ -1407,6 +1397,32 @@ mod tests {
     }
 
     #[test]
+    fn pruning_skips_excluded_entries_even_if_their_files_disappeared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        fs::write(&path, "a\n").unwrap();
+        let stamp = FileStamp::of(&path).unwrap();
+        let mut cache = UsageScanCache::empty();
+        cache.put_claude(&path, stamp, Resume::default(), vec![]);
+        cache.put_codex(&path, stamp, Resume::default(), Default::default());
+        let _ = cache.take_write();
+        fs::remove_file(&path).unwrap();
+
+        cache.retain_recent(
+            UNIX_EPOCH,
+            LogSources {
+                claude: true,
+                codex: false,
+            },
+        );
+        assert!(cache.claude_cached(&path).is_none());
+        assert!(cache.codex_cached(&path).is_some());
+        let write = cache.take_write().unwrap();
+        assert!(write.entries.codex.is_empty());
+        assert!(write.entries.claude.contains_key(path.to_str().unwrap()));
+    }
+
+    #[test]
     fn retain_seen_drops_files_that_left_the_window() {
         let dir = tmpdir("retain");
         let keep = dir.join("keep.jsonl");
@@ -1417,7 +1433,7 @@ mod tests {
         cache.put_claude(&keep, FileStamp::of(&keep).unwrap(), Resume::default(), vec![]);
         cache.put_claude(&gone, FileStamp::of(&gone).unwrap(), Resume::default(), vec![]);
 
-        cache.retain_seen(std::slice::from_ref(&keep), &[]);
+        cache.retain_seen(BOTH, |key| Path::new(key) == keep.as_path());
 
         assert!(cache.claude.contains_key(keep.to_str().unwrap()));
         assert!(
@@ -1443,7 +1459,7 @@ mod tests {
         file.set_modified(since - hour).unwrap();
         fs::remove_file(&gone).unwrap();
 
-        cache.retain_recent(since);
+        cache.retain_recent(since, BOTH);
 
         let kept = [keep.to_str().unwrap()];
         assert!(cache.claude.keys().map(String::as_str).eq(kept));
@@ -2024,7 +2040,7 @@ mod tests {
 
         let mut stale = UsageScanCache::load(&root);
         fs::remove_file(&file).unwrap();
-        stale.retain_seen(&[], &[]);
+        stale.retain_seen(BOTH, |_| false);
         let mut stale_tombstone = stale.take_write().unwrap();
 
         fs::write(&file, "new generation\n").unwrap();
@@ -2282,7 +2298,7 @@ mod tests {
         assert!(write_snapshot_atomic(&root, &cache));
 
         fs::remove_file(&f).unwrap();
-        cache.retain_seen(&[], &[]);
+        cache.retain_seen(BOTH, |_| false);
         assert!(cache.take_write().unwrap().write(&root));
 
         assert!(UsageScanCache::load(&root).claude_cached(&f).is_none());

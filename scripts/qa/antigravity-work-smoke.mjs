@@ -139,7 +139,7 @@ case "$1" in --version|-v) echo "agy 1.6.4"; exit 0;; esac
 test -t 0 && test -n "$HMUX_SESSION_ID" && test -n "$HMUX_WORKSPACE_ID" || exit 1
 test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 || exit 1
 printf 'file-only' > ${quoted(path.join(root, "observed"))}
-if test -n "$DURE_ANTIGRAVITY_ORCHESTRATION"; then
+if test -n "\${DURE_ANTIGRAVITY_ORCHESTRATION_V2:-\${DURE_ANTIGRAVITY_ORCHESTRATION:-}}"; then
   touch ${quoted(path.join(root, "integration"))}
 fi
 printf '%s' ${hook("SessionStart")} | node "$DURE_ANTIGRAVITY_HOOK_V2_PATH" >/dev/null
@@ -230,6 +230,8 @@ async function main() {
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(runtime, "node"), `#!/bin/sh\nexec ${quoted(process.execPath)} "$@"\n`,
     { mode: 0o700, flag: "wx" });
+  fs.copyFileSync(path.join(bin, "dure-control-plane"), path.join(runtime, "dure-control-plane"), fs.constants.COPYFILE_FICLONE);
+  fs.chmodSync(path.join(runtime, "dure-control-plane"), 0o700);
   fs.symlinkSync("versions/qa", path.join(stable, "current"));
   const prepared = prepareProject(work, home, root, agy, environment);
   try {
@@ -319,7 +321,7 @@ async function exerciseHost({ root, environment, work, home, discovery, dureHome
         await until(() => fs.existsSync(path.join(root, "observed")), 15_000);
         assert.equal(fs.readFileSync(path.join(root, "observed"), "utf8"), "file-only");
         assert.equal((await show(agent)).health, "healthy");
-        assert.ok(fs.existsSync(path.join(home, ".gemini/config/plugins/dure-inbox-v1")));
+        assert.ok(fs.existsSync(path.join(home, ".gemini/config/plugins/dure-inbox-v2")));
         assert.ok(fs.existsSync(path.join(root, "integration")));
         await until(async () => (await show(agent)).providerConversationIdentity?.conversation_id, 30_000);
         console.log("Host reports the stand-in conversation with its inbox plugin");
