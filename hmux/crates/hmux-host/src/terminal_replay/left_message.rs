@@ -93,6 +93,13 @@ pub(super) const UNSEEN_MESSAGE_HOLD: Duration = Duration::from_secs(3);
 /// writes starts this again.
 const LEFT_MESSAGE_WAITS: Duration = LEFT_MESSAGE_SETTLE.saturating_mul(3);
 
+/// Evidence that survives a writer timeout, without retaining the text.
+#[derive(Clone, Copy)]
+pub(super) struct UnseenPaste {
+    pub(super) submitted: bool,
+    occupied: bool,
+}
+
 /// The last message a sender submitted, until the program has taken it.
 pub(super) struct SentMessage {
     /// Only the text to compare, discarded as soon as the Enter is spent.
@@ -445,15 +452,17 @@ impl TerminalReplay {
         // uncertainty even if the timer or a key discards SentMessage.
         // A paste written while no editor was seen may have joined text
         // that the visible part of a tall draft would not show either.
-        let requires_full_match = self.unseen_paste || awaiting_editor;
+        let requires_full_match = self.unseen_paste.is_some() || awaiting_editor;
         if matches!(
             provider,
             Some(PasteEditor::Hermes | PasteEditor::OpenClaude | PasteEditor::Gemini)
-        ) && matches!(
-            write,
-            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::Queueable
-        ) {
-            self.unseen_paste = true;
+        ) && matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief)
+        {
+            self.unseen_paste = Some(UnseenPaste {
+                // Hermes cannot have sent Enter until the paste matched.
+                submitted: provider != Some(PasteEditor::Hermes),
+                occupied: false,
+            });
         }
         self.sent_message = Some(SentMessage {
             expected,
@@ -499,6 +508,20 @@ impl TerminalReplay {
         if self.synchronized_update.is_open() {
             return;
         }
+        if self.sent_message.is_none() && self.unseen_paste.is_none() {
+            return;
+        }
+        let provider = self.paste_editor();
+        let editor = provider.and_then(|provider| provider.read(self));
+        // Even after the sender hold expired, an occupied editor that
+        // clears proves the line was taken. Repeated empty frames do not.
+        if let Some(paste) = &mut self.unseen_paste {
+            match editor {
+                Some(Editor::Empty) if paste.occupied => self.unseen_paste = None,
+                Some(Editor::Draft { .. } | Editor::Scrolled { .. }) => paste.occupied = true,
+                _ => {}
+            }
+        }
         let Some(sent) = &self.sent_message else {
             return;
         };
@@ -506,7 +529,6 @@ impl TerminalReplay {
             self.sent_message = None;
             return;
         }
-        let provider = self.paste_editor();
         // Goose closes readline after taking Enter. It never shows the
         // submitted line as a draft. The next raw prompt can take a new
         // message without waiting out the unseen-message timeout.
@@ -515,8 +537,8 @@ impl TerminalReplay {
             return;
         }
         let mut label = None;
-        let line = if let Some(provider) = provider {
-            provider.read(self).map(|editor| {
+        let line = if provider.is_some() {
+            editor.map(|editor| {
                 let line = sent.editor_line(&editor, self);
                 if matches!(line, MessageLine::Text { .. })
                     && matches!(sent.expected, Some(ExpectedPaste::OpenClaudeLabel { .. }))
@@ -544,7 +566,7 @@ impl TerminalReplay {
             };
         if let Some(sent) = &mut self.sent_message {
             if provider.is_some() && matches!(line, Some(MessageLine::Text { .. })) {
-                self.unseen_paste = false;
+                self.unseen_paste = None;
             }
             if let Some(label) = label {
                 sent.expected = Some(ExpectedPaste::Exact(label));

@@ -1874,6 +1874,14 @@ impl TerminalReplay {
     }
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
+        // A program status change or a return to the same empty prompt
+        // cannot account for an unseen paste. A report settling its own
+        // submit can, even after the sender hold expired.
+        if acknowledgement == InputAcknowledgement::ProviderReport
+            && self.pending_controller_input.unacknowledged_submit() == Some(SubmittedInput::Prompt)
+        {
+            self.unseen_paste.take_if(|paste| paste.submitted);
+        }
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
         self.forget_taken_message(Instant::now());
         self.turn_origin_acknowledge(acknowledgement);

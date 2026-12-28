@@ -679,7 +679,7 @@ pub struct TerminalReplay {
     // the line. See `left_message`.
     sent_message: Option<left_message::SentMessage>,
     // Outlives the sender hold. A stalled program may still read this paste.
-    unseen_paste: bool,
+    unseen_paste: Option<left_message::UnseenPaste>,
     person_enter: Option<person_enter::PersonEnter>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
@@ -1101,7 +1101,7 @@ impl TerminalReplay {
             pending_controller_input: PendingControllerInput::None,
             submit_note: None,
             sent_message: None,
-            unseen_paste: false,
+            unseen_paste: None,
             person_enter: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
@@ -2448,6 +2448,7 @@ impl TerminalReplay {
         let previous_limit_behind_prompt = self.limit_behind_prompt.clone();
         let previous_agent_runtime_changed_at = self.agent_runtime_changed_at;
         let previous_controller_input = self.pending_controller_input;
+        let previous_unseen_paste = self.unseen_paste;
         let previous_person_enter = self.person_enter.clone();
         let previous_interrupt_requested = self.interrupt_requested;
         let previous_compaction = self.compaction;
@@ -2497,6 +2498,7 @@ impl TerminalReplay {
             self.limit_behind_prompt = previous_limit_behind_prompt;
             self.agent_runtime_changed_at = previous_agent_runtime_changed_at;
             self.pending_controller_input = previous_controller_input;
+            self.unseen_paste = previous_unseen_paste;
             self.person_enter = previous_person_enter;
             self.interrupt_requested = previous_interrupt_requested;
             self.compaction = previous_compaction;
@@ -2757,7 +2759,7 @@ impl TerminalReplay {
             self.program_status.clear();
             self.line_view.agent_exited();
             self.sent_message = None;
-            self.unseen_paste = false;
+            self.unseen_paste = None;
             self.forget_queued_prompts();
             self.turn_origin.clear_current();
         } else if agent_started {
