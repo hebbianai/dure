@@ -104,6 +104,7 @@ async fn agy_chat(model: &str, own_login: bool, failed_at_ms: i64) -> AgyChat {
                 continue_after_reset: true,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )

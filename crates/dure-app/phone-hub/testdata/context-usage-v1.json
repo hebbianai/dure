@@ -1,0 +1,17 @@
+[
+  {"usedTokens": 0, "capacityTokens": 200000, "expected": {"percent": 0, "warning": false, "used": "0", "capacity": "200k"}},
+  {"usedTokens": 24000, "capacityTokens": 200000, "expected": {"percent": 12, "warning": false, "used": "24k", "capacity": "200k"}},
+  {"usedTokens": 124000, "capacityTokens": 200000, "expected": {"percent": 62, "warning": false, "used": "124k", "capacity": "200k"}},
+  {"usedTokens": 159999, "capacityTokens": 200000, "expected": {"percent": 80, "warning": false, "used": "160k", "capacity": "200k"}},
+  {"usedTokens": 160000, "capacityTokens": 200000, "expected": {"percent": 80, "warning": true, "used": "160k", "capacity": "200k"}},
+  {"usedTokens": 170000, "capacityTokens": 200000, "expected": {"percent": 85, "warning": true, "used": "170k", "capacity": "200k"}},
+  {"usedTokens": 200000, "capacityTokens": 200000, "expected": {"percent": 100, "warning": true, "used": "200k", "capacity": "200k"}},
+  {"usedTokens": 201000, "capacityTokens": 200000, "expected": {"percent": 100, "warning": true, "used": "201k", "capacity": "200k"}},
+  {"usedTokens": 999, "capacityTokens": 1500, "expected": {"percent": 67, "warning": false, "used": "999", "capacity": "2k"}},
+  {"usedTokens": 999500, "capacityTokens": 1250000, "expected": {"percent": 80, "warning": false, "used": "1M", "capacity": "1.3M"}},
+  {"usedTokens": 1234567890, "capacityTokens": 1000000000000, "expected": {"percent": 0, "warning": false, "used": "1.23B", "capacity": "1T"}},
+  {"usedTokens": -1, "capacityTokens": 100, "expected": null},
+  {"usedTokens": 1, "capacityTokens": 0, "expected": null},
+  {"usedTokens": 0.1, "capacityTokens": 100, "expected": null},
+  {"usedTokens": "1", "capacityTokens": 100, "expected": null}
+]

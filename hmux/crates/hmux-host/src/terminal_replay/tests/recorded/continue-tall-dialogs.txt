@@ -1,0 +1,20 @@
+╭──────────────────────────────────────╮
+│                                      │
+│  ? Which color?                      │
+│                                      │
+│    ❯ Red with a soft matte finish    │
+│    for interior walls                │
+│      Blue with a soft matte finish   │
+│    for interior walls                │
+│      Green with a soft matte finish  │
+│     for interior walls               │
+│      Yellow with a soft matte        │
+│    finish for interior walls         │
+│      (or start typing for custom     │
+│    answer)                           │
+│                                      │
+│  ↑/↓ navigate, Enter select          │
+│                                      │
+╰──────────────────────────────────────╯
+
+                        ◉ Continue CLI
