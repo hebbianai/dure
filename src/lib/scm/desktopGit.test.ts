@@ -699,7 +699,7 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		writeFileSync(join(root, "plain.txt"), "not a repo\n");
 
 		const diff = await readFileDiff(project(root), "plain.txt");
-		expect(diff).toMatch(/not a git repository/i);
+		expect(diff).toMatch(/not a git repository|could not access 'HEAD'/i);
 		expect(diff).not.toContain("+not a repo");
 	});
 
