@@ -8,7 +8,8 @@
 //! same brief sent again finds it held, and another brief is refused. The
 //! hold lasts until its attempt is over: the brief written, the one attempt
 //! spent another way, the agent gone, or a silent Gemini resume whose
-//! start grace ran out without authority to write. A question still waits.
+//! start grace ran out without authority to write. A question still waits,
+//! and so does Gemini on Windows, where nobody could be told.
 //!
 //! A brief on its way goes before every other write a sender's guard admits
 //! (`input_reserved_for_person`): while one of its writes waits for the start
@@ -89,8 +90,10 @@ impl TerminalReplay {
     ) -> FreshPromptHold {
         match self.held_fresh_prompt {
             // A launcher can have a private state before its first report.
-            // Only a published projection can tell the sender we let go.
+            // Only a published projection can tell the sender we let go. A
+            // Windows launch is never let go in silence (`fresh_prompt_end`).
             None if self.agent_runtime_state().is_none()
+                && !self.launch_requires_editor
                 && (self.launch_provider == Some(AgentProvider::Gemini) || self.is_gemini()) =>
             {
                 FreshPromptHold::Unavailable
@@ -256,7 +259,10 @@ impl TerminalReplay {
         if self.launch_conversation_in_doubt {
             return Some(FreshPromptLetGoReason::WriteFailed);
         }
-        if !self.gemini_launch_identity()
+        // A Windows launch publishes nothing before the agent's own report,
+        // so nobody would learn of the end: the brief waits for the editor.
+        if self.launch_requires_editor
+            || !self.gemini_launch_identity()
             || self.editor_holds_input()
             || self.terminal_dialog_open()
             || self.has_open_provider_prompt()

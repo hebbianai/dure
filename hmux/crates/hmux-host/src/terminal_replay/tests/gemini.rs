@@ -1495,36 +1495,6 @@ fn an_unidentified_launcher_without_hooks_cannot_publish_a_gemini_hold() {
 }
 
 #[test]
-fn a_managed_gemini_launch_cannot_hold_a_brief_until_it_can_publish_the_outcome() {
-    let mut replay =
-        TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap();
-    replay.observe_direct_agent_launch();
-    replay
-        .observe_agent_identity(AgentIdentityObservation::managed_launch(
-            AgentProvider::Gemini,
-        ))
-        .unwrap();
-    replay
-        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
-            AgentRuntimeStateSource::ProcessLifecycle,
-        ))
-        .unwrap();
-    let key = AgentPromptKey::of(ONE.as_bytes());
-    assert!(replay.has_agent_runtime_state());
-    assert!(replay.agent_runtime_state().is_none());
-    assert_eq!(replay.hold_fresh_prompt(key), FreshPromptHold::Unavailable);
-    assert!(!replay.fresh_prompt_on_its_way(Instant::now()));
-
-    replay
-        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
-            AgentRuntimeStateSource::ProviderEvent,
-        ))
-        .unwrap();
-    assert!(replay.agent_runtime_state().is_some());
-    assert_eq!(replay.hold_fresh_prompt(key), FreshPromptHold::Started);
-}
-
-#[test]
 fn a_new_gemini_launch_without_runtime_state_cannot_hold_a_brief() {
     let mut replay = expected_launch();
     let key = AgentPromptKey::of(ONE.as_bytes());
@@ -1700,6 +1670,96 @@ fn the_editor_that_flashes_before_folder_trust_is_not_a_start() {
             AgentPromptAdmission::Pending
         );
     }
+}
+
+// Windows' console repaints the screen itself, 100 columns, and leaves the
+// cursor where it stopped or shows it in the editor.
+fn on_windows(line: &str, cursor: &str) -> Vec<u8> {
+    let (above, below) = ("▄".repeat(100), "▀".repeat(100));
+    format!(
+        "\x1b[?25l\x1b[2J\x1b[10;1H{above}\r\n{line}\x1b[K\r\n{below}\r\n \
+        workspace (/directory)        branch         sandbox           /model            quota\x1b[K\r\n \
+        ~\\a project                   main           no sandbox        Auto          12% used\x1b[K\r\n\x1b[K{cursor}"
+    )
+    .into_bytes()
+}
+
+const PARKED: &str = "\x1b[100C";
+const WINDOWS_HINT: &str = " >   Type your message or @path/to/file";
+
+/// The launcher names Gemini at once, and the Host publishes no state before
+/// a report that never comes there.
+#[test]
+fn a_windows_resume_that_takes_long_keeps_its_brief_until_the_editor_is_there() {
+    let mut replay =
+        TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap();
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(
+            AgentProvider::Gemini,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    seed_resume(&mut replay);
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
+    // The editor stands there for a moment before the history loads.
+    replay
+        .ingest_output_at(&on_windows(WINDOWS_HINT, PARKED), start)
+        .unwrap();
+    replay
+        .ingest_output_at(b"\x1b[?25l\x1b[2J\x1b[3;1H Resuming session...", start)
+        .unwrap();
+    assert_eq!(
+        replay.hold_fresh_prompt_at(AgentPromptKey::of(ONE.as_bytes()), start - LATER * 2),
+        FreshPromptHold::Started
+    );
+    replay.follow_startup_editor(start + LATER);
+    assert!(replay.agent_runtime_state().is_none());
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    assert!(!replay.fresh_prompt_attempt_over(&target));
+
+    let back = start + LATER;
+    replay
+        .ingest_output_at(&on_windows(WINDOWS_HINT, PARKED), back)
+        .unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.follow_startup_editor(back + Duration::from_secs(1));
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    submit(&mut replay, SubmitWrite::Brief, ONE);
+    draws(&mut replay, &on_windows(&format!(" > {ONE}"), PARKED));
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Refused
+    );
+}
+
+#[test]
+fn the_editor_above_the_footer_is_read_wherever_windows_leaves_the_cursor() {
+    for (at_empty, at_text) in [
+        (PARKED, PARKED),
+        ("\x1b[11;4H\x1b[?25h", "\x1b[11;20H\x1b[?25h"),
+    ] {
+        let mut replay = ready("gemini");
+        draws(&mut replay, &on_windows(WINDOWS_HINT, at_empty));
+        assert!(replay.at_available_gemini_editor(), "{at_empty:?}");
+        submit(&mut replay, SubmitWrite::Admitted, ONE);
+        draws(&mut replay, &on_windows(&format!(" > {ONE}"), at_text));
+        assert!(!replay.at_available_gemini_editor());
+        assert!(replay.claim_resubmit(Instant::now() + LATER), "{at_text:?}");
+    }
+    // A shell's cursor below what Gemini left on the screen.
+    let mut replay = ready("gemini");
+    draws(
+        &mut replay,
+        &on_windows(WINDOWS_HINT, "\x1b[15;3H\x1b[?25h"),
+    );
+    assert!(!replay.at_available_gemini_editor());
 }
 
 #[test]
