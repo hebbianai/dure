@@ -281,7 +281,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "gemini",
         executable: "gemini",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
+        // Gemini CLI 0.74.1 can submit --prompt-interactive before --resume
+        // installs the history. Leave a resumed brief for the interactive editor.
+        prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt-interactive")),
         default_arguments: &[],
         auto_edit_arguments: Some(&["--approval-mode=auto_edit"]),
         plan_arguments: None,

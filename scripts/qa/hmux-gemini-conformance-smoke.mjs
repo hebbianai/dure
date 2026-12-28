@@ -203,6 +203,7 @@ try {
     }
     const plan = plans[name] ?? plans[name === "tool_error" ? "yolo" : "initial"];
     assert.equal(plan.executable, "gemini");
+    assert.equal(plan.brief, name === "resume", "only a resume must defer its prompt to the Host");
     active = { name, eventOffset: readEvents().length,
       editPath: path.join(workspace, `${name}-edit.txt`), shellPath: path.join(workspace, `${name}-shell.txt`),
       shellStartedPath: path.join(workspace, `${name}-shell-started`),
@@ -218,6 +219,7 @@ try {
     }
     evidence.cases.push(active);
     if (name === "resume") {
+      assert.deepEqual(active.arguments, ["--model", plan.model, "--resume", original.session_id]);
       // Gemini finds the UUID in the header. Force the old and temporary
       // names apart even when both launches fall in the same minute.
       const originalPath = original.transcript_path;
@@ -232,6 +234,7 @@ try {
       schema: "hmux-managed-create-v1", schemaVersion: 1,
       idempotencyKey: `native-gemini-${name}`, sessionId: `native-gemini-${name}`,
       workspaceId: "native-gemini-workspace", providerId: "gemini",
+      conversationIdentity: name === "resume" ? { providerId: "gemini", conversationId: original.session_id } : undefined,
       permissionMode: ["yolo", "tool_error"].includes(name) ? "bypass_approvals" : "default",
       providerCwd: workspace, initialRows: 40, initialColumns: 100,
       command: ["python3", path.join(repository, "scripts/qa/fixtures/native-provider-input-bridge.py"),
@@ -331,7 +334,7 @@ try {
       }));
       continue;
     }
-    if (name === "repeat") {
+    if (name === "repeat" || plan.brief) {
       const sent = await command([...input, "--text", plan.prompt, "--fresh-agent-prompt-ms", "15000"]);
       active.launchReceipt = sent.receipt;
       assert.equal(sent.receipt.state, "written_to_pty");
@@ -455,7 +458,12 @@ try {
       const history = JSON.stringify(requests[0].body.contents);
       assert(history.includes("DURE_GEMINI_INITIAL"), "resumed model request needs original history");
       assert(!history.includes("DURE_GEMINI_DECOY"), "newer decoy history must not leak into exact resume");
+      const messages = requests[0].body.contents.flatMap(({ parts }) => parts.map(({ text }) => text))
+        .filter((text) => text?.startsWith("DURE_GEMINI_"));
+      assert.deepEqual(messages, [plans.initial.prompt, "DURE_GEMINI_OK_initial", plan.prompt],
+        "the complete original turn must precede the brief");
       assert(active.transcript.includes("DURE_GEMINI_RESUME"));
+      assert(active.transcript.includes("DURE_GEMINI_OK_resume"));
     }
     if (name === "repeat") {
       const expected = [plan.prompt];
