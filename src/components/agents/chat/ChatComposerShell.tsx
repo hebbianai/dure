@@ -26,6 +26,8 @@ type ChatComposerInputProps = Omit<
 > & {
 	value: string;
 	onValueChange(value: string): void;
+	/** For pickers editing the stored text, without the speech overlay. */
+	onDraftCaret?(at: number, speechBefore: number): void;
 	/** Runs before the shell's own keys; `preventDefault()` claims the key
 	 * (a command palette taking Enter, arrows or Escape). */
 	onKeyDown?(event: KeyboardEvent<HTMLTextAreaElement>): void;
@@ -96,11 +98,11 @@ export function ChatComposerShell({
 	/** The box alone in a window of its own, with no chat around it. */
 	floating?: boolean;
 }) {
-	const { value, onValueChange, onKeyDown, ...textarea } = input;
+	const { value, onValueChange, onDraftCaret, onKeyDown, ...textarea } = input;
 	const Place = floating ? Fragment : ChatComposerPlace;
 	const locked = Boolean(textarea.disabled || textarea.readOnly);
 	const { ref, ...field } = textarea;
-	const draft = useDictatedDraft({ value, onValueChange, onSubmit, holdSubmit, locked, inputRef: ref });
+	const draft = useDictatedDraft({ value, onValueChange, onDraftCaret, onSubmit, holdSubmit, locked, inputRef: ref });
 	const { dictation } = draft;
 	const mirror = useRef<HTMLDivElement>(null);
 	const preview = draft.parts?.some((p) => p.kind === "provisional");
@@ -165,6 +167,10 @@ export function ChatComposerShell({
 								placeholder={t("agents.chat.composerPlaceholder")}
 								aria-label={t("agents.chat.composerLabel")}
 								{...field}
+								onSelect={(event) => {
+									draft.reportCaret();
+									field.onSelect?.(event);
+								}}
 								onCompositionStart={(event) => {
 									draft.setComposing(true);
 									field.onCompositionStart?.(event);

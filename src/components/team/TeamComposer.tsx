@@ -104,6 +104,7 @@ export function MessageComposer({
 	const setNotice = (said: TeamNotice | undefined) => changeDraft({ notice: said });
 	useEffect(() => () => leave(here), [leave, here]);
 	const [caret, setCaret] = useState(0);
+	const speechBefore = useRef(0);
 	const [composing, setComposing] = useState(false);
 	// A field that came back starts at its first letter: the person goes on
 	// where the words end. A click says where itself, after this. Each field
@@ -114,7 +115,7 @@ export function MessageComposer({
 		entered.current = input;
 		const end = input.value.length;
 		input.setSelectionRange(end, end);
-		setCaret(end);
+		setCaret(end - speechBefore.current);
 	};
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -129,7 +130,8 @@ export function MessageComposer({
 		const at = pendingCaret.current;
 		if (at === null || !inputRef.current) return;
 		pendingCaret.current = null;
-		inputRef.current.setSelectionRange(at, at);
+		const visible = at + speechBefore.current;
+		inputRef.current.setSelectionRange(visible, visible);
 		setCaret(at);
 	});
 
@@ -443,22 +445,21 @@ export function MessageComposer({
 				"aria-busy": sending || undefined,
 				onValueChange: (value) => {
 					setDraft(value);
-					setCaret(inputRef.current?.selectionStart ?? value.length);
 					activePalette.restart();
 				},
 				onFocus: (event) => enter(event.currentTarget),
-				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
-				onCompositionStart: () => setComposing(true),
-				onCompositionEnd: (event) => {
-					setComposing(false);
-					setCaret(event.currentTarget.selectionStart);
+				onDraftCaret: (at, spoken) => {
+					speechBefore.current = spoken;
+					setCaret(at);
 				},
+				onCompositionStart: () => setComposing(true),
+				onCompositionEnd: () => setComposing(false),
 				onKeyDown: (event) => {
 					activePalette.onKeyDown(event);
 					if (event.defaultPrevented || event.nativeEvent.isComposing || !replies || !snapshot || !conversation) return;
 					// As chat apps do: Up in an empty box picks the newest message,
 					// and Esc lets the quote go.
-					if (event.key === "ArrowUp" && !draft && !answers) {
+					if (event.key === "ArrowUp" && !event.currentTarget.value && !answers) {
 						const newest = newestToAnswer(snapshot.messages.get(conversation));
 						if (newest === undefined) return;
 						event.preventDefault();
@@ -502,7 +503,7 @@ export function MessageComposer({
 							onClick={() => {
 								const input = inputRef.current;
 								input?.focus();
-								const at = input?.selectionStart ?? draft.length;
+								const at = input ? input.selectionStart - speechBefore.current : draft.length;
 								const before = draft.slice(0, at);
 								const insert = before && !/\s$/.test(before) ? " @" : "@";
 								setDraft(before + insert + draft.slice(at));

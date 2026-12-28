@@ -16,10 +16,11 @@ import { noteUserInput } from "@/lib/scheduling/interactionSignals";
 /** Until Stop, the caller's saved draft contains only the person's edits.
  * The field also shows the current recording, which Escape can still undo. */
 export function useDictatedDraft({
-	value, onValueChange, onSubmit, holdSubmit, locked, inputRef,
+	value, onValueChange, onDraftCaret, onSubmit, holdSubmit, locked, inputRef,
 }: {
 	value: string;
 	onValueChange(value: string): void;
+	onDraftCaret?(at: number, speechBefore: number): void;
 	onSubmit(): void;
 	holdSubmit?(): ((ok: boolean) => void) | undefined;
 	locked: boolean;
@@ -51,6 +52,12 @@ export function useDictatedDraft({
 		start: field.current?.selectionStart ?? value.length,
 		end: field.current?.selectionEnd ?? value.length,
 	});
+	const reportCaret = () => {
+		if (!onDraftCaret) return;
+		const current = selection();
+		const at = draft ? discardDictation(draft, current).start : current.start;
+		onDraftCaret(at, current.start - at);
+	};
 	const update = (words: DictationWords, final: boolean) => {
 		const next = followDictation(draft ?? typedDraft(value), words, selection());
 		const text = draftText(next.draft.parts);
@@ -73,6 +80,7 @@ export function useDictatedDraft({
 			field.current?.setSelectionRange(range.start, range.end);
 			restore.current = null;
 		}
+		reportCaret();
 		// Submit through the latest caller, after it has the final draft and
 		// can apply its usual attachment, readiness and duplicate-send checks.
 		if (send && send !== "requested") {
@@ -107,6 +115,7 @@ export function useDictatedDraft({
 
 	return {
 		field,
+		reportCaret,
 		dictation,
 		announcement,
 		parts: draft?.parts,
