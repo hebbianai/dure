@@ -70,6 +70,7 @@ import {
 	type BackendRemovalRun,
 	forgetNotBegunRemoval,
 	mayFinishByItself,
+	shownBackendRemoval,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
@@ -512,7 +513,9 @@ function BackendRow({
 	// A backend being checked anew has no release to show yet.
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
-	const latest = useBackendRemovalStore((state) => state.runs[backend.profileId]);
+	const latest = useBackendRemovalStore((state) =>
+		shownBackendRemoval(backend, state.runs[backend.profileId]),
+	);
 	// A backend that goes on after a removal has its own words again.
 	const removal = latest?.phase === "kept" ? undefined : latest;
 	const step = removal

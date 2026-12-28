@@ -23,6 +23,7 @@ import {
 	useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { sameSshAddress } from "@/lib/ssh/sshAddress";
 
 /** Why a backend can't be removed as things stand. */
 export type BackendRemovalRefusal =
@@ -145,6 +146,7 @@ export type BackendRemovalRun =
 	  }
 	| ({
 			readonly phase: "done";
+			readonly remote?: BackendStatus["remote"];
 			/** The registered Host it was the backend of, whose row says it once its
 			 * own is gone. */
 			readonly hostId: string | undefined;
@@ -167,6 +169,16 @@ export type BackendRemovalRun =
 	  }
 	/** It stopped, and the backend goes on: what it still lacks. */
 	| { readonly phase: "kept"; readonly lost: readonly RemovalLoss[] };
+
+/** The profile ID can be reused while the old server is being removed. */
+export function shownBackendRemoval(
+	{ remote }: BackendStatus,
+	run: BackendRemovalRun | undefined,
+): BackendRemovalRun | undefined {
+	if (run?.phase === "done" && run.remote && remote && !sameSshAddress(run.remote, remote))
+		return undefined;
+	return run;
+}
 
 /** A try that removed nothing and changed nothing. */
 interface RemovalNotBegunNote {
@@ -397,9 +409,10 @@ async function remove(
 	const at = (stage: BackendRemovalStage | null) =>
 		put("runs", profileId, { phase: "running", stage, lost: lostBefore });
 	put("notBegun", profileId, null);
-	const wasGone =
-		kindIn(useBackendCompatibilityStore.getState().backends, profileId) ===
-		"gone";
+	const backend = useBackendCompatibilityStore.getState().backends.find(
+		(candidate) => candidate.profileId === profileId,
+	);
+	const wasGone = backend?.kind === "gone";
 	at(null);
 	const outcome = await removeDureBackend(profileId, plan.token, (stage) => {
 		if (ended) return;
@@ -411,6 +424,7 @@ async function remove(
 		const { kind: _done, ...kept } = outcome;
 		put("runs", profileId, {
 			phase: "done",
+			...(backend?.remote && { remote: backend.remote }),
 			hostId,
 			maybeUntoldPhones: [],
 			...kept,

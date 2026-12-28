@@ -1429,6 +1429,30 @@ describe("BackendsPage with SSH Hosts", () => {
 			expect(shown.result.current).toBe(false);
 		});
 
+		it("shows the new server when a profile is reassigned during removal", async () => {
+			await showRead([pinned()], [{ ...linked, remote: build }], [build, gpu]);
+			const { end } = await removeIt();
+			await end({
+				kind: "done",
+				keptPath: null,
+				untoldPhones: [],
+				stays: NOTHING_STAYS,
+				profilesLeft: ["build"],
+			});
+			catalog.read.mockResolvedValue([
+				testDureBackendProfile("build", "ssh", {
+					target: { source: "ssh", hostId: "build", appHostId: gpu.id, remote: gpu },
+				}),
+			]);
+			await act(async () => {
+				useBackendCompatibilityStore.setState({ backends: [{ ...linked, remote: gpu }] });
+			});
+			const said = row("build")?.textContent;
+			expect(said).toContain("GPU");
+			expect(said).not.toContain("The backend is removed");
+			expect(said).toContain("Up to date");
+		});
+
 		it("offers to forget a profile that its removal couldn't take out, and says when that fails too", async () => {
 			await showRead([pinned()], [linked], [build]);
 			const { end } = await removeIt();
