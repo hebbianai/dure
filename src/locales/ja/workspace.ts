@@ -53,6 +53,7 @@ export const workspace: Record<string, string> = {
 	"workspace.paneMenu.hideHint": "Spaces に保持",
 	"workspace.externalOpen.failed": "ワークスペースを開けませんでした: {error}",
 	"workspace.popout.returnHint": "pane を元の位置に戻してウィンドウを閉じる",
+	"workspace.popout.returnPanesToSpace": "pane {count} 個を {space} に戻す",
 	"workspace.agentWindow.viewSession": "{provider} セッションを大きなウィンドウで表示",
 	"workspace.externalOpen.opened": "{target} でワークスペースを開きました",
 	"workspace.externalOpen.fileOpened": "{target} でファイルを開きました",

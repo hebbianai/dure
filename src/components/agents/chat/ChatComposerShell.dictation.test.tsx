@@ -7,6 +7,7 @@ import { t } from "@/lib/i18n";
 
 const ipc = vi.hoisted(() => ({
 	recording: null as number | null,
+	ended: null as "full" | "gone" | null,
 	calls: [] as string[],
 	/** What the reading waits for. */
 	read: Promise.resolve(),
@@ -21,7 +22,7 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		downloadFailure: null,
 		recording: ipc.recording,
 		level: 0.3,
-		ended: null,
+		ended: ipc.ended,
 	}),
 	dictationModelDownload: async () => undefined,
 	dictationStart: async (turn: number) => {
@@ -64,6 +65,7 @@ describe("the composer's microphone", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		ipc.recording = null;
+		ipc.ended = null;
 		ipc.calls = [];
 		ipc.read = Promise.resolve();
 	});
@@ -146,6 +148,21 @@ describe("the composer's microphone", () => {
 		expect(ipc.calls).toEqual(["start", "cancel"]);
 		expect(own).not.toHaveBeenCalled();
 		expect(draft().value).toBe("keep");
+		expect(microphone()?.getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("puts what was heard before a real stop into the message box", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		fireEvent.change(draft(), { target: { value: "먼저" } });
+		fireEvent.click(microphone() as HTMLButtonElement);
+		await settle();
+		ipc.ended = "gone";
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(150);
+		});
+		expect(ipc.calls).toEqual(["start", "finish"]);
+		expect(draft().value).toBe("먼저 테스트 돌려줘");
 		expect(microphone()?.getAttribute("aria-pressed")).toBe("false");
 	});
 

@@ -74,6 +74,12 @@ const paneHealthHover = {
     )),
 };
 
+const settingsStorage = {
+  page: "scripts/qa/settings-storage.fixture.html",
+  scenes: ["en", "ko", "fr"].flatMap((lang) =>
+    ["rows", "confirm-one", "confirm-many", "result"].map((state) => `${state}-${lang}`)),
+};
+
 /**
  * The pages a capture can show. `app` is the whole app over the canned
  * backend; the others are QA browser fixtures that render their components
@@ -147,7 +153,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
-    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "changed-windows", "missing", "mode", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
   },
   "pane-health-hover": {
@@ -293,6 +299,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",
     viewport: { width: 1440, height: 900 },
     about: "An agent pane's toolbar, a form selector and the chat composer",
+  },
+  "settings-storage": {
+    ...settingsStorage,
+    viewport: { width: 760, height: 760 },
+    about: "Settings → Storage worktrees with ignored files: rows, single and scrolling multi-worktree confirmations, and post-removal result line in English, Korean and French",
   },
   "project-move": {
     page: "scripts/qa/project-move.fixture.html",

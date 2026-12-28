@@ -154,13 +154,18 @@ function sceneFacts() {
 				header.querySelectorAll("p"),
 				(p) => p.textContent,
 			);
-			const button = Array.from(header.querySelectorAll("button")).find(
+			const actionButtons = Array.from(header.querySelectorAll("button")).filter(
 				(candidate) => !candidate.hasAttribute("aria-label"),
 			);
+			const ignoredButton = actionButtons.find((candidate) =>
+				candidate.textContent?.includes("with ignored"),
+			);
+			const button = actionButtons.find((candidate) => candidate !== ignoredButton);
 			return {
 				name,
 				status,
 				button: button?.textContent ?? null,
+				ignoredButton: ignoredButton?.textContent ?? null,
 				headerInView: inView(header),
 				divider: Array.from(block.querySelectorAll("div")).some(
 					(line) =>
@@ -198,6 +203,10 @@ function sceneFacts() {
 			dirty: t("settings.storage.worktrees.hold.dirty"),
 			locked: t("settings.storage.worktrees.hold.locked"),
 			containsCheckout: t("settings.storage.worktrees.hold.containsCheckout"),
+			ignoredFiles: t("settings.storage.worktrees.hold.ignoredFilesMore", {
+				files: ".env, output/",
+				count: 2,
+			}),
 			notCreated: t("settings.storage.worktrees.notCreated"),
 		},
 		tokens: {

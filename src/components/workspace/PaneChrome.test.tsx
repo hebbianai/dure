@@ -152,6 +152,8 @@ vi.mock("@/lib/workspace/dock/terminalOpen", async (importOriginal) => ({
   openTerminalPanel: paneSplitMocks.openTerminalPanel,
 }));
 
+import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
+import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 import { PaneChrome } from "@/components/workspace/PaneChrome";
 import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
 import { PaneRehostBoundary } from "@/components/workspace/PaneRehostBoundary";
@@ -2806,4 +2808,132 @@ it("projects Host progress attention without changing lifecycle or taking focus"
   expect(screen.queryByText(t("agents.progress.unconfirmed"))).toBeNull();
   expect(document.activeElement).toBe(focused);
   expect(useStore.getState().sessionAgentRuntimeState[sessionId].activity).toBe("working");
+});
+
+describe("popout Return action in pane header", () => {
+  it("shows Return in pane actions only when the workspace provides a popout return handler", async () => {
+    const props = paneProps("term:popout", { cwd: "/repo" }, "terminal");
+    const onReturn = vi.fn();
+    const roleStore = new TerminalPresentationRoleStore();
+
+    const { rerender } = render(<PaneChrome {...props} />);
+    expect(
+      screen.queryByRole("button", { name: t("workspace.popout.returnAction") }),
+    ).toBeNull();
+
+    const parentPointerDown = vi.fn();
+    const parentClick = vi.fn();
+    rerender(
+      <WorkspaceRuntimeProvider
+        desktopId="popout-1"
+        active
+        presentationRoleStore={roleStore}
+        commitLayout={() => true}
+        returnPopoutWindow={onReturn}
+      >
+        <div onPointerDown={parentPointerDown} onClick={parentClick}>
+          <PaneChrome {...props} />
+        </div>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    const button = screen.getByRole("button", {
+      name: t("workspace.popout.returnAction"),
+    });
+    expect(await hoverHint(button)).toBe(t("workspace.popout.returnHint"));
+
+    fireEvent.pointerDown(button);
+    fireEvent.click(button);
+
+    expect(onReturn).toHaveBeenCalledOnce();
+    expect(parentPointerDown).not.toHaveBeenCalled();
+    expect(parentClick).not.toHaveBeenCalled();
+  });
+
+  it("shows one Return per popout window in the top-left pane and names the count and target Space when split", async () => {
+    const previousDesktopId = workspaceRuntimeMocks.desktopId;
+    workspaceRuntimeMocks.desktopId = "popout-1";
+    useStore.setState({
+      spaces: [
+        { id: "main-1", name: "Main" },
+        { id: "popout-1", name: "cmd.exe", kind: "popout", originSpaceId: "main-1" },
+      ],
+    });
+    const onReturn = vi.fn();
+    const roleStore = new TerminalPresentationRoleStore();
+    let dock!: DockviewApi;
+
+    try {
+      render(
+        <WorkspaceRuntimeProvider
+          desktopId="popout-1"
+          active
+          presentationRoleStore={roleStore}
+          commitLayout={() => true}
+          returnPopoutWindow={onReturn}
+        >
+          <DockviewReact
+            components={{ content: () => null }}
+            defaultTabComponent={PaneChrome}
+            onReady={({ api }) => {
+              dock = api;
+            }}
+          />
+        </WorkspaceRuntimeProvider>,
+      );
+
+      act(() => {
+        dock.layout(900, 600);
+        dock.addPanel({ id: "term:first", component: "content" });
+        dock.addPanel({
+          id: "term:second",
+          component: "content",
+          position: { referencePanel: "term:first", direction: "right" },
+        });
+      });
+
+      const first = dock.getPanel("term:first")!;
+      const second = dock.getPanel("term:second")!;
+
+      const firstReturn = within(first.group.element).getByRole("button", {
+        name: t("workspace.popout.returnAction"),
+      });
+      expect(
+        within(second.group.element).queryByRole("button", {
+          name: t("workspace.popout.returnAction"),
+        }),
+      ).toBeNull();
+      expect(await hoverHint(firstReturn)).toBe(
+        t("workspace.popout.returnPanesToSpace", { count: 2, space: "Main" }),
+      );
+
+      // Maximizing the second pane moves the window's single Return onto it.
+      act(() => {
+        second.api.maximize();
+      });
+      const maximizedReturn = within(second.group.element).getByRole("button", {
+        name: t("workspace.popout.returnAction"),
+      });
+      expect(
+        within(first.group.element).queryByRole("button", {
+          name: t("workspace.popout.returnAction"),
+        }),
+      ).toBeNull();
+      expect(await hoverHint(maximizedReturn)).toBe(
+        t("workspace.popout.returnPanesToSpace", { count: 2, space: "Main" }),
+      );
+
+      // Restoring and closing the second pane reverts to the single-pane tooltip.
+      act(() => {
+        dock.exitMaximizedGroup();
+        second.api.close();
+      });
+      const singleReturn = within(first.group.element).getByRole("button", {
+        name: t("workspace.popout.returnAction"),
+      });
+      expect(await hoverHint(singleReturn)).toBe(t("workspace.popout.returnHint"));
+    } finally {
+      workspaceRuntimeMocks.desktopId = previousDesktopId;
+    }
+  });
 });

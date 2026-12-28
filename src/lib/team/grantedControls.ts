@@ -2,7 +2,7 @@
 // grants the reader in the conversation (`Query::Granted`), and among them
 // only those that fit the message. Action names are the core's
 // (`crates/dure-app/team/src/names.rs`).
-import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
+import { isSecretAsk, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
 
 const ACTION = {
 	post: "message.post",
@@ -78,6 +78,7 @@ export function messageControls(
 			live &&
 			!inThread &&
 			message.threadRoot === undefined &&
+			!isSecretAsk(message) &&
 			place.answers === true &&
 			!place.closed &&
 			granted.includes(ACTION.post),
