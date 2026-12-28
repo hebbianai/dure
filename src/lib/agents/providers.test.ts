@@ -626,3 +626,12 @@ it("resumes Oh My Pi by full session ID", () => {
     "conversation_resume_identity_invalid",
   );
 });
+
+it("resumes a complete legacy Oh My Pi snowflake and refuses prefixes and paths", () => {
+  const resume = (convId: string) => providerRunCmd("oh-my-pi", { convId });
+  const id = "15c6e93bd08a03fc";
+  expect(resume(id)).toMatch(/ --resume 15c6e93bd08a03fc$/);
+  for (const invalid of [id.slice(0, 15), id + "0", id.toUpperCase(), `sessions/${id}.jsonl`]) {
+    expect(() => resume(invalid)).toThrow("conversation_resume_identity_invalid");
+  }
+});

@@ -78,6 +78,7 @@ enum ExactIdentity {
     Any,
     Uuid,
     UuidOrUlid,
+    UuidOrSnowflake,
 }
 
 impl ExactIdentity {
@@ -86,6 +87,13 @@ impl ExactIdentity {
             && match self {
                 Self::Any => true,
                 Self::Uuid => exact_uuid_identity(value),
+                Self::UuidOrSnowflake => {
+                    exact_uuid_identity(value)
+                        || (value.len() == 16
+                            && value
+                                .bytes()
+                                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                }
                 Self::UuidOrUlid => exact_uuid_identity(value) || exact_ulid_identity(value),
             }
     }
@@ -605,7 +613,8 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
         // --resume also accepts a prefix or a transcript path.
-        exact_identity: ExactIdentity::Uuid,
+        // Older versions wrote Snowflake.next() as 16 lowercase hex digits.
+        exact_identity: ExactIdentity::UuidOrSnowflake,
         accepts_input_while_working: false,
         launch_features: &[],
     },
@@ -1018,7 +1027,9 @@ fn fork_arguments(
     // against prefix matching on resume and does not apply to forks.
     let identity = match adapter.exact_identity {
         ExactIdentity::Uuid => ExactIdentity::Uuid,
-        ExactIdentity::Any | ExactIdentity::UuidOrUlid => ExactIdentity::Any,
+        ExactIdentity::Any | ExactIdentity::UuidOrUlid | ExactIdentity::UuidOrSnowflake => {
+            ExactIdentity::Any
+        }
     };
     if !identity.accepts(source) || conversation.is_some_and(|id| !identity.accepts(id)) {
         return Err(failure("conversation_resume_identity_invalid"));

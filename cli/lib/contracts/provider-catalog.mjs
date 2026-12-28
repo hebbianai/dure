@@ -451,7 +451,7 @@ export const PROVIDERS = {
   "oh-my-pi": {
     label: "Oh My Pi",
     cmd: "omp",
-    resumeIdPattern: /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i,
+    resumeIdPattern: /^(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-f]{16})$/,
     resumeId: (id) => `omp --resume ${id}`,
     modelFlag: "--model",
     credentialFiles: [],

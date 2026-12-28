@@ -705,3 +705,35 @@ fn continue_does_not_use_a_hub_package_as_a_model_override() {
     .unwrap_err();
     assert_eq!(error.as_str(), "model_selection_unsupported");
 }
+
+#[test]
+fn oh_my_pi_accepts_a_complete_legacy_snowflake_but_not_a_prefix_or_path() {
+    let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+    let resume = |id| {
+        native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Exact(id),
+            None,
+        )
+    };
+    let id = "15c6e93bd08a03fc";
+    let plan = resume(id).unwrap().unwrap();
+    assert!(
+        plan.arguments
+            .ends_with(&["--resume".to_owned(), id.to_owned()])
+    );
+    for invalid in [
+        &id[..15],
+        "15c6e93bd08a03fc0",
+        "15C6E93BD08A03FC",
+        "sessions/15c6e93bd08a03fc.jsonl",
+    ] {
+        assert_eq!(
+            resume(invalid).unwrap_err().as_str(),
+            "conversation_resume_identity_invalid"
+        );
+    }
+}
