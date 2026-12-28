@@ -1875,7 +1875,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   let runInterface, executionProfile, place;
   try {
-    executionProfile = opts.whenRoom && providerId === "auto" ? undefined : await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
+    executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
     if (!legacySpawn && !opts.whenRoom && !handOff && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.

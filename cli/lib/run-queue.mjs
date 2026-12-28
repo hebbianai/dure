@@ -4,7 +4,7 @@
 
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
-import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, startRequest } from "./agent-start-query.mjs";
+import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, queuedAutoProviderProblem, startRequest } from "./agent-start-query.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
@@ -125,7 +125,19 @@ export async function enqueueAgentRun({
   const refusal = unsupportedError(backend, "queue a start for when there is room");
   if (refusal) return { ...base, ok: false, error: refusal };
 
-  if (runtime === "chat" && providerId !== "auto" && PROVIDERS[providerId] && !PROVIDERS[providerId].structuredChat) {
+  const autoProblem = queuedAutoProviderProblem(providerId);
+  if (autoProblem) {
+    return {
+      ...base,
+      ok: false,
+      error: {
+        code: "agent_spawn_request_invalid",
+        message: autoProblem,
+      },
+    };
+  }
+
+  if (runtime === "chat" && PROVIDERS[providerId] && !PROVIDERS[providerId].structuredChat) {
     return {
       ...base,
       ok: false,
@@ -145,8 +157,7 @@ export async function enqueueAgentRun({
   const unattended = nobodyThere &&
     backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
   const fixedAccount = !appSelected || noRecovery;
-  const isAuto = providerId === "auto";
-  const accountChoice = !isAuto && executionProfile ? (fixedAccount ? "fixed" : "automatic") : undefined;
+  const accountChoice = executionProfile ? (fixedAccount ? "fixed" : "automatic") : undefined;
 
   const parentFields = spawnParentRequestFields(parent, true);
   if (parentFields.parentClient) {
@@ -175,7 +186,7 @@ export async function enqueueAgentRun({
     ...(permissionOverride === undefined ? {} : { permissionOverride }),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
-    ...(!isAuto && executionProfile ? { executionProfile } : {}),
+    ...(executionProfile ? { executionProfile } : {}),
     ...(effectiveInteractionPreference === undefined ? {} : { interactionPreference: effectiveInteractionPreference }),
     ...(setupCommand === undefined ? {} : { setupCommand }),
     ...(sendDelivery === undefined ? {} : { sendDelivery }),

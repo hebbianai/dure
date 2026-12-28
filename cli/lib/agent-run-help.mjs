@@ -145,7 +145,7 @@ finished turns and the stop of a resting child) or none. all and attention need 
 dure runs notify CHILD MODE changes it later.
 --when-room puts the start in the target backend's waiting line and returns immediately
 with its position and wait reason. It starts automatically with the chosen permissions,
-account and model once this computer and an allowed login have room. Manage queued work
+account and model once this computer and its login have room. Manage queued work
 with dure runs queue [list|start|up|remove|limit].
 --ephemeral opts the Agent into automatic cleanup once all observed PRs for it merge and it is
 idle past the grace period (default 30m); workspaces, worktrees and conversation history are kept.

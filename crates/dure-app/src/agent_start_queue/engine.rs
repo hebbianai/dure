@@ -150,6 +150,7 @@ pub trait AgentStartQueueStore: Send + Sync {
 }
 
 pub const AGENT_START_QUEUE_CAPABILITY: &str = "agent_spawn.queue.v1";
+pub const AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY: &str = "agent_spawn.provider_choice.v1";
 pub const AGENT_START_QUEUE_ENQUEUE_OPERATION: &str = "agent_spawn.queue.enqueue";
 pub const AGENT_START_QUEUE_LIST_OPERATION: &str = "agent_spawn.queue.list";
 pub const AGENT_START_QUEUE_GET_OPERATION: &str = "agent_spawn.queue.get";
@@ -1253,6 +1254,17 @@ pub async fn invoke_agent_start_queue<H: QueuedStartHost>(
     if !required_capabilities
         .iter()
         .any(|cap| cap == AGENT_START_QUEUE_CAPABILITY)
+    {
+        return Err(host.map_error(QueueError::CapabilityRequired));
+    }
+    // Mirror `agent_start::supported`: provider Auto stays gated on
+    // `agent_spawn.provider_choice.v1` (#4605) so CLI/Work callers cannot open
+    // it through the queue ahead of general run.
+    if operation == AGENT_START_QUEUE_ENQUEUE_OPERATION
+        && body["start"]["providerId"] == "auto"
+        && !required_capabilities
+            .iter()
+            .any(|cap| cap == AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY)
     {
         return Err(host.map_error(QueueError::CapabilityRequired));
     }

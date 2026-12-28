@@ -24,6 +24,13 @@ export function cloudTask(task, push) {
   return push ? `${task}\n\n${PUSH_WORDS[[...push][0]]}` : task;
 }
 
+/** Provider Auto stays gated behind #4605 until signed-in measurements land. */
+export function queuedAutoProviderProblem(providerId) {
+  if (providerId === "auto") {
+    return "Pass an explicit --provider with --when-room (for example, --provider claude or --provider codex).";
+  }
+}
+
 export function cloudRunProblem(providerId, opts) {
   if (opts.here && (opts.cloud || opts.cloudIfPossible)) return "Pass --here or a cloud option, not both.";
   if (opts.whenRoom && (opts.cloud || opts.cloudIfPossible)) {
@@ -35,8 +42,9 @@ export function cloudRunProblem(providerId, opts) {
   if (opts.whenRoom && opts.handOff) {
     return "Pass --hand-off without --when-room; hand-off starts immediately.";
   }
-  if (opts.whenRoom && providerId === "auto" && opts.account !== undefined) {
-    return "Omit --account with --provider auto; Dure picks the login when room opens.";
+  if (opts.whenRoom) {
+    const autoProblem = queuedAutoProviderProblem(providerId);
+    if (autoProblem) return autoProblem;
   }
   if (opts.cloudIfPossible) {
     if (opts.cloud) return "Pass --cloud or --cloud-if-possible, not both.";

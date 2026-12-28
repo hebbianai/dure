@@ -6,6 +6,7 @@ use crate::provider_credential_profile::{
 };
 use crate::provider_login_observation::{ProviderLoginObservationV1, StoredLoginV1};
 use dure_app::{
+    AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY as PROVIDER_CHOICE_CAPABILITY,
     AGENT_START_QUEUE_CAPABILITY as CAPABILITY,
     AGENT_START_QUEUE_ENQUEUE_OPERATION as ENQUEUE_OPERATION,
     AGENT_START_QUEUE_GET_OPERATION as GET_OPERATION,
@@ -97,17 +98,26 @@ fn queue_request(
     }
 }
 
-async fn call(
+async fn call_with_caps(
     state: &ServiceState,
     operation: &str,
     body: Value,
+    required_capabilities: Vec<String>,
 ) -> Result<Value, BackendDispatchError> {
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
     };
-    let request = queue_request(state, operation, body, vec![CAPABILITY.into()]);
+    let request = queue_request(state, operation, body, required_capabilities);
     agent_start_queue::invoke(state, &authority, &request).await
+}
+
+async fn call(
+    state: &ServiceState,
+    operation: &str,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
+    call_with_caps(state, operation, body, vec![CAPABILITY.into()]).await
 }
 
 fn start_body(key: &str, provider: &str, note: &str) -> Value {
@@ -684,6 +694,30 @@ async fn capability_is_required_and_dispatch_routes_queue_operations() {
     .await
     .unwrap();
     assert_eq!(ok["items"].as_array().unwrap().len(), 0);
+
+    // Enqueueing providerId "auto" requires agent_spawn.provider_choice.v1 (#4605),
+    // matching agent_start::supported, and leaves the queue untouched when omitted.
+    let auto_without_cap = dispatch_authorized(
+        &state,
+        authority(),
+        &queue_request(
+            &state,
+            ENQUEUE_OPERATION,
+            json!({
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-without-cap",
+                "start": start_body("q-auto-without-cap", "auto", "Auto without cap"),
+            }),
+            vec![CAPABILITY.into()],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(auto_without_cap.code, "backend_capability_required");
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -1059,7 +1093,7 @@ async fn auto_start_skips_sign_in_checks_without_room_and_caches_for_a_minute() 
     .unwrap();
     set_working_terminals(&state, [AgentIdV1::new("agent-busy-auto").unwrap()].into());
 
-    let enqueued = call(
+    let enqueued = call_with_caps(
         &state,
         ENQUEUE_OPERATION,
         json!({
@@ -1074,6 +1108,7 @@ async fn auto_start_skips_sign_in_checks_without_room_and_caches_for_a_minute() 
                 "interactionPreference": "native_cli",
             },
         }),
+        vec![CAPABILITY.into(), PROVIDER_CHOICE_CAPABILITY.into()],
     )
     .await
     .unwrap();
@@ -1219,7 +1254,7 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
     .await
     .unwrap();
     set_working_terminals(&state, [AgentIdV1::new("agent-busy-flaky").unwrap()].into());
-    let enqueued = call(
+    let enqueued = call_with_caps(
         &state,
         ENQUEUE_OPERATION,
         json!({
@@ -1234,6 +1269,7 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
                 "interactionPreference": "native_cli",
             },
         }),
+        vec![CAPABILITY.into(), PROVIDER_CHOICE_CAPABILITY.into()],
     )
     .await
     .unwrap();

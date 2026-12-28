@@ -22,7 +22,7 @@ const queueBackend = (capabilities = [AGENT_SPAWN_QUEUE_CAPABILITY]) => ({
 });
 
 describe("dure run --when-room", () => {
-  it("parses --when-room and refuses it with cloud options or auto+account", () => {
+  it("parses --when-room and refuses it with cloud options, hand-off, issue or --provider auto", () => {
     const opts = parseOpts(["--when-room", "--provider", "codex", "Audit logs"], { run: true });
     expect(opts.whenRoom).toBe(true);
     expect(cloudRunProblem("codex", opts)).toBeUndefined();
@@ -30,7 +30,8 @@ describe("dure run --when-room", () => {
     expect(cloudRunProblem("codex", { whenRoom: true, cloudIfPossible: true })).toMatch(/--when-room.*--cloud-if-possible/);
     expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toMatch(/--issue without --when-room/);
     expect(cloudRunProblem("codex", { whenRoom: true, handOff: true })).toMatch(/--hand-off without --when-room/);
-    expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/Omit --account with --provider auto/);
+    expect(cloudRunProblem("auto", { whenRoom: true })).toMatch(/explicit --provider with --when-room/);
+    expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/explicit --provider with --when-room/);
   });
 
   it("enqueues a start and formats lowercase text after the colon", async () => {
@@ -131,23 +132,8 @@ describe("dure run --when-room", () => {
     expect(report.ok).toBe(true);
   });
 
-  it("omits executionProfile and accountChoice for providerId auto", async () => {
-    const requestBackend = vi.fn(async (_profile, envelope) => {
-      expect(envelope.body.start.providerId).toBe("auto");
-      expect(envelope.body.start).not.toHaveProperty("executionProfile");
-      expect(envelope.body.start).not.toHaveProperty("accountChoice");
-      return {
-        result: {
-          schemaVersion: 1,
-          item: {
-            queueId: "queue-auto00000001",
-            position: 1,
-            waitReason: { kind: "sign_in_required", providerId: "codex" },
-          },
-        },
-      };
-    });
-
+  it("refuses --when-room with providerId auto without enqueuing", async () => {
+    const requestBackend = vi.fn();
     const report = await enqueueAgentRun({
       projectPath: "/repo",
       providerId: "auto",
@@ -157,8 +143,10 @@ describe("dure run --when-room", () => {
       backend: queueBackend(),
       requestBackend,
     });
-    expect(report.ok).toBe(true);
-    expect(formatQueuedRun(report)).toBe("queued #1 (queue-auto00000001): waits for Codex sign-in");
+    expect(report.ok).toBe(false);
+    expect(report.error.code).toBe("agent_spawn_request_invalid");
+    expect(report.error.message).toMatch(/explicit --provider with --when-room/);
+    expect(requestBackend).not.toHaveBeenCalled();
   });
 
   it("refuses older backends that do not advertise agent_spawn.queue.v1", async () => {
