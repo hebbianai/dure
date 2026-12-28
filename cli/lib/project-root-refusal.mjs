@@ -16,7 +16,7 @@ export function projectRootRefusal(remoteCode, platform = process.platform) {
   if (remoteCode === "backend_project_root_writable_by_others" && platform === "win32") {
     return {
       disposition: "terminal",
-      message: "To use a folder other accounts can change, add it in Dure’s main window.",
+      message: "To use a folder other accounts can change, choose it in Dure’s main window.",
     };
   }
   return Object.hasOwn(PROJECT_ROOT_REFUSALS, remoteCode)

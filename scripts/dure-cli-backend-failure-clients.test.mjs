@@ -13,7 +13,7 @@ import { projectRootRefusal } from "../cli/lib/project-root-refusal.mjs";
 it("directs Windows users to the main window for a shared project", () => {
   expect(projectRootRefusal("backend_project_root_writable_by_others", "win32")).toEqual({
     disposition: "terminal",
-    message: "To use a folder other accounts can change, add it in Dure’s main window.",
+    message: "To use a folder other accounts can change, choose it in Dure’s main window.",
   });
 });
 

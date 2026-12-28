@@ -47,7 +47,25 @@ export class ChooseAnotherFolder extends Error {
 	override name = "ChooseAnotherFolder";
 }
 
-/** Only Add location supplies a way to ask. A Run, even in main, cannot. */
+/** The folder the person picks, once `use` takes it. "Choose another folder"
+ * opens the picker again; closing the picker ends it with nothing. */
+export async function pickUntilUsed<T>(
+	pick: () => Promise<unknown>,
+	use: (directory: string) => Promise<T>,
+): Promise<T | undefined> {
+	for (;;) {
+		const directory = await pick();
+		if (typeof directory !== "string" || !directory) return undefined;
+		try {
+			return await use(directory);
+		} catch (error) {
+			if (!(error instanceof ChooseAnotherFolder)) throw error;
+		}
+	}
+}
+
+/** Only where the person chose the folder is there a way to ask. A Run, even in
+ * main, has none. */
 export async function admitWindowsProject(
 	project: Project,
 	ask?: (path: string) => Promise<boolean>,

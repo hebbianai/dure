@@ -34,7 +34,7 @@ export const ipcEnglishTranslations: Record<string, string> = {
 	"ipc.dureBackend.generationChanged": "The Dure backend generation has changed. Retry with the same request.",
 	"ipc.dureBackend.operationNotListed": "This version of Dure can't do this. Update Dure and try again.",
 	"ipc.dureBackend.stoppedOnTheWay": "Couldn't reach the backend through its jump hosts. Settings → {page} says why.",
-	"ipc.dureBackend.sharedProjectAdvice": "To use a folder other accounts can change, add it in Dure’s main window.",
+	"ipc.dureBackend.sharedProjectAdvice": "To use a folder other accounts can change, choose it in Dure’s main window.",
 	"ipc.dureBackend.sharedProjectWarning": "Other accounts on this computer can change files in this folder.",
 	"ipc.dureBackend.sharedProjectUse": "Use it anyway",
 	"ipc.dureBackend.sharedProjectChoose": "Choose another folder",

@@ -3,7 +3,7 @@
 // sessionRuntimeStoreSlice); implementations moved verbatim so update and
 // error semantics are unchanged. Destructive removal belongs to resourceLifecycle's durable projection transaction.
 import { nanoid } from "nanoid";
-import { pathKey } from "@/lib/files/paths";
+import { foldersAbove, pathKey } from "@/lib/files/paths";
 import { admitWindowsProject } from "@/lib/spaces/registerBackendProject";
 import { t } from "@/lib/i18n";
 import { remoteProjectDirectory } from "@/lib/ipc";
@@ -34,6 +34,9 @@ export interface ProjectsStoreSlice {
 	 * provider, listed already or not. Resolves only after the shared
 	 * registration writer commits the project. */
 	addLocalProject: (path: string) => Promise<Project>;
+	/** The project of a folder the person chose for a new agent. It isn't added
+	 * to the list; the agent's start does that. */
+	inspectChosenFolder: (path: string) => Promise<Project>;
 	/** Register a folder without trusting it. */
 	registerLocalProject: (path: string) => Promise<Project>;
 	observeProjectRepository: (project: Project, isRepo: boolean) => Promise<void>;
@@ -87,6 +90,13 @@ export function createProjectsStoreSlice(
 		};
 		set(() => ({ sharedProjectQuestion: { path, answer } }));
 	});
+	// The question names the repository the chosen folder lies in. A `.git` file
+	// that points elsewhere gets no question about that other folder.
+	const admitChosen = (path: string, found: Project) => {
+		const project = pathKey(found.path);
+		const chosen = [path, ...foldersAbove(path)].some((folder) => pathKey(folder) === project);
+		return admitWindowsProject(found, chosen ? ask : undefined);
+	};
 	return {
 		sharedProjectQuestion: null,
 		projects: [],
@@ -94,11 +104,14 @@ export function createProjectsStoreSlice(
 		observeProjectRepository,
 
 		addLocalProject: async (path) => {
-			const project = await createLocalProject(path, (candidate) =>
-				// A link or Git's primary checkout can name a different folder.
-				admitWindowsProject(candidate, pathKey(path) === pathKey(candidate.path) ? ask : undefined),
-			);
+			const project = await createLocalProject(path, (found) => admitChosen(path, found));
 			return registerNew(project, "local");
+		},
+
+		inspectChosenFolder: async (path) => {
+			const project = await inspectLocalProject(path);
+			await admitChosen(path, project);
+			return project;
 		},
 
 		registerLocalProject: async (path) => {

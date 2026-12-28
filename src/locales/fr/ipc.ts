@@ -34,7 +34,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.generationChanged": "La génération du backend Dure a changé. Réessayez avec la même requête.",
 	"ipc.dureBackend.operationNotListed": "Cette version de Dure ne peut pas faire cela. Mettez Dure à jour, puis réessayez.",
 	"ipc.dureBackend.projectRootUnsafe": "Le dossier du projet doit être un répertoire qui vous appartient, désigné par son chemin réel sans liens symboliques, et dans lequel d’autres utilisateurs ne peuvent pas écrire. Corrigez le dossier ou choisissez-en un autre, puis réessayez.",
-	"ipc.dureBackend.sharedProjectAdvice": "Pour utiliser un dossier que d’autres comptes peuvent modifier, ajoutez-le dans la fenêtre principale de Dure.",
+	"ipc.dureBackend.sharedProjectAdvice": "Pour utiliser un dossier que d’autres comptes peuvent modifier, choisissez-le dans la fenêtre principale de Dure.",
 	"ipc.dureBackend.sharedProjectWarning": "D’autres comptes sur cet ordinateur peuvent modifier les fichiers de ce dossier.",
 	"ipc.dureBackend.sharedProjectUse": "Utiliser quand même",
 	"ipc.dureBackend.sharedProjectChoose": "Choisir un autre dossier",

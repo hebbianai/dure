@@ -34,7 +34,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.generationChanged": "Dureバックエンドの世代が変更されました。同じリクエストで再試行してください。",
 	"ipc.dureBackend.operationNotListed": "このバージョンのDureではこの操作を実行できません。Dureをアップデートしてから、もう一度お試しください。",
 	"ipc.dureBackend.projectRootUnsafe": "プロジェクトフォルダーは、自分が所有し、シンボリックリンクを含まない実際のパスで指定され、他のユーザーが書き込めないディレクトリである必要があります。フォルダーを修正するか別のフォルダーを選んでから再試行してください。",
-	"ipc.dureBackend.sharedProjectAdvice": "他のアカウントが変更できるフォルダーを使うには、Dure のメインウィンドウで追加してください。",
+	"ipc.dureBackend.sharedProjectAdvice": "他のアカウントが変更できるフォルダーを使うには、Dure のメインウィンドウで選択してください。",
 	"ipc.dureBackend.sharedProjectWarning": "このコンピューターの他のアカウントも、このフォルダー内のファイルを変更できます。",
 	"ipc.dureBackend.sharedProjectUse": "そのまま使う",
 	"ipc.dureBackend.sharedProjectChoose": "別のフォルダーを選ぶ",

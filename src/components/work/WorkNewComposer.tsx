@@ -88,6 +88,7 @@ import {
 	subscribeRecentSessionHistory,
 } from "@/lib/sessions/recentSessionHistoryResource";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
+import { pickUntilUsed } from "@/lib/spaces/registerBackendProject";
 import { useRowName } from "./useWorkConversations";
 import { PROVIDERS } from "@/types";
 
@@ -263,19 +264,22 @@ function NewComposer({
 		pickingFolderRef.current = true;
 		setPickingFolder(true);
 		try {
-			const directory = await openFolderDialog({
-				directory: true,
-				multiple: false,
-				defaultPath: state.choices.folderPath ?? state.project?.path,
-				title: t("common.chooseWorkingFolder"),
-			});
+			const project = await pickUntilUsed(
+				async () =>
+					mountedRef.current &&
+					openFolderDialog({
+						directory: true,
+						multiple: false,
+						defaultPath: state.choices.folderPath ?? state.project?.path,
+						title: t("common.chooseWorkingFolder"),
+					}),
+				state.inspectChosenFolder,
+			);
 			if (!mountedRef.current) return;
-			if (typeof directory !== "string" || !directory) {
+			if (!project) {
 				input.current?.focus();
 				return;
 			}
-			const project = await inspectLocalProject(directory);
-			if (!mountedRef.current) return;
 			setCause(undefined);
 			setError(undefined);
 			state.change({

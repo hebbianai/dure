@@ -325,7 +325,7 @@ pub(crate) fn only_the_user_writes(folder: &Path, accounts: &impl AccountDirecto
 
 pub(crate) fn shared_project_advice(code: &str, windows: bool) -> Option<&'static str> {
     (windows && code == SHARED_ROOT)
-        .then_some("To use a folder other accounts can change, add it in Dure’s main window.")
+        .then_some("To use a folder other accounts can change, choose it in Dure’s main window.")
 }
 
 // Agent-owned folders and the strict provider checks never receive a home.
@@ -1099,7 +1099,7 @@ mod tests {
     fn shared_project_advice_only_replaces_the_windows_refusal() {
         assert_eq!(
             shared_project_advice(SHARED_ROOT, true),
-            Some("To use a folder other accounts can change, add it in Dure’s main window.")
+            Some("To use a folder other accounts can change, choose it in Dure’s main window.")
         );
         assert_eq!(shared_project_advice(SHARED_ROOT, false), None);
         assert_eq!(

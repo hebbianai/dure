@@ -343,6 +343,32 @@ describe("adding a shared Windows project", () => {
 		expect(host.state.sharedProjectQuestion).toBeNull();
 	});
 
+	it.each([true, false])("asks about a folder chosen for a new agent and adds nothing, allow=%s", async (allow) => {
+		const host = harness();
+		windows.register.mockRejectedValueOnce(refusal);
+		const chosen = host.state.inspectChosenFolder(path);
+		await vi.waitFor(() => expect(host.state.sharedProjectQuestion?.path).toBe(path));
+		host.state.sharedProjectQuestion!.answer(allow);
+		if (allow) await expect(chosen).resolves.toMatchObject({ path });
+		else await expect(chosen).rejects.toMatchObject({ name: "ChooseAnotherFolder" });
+		expect(windows.answer).toHaveBeenLastCalledWith(path, "volume:file", allow);
+		expect(host.state.projects).toHaveLength(0);
+		expect(trustProjectFolderMock).not.toHaveBeenCalled();
+	});
+
+	it("names the repository when the chosen folder lies in it", async () => {
+		const { gitExecLocal } = await import("@/lib/ipc");
+		vi.mocked(gitExecLocal).mockResolvedValueOnce({
+			stdout: "worktree d:/work/app\0", stderr: "", code: 0,
+		});
+		windows.register.mockRejectedValueOnce(refusal);
+		const host = harness();
+		const added = host.state.addLocalProject(`${path}\\packages\\one`);
+		await vi.waitFor(() => expect(host.state.sharedProjectQuestion?.path).toBe("d:/work/app"));
+		host.state.sharedProjectQuestion!.answer(false);
+		await expect(added).rejects.toMatchObject({ name: "ChooseAnotherFolder" });
+	});
+
 	it("does not ask again if the retry is refused", async () => {
 		const host = harness();
 		windows.register.mockRejectedValue(refusal);

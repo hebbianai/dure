@@ -7,9 +7,8 @@ import {
   open as openDialog,
 } from "@tauri-apps/plugin-dialog";
 import { useCallback } from "react";
-import { ChooseAnotherFolder } from "@/lib/spaces/registerBackendProject";
+import { ChooseAnotherFolder, pickUntilUsed } from "@/lib/spaces/registerBackendProject";
 import { t } from "@/lib/i18n";
-import type { Project } from "@/types";
 import { useStore } from "@/store";
 
 export function useLocationAdd() {
@@ -18,16 +17,18 @@ export function useLocationAdd() {
   const addLocalProject = useStore((state) => state.addLocalProject);
 
   /** Native folder picker, then the same registration. */
-  const pickLocalFolder = useCallback(async function pick(): Promise<Project | undefined> {
+  const pickLocalFolder = useCallback(async () => {
     try {
-      const directory = await openDialog({
-        directory: true,
-        multiple: false,
-        title: t("common.chooseWorkingFolder"),
-      });
-      if (typeof directory === "string") return await addLocalProject(directory);
+      return await pickUntilUsed(
+        () =>
+          openDialog({
+            directory: true,
+            multiple: false,
+            title: t("common.chooseWorkingFolder"),
+          }),
+        addLocalProject,
+      );
     } catch (error) {
-      if (error instanceof ChooseAnotherFolder) return pick();
       await messageDialog(t("common.folderOpenFailed", { e: String(error) }), {
         kind: "error",
       });
