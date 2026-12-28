@@ -78,8 +78,13 @@ fn clean_preflight_keeps_an_interrupted_switch_autostash() {
     assert!(!checkout_is_clean_for_plain_remove(checkout).unwrap());
     git(checkout, &["branch", "MERGE_AUTOSTASH"]);
     assert!(!checkout_is_clean_for_plain_remove(checkout).unwrap());
+    git(checkout, &["branch", "CHECKOUT_AUTOSTASH_HEAD"]);
+    assert!(
+        !checkout_is_clean_for_plain_remove(checkout).unwrap(),
+        "an ambiguous name still holds the checkout"
+    );
     assert!(checkout_is_clean_for_plain_remove(&fixture.repository).unwrap());
-    git(checkout, &["stash", "apply", "CHECKOUT_AUTOSTASH_HEAD"]);
+    git(checkout, &["stash", "apply", &stash]);
     assert_eq!(std::fs::read_to_string(tracked).unwrap(), "local edits\n");
 }
 

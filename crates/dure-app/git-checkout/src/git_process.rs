@@ -240,8 +240,21 @@ fn has_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInst
             "could not check for worktree autostashes",
         )
     };
-    if !output.status.success() || !output.stderr.is_empty() {
+    if !output.status.success() {
         return Err(unavailable());
+    }
+    // An ambiguous name is left out of the answer with a line on stderr. A
+    // Git that warns about something else must not hold every checkout.
+    if !output.stderr.is_empty() {
+        for name in ["CHECKOUT_AUTOSTASH_HEAD", "MERGE_AUTOSTASH"] {
+            let args = ["rev-parse", "--verify", "--quiet", name];
+            let named = capture_git_output(path, &args, None, timeout)?;
+            match named.status.code() {
+                Some(0) => return Ok(true),
+                Some(1) => {}
+                _ => return Err(unavailable()),
+            }
+        }
     }
     let mut lines = std::str::from_utf8(&output.stdout)
         .map_err(|_| unavailable())?
