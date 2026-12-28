@@ -5,8 +5,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::time::{Duration, timeout};
 
 use super::child_result_delivery_tests::{
-    BusyLead, PARENT_SESSION, PARENT_WORKSPACE, apply_registered_child, chat_agent,
-    register_child_project, report_child, spawn_registered_child,
+    BusyLead, PARENT_SESSION, PARENT_WORKSPACE, apply_registered_child, chat_agent, report_child,
+    spawn_registered_child,
 };
 use super::*;
 use crate::agent_change_feed::AgentChangeEvent;
@@ -46,6 +46,15 @@ fn refused(result: Result<Value, BackendDispatchError>) -> String {
 
 fn named(agent: &str) -> AgentChangeEvent {
     AgentChangeEvent::Changed(vec![AgentIdV1::new(agent).unwrap()])
+}
+
+fn child_project_root(state: &ServiceState) -> std::path::PathBuf {
+    crate::project_catalog::load_project_catalog(&state.projects_catalog_path)
+        .unwrap()
+        .project("child-result-project")
+        .unwrap()
+        .root()
+        .to_path_buf()
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> String {
@@ -482,7 +491,11 @@ async fn subscriber_hears_dismissal_over_persistent_socket() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(ack.contains("\"ok\":true"), "ack was {ack}");
+    assert!(
+        ack.contains("\"requestId\":\"unfinished-sub\"")
+            && ack.contains("\"result\":{\"schemaVersion\":1}"),
+        "ack was {ack}"
+    );
 
     request(
         &state,
@@ -626,17 +639,17 @@ async fn explicit_stop_reports_only_with_dirty_worktree_excludes_pr_merged_and_e
         fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
     let lead = BusyLead::start(&state, &[]).await;
     let lead_id = lead.lead.binding.agent_id.clone();
-    let repo = register_child_project(&state).await;
+    let repo_root = child_project_root(&state);
     // Add a bare origin remote so unpushed commits are detectable.
     let origin = tempfile::tempdir().unwrap();
     run_git(origin.path(), &["init", "--bare"]);
     run_git(
-        repo.path(),
+        &repo_root,
         &["remote", "add", "origin", origin.path().to_str().unwrap()],
     );
-    let head_branch = run_git(repo.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
-    run_git(repo.path(), &["push", "-u", "origin", &head_branch]);
-    let base_sha = run_git(repo.path(), &["rev-parse", "HEAD"]);
+    let head_branch = run_git(&repo_root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    run_git(&repo_root, &["push", "-u", "origin", &head_branch]);
+    let base_sha = run_git(&repo_root, &["rev-parse", "HEAD"]);
 
     let receipt = spawn_registered_child(
         &state,
@@ -773,7 +786,6 @@ async fn rested_child_with_unreported_unfinished_work_sends_one_notice_across_re
         fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
     let lead = BusyLead::start(&state, &[]).await;
     let lead_id = lead.lead.binding.agent_id.clone();
-    let _repo = register_child_project(&state).await;
     let receipt = apply_registered_child(
         &state,
         json!({
@@ -912,7 +924,6 @@ async fn active_goal_and_archived_zero_turn_terminal_and_rest_deadline_sweep_beh
     // 3. Observed 0-turn prompted terminal retains NoCompletedTurn cause after HostAbsences archives it.
     let lead = BusyLead::start(&state, &[]).await;
     let lead_id = lead.lead.binding.agent_id.clone();
-    let _repo = register_child_project(&state).await;
     let receipt = apply_registered_child(
         &state,
         json!({
@@ -1022,8 +1033,8 @@ async fn rest_then_hibernate_or_move_preserves_dismissal_and_parent_notice_until
         fixture_with_delivery(vec![LaunchOutcome::Succeed; 4], Vec::new()).await;
     let lead = BusyLead::start(&state, &[]).await;
     let lead_id = lead.lead.binding.agent_id.clone();
-    let repo = register_child_project(&state).await;
-    let base_sha = run_git(repo.path(), &["rev-parse", "HEAD"]);
+    let repo_root = child_project_root(&state);
+    let base_sha = run_git(&repo_root, &["rev-parse", "HEAD"]);
 
     // 1. Terminal child rests 2h with dirty dedicated worktree -> dismiss ->
     //    hibernate -> restart -> still dismissed.
@@ -1356,8 +1367,8 @@ async fn reported_turn_then_hibernate_sends_no_unfinished_notice_across_restart(
     let (_parent_ctx, _) = prepare_exact_session_run(&state).await;
     let lead = BusyLead::start(&state, &[]).await;
     let lead_id = lead.lead.binding.agent_id.clone();
-    let repo = register_child_project(&state).await;
-    let base_sha = run_git(repo.path(), &["rev-parse", "HEAD"]);
+    let repo_root = child_project_root(&state);
+    let base_sha = run_git(&repo_root, &["rev-parse", "HEAD"]);
     let now = now_ms().unwrap();
     let two_hours_ago = now - 2 * REST_AFTER_MS;
 
@@ -1515,7 +1526,6 @@ async fn no_completed_turn_excludes_new_host_moved_chat_and_unprompted_agents() 
         fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
     let lead = BusyLead::start(&state, &[]).await;
     let lead_id = lead.lead.binding.agent_id.clone();
-    let _repo = register_child_project(&state).await;
     let now = now_ms().unwrap();
     let two_hours_ago = now - 2 * REST_AFTER_MS;
 
