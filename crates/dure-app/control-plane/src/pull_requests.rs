@@ -8,7 +8,7 @@
 //! off when the host refuses ([`cadence`]). What the host shows becomes
 //! observed events ([`derive`]), recorded once each in the store.
 //! A repository the observer can't ask about has a notice that
-//! `dure runs list` shows ([`status`]). [`follow`] hands failed checks to
+//! `dure runs list` shows ([`status`]). [`follow`] hands failed checks and reviews to
 //! the opening Agent's inbox when asked, independently of this observer.
 //!
 //! The observer runs only on the backend that holds mutation authority, with
@@ -393,9 +393,12 @@ impl PullRequestObserver {
                 let recorded = io.store.record_pull_request_events(&events).await;
                 // Use this answer, including repeated rollups and branches
                 // without checks. Neither is in the appended events.
-                io.observations
-                    .failures
-                    .replace(&watch.git_common_dir, query.branches(), &events);
+                io.observations.failures.observe(
+                    &watch.git_common_dir,
+                    query.branches(),
+                    &events,
+                    &answer.branches,
+                );
                 // Even a failed write must invalidate an obsolete head.
                 let recorded = recorded?;
                 // An expired Run may already own an opening in the store.

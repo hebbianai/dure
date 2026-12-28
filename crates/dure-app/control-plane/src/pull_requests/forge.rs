@@ -14,7 +14,7 @@ use dure_source_control::forge::{
 /// How long one request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// What one answer may print.
-const MAX_ANSWER_BYTES: usize = 1024 * 1024;
+const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) type HeadPullRequestsFuture<'a> =
     Pin<Box<dyn Future<Output = Result<HeadPullRequests, ForgeRefusal>> + Send + 'a>>;
@@ -368,4 +368,44 @@ printf 'HTTP/2.0 200 OK\n\n{"data":{"repository":{"nameWithOwner":"example/app",
             Err(ForgeUnavailable::NotHosted.into())
         );
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn an_older_enterprise_host_rejecting_reviews_gets_the_original_query_on_its_next_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let gh = root.path().join("gh");
+    crate::fixture_executable::write_fixture_executable(
+        &gh,
+        r#"#!/bin/sh
+if [ "$1" = auth ]; then echo fixture-token; exit; fi
+echo "$*" >> requests
+case "$*" in *reviews*) echo '{"errors":[{"extensions":{"code":"undefinedField","fieldName":"viewerDidAuthor"}}]}'; exit 1 ;; esac
+echo '{"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[{"number":12,"state":"OPEN","createdAt":"now","url":"open","headRefOid":"abc","statusCheckRollup":{"state":"FAILURE"}}]}}}}'
+"#,
+    );
+    let forge = Forge::at(gh);
+    let query = HeadPullRequestQuery::new(["agent/a"]);
+    let ask = || {
+        forge.head_pull_requests_async(
+            root.path(),
+            "old.example",
+            &query,
+            Budget::new(REQUEST_TIMEOUT, MAX_ANSWER_BYTES),
+            tokio::time::sleep,
+        )
+    };
+    assert!(ask().await.is_err());
+    let answer = ask().await.unwrap();
+    assert_eq!(
+        answer.branches[0].1[0].checks.as_ref().unwrap().state,
+        "FAILURE"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("requests"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
 }

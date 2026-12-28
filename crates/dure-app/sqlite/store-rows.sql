@@ -448,3 +448,6 @@ VALUES ('https://github.com/example/app/pull/12', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 -- step 108 -> 109
 UPDATE agent_runtime_at_rest_changes SET goes_on_from = 'terminal-1:attention-1';
+
+-- step 109 -> 110
+INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);

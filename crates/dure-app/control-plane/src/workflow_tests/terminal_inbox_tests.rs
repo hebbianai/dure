@@ -1511,3 +1511,57 @@ async fn pull_request_failed_start_requires_repair_and_backs_off() {
     );
     assert_eq!(failures.expire_pause(agent), 15);
 }
+
+#[tokio::test]
+async fn pull_request_review_is_told_once_even_after_an_edit_and_restart() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (_root, _repo, state, agent, prompts, _) =
+        terminal(vec![DeliveryOutcome::Succeed], 0).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let mut feedback = review(1, "COMMENTED");
+    observe_reviews(&state, json!([feedback]), "OPEN").await;
+    let failures = &state.pull_requests.observations().failures;
+    failures.pass(&state).await.unwrap();
+    failures.pass(&state).await.unwrap();
+    assert_eq!(prompts.requests().len(), 1);
+    assert!(
+        prompts.requests()[0]
+            .handoff
+            .contains("#pullrequestreview-1")
+    );
+    state.store.close().await;
+    let (mut next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    make_fixture_mutation_authority(&mut next);
+    feedback["body"] = json!("edited");
+    feedback["comments"]["totalCount"] = json!(2);
+    observe_reviews(&next, json!([feedback, review(2, "COMMENTED")]), "OPEN").await;
+    let due = next
+        .pull_requests
+        .observations()
+        .failures
+        .pending(&next.store)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    assert!(due[0].message().markdown.contains("#pullrequestreview-2"));
+    assert!(!due[0].message().markdown.contains("#pullrequestreview-1"));
+}
+
+#[tokio::test]
+async fn pull_request_reviews_in_an_uncertain_terminal_batch_are_never_typed_again() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (_root, _repo, state, agent, prompts, _) =
+        terminal(vec![DeliveryOutcome::Fail("hmux_timeout", true)], 0).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let feedback: Vec<_> = (1..=7).map(|n| review(n, "COMMENTED")).collect();
+    observe_reviews(&state, json!(feedback), "OPEN").await;
+    let failures = &state.pull_requests.observations().failures;
+    failures.pass(&state).await.unwrap();
+    assert_eq!(prompts.requests().len(), 1);
+    observe_reviews(&state, json!([feedback[6], feedback[5]]), "OPEN").await;
+    failures.pass(&state).await.unwrap();
+    assert_eq!(prompts.requests().len(), 1);
+    assert!(failures.pending(&state.store).await.unwrap().is_empty());
+}

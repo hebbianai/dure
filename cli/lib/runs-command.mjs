@@ -62,7 +62,7 @@ export const RUNS_HELP = `Usage:
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
-  dure runs follow-checks <agent> [on|off] [--backend ID] [--json]
+  dure runs follow-pr <agent> [on|off] [--backend ID] [--json]  (also follow-checks)
   dure runs keep-awake <agent> [on|off] [--backend ID] [--json]
   dure runs lifecycle <agent> [ephemeral|persistent] [--backend ID] [--json]
   dure runs response <agent> [--backend ID] [--json]
@@ -86,10 +86,12 @@ List and show add the pull requests the backend observed on each Run's own branc
 (opened, closed, reopened or merged) and show checks while the pull request is open.
 The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
-Follow-checks shows the agent's branch and open pull requests. It is off by default.
-On a branch other than the default, turn it on to tell the agent once per failing commit,
-including a failure that still stands. Dure waits for the next turn and wakes a
-resting agent. Off or the end of the watch cancels waiting messages.
+Follow-pr shows the agent's branch and open pull requests. It is off by default.
+On the agent's own branch, turn it on to tell the agent about failed checks and
+reviews from owners, members and collaborators. Dure includes standing failures
+and each reviewer's latest review if it asks for changes. Other reviews are for
+a person to check in show. Messages wait for the next turn and wake a resting
+agent. Off or the end of the watch cancels waiting messages.
 Show says what was sent, what waits and when a person is needed (run.followChecks
 in --json). The message grants no permissions.
 Show also prints the agent's manager when its backend keeps manager links: where a
@@ -379,7 +381,7 @@ const NO_RUNTIME_CODES = Object.freeze({
  * out so the retry previews first and returns its own exact Apply command. */
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
-    ...(["notify", "recovery", "keep-awake", "follow-checks", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
+    ...(["notify", "recovery", "keep-awake", "follow-pr", "follow-checks", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? switchAccountArgs(opts.account, opts.anyway) : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
@@ -388,7 +390,7 @@ function exactRunRetry({ action, agentId, opts, backendId }) {
 }
 // Actions whose optional third word sets a value.
 const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES,
-  "keep-awake": KEEP_AWAKE_SWITCHES, "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
+  "keep-awake": KEEP_AWAKE_SWITCHES, "follow-pr": ["on", "off"], "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
 // What a person types to select one Agent or registered account: a name or ID.
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 /** How long --when-idle waits by default, and at most, in seconds. */
@@ -451,7 +453,7 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "follow-checks", "lifecycle", "response", "rename"]
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "follow-pr", "follow-checks", "lifecycle", "response", "rename"]
         .includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
@@ -532,11 +534,11 @@ export async function collectRunsCommand({
         pinned: opts.rest[2] === undefined ? undefined : opts.rest[2] === "off" });
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
-    if (action === "follow-checks") {
-      const { followChecks, error } = await requestFollowChecks({ backend, requestBackend, agentId: selected.agentId,
+    if (action === "follow-pr" || action === "follow-checks") {
+      const { followChecks, reviewsSupported, error } = await requestFollowChecks({ backend, requestBackend, agentId: selected.agentId,
         choice: opts.rest[2] });
       if (error) return failure(error, owner());
-      return { ...base, ok: true, ...owner({ ...selected, followChecks: { ...selected.followChecks, enabled: followChecks } }), followChecks };
+      return { ...base, ok: true, ...owner({ ...selected, followChecks: { ...selected.followChecks, enabled: followChecks } }), followChecks, reviewsSupported };
     }
     if (action === "keep-awake") {
       const { keepAwake, error } = await requestKeepAwake({ backend, requestBackend, agentId: selected.agentId,
@@ -793,7 +795,7 @@ function runsReportText(report, nowMs) {
   if (report.action === "resume") return formatRunRecovery(report.recovery, reference).join("\n");
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
-  if (report.action === "follow-checks") return formatFollowChecks(report, reference.name);
+  if (report.action === "follow-pr" || report.action === "follow-checks") return formatFollowChecks(report, reference.name);
   if (report.action === "keep-awake") return formatKeepAwake(report.keepAwake, reference.name);
   if (report.action === "lifecycle") return formatAgentLifecycle(report.lifecycle, reference.name);
   if (report.action === "parent") return formatAgentManagerChoice(report);

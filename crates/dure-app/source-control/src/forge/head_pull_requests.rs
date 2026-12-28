@@ -8,6 +8,11 @@
 //! the timeline cost 2 points with or without the head and check rollup in
 //! the same alias. A separate checks alias raised the cost to 3 points.
 //!
+//! GitHub's primary limit estimate (sum connection requests, divide by 100,
+//! round) at 40 branches is (40 + 200 timelines) / 100 = 2 points.
+//! With 200 review pages and 2,000 comment counts it is 24 points.
+//! We need the count to distinguish approvals with inline comments.
+//!
 //! Branch names travel as GraphQL variables (`-f b0=<branch>`), never inside
 //! the query text, and `gh` fills in the repository from the directory it runs
 //! in (`{owner}`, `{repo}`). The remote host is resolved before credential
@@ -23,6 +28,14 @@ use super::{
     Forge, ForgeRefusal, ForgeUnavailable, is_argv_safe_branch, refusal, remaining, unavailable,
 };
 use crate::Budget;
+
+const REVIEW_FIELDS: &str = "author{login} reviews(last:10){nodes{url state submittedAt \
+    author{login} viewerDidAuthor authorAssociation commit{oid} comments(first:1){totalCount}}}";
+
+// An unknown field fails GraphQL validation before *any* resolver runs.
+// Remember the host and use the original query from the next poll on.
+static CHECKS_ONLY: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 impl Forge {
     /// Read the observer's query with a credential resolved afresh by `gh`.
@@ -66,7 +79,18 @@ impl Forge {
         let token = token
             .filter(|_| token_output.status.success() && !token_output.exceeded_limit)
             .ok_or(ForgeUnavailable::NotAuthenticated)?;
-        let mut command = self.command(directory, &query.arguments());
+        let checks_only = || {
+            CHECKS_ONLY
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let mut args = query.arguments();
+        if checks_only().contains(host)
+            && let Some(text) = args.last_mut()
+        {
+            *text = text.replace(REVIEW_FIELDS, "");
+        }
+        let mut command = self.command(directory, &args);
         command
             .arg("--include")
             .args(["--hostname", host])
@@ -115,13 +139,26 @@ impl Forge {
         if output.exceeded_limit {
             return Err(ForgeUnavailable::Failed.into());
         }
-        if output.status.success() {
-            return query.parse(body).map_err(ForgeRefusal::from);
+        // gh can exit nonzero even when only an optional field was denied.
+        let parsed = query.parse_body(body, !output.status.success());
+        if parsed.is_err()
+            && body.contains("undefinedField")
+            && let Ok(answer) = serde_json::from_str::<Value>(body)
+            && answer["errors"].as_array().is_some_and(|errors| {
+                errors
+                    .iter()
+                    .any(|e| e["extensions"]["code"] == "undefinedField")
+            })
+        {
+            checks_only().insert(host.to_owned());
         }
-        // gh exits nonzero even if GraphQL denied only the check rollups.
-        query
-            .parse_body(body, true)
-            .map_err(|_| refusal(&output.stderr))
+        parsed.map_err(|error| {
+            if output.status.success() {
+                error.into()
+            } else {
+                refusal(&output.stderr)
+            }
+        })
     }
 }
 
@@ -191,7 +228,7 @@ impl HeadPullRequestQuery {
             fields.push_str(&format!(
                 " b{index}:pullRequests(headRefName:$b{index},first:{PULL_REQUESTS_PER_BRANCH},\
                  orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number url state createdAt \
-                 mergedAt closedAt isCrossRepository headRefOid statusCheckRollup{{state}} \
+                 mergedAt closedAt isCrossRepository headRefOid statusCheckRollup{{state}} {REVIEW_FIELDS} \
                  timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){{nodes{{__typename \
                  ... on ClosedEvent{{createdAt}} ... on ReopenedEvent{{createdAt}}}}}}}}}}"
             ));
@@ -231,8 +268,8 @@ impl HeadPullRequestQuery {
         if gh_failed && errors.is_empty() {
             return Err(ForgeUnavailable::Failed);
         }
-        // A partial response is usable only when every error identifies
-        // a rollup. Ignore that field even if the host supplied partial data.
+        // Discard denied optional fields even if the host supplied partial data.
+        let mut denied_reviews = std::collections::BTreeSet::new();
         let mut denied = std::collections::BTreeSet::new();
         for error in errors {
             let Some([root, alias, nodes, index, field, ..]) =
@@ -240,10 +277,15 @@ impl HeadPullRequestQuery {
             else {
                 return Err(ForgeUnavailable::Failed);
             };
-            if root != "repository" || nodes != "nodes" || field != "statusCheckRollup" {
+            if root != "repository" || nodes != "nodes" {
                 return Err(ForgeUnavailable::Failed);
             }
-            denied.insert((
+            let fields = match field.as_str() {
+                Some("reviews" | "author") => &mut denied_reviews,
+                Some("statusCheckRollup") => &mut denied,
+                _ => return Err(ForgeUnavailable::Failed),
+            };
+            fields.insert((
                 alias.as_str().ok_or(ForgeUnavailable::Failed)?,
                 index.as_u64().ok_or(ForgeUnavailable::Failed)?,
             ));
@@ -260,6 +302,11 @@ impl HeadPullRequestQuery {
                     HeadPullRequest::deserialize(node).map_err(|_| ForgeUnavailable::Failed)?;
                 if pull.state == "OPEN" && !denied.contains(&(alias.as_str(), position as u64)) {
                     pull.checks = HeadPullRequestChecks::from_node(node);
+                }
+                if pull.state == "OPEN"
+                    && !denied_reviews.contains(&(alias.as_str(), position as u64))
+                {
+                    pull.reviews = HeadReview::from_node(node);
                 }
                 pull_requests.push(pull);
             }
@@ -311,6 +358,70 @@ pub struct HeadPullRequest {
     pub is_cross_repository: bool,
     #[serde(skip)]
     pub checks: Option<HeadPullRequestChecks>,
+    #[serde(skip)]
+    pub reviews: Option<Vec<HeadReview>>,
+}
+
+/// Submitted reviews, including inactive ones that can supersede a request.
+/// The numeric fragment, scoped to this exact PR, is stable across edits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeadReview {
+    pub id: String,
+    pub author: String,
+    pub submitted_at: String,
+    pub commit: String,
+    pub changes: bool,
+    pub feedback: bool,
+    pub trusted: bool,
+}
+
+impl HeadReview {
+    fn from_node(pr: &Value) -> Option<Vec<Self>> {
+        let author = pr["author"]["login"].as_str()?;
+        let url = pr["url"].as_str()?;
+        Some(
+            pr["reviews"]["nodes"]
+                .as_array()?
+                .iter()
+                .filter_map(|r| {
+                    let login = r["author"]["login"].as_str().unwrap_or_default();
+                    let id = r["url"]
+                        .as_str()?
+                        .strip_prefix(url)?
+                        .strip_prefix("#pullrequestreview-")?;
+                    if id.parse::<u64>().ok()?.to_string() != id {
+                        return None;
+                    }
+                    // Even when GitHub no longer has the commit or author,
+                    // a dismissal still identifies the message to withdraw.
+                    let commit = r["commit"]["oid"].as_str().unwrap_or_default();
+                    let state = r["state"].as_str()?;
+                    let changes = state == "CHANGES_REQUESTED";
+                    let eligible = !login.is_empty()
+                        && !login.eq_ignore_ascii_case(author)
+                        && r["viewerDidAuthor"] == false
+                        && matches!(commit.len(), 40 | 64)
+                        && commit.bytes().all(|b| b.is_ascii_hexdigit());
+                    Some(Self {
+                        id: id.into(),
+                        author: login.to_ascii_lowercase(),
+                        commit: commit.into(),
+                        submitted_at: r["submittedAt"].as_str()?.into(),
+                        changes,
+                        feedback: eligible
+                            && (changes
+                                || state == "COMMENTED"
+                                || (state == "APPROVED"
+                                    && r["comments"]["totalCount"].as_u64()? > 0)),
+                        trusted: matches!(
+                            r["authorAssociation"].as_str()?,
+                            "OWNER" | "MEMBER" | "COLLABORATOR"
+                        ),
+                    })
+                })
+                .collect(),
+        )
+    }
 }
 
 /// The host can add rollup states without invalidating the rest of a batch.
@@ -409,6 +520,42 @@ mod tests {
     }
 
     #[test]
+    fn reviews_are_bounded_and_optional_and_never_ask_for_text() {
+        let query = HeadPullRequestQuery::new(["a"]);
+        let text = query.text();
+        assert!(text.contains("reviews(last:10)"));
+        assert!(text.contains("viewerDidAuthor"));
+        assert!(text.contains("authorAssociation"));
+        assert!(!text.contains("body") && !text.contains("title"));
+        let mut answer = serde_json::json!({"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[
+            {"number":12,"state":"OPEN","createdAt":"now","url":"open",
+            "headRefOid":"abc","statusCheckRollup":{"state":"FAILURE"}}]}}}});
+        for errors in [
+            serde_json::json!([]),
+            serde_json::json!([{"path":["repository","b0","nodes",0,"reviews"]}]),
+        ] {
+            answer["errors"] = errors;
+            let parsed = query.parse(&answer.to_string()).unwrap();
+            assert_eq!(
+                parsed.branches[0].1[0].checks.as_ref().unwrap().state,
+                "FAILURE"
+            );
+        }
+    }
+
+    #[test]
+    fn dismissal_remains_known_even_when_the_reviewed_commit_is_gone() {
+        let pr = serde_json::json!({"url":"https://github.com/example/app/pull/12","author":{"login":"author"},
+            "reviews":{"nodes":[{"url":"https://github.com/example/app/pull/12#pullrequestreview-19",
+                "state":"DISMISSED","author":{"login":"reviewer"},"authorAssociation":"OWNER",
+                "submittedAt":"2026-12-01T00:00:00Z","viewerDidAuthor":false,"commit":null}]}});
+        let reviews = HeadReview::from_node(&pr).unwrap();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].id, "19");
+        assert!(!reviews[0].feedback);
+    }
+
+    #[test]
     fn each_alias_asks_for_bounded_close_and_reopen_times() {
         let text = HeadPullRequestQuery::new(["a", "b"]).text();
         assert_eq!(
@@ -499,6 +646,7 @@ mod tests {
                             timeline_items: Default::default(),
                             is_cross_repository: false,
                             checks: None,
+                            reviews: None,
                         }]
                     ),
                     ("agent/none".into(), vec![]),

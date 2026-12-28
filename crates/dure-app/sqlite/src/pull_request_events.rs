@@ -284,6 +284,16 @@ impl SqliteDomainStore {
     }
 }
 
+pub(crate) const CREATE_REVIEW_STARTS: &str = "CREATE TABLE IF NOT EXISTS pull_request_review_starts (
+    agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents_following_checks(agent_id) ON DELETE CASCADE,
+    since_ms INTEGER NOT NULL
+)";
+
+// Keep the original switch's one-column INSERT working for older writers.
+const START_REVIEWS: &str = "INSERT OR IGNORE INTO pull_request_review_starts
+    SELECT agent_id, CAST(unixepoch('subsec') * 1000 AS INTEGER)
+    FROM agents_following_checks WHERE agent_id = ?1";
+
 pub(crate) const CREATE_FOLLOWERS: &str = "CREATE TABLE IF NOT EXISTS agents_following_checks (
     agent_id TEXT PRIMARY KEY NOT NULL
 )";
@@ -324,9 +334,12 @@ impl SqliteDomainStore {
         self.set_agent_switch(
             agent,
             if on {
-                "INSERT OR IGNORE INTO agents_following_checks VALUES (?1)"
+                &[
+                    "INSERT OR IGNORE INTO agents_following_checks VALUES (?1)",
+                    START_REVIEWS,
+                ]
             } else {
-                "DELETE FROM agents_following_checks WHERE agent_id = ?1"
+                &["DELETE FROM agents_following_checks WHERE agent_id = ?1"]
             },
             "follow_checks",
         )
@@ -369,6 +382,39 @@ impl SqliteDomainStore {
                 .map_err(|e| corrupt_identifier("agent_id", e))
         })
         .transpose()
+    }
+
+    /// A switch set by an older version starts reviews on first observation.
+    pub async fn review_start(&self, agent: &AgentIdV1) -> Result<Option<i64>, DomainStoreErrorV1> {
+        let read = || {
+            sqlx::query_scalar("SELECT since_ms FROM pull_request_review_starts WHERE agent_id=?1")
+                .bind(agent.as_str())
+                .fetch_optional(&self.pool)
+        };
+        if let Some(start) = read().await.map_err(delivery_error)? {
+            return Ok(Some(start));
+        }
+        sqlx::query(START_REVIEWS)
+            .bind(agent.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(delivery_error)?;
+        read().await.map_err(delivery_error)
+    }
+
+    /// One receipt per message. A review batch key cannot be a Git object id.
+    pub async fn review_batches(
+        &self,
+        url: &str,
+    ) -> Result<Vec<(String, String)>, DomainStoreErrorV1> {
+        sqlx::query_as(
+            "SELECT head_commit, state FROM pull_request_deliveries
+            WHERE url=?1 AND head_commit GLOB 'reviews:*' AND state <> 'withdrawn'",
+        )
+        .bind(url)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(delivery_error)
     }
 
     pub async fn check_delivery(
@@ -440,10 +486,11 @@ impl SqliteDomainStore {
             .collect())
     }
 
-    /// One lookup for the page. Append order survives a clock change.
-    pub async fn check_followers(
+    /// One lookup per message kind for the page. Append order survives a clock change.
+    pub async fn pull_request_followers(
         &self,
         agents: &[&str],
+        reviews: bool,
     ) -> Result<
         std::collections::BTreeMap<String, Option<(String, String, String)>>,
         DomainStoreErrorV1,
@@ -452,10 +499,12 @@ impl SqliteDomainStore {
         let rows = sqlx::query(
             "SELECT f.agent_id, d.url, d.head_commit, d.state FROM agents_following_checks f
              LEFT JOIN pull_request_deliveries d ON d.rowid = (
-                 SELECT max(rowid) FROM pull_request_deliveries WHERE agent_id = f.agent_id)
+                 SELECT max(rowid) FROM pull_request_deliveries WHERE agent_id = f.agent_id
+                 AND (head_commit GLOB 'reviews:*') = ?2)
              WHERE f.agent_id IN (SELECT value FROM json_each(?1))",
         )
         .bind(ids)
+        .bind(reviews)
         .fetch_all(&self.pool)
         .await
         .map_err(delivery_error)?;

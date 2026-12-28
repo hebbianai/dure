@@ -1741,3 +1741,107 @@ async fn pull_request_cannot_follow_the_default_branch_known_to_the_observer() {
     assert_eq!(error.message, "This agent has no branch to follow.");
     assert!(!chat.state.store.follows_checks(&chat.agent).await.unwrap());
 }
+
+#[tokio::test]
+async fn pull_request_review_survives_push_and_restart_until_dismissal_close_merge_or_off() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    for change in ["DISMISSED", "CLOSED", "MERGED", "off"] {
+        let (mut chat, _) = sleeping_follower().await;
+        let feedback = json!([review(11, "COMMENTED")]);
+        observe_reviews(&chat.state, feedback.clone(), "OPEN").await;
+        chat.check_pass().await;
+        let before = chat.check_queue().await;
+        assert_eq!(before.len(), 1);
+        chat.restart_for_checks().await;
+        for (reviews, state) in [(Value::Null, "OPEN"), (feedback.clone(), "PUSH")] {
+            observe_reviews(&chat.state, reviews, state).await;
+            chat.check_pass().await;
+            assert_eq!(chat.check_queue().await, before);
+        }
+        match change {
+            "off" => chat
+                .state
+                .store
+                .follow_checks(&chat.agent, false)
+                .await
+                .unwrap(),
+            "DISMISSED" => {
+                observe_reviews(&chat.state, json!([review(11, "DISMISSED")]), "OPEN").await
+            }
+            state => observe_reviews(&chat.state, feedback, state).await,
+        }
+        chat.check_pass().await;
+        assert!(chat.check_queue().await.is_empty(), "{change}");
+    }
+}
+
+#[tokio::test]
+async fn pull_request_review_waits_for_a_working_agent_and_never_starts_an_ended_agent() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    for ended in [false, true] {
+        let chat = chat_agent().await;
+        let state = &chat.state;
+        state.store.follow_checks(&chat.agent, true).await.unwrap();
+        crate::workflow_tests::terminal_inbox_tests::failed_checks(state, &chat.agent, "run").await;
+        observe_reviews(state, json!([review(1, "COMMENTED")]), "OPEN").await;
+        if ended {
+            agent_runtime_close_apply::apply(
+                state,
+                "stop",
+                agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                    schema_version: 1,
+                    agent_id: chat.agent.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        } else {
+            let mut existing = child_result_delivery_tests::ChatConversation {
+                binding: chat.binding.clone(),
+                sequence: 0,
+            };
+            let row = existing.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted);
+            existing.commit(state, vec![row]).await;
+        }
+        chat.check_pass().await;
+        assert!(chat.check_queue().await.is_empty());
+        assert_eq!(
+            state
+                .store
+                .check_delivery(CHECK_URL, "reviews:1")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(if ended { "unavailable" } else { "waiting" })
+        );
+    }
+}
+
+#[tokio::test]
+async fn pull_request_dismissing_one_review_replaces_a_batch_with_the_others() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (chat, _) = sleeping_follower().await;
+    let first = review(1, "CHANGES_REQUESTED");
+    let second = review(2, "COMMENTED");
+    observe_reviews(&chat.state, json!([first, second]), "OPEN").await;
+    chat.check_pass().await;
+    let before = chat.check_queue().await;
+    assert_eq!(before.len(), 1);
+    observe_reviews(&chat.state, json!([review(1, "DISMISSED"), second]), "OPEN").await;
+    chat.check_pass().await;
+    chat.check_pass().await;
+    let after = chat.check_queue().await;
+    assert_eq!(after.len(), 1);
+    assert_ne!(before, after);
+    let due = chat
+        .state
+        .pull_requests
+        .observations()
+        .failures
+        .pending(&chat.state.store)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    assert!(due[0].message().markdown.contains("#pullrequestreview-2"));
+    assert!(!due[0].message().markdown.contains("#pullrequestreview-1"));
+}

@@ -98,15 +98,18 @@ export async function requestFollowChecks({ backend, requestBackend, agentId, ch
       (choice && result.followChecks !== (choice === "on"))) {
     return { error: { code: "runs_response_invalid", message: "The backend did not confirm the follow-checks setting." } };
   }
-  return { followChecks: result.followChecks };
+  const reviewsSupported = backend.profile.expected?.capabilities?.includes("agent_runtime.follow_reviews.v1") === true;
+  return { followChecks: result.followChecks, reviewsSupported };
 }
 
-export function formatFollowChecks({ run, followChecks }, name) {
+export function formatFollowChecks({ run, followChecks, reviewsSupported }, name) {
   const open = pullRequestsOf(run).filter((pr) => ["opened", "reopened"].includes(stateOf(pr)));
   const links = open.map((pr) => `#${pr.number} (${pr.url})`).join(", ");
   const branch = run?.followChecks?.branch;
   const where = branch && branch !== "(detached)" ? `branch ${branch}` : "no branch of its own";
-  return `${name}: follow checks ${followChecks ? "on" : "off"}, ${where}, ${links || "no open pull request"}`;
+  const what = reviewsSupported ? "checks and reviews" : "checks";
+  const limit = reviewsSupported ? "" : ". This backend follows checks only.";
+  return `${name}: follow ${what} ${followChecks ? "on" : "off"}, ${where}, ${links || "no open pull request"}${limit}`;
 }
 
 const DELIVERY = Object.freeze({
@@ -126,5 +129,14 @@ export function followChecksLine({ followChecks }) {
   if (followChecks?.enabled !== true) return [];
   const last = followChecks.lastFailure;
   const known = Number.isSafeInteger(last?.number) && typeof last.headCommit === "string" && Object.hasOwn(DELIVERY, last.state);
-  return [known ? `Follow checks on, #${last.number} on ${last.headCommit.slice(0, 7)}, ${DELIVERY[last.state]}` : "Follow checks on"];
+  const lines = [known ? `Follow checks on, #${last.number} on ${last.headCommit.slice(0, 7)}, ${DELIVERY[last.state]}` : "Follow checks on"];
+  const review = followChecks.lastReview;
+  if (Number.isSafeInteger(review?.number) && Object.hasOwn(DELIVERY, review.state)) {
+    const words = review.state === "withdrawn" ? "no longer waiting" : DELIVERY[review.state];
+    lines.push(`Review on #${review.number}, ${words}`);
+  }
+  for (const link of followChecks.outsideReviews ?? []) {
+    lines.push(`Review from outside the repository, for a person to check: ${link}`);
+  }
+  return lines;
 }
