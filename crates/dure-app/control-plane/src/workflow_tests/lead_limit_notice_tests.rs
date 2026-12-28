@@ -454,3 +454,91 @@ async fn a_resetless_five_hour_limit_can_warn_again_after_five_hours() {
         assert!(messages.last().unwrap().contains("\"alpha\", \"zulu\""));
     }
 }
+
+#[test]
+fn the_notice_bounds_the_list_and_does_not_expose_login_identifiers() {
+    use crate::child_result_delivery::ChildParent;
+    use dure_app::{AgentExecutionProfileV1, ProviderIdV1};
+    use dure_provider_profile::login_usage::UsageWindowV1;
+    let lead = ChildParent::Agent {
+        agent_id: dure_app::AgentIdV1::new("lead").unwrap(),
+        session: None,
+    };
+    let mut notice = lead_notices::Notice {
+        lead: lead.clone(),
+        provider: ProviderIdV1::new("codex").unwrap(),
+        login: AgentExecutionProfileV1::CredentialReference {
+            reference_id: "internal-reference".into(),
+            credential_generation: Some("internal-generation".into()),
+        },
+        kind: "weekly",
+        scope: Some("Gemini Models".into()),
+        window: UsageWindowV1 {
+            used_percent: 81.5,
+            captured_at_ms: 1,
+            resets_at_ms: None,
+        },
+        children: (1..=10).map(|i| format!("worker-{i}")).collect(),
+    };
+    notice.include(&lead, "worker-2");
+    assert_eq!(notice.children.len(), 10);
+    let body = notice
+        .message("notice", Some("internal-reference".into()))
+        .markdown;
+    assert!(body.contains("81.5%") && body.contains("weekly limit for Gemini Models"));
+    assert!(body.contains("worker-8") && body.contains("and 2 more"));
+    assert!(!body.contains("worker-9") && !body.contains("resets at"));
+    assert!(!body.contains("internal-"));
+}
+
+#[test]
+fn the_threshold_is_per_current_window_and_selected_model() {
+    use crate::provider_login_observation::ProviderLoginObservationV1;
+    use dure_provider_profile::login_usage::{
+        GroupUsageWindowV1, ModelUsageWindowV1, UsageWindowV1,
+    };
+    let window = UsageWindowV1 {
+        used_percent: 80.0,
+        captured_at_ms: 1,
+        resets_at_ms: Some(10),
+    };
+    let mut login = ProviderLoginObservationV1::default();
+    login.usage.five_hour = Some(UsageWindowV1 {
+        used_percent: 79.99,
+        ..window
+    });
+    login.usage.weekly = Some(window);
+    login.usage.group_windows.push(GroupUsageWindowV1 {
+        group: "Gemini Models".into(),
+        window: "weekly".into(),
+        usage: window,
+    });
+    login.usage.model_weekly.push(ModelUsageWindowV1 {
+        model: "Fable".into(),
+        window,
+    });
+    let gemini = Some("gemini-4-neon");
+    assert_eq!(
+        lead_notices::warning_windows(&login, gemini, 2).collect::<Vec<_>>(),
+        [
+            ("weekly", None, window),
+            ("weekly", Some(("group", "Gemini Models")), window)
+        ]
+    );
+    assert_eq!(
+        lead_notices::warning_windows(&login, Some("fable"), 2).last(),
+        Some(("weekly", Some(("model", "Fable")), window))
+    );
+    assert_eq!(lead_notices::warning_windows(&login, None, 2).count(), 1);
+    assert_eq!(lead_notices::warning_windows(&login, gemini, 10).count(), 0);
+    login.usage.weekly = Some(UsageWindowV1 {
+        resets_at_ms: None,
+        ..window
+    });
+    assert_eq!(lead_notices::warning_windows(&login, None, 10).count(), 1);
+    login.pay_by_use = true;
+    assert_eq!(lead_notices::warning_windows(&login, gemini, 2).count(), 0);
+    login.pay_by_use = false;
+    login.usage.paid_usage = true;
+    assert_eq!(lead_notices::warning_windows(&login, gemini, 2).count(), 0);
+}

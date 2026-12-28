@@ -1,6 +1,4 @@
-//! A lead hears once per login and limit window, while it has a live
-//! child there that recovery cannot move. Read the same snapshots whether
-//! the backend or the app beside it collects them.
+//! A lead hears once per login and limit window while a live child cannot be moved.
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use dure_app::{
@@ -24,25 +22,20 @@ use crate::run_links::{ChildRuntime, LinkedParent, child_ended, child_runtime};
 use crate::{ServiceState, now_ms, utc_minute};
 
 const MAX_CHILDREN: usize = 8;
-/// Provider reset timestamps can drift by a few seconds or minutes inside one
-/// window; treat resets within this tolerance of a kept reading as the same
-/// window, and keep the receipt that much past the reset so drift at the end
-/// of the window does not warn again.
+/// Treat reset jitter within 10 minutes as one window and keep receipts that much past reset.
 const RESET_DRIFT_MS: i64 = 10 * 60 * 1000;
 
 fn same_window(kept_until: i64, reset_ms: Option<i64>) -> bool {
     match reset_ms {
         Some(reset) => {
-            let kept_reset = kept_until.saturating_sub(RESET_DRIFT_MS);
-            reset.abs_diff(kept_reset) <= RESET_DRIFT_MS as u64
+            reset.abs_diff(kept_until.saturating_sub(RESET_DRIFT_MS)) <= RESET_DRIFT_MS as u64
         }
         None => true,
     }
 }
 
 pub(super) async fn follow(state: &ServiceState, mut closing: watch::Receiver<bool>) {
-    // A refresh may come from the app. Recheck on the catalog cadence
-    // even when no provider's collection schedule runs here.
+    // Recheck on the catalog cadence even when refreshes come from the app.
     let mut interval = tokio::time::interval(super::PACES.catalog);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let checks = async {
@@ -62,7 +55,7 @@ pub(super) async fn follow(state: &ServiceState, mut closing: watch::Receiver<bo
     }
 }
 
-fn warning_windows<'a>(
+pub(crate) fn warning_windows<'a>(
     login: &'a ProviderLoginObservationV1,
     model: Option<&'a str>,
     now: i64,
@@ -112,12 +105,10 @@ async fn still_running(state: &ServiceState, selected: &AgentRuntimeSelectionV1)
     }
 }
 
-// A pin belongs to one agent. The target pool depends on its login, model
-// and terminal setup, so only inspect it once for those children per pass.
+// Cache target-pool checks per (model, terminal) within one pass.
 type Targets = BTreeMap<(Option<String>, bool), bool>;
 
-// Use the same eligibility and pool exclusions as recovery's check_target.
-// A failed lookup is not evidence that the agent will stay.
+// Match recovery's eligibility and pool exclusions; lookup errors stay silent.
 async fn will_stay(
     targets: &mut Targets,
     state: &ServiceState,
@@ -153,14 +144,14 @@ async fn will_stay(
     Some(!available)
 }
 
-struct Notice {
-    lead: ChildParent,
-    provider: ProviderIdV1,
-    login: AgentExecutionProfileV1,
-    kind: &'static str,
-    scope: Option<String>,
-    window: UsageWindowV1,
-    children: Vec<String>,
+pub(crate) struct Notice {
+    pub(crate) lead: ChildParent,
+    pub(crate) provider: ProviderIdV1,
+    pub(crate) login: AgentExecutionProfileV1,
+    pub(crate) kind: &'static str,
+    pub(crate) scope: Option<String>,
+    pub(crate) window: UsageWindowV1,
+    pub(crate) children: Vec<String>,
 }
 
 fn label(name: &str) -> String {
@@ -168,8 +159,8 @@ fn label(name: &str) -> String {
 }
 
 impl Notice {
-    fn include(&mut self, lead: &ChildParent, name: &str) {
-        // Runs of the same agent can differ in whether they recorded its session.
+    pub(crate) fn include(&mut self, lead: &ChildParent, name: &str) {
+        // Runs of one agent may differ in whether they recorded a session.
         if let (
             ChildParent::Agent { session, .. },
             ChildParent::Agent {
@@ -185,7 +176,7 @@ impl Notice {
         }
     }
 
-    fn message(&self, id: &str, name: Option<String>) -> InboxMessage {
+    pub(crate) fn message(&self, id: &str, name: Option<String>) -> InboxMessage {
         let account = match &self.login {
             AgentExecutionProfileV1::ProviderDefault => "default login".to_string(),
             _ => name
@@ -346,9 +337,8 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
         if !sent.contains_key(&id) && sent.len() >= MAX_IDS {
             break;
         }
-        // Keep the reset out of the receipt ID so small provider timestamp
-        // jitter does not re-warn for the same window; tie the inbox message
-        // ID to the first reading's reset (or capture time when unknown).
+        // Leave reset out of the receipt ID so jitter never warns twice; tie
+        // the inbox ID to the first reading's reset (or capture time if none).
         let (message_id, until) = match notice.window.resets_at_ms {
             Some(reset) => (opaque(&(&id, reset)), reset.saturating_add(RESET_DRIFT_MS)),
             None => {
@@ -368,91 +358,4 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
         }
     }
     sent.save().await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dure_provider_profile::login_usage::{GroupUsageWindowV1, ModelUsageWindowV1};
-
-    #[test]
-    fn the_notice_bounds_the_list_and_does_not_expose_login_identifiers() {
-        let lead = ChildParent::Agent {
-            agent_id: dure_app::AgentIdV1::new("lead").unwrap(),
-            session: None,
-        };
-        let mut notice = Notice {
-            lead: lead.clone(),
-            provider: ProviderIdV1::new("codex").unwrap(),
-            login: AgentExecutionProfileV1::CredentialReference {
-                reference_id: "internal-reference".into(),
-                credential_generation: Some("internal-generation".into()),
-            },
-            kind: "weekly",
-            scope: Some("Gemini Models".into()),
-            window: UsageWindowV1 {
-                used_percent: 81.5,
-                captured_at_ms: 1,
-                resets_at_ms: None,
-            },
-            children: (1..=10).map(|i| format!("worker-{i}")).collect(),
-        };
-        notice.include(&lead, "worker-2");
-        assert_eq!(notice.children.len(), 10);
-        let body = notice
-            .message("notice", Some("internal-reference".into()))
-            .markdown;
-        assert!(body.contains("81.5%") && body.contains("weekly limit for Gemini Models"));
-        assert!(body.contains("worker-8") && body.contains("and 2 more"));
-        assert!(!body.contains("worker-9") && !body.contains("resets at"));
-        assert!(!body.contains("internal-"));
-    }
-
-    #[test]
-    fn the_threshold_is_per_current_window_and_selected_model() {
-        let window = UsageWindowV1 {
-            used_percent: 80.0,
-            captured_at_ms: 1,
-            resets_at_ms: Some(10),
-        };
-        let mut login = ProviderLoginObservationV1::default();
-        login.usage.five_hour = Some(UsageWindowV1 {
-            used_percent: 79.99,
-            ..window
-        });
-        login.usage.weekly = Some(window);
-        login.usage.group_windows.push(GroupUsageWindowV1 {
-            group: "Gemini Models".into(),
-            window: "weekly".into(),
-            usage: window,
-        });
-        login.usage.model_weekly.push(ModelUsageWindowV1 {
-            model: "Fable".into(),
-            window,
-        });
-        let gemini = Some("gemini-4-neon");
-        assert_eq!(
-            warning_windows(&login, gemini, 2).collect::<Vec<_>>(),
-            [
-                ("weekly", None, window),
-                ("weekly", Some(("group", "Gemini Models")), window)
-            ]
-        );
-        assert_eq!(
-            warning_windows(&login, Some("fable"), 2).last(),
-            Some(("weekly", Some(("model", "Fable")), window))
-        );
-        assert_eq!(warning_windows(&login, None, 2).count(), 1);
-        assert_eq!(warning_windows(&login, gemini, 10).count(), 0);
-        login.usage.weekly = Some(UsageWindowV1 {
-            resets_at_ms: None,
-            ..window
-        });
-        assert_eq!(warning_windows(&login, None, 10).count(), 1);
-        login.pay_by_use = true;
-        assert_eq!(warning_windows(&login, gemini, 2).count(), 0);
-        login.pay_by_use = false;
-        login.usage.paid_usage = true;
-        assert_eq!(warning_windows(&login, gemini, 2).count(), 0);
-    }
 }
