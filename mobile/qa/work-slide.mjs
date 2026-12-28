@@ -1,5 +1,5 @@
 // The Work list's slide, frame by frame, in Playwright's WebKit (#4991):
-// `pnpm --dir mobile test:slide`. Drags the list open and shut over a
+// `node mobile/qa/work-slide.mjs`, after `pnpm install` here and in mobile/. Drags the list open and shut over a
 // conversation with pictures and a wide table, and over a terminal, and compares
 // the frames around both ends: the last at rest with the first of the drag, and
 // the last of the slide with the first two after it. Headless and disposable, on

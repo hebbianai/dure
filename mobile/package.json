@@ -12,7 +12,6 @@
     "qa:design": "vite --config qa/vite.config.ts",
     "test": "vitest run && pnpm test:push-service",
     "test:wide": "node qa/wide-window.mjs",
-    "test:slide": "node qa/work-slide.mjs",
     "test:commit-keyboard": "node qa/commit-keyboard.mjs",
     "test:push-service": "node --test \"push-service/**/*.test.mjs\"",
     "tauri": "tauri",
