@@ -1,7 +1,9 @@
 use std::path::Path;
 
 /// Git proves the resulting tree is the clean merge of these ordered parents
-/// and the second is on the remote base. It cannot say who made the merge or how.
+/// and the second is on the remote base. We trust the author's object store.
+/// This helps agents that follow the rules and proves nothing against an
+/// author who forges objects. Git also cannot say who made the merge or how.
 pub fn clean_review_merge(
     checkout: &Path,
     scratch: &Path,

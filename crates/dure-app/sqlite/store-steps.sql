@@ -2560,11 +2560,24 @@ CREATE TABLE IF NOT EXISTS pull_request_review_starts (
 
 -- step 113 -> 114 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS pull_request_questions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot INTEGER PRIMARY KEY,
     opening TEXT NOT NULL REFERENCES pull_request_events(event_id) ON DELETE CASCADE,
     head TEXT NOT NULL,
+    request_id INTEGER UNIQUE,
+    revision INTEGER,
+    reader TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('waiting','yes','not-yet')),
     review_json TEXT NOT NULL CHECK (json_valid(review_json)),
-    delivery TEXT NOT NULL DEFAULT 'waiting',
     UNIQUE (opening, head)
 );
-CREATE INDEX IF NOT EXISTS pull_request_questions_pending ON pull_request_questions(id) WHERE delivery IN ('waiting','retry');
+CREATE TABLE IF NOT EXISTS pull_request_review_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot INTEGER NOT NULL REFERENCES pull_request_questions(slot) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    reason TEXT,
+    delivery TEXT NOT NULL DEFAULT 'waiting',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    due_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS pull_request_questions_pending ON pull_request_review_messages(due_ms, id) WHERE delivery IN ('waiting','retry');

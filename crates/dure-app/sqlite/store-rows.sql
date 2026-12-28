@@ -466,5 +466,7 @@ VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-
 INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);
 
 -- step 113 -> 114
-INSERT INTO pull_request_questions (id, opening, head, review_json, delivery)
-VALUES (1, 'pull_request_events.event_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{"opening":"pull_request_events.event_id","author":"agent-1","reader":"agent-2","number":12,"url":"https://github.com/example/app/pull/12","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base":"main","asked":20,"state":"waiting","reason":null,"answered":null,"previous":null,"proof":null}', 'told');
+INSERT INTO pull_request_questions (slot, opening, head, request_id, revision, reader, state, review_json)
+VALUES (1, 'pull_request_events.event_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 'agent-2', 'not-yet', '{"author":"agent-1","number":12,"url":"https://github.com/example/app/pull/12","base":"main","asked":20,"backend":"work","reason":"Please check the release build.","answered":21,"previous":null,"proof":null}');
+INSERT INTO pull_request_review_messages (id, slot, state, speaker, reason, delivery, attempts, due_ms)
+VALUES (1, 1, 'not-yet', 'agent-2', 'Please check the release build.', 'retry', 1, 10);

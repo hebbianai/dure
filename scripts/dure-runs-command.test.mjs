@@ -7156,6 +7156,7 @@ describe("one reader for an observed pull request", () => {
     const f = fixture();
     f.backend.profile.expected = { capabilities };
     f.backend.profile.transport.kind = transport;
+    if (args.includes("--backend")) f.backend.profile.id = args[args.indexOf("--backend") + 1];
     f.entry.name = "Orbit";
     f.page.runs.push({ ...f.entry, agentId: "agent-finch", operationId: "run-finch", name: "Finch" });
     const requests = [];
@@ -7163,6 +7164,7 @@ describe("one reader for an observed pull request", () => {
       if (request.operation.startsWith("agent_runtime.pr_review.")) {
         requests.push(request);
         if (rejected) throw review;
+        if (review === null) return null;
         return { result: { schemaVersion: 1, number: 42, reader: "Finch", id: "17", head, ...review } };
       }
       if (request.operation === "agent_spawn.list") {
@@ -7170,7 +7172,7 @@ describe("one reader for an observed pull request", () => {
       }
       return f.requestBackend(profile, request);
     };
-    const report = await collectRunsCommand({ ...f, requestBackend, opts: parseRunsOptions([...args, "--json"]) });
+    const report = await collectRunsCommand({ ...f, requestBackend, opts: parseRunsOptions(args.includes("--") ? args : [...args, "--json"]) });
     return { report, text: formatRunsCommand(report), code: runsCommandExitCode(report), requests, author: f.entry.agentId };
   };
   const review = ["review", "Orbit", "42", "--reader", "Finch"];
@@ -7214,5 +7216,27 @@ describe("one reader for an observed pull request", () => {
     expect(result.requests).toEqual([]);
     expect(result.code).not.toBe(0);
     expect(result.text).toBe("Answer from the reader's own Chat or terminal on this computer.");
+  });
+  it.each([
+    { state: "yes", head: "7ac412e" }, { state: "yes", reader: 1 }, { state: "yes", id: "x" },
+    { state: "waiting", previous: "abcdef" }, { state: "refused" }, { state: "not-yet" },
+    { state: "yes", schemaVersion: 2 }, { state: "yes", proof: {} }, null,
+  ])("reports a malformed reply as runs_response_invalid %j", async reply => {
+    const result = await run(review, reply);
+    expect(result.report.error?.code).toBe("runs_response_invalid");
+    expect(result.code).not.toBe(0);
+  });
+  it("names a non-default backend in a question and accepts a leading dash after --", async () => {
+    const result = await run([...review, "--backend", "work"], { state: "waiting" });
+    expect(result.requests[0].body.backend).toBe("work");
+    expect(RUNS_HELP).toContain("answer ID yes [--backend ID]");
+    expect(RUNS_HELP).toContain('not-yet -- "-');
+    const reply = await run(["answer", "17", "not-yet", "--json", "--", "-missing"], { state: "not-yet", reason: "-missing" });
+    expect(reply.requests[0].body.reason).toBe("-missing");
+  });
+  it("explains the explicit retry after uncertain typing", async () => {
+    const retry = await run(review, { state: "waiting", retried: true });
+    expect(retry.text).toContain("another reader");
+    expect(retry.text).toContain("again");
   });
 });

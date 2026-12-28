@@ -71,6 +71,16 @@ impl PullRequestForge for ScriptedForge {
             .lock()
             .unwrap()
             .push((repository.into(), query.branches().to_vec()));
+        if self
+            .pull_requests
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .any(|p| p.state == "OFFLINE")
+        {
+            return Box::pin(async { Err(ForgeUnavailable::Failed.into()) });
+        }
         let answer = match self.refusals.lock().unwrap().get(repository) {
             Some(refusal) => Err(*refusal),
             None => {

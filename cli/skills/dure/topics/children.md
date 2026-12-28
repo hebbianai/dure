@@ -142,12 +142,12 @@ checked commit and links to failed checks. `--json` keeps `pullRequests[].checks
 even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
 
-Use `dure runs review AGENT NUMBER --reader READER` to ask once and check again
-before merging, with exit 0 only for the full approved commit. The reader
-answers in its own local Chat or terminal with `dure runs answer ID yes` or
-`dure runs answer ID not-yet "REASON"`. A push needs another yes unless Git
-proves a clean merge of the base branch, and an agent with your GitHub login can
-bypass Dure.
+Run `dure runs review AGENT NUMBER --reader READER` before merging and change
+`--reader` if the first reader hasn't answered. The reader can give or change its
+answer in its own local Chat or terminal with `dure runs answer ID yes` or
+`dure runs answer ID not-yet "REASON"`. Review prints the full approved commit
+and exits 0 only for that commit or a clean merge of the same base branch that
+Git can verify, but an agent with your GitHub login can bypass Dure.
 
 Use `dure runs follow-pr NAME` to see the agent's branch, open pull requests
 and whether following is on. It starts off. Add `on` to start, even before a

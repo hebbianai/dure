@@ -41,6 +41,7 @@ pub(crate) mod review;
 mod status;
 mod store;
 #[cfg(test)]
+#[path = "workflow_tests/pull_requests.rs"]
 pub(crate) mod tests;
 mod watch;
 
@@ -72,7 +73,7 @@ pub(crate) struct PullRequestService {
     forge: Arc<dyn PullRequestForge>,
     observations: PullRequestObservations,
     runs_changed: Notify,
-    reviewing: tokio::sync::Mutex<()>,
+    review_changed: Notify,
 }
 
 impl PullRequestService {
@@ -82,7 +83,7 @@ impl PullRequestService {
             forge: Arc::new(GhPullRequestForge::new(Forge::on_path())),
             observations: PullRequestObservations::default(),
             runs_changed: Notify::new(),
-            reviewing: Default::default(),
+            review_changed: Notify::new(),
         }
     }
 

@@ -5,10 +5,11 @@ import { resolveRunAgent } from "./run-agent-selection.mjs";
 const capability = "agent_runtime.pr_review.v1";
 const update = "This Dure backend can't ask another agent yet. Update it.";
 export const REVIEW_USAGE = `  dure runs review AGENT NUMBER --reader READER [--backend ID] [--json]
-  dure runs answer ID yes [--json]
-  dure runs answer ID not-yet "REASON" [--json]`;
-export const REVIEW_HELP = `Review asks once per commit and succeeds only with the full approved commit.
-Only the named reader can answer from its own local Chat or terminal.
+  dure runs answer ID yes [--backend ID] [--json]
+  dure runs answer ID not-yet "REASON" [--backend ID] [--json]`;
+export const REVIEW_HELP = `Review succeeds only for the approved commit and base branch. While waiting, use --reader to change readers.
+Only the named reader can answer or change its answer from its own local Chat or terminal.
+For a reason starting with "-", use -- as in dure runs answer ID not-yet -- "-missing file".
 This helps agents that follow the rules, but an agent with your GitHub login can merge outside Dure.`;
 
 export function invalidReviewOptions(action, values) {
@@ -44,16 +45,28 @@ export async function collectReview({ opts, resolveBackend, requestBackend, load
       const reader = await select(opts.reader, true);
       if (reader.error) return failure(reader.error);
       body = { schemaVersion: 1, number: Number(second), agentId: (author.run ?? author.agent).agentId,
-        readerId: (reader.run ?? reader.agent).agentId };
+        readerId: (reader.run ?? reader.agent).agentId,
+        ...(backend.profile.transport?.kind === "local" && !backend.profile.default && { backend: backend.profile.id }) };
     }
-    const { result } = await requestBackend(backend.profile, {
+    const response = await requestBackend(backend.profile, {
       requestId: randomUUID(), operation: `agent_runtime.pr_review.${action}`, requiredCapabilities: [capability], body,
     }, { ...backend.transportOptions, deadlineMs: 30000 });
-    if (result?.schemaVersion !== 1) return invalid();
-    if (result.state === "refused") return failure({ code: "runs_request_invalid", message: result.message });
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(result.head) || !result.reader ||
+    const result = response?.result;
+    const malformed = () => failure({ code: "runs_response_invalid", message: "Dure could not read the review." });
+    const words = value => typeof value === "string" && value.trim() !== "";
+    const commit = value => words(value) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value) && !/^0+$/.test(value);
+    if (result?.schemaVersion !== 1) return malformed();
+    if (result.state === "refused") return words(result.message)
+      ? failure({ code: "runs_request_invalid", message: result.message }) : malformed();
+    if (!commit(result.head) || !words(result.reader) || !words(result.id) || !positive.test(result.id) ||
+        !Number.isSafeInteger(result.number) || result.number < 1 ||
+        (result.previous != null && !commit(result.previous)) ||
+        (result.proof != null && (result.state !== "yes" || result.proof.first !== result.previous ||
+          !["first", "second", "remoteBase", "tree"].every(key => commit(result.proof[key])))) ||
+        (result.retried !== undefined && typeof result.retried !== "boolean") ||
+        (result.state === "not-yet" ? !words(result.reason) : result.reason != null) ||
         (ask ? result.number !== body.number || !["waiting", "yes", "not-yet"].includes(result.state)
-          : result.id !== first || result.state !== second)) return invalid();
+          : result.id !== first || result.state !== second || (second === "not-yet" && result.reason !== reason))) return malformed();
     return { ...base, ok: !ask || result.state === "yes", review: result };
   } catch (error) {
     const problem = backendRequestFailure(error, backend?.profile);
@@ -66,6 +79,7 @@ export function formatReview({ review, error }) {
   const { number, head, reader, state, previous, reason } = review;
   if (state === "yes") return head;
   if (state === "not-yet") return `Not yet from ${reader}: ${reason}`;
+  if (review.retried) return `${reader} may have missed the question for PR #${number}. Dure is asking again. You can choose another reader.`;
   if (previous) return `${reader}'s yes was for ${previous.slice(0, 7)}. PR #${number} now waits for its yes on ${head.slice(0, 7)}.`;
   return `PR #${number} waits for ${reader}'s yes on ${head.slice(0, 7)}. Don't merge yet.`;
 }

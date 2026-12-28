@@ -2253,6 +2253,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_QUEUED_INDEX,
     crate::pull_request_events::CREATE_REVIEW_STARTS,
     crate::pr_review::CREATE_QUESTIONS,
+    crate::pr_review::CREATE_MESSAGES,
     crate::pr_review::PENDING,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
@@ -4320,6 +4321,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     114,
                     &[
                         crate::pr_review::CREATE_QUESTIONS,
+                        crate::pr_review::CREATE_MESSAGES,
                         crate::pr_review::PENDING,
                     ],
                     "migrate_v113_to_v114",

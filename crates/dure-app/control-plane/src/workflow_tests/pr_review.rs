@@ -5,6 +5,30 @@ use crate::pull_requests::review::*;
 use dure_source_control::forge::{HeadPullRequest, HeadRevision};
 use hmux_client::ProcessDescriptor;
 
+async fn decide(
+    state: &ServiceState,
+    event: &dure_app::PullRequestEventV1,
+    reader: &AgentIdV1,
+    rev: &HeadRevision,
+    checkout: Option<String>,
+    answer: Option<(&dure_app_sqlite::pr_review::Review, &str, Option<String>)>,
+) -> Result<Value, String> {
+    let version = state.store.review_version(&event.event_id).await.unwrap();
+    crate::pull_requests::review::decide(
+        state,
+        event,
+        reader,
+        rev,
+        Observation {
+            checkout,
+            version,
+            backend: Some("work".into()),
+        },
+        answer,
+    )
+    .await
+}
+
 fn live(c: char) -> HeadRevision {
     HeadRevision {
         head_ref_oid: c.to_string().repeat(40),
@@ -23,6 +47,12 @@ fn pr_review_needs_an_open_non_draft_with_a_fresh_full_head() {
     assert!(readable(Some(&pull)).is_err());
     pull.revision = Some(live('a'));
     assert!(readable(Some(&pull)).is_ok());
+    pull.is_cross_repository = true;
+    assert_eq!(
+        readable(Some(&pull)).unwrap_err(),
+        "Pull requests from forks aren't supported yet."
+    );
+    pull.is_cross_repository = false;
     for state in ["CLOSED", "MERGED"] {
         pull.state = state.into();
         assert!(readable(Some(&pull)).is_err());
@@ -49,6 +79,8 @@ async fn pr_review_asks_a_terminal_once_then_checks_the_process_and_the_new_head
     let first = ask().await;
     assert_eq!(first["state"], "waiting");
     assert_eq!(ask().await, first);
+    assert!(prompts.requests().is_empty());
+    resume(&state).await.unwrap();
     let requests = prompts.requests();
     assert_eq!(requests.len(), 1);
     let text = &requests[0].handoff;
@@ -58,8 +90,8 @@ async fn pr_review_asks_a_terminal_once_then_checks_the_process_and_the_new_head
         "#12",
         &opened.pull_request.url,
         &"a".repeat(40),
-        &format!("dure runs answer {id} yes"),
-        &format!("dure runs answer {id} not-yet"),
+        &format!("dure runs answer {id} yes --backend work"),
+        &format!("dure runs answer {id} not-yet \"REASON\" --backend work"),
     ] {
         assert!(text.contains(part), "{part} absent from {text}");
     }
@@ -120,6 +152,7 @@ async fn pr_review_asks_a_terminal_once_then_checks_the_process_and_the_new_head
         .await
         .unwrap();
     assert_eq!(again, pushed);
+    resume(&state).await.unwrap();
     let both = prompts.requests();
     assert_eq!(both.len(), 2);
     assert!(both[1].handoff.contains(&"b".repeat(40)));
@@ -153,6 +186,7 @@ async fn pr_review_answers_are_delivered_once_with_the_original_reason() {
                 .unwrap();
             assert_eq!(reply["state"], vote);
         }
+        resume(&state).await.unwrap();
         assert_eq!(prompts.requests().len(), 1);
         if let Some(reason) = reason {
             assert!(
@@ -169,6 +203,44 @@ async fn pr_review_wakes_a_sleeping_reader_once() {
     let (_root, mut state, launcher, asleep, _worktree) =
         super::runtime_transition_deferred_tests::hibernated_native("review-asleep", "codex").await;
     make_fixture_mutation_authority(&mut state);
+    // A launch receipt is not yet a running terminal. Report the exact
+    // successor and conversation that the transition will inspect.
+    struct Woken(FakeLauncher, PathBuf);
+    impl workflow_launch::CredentialAwareWorkflowSessionLauncher for Woken {
+        fn launch_with_provider_state(
+            &self,
+            request: WorkflowSessionLaunchRequestV1,
+            environment: hmux_client::ProviderStateEnvironment,
+            predecessor: Option<hmux_client::PresentationCheckpointPredecessor>,
+        ) -> WorkflowSessionLaunchFutureV1 {
+            let launch = self
+                .0
+                .launch_with_provider_state(request, environment, predecessor);
+            let root = self.1.clone();
+            Box::pin(async move {
+                let receipt = launch.await?;
+                let session = &receipt.session;
+                let ready = super::runtime_native_rehost_tests::ready_hmux_session_json(
+                    session,
+                    "conversation-asleep",
+                    None,
+                    Some(3),
+                );
+                fs::write(
+                    root.join(format!("session-{}.json", session.session_id)),
+                    ready.to_string(),
+                )
+                .unwrap();
+                Ok(receipt)
+            })
+        }
+    }
+    state.credential_aware_workflow_launcher = Arc::new(Woken(
+        launcher.clone(),
+        state.hmux_identity.discovery_root.clone(),
+    ));
+    let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     let reader = &asleep.intent.source.agent_id;
     let author = known_agent(&state, "orbit", "example").await;
     let [opened, _] = failed_checks(&state, &author, "run-orbit").await;
@@ -177,7 +249,11 @@ async fn pr_review_wakes_a_sleeping_reader_once() {
             .await
             .unwrap();
     }
+    resume(&state).await.unwrap();
+    resume(&state).await.unwrap();
     assert_eq!(launcher.requests().len(), 1);
+    assert_eq!(prompts.requests().len(), 1);
+    assert!(prompts.requests()[0].handoff.contains(&"a".repeat(40)));
 }
 
 #[tokio::test]
@@ -211,8 +287,33 @@ async fn pr_review_excludes_self_and_both_directions_of_the_recorded_line_but_al
     let a = child("orbit", &lead).await;
     let b = child("finch", &lead).await;
     let c = child("wren", &a).await;
-    for (author, reader) in [(&a, &a), (&lead, &a), (&lead, &c), (&a, &lead), (&c, &lead)] {
-        assert!(independent(&state, author, reader, 12).await.is_err());
+    for (author, reader, expected) in [
+        (&a, &a, "The author can't answer for PR #12."),
+        (
+            &lead,
+            &a,
+            "lead started orbit, so orbit can't answer for PR #12.",
+        ),
+        (
+            &lead,
+            &c,
+            "lead started wren, so wren can't answer for PR #12.",
+        ),
+        (
+            &a,
+            &lead,
+            "lead started orbit, so lead can't answer for PR #12.",
+        ),
+        (
+            &c,
+            &lead,
+            "lead started wren, so lead can't answer for PR #12.",
+        ),
+    ] {
+        assert_eq!(
+            independent(&state, author, reader, 12).await.unwrap_err(),
+            expected
+        );
     }
     assert!(independent(&state, &a, &b, 12).await.is_ok());
 }
@@ -243,15 +344,28 @@ async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_l
         rev.is_draft = draft;
         show(status, rev);
         assert_eq!(review().await["state"], "refused");
-        assert!(state.store.pending_reviews().await.unwrap().is_empty());
+        assert!(
+            state
+                .store
+                .pending_reviews(i64::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
     show("OPEN", live('a'));
-    let first = review().await;
-    assert_eq!(first["state"], "waiting", "{first}");
-    assert_eq!(review().await, first);
-    let mut wire = ask.clone();
-    wire.operation = ANSWER.into();
-    wire.body = json!({"schemaVersion":1,"id":first["id"],"answer":"yes"});
+    assert_eq!(
+        review().await["message"],
+        "reader can't answer until it is restarted. Restart it or choose another reader."
+    );
+    assert!(
+        state
+            .store
+            .pending_reviews(i64::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let peer = |id| {
         Peer(ProcessDescriptor {
             process_id: id,
@@ -264,6 +378,44 @@ async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_l
         computer.roots.insert(author.as_str().into(), peer(30).0);
         computer.parents = Some([(12, 11), (11, 10), (31, 30), (21, 20)].into());
     }
+    show("OFFLINE", live('a'));
+    assert_eq!(
+        review().await["message"],
+        "Dure can't read the current pull request head from GitHub."
+    );
+    assert!(
+        state
+            .store
+            .pending_reviews(i64::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    show("OPEN", live('a'));
+    let previous = known_agent(&state, "earlier-reader", "example").await;
+    state
+        .phone_hub
+        .secrets
+        .test()
+        .roots
+        .insert(previous.as_str().into(), peer(20).0);
+    let mut other = ask.clone();
+    other.body["readerId"] = json!(previous);
+    let before = review::dispatch(&state, &other, None).await.unwrap();
+    assert_eq!(before["state"], "waiting", "{before}");
+    let first = review().await;
+    assert_eq!(first["state"], "waiting", "{first}");
+    assert_ne!(first["id"], before["id"]);
+    other.operation = ANSWER.into();
+    other.body = json!({"schemaVersion":1,"id":before["id"],"answer":"yes"});
+    let stale = review::dispatch(&state, &other, Some(&peer(21)))
+        .await
+        .unwrap();
+    assert_eq!(stale["message"], "This question went to another reader.");
+    assert_eq!(review().await, first);
+    let mut wire = ask.clone();
+    wire.operation = ANSWER.into();
+    wire.body = json!({"schemaVersion":1,"id":first["id"],"answer":"yes"});
     let answer = async |caller: Option<Peer>| {
         review::dispatch(&state, &wire, caller.as_ref())
             .await
@@ -286,7 +438,291 @@ async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_l
     let (mut reopened, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
     make_fixture_mutation_authority(&mut reopened);
     review_forge(&mut reopened)("OPEN", live('a'));
+    removed(&reopened, &reader).await;
     let after = review::dispatch(&reopened, &ask, None).await.unwrap();
     assert_eq!(after["id"], first["id"]);
     assert_eq!(after["state"], "yes");
+}
+
+async fn removed(state: &ServiceState, reader: &AgentIdV1) {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO agent_runtime_closes (operation_id,idempotency_key,agent_id,state,journal_revision,record_json,removal_json,created_at_ms,updated_at_ms) VALUES ('remove-reader','remove-reader',?,'stopped',2,'{}','{}',1,1)")
+        .bind(reader.as_str()).execute(&pool).await.unwrap();
+    state
+        .store
+        .finish_agent_runtime_removal(&OperationIdV1::new("remove-reader").unwrap(), 30)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn pr_review_busy_reader_backs_off_without_asking_github_and_recovers_after_restart() {
+    let (_root, _repo, state, reader, prompts, _) =
+        terminal(vec![DeliveryOutcome::Succeed], 0).await;
+    let author = known_agent(&state, "orbit", "example").await;
+    let [event, _] = failed_checks(&state, &author, "run-busy").await;
+    let binding = state
+        .store
+        .agent_checkpoint_binding_authority(&reader)
+        .await
+        .unwrap()
+        .unwrap();
+    super::terminal_inbox_tests::report(&state, &binding, "working", ("none", None));
+    let first = decide(&state, &event, &reader, &live('a'), None, None)
+        .await
+        .unwrap();
+    assert!(prompts.requests().is_empty());
+    resume(&state).await.unwrap();
+    assert!(prompts.requests().is_empty());
+    let id = first["id"].as_str().unwrap().parse().unwrap();
+    let question = state.store.review(id).await.unwrap().unwrap();
+    assert_eq!(question.delivery, "retry");
+    super::terminal_inbox_tests::report(&state, &binding, "waiting", ("none", None));
+    resume(&state).await.unwrap();
+    assert!(prompts.requests().is_empty(), "the pause still holds");
+    state.store.close().await;
+    let (mut next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    make_fixture_mutation_authority(&mut next);
+    next.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    super::terminal_inbox_tests::report(&next, &binding, "waiting", ("none", None));
+    resume(&next).await.unwrap();
+    assert!(prompts.requests().is_empty(), "the pause survives restart");
+    make_due(&next).await;
+    resume(&next).await.unwrap();
+    resume(&next).await.unwrap();
+    assert_eq!(prompts.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn pr_review_changed_answers_survive_a_crash_before_the_inbox_and_reader_removal() {
+    let (_root, _repo, state, author, prompts, _) =
+        terminal(vec![DeliveryOutcome::Succeed; 3], 0).await;
+    let reader = known_agent(&state, "finch", "example").await;
+    let [event, _] = failed_checks(&state, &author, "run-change").await;
+    let first = decide(&state, &event, &reader, &live('a'), None, None)
+        .await
+        .unwrap();
+    let id = first["id"].as_str().unwrap().parse().unwrap();
+    for (vote, reason) in [
+        ("not-yet", Some("first")),
+        ("yes", None),
+        ("yes", None),
+        ("not-yet", Some("last")),
+    ] {
+        let q = state.store.review(id).await.unwrap().unwrap();
+        decide(
+            &state,
+            &event,
+            &reader,
+            &live('a'),
+            None,
+            Some((&q, vote, reason.map(str::to_string))),
+        )
+        .await
+        .unwrap();
+    }
+    assert!(prompts.requests().is_empty(), "commands do not deliver");
+    removed(&state, &reader).await;
+    let binding = state
+        .store
+        .agent_checkpoint_binding_authority(&author)
+        .await
+        .unwrap()
+        .unwrap();
+    state.store.close().await;
+    let (mut next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    make_fixture_mutation_authority(&mut next);
+    next.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    super::terminal_inbox_tests::report(&next, &binding, "waiting", ("none", None));
+    for _ in 0..4 {
+        resume(&next).await.unwrap();
+    }
+    let messages = prompts.requests();
+    assert_eq!(messages.len(), 3);
+    for (m, part) in messages.iter().zip(["first", "said yes", "last"]) {
+        assert!(m.handoff.contains(part));
+    }
+}
+
+#[tokio::test]
+async fn pr_review_replacement_retarget_and_uncertain_terminal_require_an_explicit_request() {
+    let (_root, _repo, state, reader, prompts, _) = terminal(
+        vec![
+            DeliveryOutcome::Fail("hmux_timeout", true),
+            DeliveryOutcome::Succeed,
+        ],
+        0,
+    )
+    .await;
+    let author = known_agent(&state, "orbit", "example").await;
+    let other = known_agent(&state, "wren", "example").await;
+    let [event, _] = failed_checks(&state, &author, "run-retry").await;
+    let ask = async || {
+        decide(&state, &event, &reader, &live('a'), None, None)
+            .await
+            .unwrap()
+    };
+    let first = ask().await;
+    resume(&state).await.unwrap();
+    resume(&state).await.unwrap();
+    assert_eq!(prompts.requests().len(), 1);
+    assert_eq!(ask().await["retried"], true);
+    resume(&state).await.unwrap();
+    assert_eq!(prompts.requests().len(), 2);
+    let next = decide(&state, &event, &other, &live('a'), None, None)
+        .await
+        .unwrap();
+    assert_ne!(first["id"], next["id"]);
+    let q = state
+        .store
+        .review(next["id"].as_str().unwrap().parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    decide(
+        &state,
+        &event,
+        &other,
+        &live('a'),
+        None,
+        Some((&q, "yes", None)),
+    )
+    .await
+    .unwrap();
+    let mut rev = live('a');
+    rev.base_ref_name = "release".into();
+    let moved = decide(&state, &event, &other, &rev, None, None)
+        .await
+        .unwrap();
+    assert_eq!(moved["state"], "waiting");
+    assert_ne!(next["id"], moved["id"]);
+    assert!(
+        decide(&state, &event, &other, &rev, None, Some((&q, "yes", None)))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn pr_review_decide_carries_the_last_yes_through_a_real_merge_but_never_a_resolved_conflict()
+{
+    for conflict in [false, true] {
+        let (_root, mut state, _, _) = fixture(vec![]).await;
+        make_fixture_mutation_authority(&mut state);
+        let reader = known_agent(&state, "finch", "example").await;
+        let author = known_agent(&state, "orbit", "example").await;
+        let [event, _] = failed_checks(&state, &author, "run-merge").await;
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.com",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(
+                out.status.success(),
+                !(conflict && args[0] == "merge"),
+                "{args:?}: {:?}",
+                out.stderr
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let commit = |file: &str, value: &str| {
+            std::fs::write(dir.path().join(file), value).unwrap();
+            git(&["add", file]);
+            git(&["commit", "-qm", value]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "-q", "-b", "main"]);
+        commit("a", "start");
+        git(&["checkout", "-qb", "topic"]);
+        let mut rev = live('a');
+        rev.head_ref_oid = commit("a", "approved");
+        let first = decide(&state, &event, &reader, &rev, None, None)
+            .await
+            .unwrap();
+        let q = state
+            .store
+            .review(first["id"].as_str().unwrap().parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        decide(&state, &event, &reader, &rev, None, Some((&q, "yes", None)))
+            .await
+            .unwrap();
+        decide(&state, &event, &reader, &live('e'), None, None)
+            .await
+            .unwrap();
+        git(&["checkout", "-q", "main"]);
+        rev.base_ref_oid = commit(if conflict { "a" } else { "b" }, "upstream");
+        git(&["checkout", "-q", "topic"]);
+        git(&["merge", "--no-edit", "main"]);
+        if conflict {
+            commit("a", "resolved");
+        }
+        rev.head_ref_oid = git(&["rev-parse", "HEAD"]);
+        let answer = decide(
+            &state,
+            &event,
+            &reader,
+            &rev,
+            Some(dir.path().display().to_string()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer["previous"], q.head);
+        assert_eq!(answer["state"], if conflict { "waiting" } else { "yes" });
+        assert_eq!(answer["proof"].is_object(), !conflict);
+    }
+}
+
+async fn make_due(state: &ServiceState) {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE pull_request_review_messages SET due_ms=0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn pr_review_refuses_a_parent_session_with_several_possible_leads() {
+    use super::child_result_delivery_tests::{
+        PARENT_SESSION, PARENT_WORKSPACE, spawn_linked_child,
+    };
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (child, _repo) = spawn_linked_child(&state).await;
+    let candidate = known_agent(&state, "possible-parent", "example").await;
+    let other = known_agent(&state, "another-parent", "example").await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    for owner in [&candidate, &other] {
+        sqlx::query("INSERT INTO agent_runtime_session_history(session_id,runtime_workspace_id,agent_id,first_bound_at_ms) VALUES (?,?,?,1)").bind(PARENT_SESSION).bind(PARENT_WORKSPACE).bind(owner.as_str()).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+    assert_eq!(
+        independent(&state, &child.plan.agent_id, &candidate, 12)
+            .await
+            .unwrap_err(),
+        "Dure can't tell who started these agents."
+    );
 }
