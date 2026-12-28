@@ -50,6 +50,12 @@ fn enabled_in_build(capability: &str) -> bool {
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    // Only the app's native side sends these (#4625).
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| body.get("kept").is_some() || body.get("endKept").is_some(),
+        capability: "agent_secret.kept.v1",
+    },
     BodyCapability {
         operations: &["team.personal_secret"],
         applies: |body| {
@@ -502,6 +508,18 @@ mod tests {
     #[test]
     fn only_the_single_card_read_requires_release_once() {
         let operation = "team.personal_secret";
+        // A backend from before kept values is never sent one, nor asked to end it.
+        for body in [
+            serde_json::json!({"preview":{},"kept":{}}),
+            serde_json::json!({"give":{"deadlineMs":7},"kept":{"project":"p"}}),
+            serde_json::json!({"sendFirst":{},"kept":{"project":"p"}}),
+            serde_json::json!({"endKept":"e"}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_secret.kept.v1")
+            );
+        }
         for body in [
             serde_json::json!({"sendFirst":{"deadlineMs":7}}),
             serde_json::json!({"offer":{"seq":1,"until":true}}),
@@ -710,6 +728,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
                 "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
@@ -741,6 +760,7 @@ mod tests {
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
+            "agent_secret.kept.v1",
             "agent_secret.release_once.v1",
             "agent_secret.send_first.v1",
             "agent_secret.until.v1",

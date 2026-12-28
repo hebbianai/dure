@@ -1834,6 +1834,41 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
     assert_eq!(rows.chat_served("chat-a", true, &Recovery::default()), None);
 }
 
+/// A chat agent that goes on by itself after a passing fault says so while it
+/// waits (#4529), and not beside another state.
+#[test]
+fn a_chat_agents_row_says_that_it_goes_on_after_a_passing_fault() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let fault = SessionRecoveryFault {
+        cause: Some("overloaded".into()),
+        attempt_id: Some("attempt-1".into()),
+    };
+    let recovery = Recovery {
+        fault_waits: [(
+            "chat-a".to_owned(),
+            FaultWait {
+                fault: fault.clone(),
+                continues_at_ms: Some(T0),
+            },
+        )]
+        .into(),
+        ..Recovery::default()
+    };
+    for (activity, attention, state, waits) in [
+        ("waiting", "none", "waiting", true),
+        ("working", "none", "working", false),
+        ("waiting", "error", "error", false),
+    ] {
+        rows.rows
+            .chat_read("chat-a", &chat_activity(activity, attention), Some(T0));
+        let served = rows.chat_served("chat-a", true, &recovery).unwrap();
+        assert_eq!(served.display_state.as_deref(), Some(state));
+        assert_eq!(served.recovery_fault, waits.then(|| fault.clone()));
+        assert_eq!(served.continues_at_ms, waits.then_some(T0));
+    }
+}
+
 /// A chat agent its usage limit stopped says when that limit resets, only
 /// beside the failure (#4588): not once it goes on, nor what an earlier
 /// screen said. One that rests after it says so with no reading of it.

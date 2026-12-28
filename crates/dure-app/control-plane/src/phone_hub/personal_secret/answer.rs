@@ -14,6 +14,7 @@ pub(super) enum Answer {
 pub(super) async fn give_value(
     state: &ServiceState,
     give: Give,
+    kept: Option<Kept>,
     request_id: &str,
 ) -> Result<Value, BackendDispatchError> {
     let text = give.value.text();
@@ -41,7 +42,7 @@ pub(super) async fn give_value(
                 seq,
             },
             client_id,
-            From::Desktop(deadline_ms),
+            From::Desktop(deadline_ms, kept),
         )
         .await?
         {
@@ -70,7 +71,7 @@ pub(super) async fn give_value(
 }
 
 pub(super) enum From<'a> {
-    Desktop(Option<i64>),
+    Desktop(Option<i64>, Option<Kept>),
     Phone(&'a AgentRef, protocol::Source, Option<i64>),
 }
 
@@ -82,9 +83,9 @@ pub(super) async fn stage(
     client_id: ClientId,
     from: From<'_>,
 ) -> Result<Answer, BackendDispatchError> {
-    let (expected, source, deadline_ms) = match from {
-        From::Desktop(at) => (None, protocol::Source::Computer {}, at),
-        From::Phone(agent, source, at) => (Some(agent), source, at),
+    let (expected, source, deadline_ms, kept) = match from {
+        From::Desktop(at, kept) => (None, protocol::Source::Computer {}, at, kept),
+        From::Phone(agent, source, at) => (Some(agent), source, at, None),
     };
     let read_card = async || {
         opened
@@ -130,6 +131,10 @@ pub(super) async fn stage(
         Ok(deadline) => deadline,
         Err(reason) => return Ok(Answer::Refused(reason)),
     };
+    let entry = match kept_entry(state, &card.agent, kept).await {
+        Ok(entry) => entry,
+        Err(reason) => return Ok(Answer::Refused(reason)),
+    };
     let wait = deadline_ms.map(|at| (card.message.clone(), at));
     let given = Given {
         message: card.message.clone(),
@@ -146,6 +151,7 @@ pub(super) async fn stage(
         given_at_ms: 0,
         deadline,
         record_end: deadline.map(|_| waiting::recorder(opened)(card.message.clone())),
+        entry,
         state: Holding::Pending(client_id.clone()),
     };
     let slot = match secrets.reserve(given) {

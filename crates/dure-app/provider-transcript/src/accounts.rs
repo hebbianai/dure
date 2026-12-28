@@ -144,13 +144,12 @@ pub fn newest_conversation_file(
                 .map(|path| (mtime(&path), path)),
             _ => find_codex_conversation(&canonical, conversation_id, 0, &mut 0),
         };
-        if let Some((modified, path)) = found {
-            if newest
+        if let Some((modified, path)) = found
+            && newest
                 .as_ref()
                 .is_none_or(|(current, _)| modified > *current)
-            {
-                newest = Some((modified, path));
-            }
+        {
+            newest = Some((modified, path));
         }
     }
     newest

@@ -5161,7 +5161,10 @@ fn serve_client(
         };
         drop(host);
         drop(publish_order);
-        if let Some(viewport) = viewport_projection {
+        if let Some(mut viewport) = viewport_projection {
+            if hmux_runtime_contract::terminal_exit_tail_permitted(&ack.selected_capabilities) {
+                viewport.projection.request_exit_tail();
+            }
             match state.register_seeded_terminal_view_projection(
                 client_id,
                 viewport.projection,

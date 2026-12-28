@@ -396,6 +396,11 @@ struct LinkedChild {
     /// The last reading of the child's chat conversation, kept until the
     /// conversation changes, unless background work held back its turn.
     conversation: Option<ConversationReading>,
+    /// Dure repairs the child's conversation after a passing fault, or is
+    /// about to (#4529). Until its parent heard of the failure, the conversation
+    /// is read at each pass, since nothing announces that a repair takes too
+    /// long.
+    repairs: bool,
     /// The last exact inspection of the child's terminal Host, kept until the
     /// Host pass reads that Host showing another outcome or cannot read it.
     terminal: Option<TerminalReading>,
@@ -827,6 +832,7 @@ async fn refresh_children(
             settled: false,
             finished: false,
             conversation: None,
+            repairs: false,
             terminal: None,
         });
         if let Some(part) = part {
@@ -1007,7 +1013,11 @@ async fn deliver_outcome(
             Some(host) => passing_fault::is_repaired(state, &child.agent_id, host, since, now)
                 .await
                 .map_err(|_| BackendDispatchError::from("child_result_limit_unavailable"))?,
-            None => false,
+            // A computer that just woke asks the provider first.
+            None => {
+                child.repairs
+                    && now.saturating_sub(since) < dure_app::PASSING_FAULT_DECIDED_WITHIN_MS
+            }
         };
         if repaired || limit.is_some_and(|stop| stop.is_settling(since, now)) {
             return Ok(nothing(child));
@@ -1655,7 +1665,13 @@ async fn observe_chat_child(
         }
         Observation::Outcome(observed)
     });
-    child.conversation = (!held).then(|| ConversationReading {
+    child.repairs = page
+        .latest_failure
+        .as_ref()
+        .is_some_and(|failure| failure.held_until_ms.is_some());
+    let heard = matches!(&observation, Observation::Outcome(outcome)
+        if child.delivered.as_ref() == Some(&outcome.marker));
+    child.conversation = (!held && (!child.repairs || heard)).then(|| ConversationReading {
         interaction_session_id: binding.interaction_session_id.clone(),
         observation: observation.clone(),
     });
@@ -3755,6 +3771,7 @@ mod tests {
                 interaction_session_id: session(id),
                 observation: Observation::Working,
             }),
+            repairs: false,
             terminal: None,
         };
         let (sender, changes) = broadcast::channel(2);

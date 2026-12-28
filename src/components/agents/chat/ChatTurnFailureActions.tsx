@@ -6,7 +6,7 @@ import {
 	useState,
 } from "react";
 import { Button } from "@/components/ui/button";
-import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type {
 	StructuredAgentPaneMoveSideV1,
 	StructuredAgentPaneMoveV1,
@@ -55,6 +55,9 @@ export interface ChatTurnFailureRecovery {
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
+	/** The backend repairs the latest failed turn by itself after a passing
+	 * fault (#4529): the wait, once it has set one. */
+	readonly repairs?: { readonly atMs?: number; readonly fault?: RecoveryFault };
 	/** Why recovery keeps the conversation on its own account while it
 	 * waits, and that account's name. */
 	readonly held?: StructuredAgentPaneRecoveryHeld;
@@ -218,6 +221,14 @@ export function useBoxedTurnFailure(
 		...(surface.recovery?.limit?.resetsAtMs === undefined && { failedAtMs }),
 		recoveries: [...said.recoveries, "go_on"],
 	};
+}
+
+/** How the backend repairs the latest failed turn by itself (#4529); its wait
+ * where no line beside the conversation says it (`boxed`). */
+export function useTurnRepairs(): ChatTurnFailureRecovery["repairs"] {
+	const surface = useContext(ChatTurnFailureSurfaceContext);
+	const repairs = surface?.recovery?.repairs;
+	return repairs && !surface?.boxed ? {} : repairs;
 }
 
 /** What a failed turn's sentence leaves out, on a line of its own; the

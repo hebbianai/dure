@@ -304,10 +304,8 @@ fn codex_changes(changes: Option<&Value>) -> Value {
             .iter()
             .map(|(path, change)| {
                 let mut file = json!({ "path": path, "kind": change.get("type") });
-                if with_diff {
-                    if let Some(diff) = change.get("unified_diff") {
-                        file["diff"] = diff.clone();
-                    }
+                if with_diff && let Some(diff) = change.get("unified_diff") {
+                    file["diff"] = diff.clone();
                 }
                 file
             })
