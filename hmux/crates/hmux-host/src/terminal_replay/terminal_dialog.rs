@@ -81,7 +81,7 @@ impl TerminalReplay {
     /// and a draft-guarded write wait. Ordinary input still reaches it, and
     /// what the person's keys do to their line is read as without the menu.
     pub(super) fn dialog_holds_keys(&self) -> bool {
-        self.terminal_dialog_open() || self.menu_open()
+        self.terminal_dialog_open() || self.menu_open() || self.editor_choice()
     }
 
     /// Whether the running program shows a menu below its prompt: the row it
