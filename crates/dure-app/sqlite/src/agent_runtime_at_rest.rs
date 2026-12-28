@@ -175,7 +175,11 @@ impl SqliteDomainStore {
             {
                 changes.push(*change);
             } else {
-                log::warn!("Skipping an unreadable account switch request during restart recovery");
+                // Nobody can be told from it, so it isn't read again either.
+                log::warn!("Dropped the restart report of an unreadable account switch request");
+                if let Ok(key) = row.try_get("idempotency_key") {
+                    self.consume_restart_outcomes(key).await?;
+                }
             }
         }
         Ok(changes)

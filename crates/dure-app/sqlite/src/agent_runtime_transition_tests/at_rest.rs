@@ -1109,6 +1109,11 @@ async fn an_unreadable_restart_request_does_not_hide_another_agents_change() {
     .await
     .unwrap();
     assert_eq!(store.settled_restart_changes().await.unwrap(), [first]);
+    let dropped = store.restart_outcomes("unreadable").await.unwrap();
+    assert!(
+        dropped.unwrap().is_empty(),
+        "it is reported in the log once"
+    );
 }
 
 #[tokio::test]
