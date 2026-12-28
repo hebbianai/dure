@@ -40,7 +40,10 @@ fn send_local_command(
         &request.workspace_id,
         request.expected_fence.as_ref(),
     )?;
-    let mut surface = connect_writer_surface(session)?;
+    let mut surface = connect_writer_surface(
+        session,
+        request.automated || request.draft_guard_wait_ms.is_some(),
+    )?;
     let projected = send_command_input(
         &mut surface,
         request.text,
@@ -60,7 +63,7 @@ pub(crate) fn send_local_standalone_commands(
 ) -> Result<Option<String>, String> {
     let session = open_local_input_session(session_id, workspace_id, None)
         .map_err(|error| error.to_string())?;
-    let mut surface = connect_writer_surface(session).map_err(|error| error.to_string())?;
+    let mut surface = connect_writer_surface(session, true).map_err(|error| error.to_string())?;
     let result = commands.into_iter().try_fold(None, |_, command| {
         let receipt = surface
             .send_command_input_confirmed(command, true, timeout)
@@ -142,12 +145,13 @@ fn open_local_input_session(
 
 fn connect_writer_surface(
     session: LocalSession,
+    automated: bool,
 ) -> Result<TerminalSurfaceAttachment, HmuxInputFailure> {
     let connection = session
-        .connect_with_options(TerminalSurfaceAttachment::connection_options(
-            TerminalSurfaceAccess::Writer,
-            None,
-        ))
+        .connect_with_options(
+            TerminalSurfaceAttachment::connection_options(TerminalSurfaceAccess::Writer, None)
+                .with_automated_input(automated),
+        )
         .map_err(HmuxInputFailure::from_client)?;
     TerminalSurfaceAttachment::from_connection(connection).map_err(HmuxInputFailure::from_client)
 }

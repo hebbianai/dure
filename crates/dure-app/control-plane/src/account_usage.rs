@@ -25,6 +25,7 @@ use dure_provider_profile::usage_check::collector::{
     AccountUsageReader, MAX_PROFILES, ProviderAccounts, Round, ScheduleSignals, UsageAccount,
     UsageHome, collect_capability, credential_key,
 };
+use dure_provider_profile::usage_check::grok_reader;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -39,6 +40,10 @@ use antigravity_host::AntigravityUsage;
 pub(crate) use claude_host::BackendHttp;
 use claude_host::ClaudeUsage;
 use codex_host::CodexUsage;
+use launch::BackendLaunch;
+
+/// Grok Build reads the person's default login through the backend's own launches.
+type GrokUsage = grok_reader::GrokUsage<BackendLaunch>;
 
 /// Asks the backend to check one provider's accounts now, as the app's
 /// refresh does (#3202). Every build serves it as
@@ -88,6 +93,7 @@ pub(crate) struct AccountUsage {
     /// Registered accounts only: the person's own agy login is in their
     /// keychain, which Dure never has agy use.
     antigravity: Option<Arc<ProviderAccounts<AntigravityUsage>>>,
+    grok: Option<Arc<ProviderAccounts<GrokUsage>>>,
     /// The person's home it was started with (`ServeOptions::person_home`).
     person_home: Option<PathBuf>,
 }
@@ -108,6 +114,7 @@ impl AccountUsage {
             claude: accounts_of(&home),
             codex: accounts_of(&home),
             antigravity: accounts_of(&home),
+            grok: accounts_of(&home),
             person_home,
         }
     }
@@ -119,6 +126,7 @@ impl AccountUsage {
             self.claude.as_deref().map(ProviderAccounts::signals),
             self.codex.as_deref().map(ProviderAccounts::signals),
             self.antigravity.as_deref().map(ProviderAccounts::signals),
+            self.grok.as_deref().map(ProviderAccounts::signals),
         ]
         .into_iter()
         .flatten()
@@ -133,6 +141,8 @@ impl AccountUsage {
             refresh_now(self.codex.as_ref(), deadline).await
         } else if provider == AntigravityUsage::PROVIDER {
             refresh_now(self.antigravity.as_ref(), deadline).await
+        } else if provider == GrokUsage::PROVIDER {
+            refresh_now(self.grok.as_ref(), deadline).await
         } else {
             Err(NOT_CHECKED_HERE)
         }
@@ -183,30 +193,34 @@ fn catalog_of<R: AccountUsageReader>(
     registered: Vec<(String, Option<PathBuf>)>,
     home: Option<&Path>,
 ) -> Catalog {
-    let mut by_folder: BTreeMap<PathBuf, UsageAccount> = BTreeMap::new();
-    let mut gone = Vec::new();
-    for (credential_id, directory) in registered {
-        let account = UsageAccount {
-            credential_id: Some(credential_id),
-            directory: directory.clone(),
-        };
-        match directory {
-            Some(folder) => {
-                let kept = by_folder.entry(folder).or_insert_with(|| account.clone());
-                if account.credential_id < kept.credential_id {
-                    *kept = account;
+    let mut catalog: Catalog = if R::READS_REGISTERED_LOGINS {
+        let mut by_folder: BTreeMap<PathBuf, UsageAccount> = BTreeMap::new();
+        let mut gone = Vec::new();
+        for (credential_id, directory) in registered {
+            let account = UsageAccount {
+                credential_id: Some(credential_id),
+                directory: directory.clone(),
+            };
+            match directory {
+                Some(folder) => {
+                    let kept = by_folder.entry(folder).or_insert_with(|| account.clone());
+                    if account.credential_id < kept.credential_id {
+                        *kept = account;
+                    }
                 }
+                None => gone.push(account),
             }
-            None => gone.push(account),
         }
-    }
-    let room = MAX_PROFILES - usize::from(R::READS_DEFAULT_LOGIN);
-    let mut catalog: Catalog = by_folder
-        .into_values()
-        .chain(gone)
-        .take(room)
-        .map(|account| (credential_key(account.credential_id.as_deref()), account))
-        .collect();
+        let room = MAX_PROFILES - usize::from(R::READS_DEFAULT_LOGIN);
+        by_folder
+            .into_values()
+            .chain(gone)
+            .take(room)
+            .map(|account| (credential_key(account.credential_id.as_deref()), account))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     if R::READS_DEFAULT_LOGIN {
         catalog.insert(
             credential_key(None),
@@ -226,12 +240,16 @@ async fn read_catalog<R: AccountUsageReader>(
     state: Arc<ServiceState>,
     person_home: Option<&Path>,
 ) -> Option<Catalog> {
-    let provider = ProviderIdV1::new(R::PROVIDER).ok()?;
-    let registered = state
-        .credential_profiles
-        .registered_folders(&provider)
-        .await
-        .ok()?;
+    let registered = if R::READS_REGISTERED_LOGINS {
+        let provider = ProviderIdV1::new(R::PROVIDER).ok()?;
+        state
+            .credential_profiles
+            .registered_folders(&provider)
+            .await
+            .ok()?
+    } else {
+        Vec::new()
+    };
     Some(catalog_of::<R>(registered, person_home))
 }
 
@@ -248,6 +266,7 @@ pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::
     tokio::join!(
         check_provider_when_active(&state, usage.claude.as_deref(), &providers, closing.clone()),
         check_provider_when_active(&state, usage.codex.as_deref(), &providers, closing.clone()),
+        check_provider_when_active(&state, usage.grok.as_deref(), &providers, closing.clone()),
         check_provider_when_active(&state, usage.antigravity.as_deref(), &providers, closing),
     );
 }

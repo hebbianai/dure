@@ -55,6 +55,7 @@ impl<L: Launches + Send + Sync + 'static> AccountUsageReader for GrokUsage<L> {
     const HOME_UNAVAILABLE: &'static str = "grok_usage_home_unavailable";
     // Not a refusal: grok_usage_credential_unavailable
     const CREDENTIAL_UNAVAILABLE: &'static str = "grok_usage_credential_unavailable";
+    const READS_REGISTERED_LOGINS: bool = false;
     type Reading = GrokUsageReading;
     /// The programs found under the names it goes by.
     type Context = Vec<LaunchCommand>;
@@ -229,6 +230,11 @@ fn supported_program<'a>(
 /// Where Grok Build stores the person's default login (`~/.grok`).
 pub fn default_login_directory(home: &Path) -> PathBuf {
     home.join(".grok")
+}
+
+/// Grok Build's default login file (`~/.grok/auth.json`).
+pub fn default_login_file(home: &Path) -> PathBuf {
+    default_login_directory(home).join(LOGIN_FILE)
 }
 
 /// `grok 2.0.25 (d45bc0d81417, …) [unified]`, under every name it goes by. An

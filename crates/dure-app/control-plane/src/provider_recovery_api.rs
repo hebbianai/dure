@@ -119,7 +119,10 @@ fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
 
 /// The listed account a move of `agent` from its own takes first; none where
 /// Dure may not choose or finds none in time.
-async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCredentialProfileV1> {
+pub(crate) async fn suggested(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Option<ProviderCredentialProfileV1> {
     let selection = state
         .store
         .agent_runtime_selection(agent)
@@ -223,6 +226,13 @@ pub(crate) async fn invoke(
                 .credential_profiles
                 .own_conversations(&request.provider_id, &profiles)
                 .await;
+            // Accounts whose folder holds conflicting own entries where Dure
+            // links shared provider state, so previews disclose the conflict
+            // before asking to stop work (#3530). Older clients ignore it.
+            let blocked_profiles = state
+                .credential_profiles
+                .blocked_profiles(&request.provider_id, &profiles)
+                .await;
             // What people call each login (#2659), by credential generation;
             // older clients ignore it.
             let names = state
@@ -238,6 +248,7 @@ pub(crate) async fn invoke(
                 "agentRan": agent_ran,
                 "selectedAccounts": selected_accounts,
                 "ownConversations": own_conversations,
+                "blockedProfiles": blocked_profiles,
                 "names": names,
             });
             if request.observe_logins {

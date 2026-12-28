@@ -6,12 +6,19 @@ import { Titled } from "@/components/ui/tooltip";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
+const WORDS = {
+	neutral: undefined,
+	attention: "text-status-warn",
+	danger: "text-status-error",
+} as const;
+
 export function FailedTurnBox({
 	slot,
 	text,
 	title,
 	atMs,
 	atLimit = false,
+	unconfirmed = false,
 	inTranscript = false,
 	children,
 }: {
@@ -23,16 +30,19 @@ export function FailedTurnBox({
 	atMs?: number;
 	/** A limit stopped it: red stays with real failures. */
 	atLimit?: boolean;
+	/** Nobody knows whether the agent has the turn's message: that is no failure. */
+	unconfirmed?: boolean;
 	inTranscript?: boolean;
 	children: ReactNode;
 }) {
+	const tone = unconfirmed ? "neutral" : atLimit ? "attention" : "danger";
 	return (
-		<WaitBar slot={slot} tone={atLimit ? "attention" : "danger"} stacked inTranscript={inTranscript}>
+		<WaitBar slot={slot} tone={tone} stacked inTranscript={inTranscript}>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
 				<Titled title={title}>
 					<span
 						role="status"
-						className={cn("min-w-0 font-semibold", atLimit ? "text-status-warn" : "text-status-error")}
+						className={cn("min-w-0 font-semibold", WORDS[tone])}
 					>
 						{text}
 					</span>

@@ -138,6 +138,14 @@ impl TerminalWidths {
     }
 
     pub fn connect(self: &Arc<Self>, route: Route) -> Arc<ConnectionObserver> {
+        self.connect_with_activity(route, None)
+    }
+
+    pub(crate) fn connect_with_activity(
+        self: &Arc<Self>,
+        route: Route,
+        phone_terminal: Option<(Arc<crate::notice::NoticeStore>, String)>,
+    ) -> Arc<ConnectionObserver> {
         let mut registry = self.state.lock().unwrap_or_else(|error| error.into_inner());
         registry.next_connection = registry
             .next_connection
@@ -147,6 +155,7 @@ impl TerminalWidths {
             id: registry.next_connection,
             registry: Arc::clone(self),
             route,
+            phone_terminal,
             state: Mutex::new(ConnectionState {
                 disabled: self.generation.is_empty(),
                 ..Default::default()
@@ -159,6 +168,7 @@ impl TerminalWidths {
 struct ConnectionState {
     disabled: bool,
     fence: Option<SessionFence>,
+    terminal_handle: Option<u64>,
     requested: Vec<String>,
     verified: bool,
     last_resize_record: u64,
@@ -171,6 +181,7 @@ pub struct ConnectionObserver {
     id: u64,
     registry: Arc<TerminalWidths>,
     route: Route,
+    phone_terminal: Option<(Arc<crate::notice::NoticeStore>, String)>,
     state: Mutex<ConnectionState>,
 }
 
@@ -181,9 +192,18 @@ pub enum Direction {
 }
 
 impl ConnectionObserver {
+    fn close_phone_terminal(&self, state: &mut ConnectionState) {
+        if let (Some((notices, _)), Some(handle)) =
+            (self.phone_terminal.as_ref(), state.terminal_handle.take())
+        {
+            notices.activity().close_terminal(handle);
+        }
+    }
+
     fn disable(&self, state: &mut ConnectionState) {
         state.disabled = true;
         state.pending.clear();
+        self.close_phone_terminal(state);
         self.registry.update(self.id, None);
     }
 
@@ -286,24 +306,40 @@ impl ConnectionObserver {
                 state.requested = hello.requested_capabilities;
             }
             (Direction::Downstream, FrameBody::HelloAck(ack)) if !state.verified => {
-                if state.fence.as_ref() != Some(&ack.actual_fence)
-                    || ![
-                        TERMINAL_INPUT_INTENT_CAPABILITY,
-                        TERMINAL_STATE_BINARY_CAPABILITY,
-                        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-                    ]
-                    .iter()
-                    .all(|required| {
-                        ack.selected_capabilities
-                            .iter()
-                            .any(|capability| capability == required)
-                    })
-                    || !ack
-                        .selected_capabilities
-                        .iter()
-                        .all(|capability| state.requested.contains(capability))
-                {
+                if state.fence.as_ref() != Some(&ack.actual_fence) {
                     self.disable(&mut state);
+                    return;
+                }
+                if state.terminal_handle.is_none()
+                    && let Some((notices, device_id)) = self.phone_terminal.as_ref()
+                {
+                    state.terminal_handle = Some(
+                        notices
+                            .activity()
+                            .open_terminal(device_id, &ack.actual_fence.session_id),
+                    );
+                }
+                if ![
+                    TERMINAL_INPUT_INTENT_CAPABILITY,
+                    TERMINAL_STATE_BINARY_CAPABILITY,
+                    TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+                ]
+                .iter()
+                .all(|required| {
+                    ack.selected_capabilities
+                        .iter()
+                        .any(|capability| capability == required)
+                }) || !ack
+                    .selected_capabilities
+                    .iter()
+                    .all(|capability| state.requested.contains(capability))
+                {
+                    // Keep `terminal_handle` open for legacy/non-viewport
+                    // attaches until the connection closes; only disable width
+                    // observation here.
+                    state.disabled = true;
+                    state.pending.clear();
+                    self.registry.update(self.id, None);
                     return;
                 }
                 state.verified = true;
@@ -319,6 +355,9 @@ impl ConnectionObserver {
 
 impl Drop for ConnectionObserver {
     fn drop(&mut self) {
+        self.close_phone_terminal(
+            &mut self.state.lock().unwrap_or_else(|error| error.into_inner()),
+        );
         self.registry.update(self.id, None);
     }
 }
