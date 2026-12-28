@@ -2911,3 +2911,245 @@ async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
         assert!(events.try_recv().is_err());
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscribed_approval_reaches_the_phone_before_the_next_pass() {
+    let mut watched = Watched::new().await;
+    let agent = watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("a-terminal", 0, None));
+    assert_eq!(watched.pass().await, []);
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    let change = watched
+        .pass
+        .subscribed_host(&watched.hosts.state, &agent, &nudges)
+        .await;
+    watched.hosts.show("a", approval("a-terminal", 0, "ask"));
+    change();
+    assert_eq!(
+        watched.nudged().await,
+        [alert("approval", "a", "a-terminal:attention:ask")]
+    );
+    assert_eq!(watched.hosts.probes(), [["a"], ["a"]]);
+    assert_eq!(watched.pass().await, []);
+    assert!(watched.hosts.probes().is_empty());
+}
+
+// A steady minute after the initial listing and attach. Each agent reports
+// progress every two seconds, staggered to give every report its own read.
+async fn streaming_minute(phone: bool, subscribe: bool) -> (usize, usize) {
+    use crate::host_pass::ProviderConversations;
+    use hmux_client::FrameBody;
+    let mut watched = if phone {
+        Watched::new().await
+    } else {
+        Watched::hosting().await
+    };
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    let mut streams = Vec::new();
+    for name in ["a", "b", "c", "d", "e"] {
+        let agent = watched.hosts.add(name, RECOVERING).await;
+        let runtime = working(&format!("{name}-terminal"), 0);
+        watched.hosts.show(name, runtime.clone());
+        if subscribe {
+            let send = watched
+                .pass
+                .host_stream(&watched.hosts.state, &agent, &nudges)
+                .await;
+            send(FrameBody::AgentRuntimeState(
+                serde_json::from_value(runtime.clone()).unwrap(),
+            ));
+            streams.push((send, runtime));
+        }
+    }
+    let state = &watched.hosts.state;
+    let pass = &mut watched.pass;
+    let watch = &mut watched.watch;
+    let mut listed = ProviderConversations;
+    pass.read(state, &mut [&mut listed, watch]).await.unwrap();
+    watch.settled().await;
+    pass.read_nudged(state, &mut [&mut listed, watch], &nudges)
+        .await
+        .unwrap();
+    watch.settled().await;
+    watched.hosts.probes();
+
+    for second in 1..=60 {
+        if subscribe {
+            for i in (second % 2..5).step_by(2) {
+                let (send, runtime) = &mut streams[i];
+                runtime["revision"] = (second + 1).to_string().into();
+                runtime["observed_through_output_seq"] = second.to_string().into();
+                runtime["progress"] = json!({
+                    "report": {"source_id":"codex", "sequence":second.to_string(),
+                               "phase":"thinking", "message_turns":[]},
+                    "last_activity_unix_ms": (second * 1000).to_string(),
+                    "quiet_threshold_ms":"300000", "progress_unconfirmed":false,
+                });
+                send(FrameBody::AgentRuntimeState(
+                    serde_json::from_value(runtime.clone()).unwrap(),
+                ));
+                pass.read_nudged(state, &mut [&mut listed, watch], &nudges)
+                    .await
+                    .unwrap();
+                watch.settled().await;
+            }
+        }
+        if second % 15 == 0 {
+            pass.read(state, &mut [&mut listed, watch]).await.unwrap();
+        } else if second % 5 == 0 {
+            pass.read_working(state, &mut [&mut listed, watch])
+                .await
+                .unwrap();
+        }
+        watch.settled().await;
+    }
+    let probes = watched.hosts.probes();
+    (probes.len(), probes.iter().map(Vec::len).sum())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_only_frames_never_start_a_probe() {
+    let mut counts = Vec::new();
+    for phone in [false, true] {
+        for subscribe in [false, true] {
+            counts.push(streaming_minute(phone, subscribe).await);
+        }
+    }
+    assert_eq!(counts, [(4, 20), (4, 20), (12, 60), (4, 20)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_watch_sitting_out_a_pass_leaves_here_for_its_own_read() {
+    use crate::host_pass::Due;
+    let mut watched = Watched::new().await;
+    let agent = watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("a-terminal", 0, "ask"));
+    let (open, mut held) = watched.pushes.hold();
+    watched.read_on().await;
+    held.recv().await.unwrap();
+    watched.read_on().await;
+    assert!(!watched.watch.runs);
+    watched.hosts.show("a", state("a-terminal", 1, None));
+    let state = &watched.hosts.state;
+    let nudges = state.phone_hub.nudges();
+    nudges.wait_long();
+    let change = watched.pass.subscribed_host(state, &agent, &nudges).await;
+    state.child_hosts.watch_uninspected([agent.clone()].into());
+    let mut child = state.child_hosts.reader();
+    child.finish(true);
+    state.child_hosts.take_due();
+    state
+        .wake_watch
+        .watch_session(&WorkflowSessionGenerationV1 {
+            session_id: "a-session".into(),
+            workspace_id: "a-workspace".into(),
+            provider_id: ProviderIdV1::new(OTHER).unwrap(),
+            runner_principal: "a-runner".into(),
+            runner_instance: "a-instance".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "a-host".into(),
+            terminal_epoch: "a-terminal".into(),
+        });
+    let mut wake = state.wake_watch.reader();
+    let mut here = std::pin::pin!(nudges.here("a-session"));
+    assert!(futures_util::poll!(&mut here).is_pending());
+    change();
+    watched
+        .pass
+        .read_nudged(
+            state,
+            &mut [&mut watched.watch, &mut child, &mut wake],
+            &nudges,
+        )
+        .await
+        .unwrap();
+    assert_eq!(state.child_hosts.take_due(), Due::These([agent].into()));
+    assert_eq!(state.wake_watch.take_flush_due().len(), 1);
+    assert_eq!(watched.hosts.probes(), [["a"], ["a"], ["a"]]);
+    let answer = futures_util::poll!(&mut here);
+    open.send(()).unwrap();
+    watched.watch.settled().await;
+    assert!(
+        answer.is_pending(),
+        "the child and wake cannot answer for the phone: {answer:?}"
+    );
+    watched
+        .pass
+        .read_nudged(
+            state,
+            &mut [&mut watched.watch, &mut child, &mut wake],
+            &nudges,
+        )
+        .await
+        .unwrap();
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+    assert_eq!(here.await, Some(true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_without_the_watch_cannot_answer_here_or_cache_a_miss() {
+    let mut watched = Watched::new().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("a-terminal", 0, None));
+    let state = &watched.hosts.state;
+    let nudges = state.phone_hub.nudges();
+    nudges.wait_long();
+    let mut here = std::pin::pin!(nudges.here("a-session"));
+    assert!(futures_util::poll!(&mut here).is_pending());
+    let mut other = crate::host_pass::tests::between_reader();
+    watched
+        .pass
+        .read_nudged(state, &mut [&mut other], &nudges)
+        .await
+        .unwrap();
+    assert!(futures_util::poll!(&mut here).is_pending());
+    let mut again = std::pin::pin!(nudges.here("a-session"));
+    assert!(futures_util::poll!(&mut again).is_pending());
+    watched
+        .pass
+        .read_nudged(state, &mut [&mut watched.watch], &nudges)
+        .await
+        .unwrap();
+    assert_eq!(here.await, Some(true));
+    assert_eq!(again.await, Some(true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_does_not_hide_an_alert_when_another_reader_retries_a_change() {
+    let mut watched = Watched::new().await;
+    let agent = watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("a-terminal", 0, None));
+    assert_eq!(watched.pass().await, []);
+    let _screen = watched.attach_screen().await;
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    let change = watched
+        .pass
+        .subscribed_host(&watched.hosts.state, &agent, &nudges)
+        .await;
+    let mut other = crate::host_pass::tests::between_reader();
+    watched.hosts.silence("a");
+    change();
+    watched
+        .pass
+        .read_nudged(
+            &watched.hosts.state,
+            &mut [&mut watched.watch, &mut other],
+            &nudges,
+        )
+        .await
+        .unwrap();
+    watched.watch.settled().await;
+    assert!(watched.pushes.take().is_empty());
+    watched.hosts.show("a", approval("a-terminal", 0, "ask"));
+    watched
+        .pass
+        .read_working(&watched.hosts.state, &mut [&mut watched.watch, &mut other])
+        .await
+        .unwrap();
+    watched.watch.settled().await;
+    assert_eq!(watched.hosts.probes(), [["a"], ["a"], ["a"]]);
+    assert_eq!(
+        watched.pushes.take(),
+        [alert("approval", "a", "a-terminal:attention:ask")]
+    );
+}

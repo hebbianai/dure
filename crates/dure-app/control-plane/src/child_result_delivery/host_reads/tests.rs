@@ -229,3 +229,29 @@ async fn a_pass_vouches_only_for_three_of_its_intervals() {
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(children.take_due(), Due::Every);
 }
+
+#[tokio::test]
+async fn a_subscribed_child_finishes_on_the_change_without_waiting_for_a_quick_read() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let children = Arc::new(ChildHosts::default());
+    let mut reader = children.reader();
+    let working = state("a", 2, "working", 0);
+    children.hold(BTreeMap::from([kept("a", working.clone())]));
+    hosts.show("a", working);
+    let mut host_pass = HostPass::default();
+    pass(&hosts, &mut host_pass, &mut reader).await;
+    assert_eq!(children.take_due(), due(&[]));
+    let nudges = crate::host_pass::Nudges::default();
+    let change = host_pass
+        .subscribed_host(&hosts.state, &agent, &nudges)
+        .await;
+    hosts.show("a", state("a", 3, "waiting", 1));
+    change();
+    host_pass
+        .read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+        .await
+        .unwrap();
+    assert!(woken(&children).await);
+    assert_eq!(children.take_due(), due(&["a"]));
+}

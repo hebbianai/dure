@@ -16,9 +16,20 @@ use crate::{
 /// How much of a notice the children's sections may take. One child's
 /// section is about a kilobyte; past this, the rest are only named.
 const SECTIONS_BYTES: usize = 64 * 1024;
+/// Space reserved for the omitted-sections footer so combined messages always
+/// fit within `SECTIONS_BYTES` (which matches orchestration's markdown limit).
+const TAIL_RESERVE: usize = 160;
 /// How many children the notice's first line names.
 const NAMED_CHILDREN: usize = 32;
 const SECTION_BREAK: &str = "\n---\n\n";
+
+/// One child's outcome and rendered section in a combined notice.
+#[derive(Clone, Copy, Debug)]
+pub struct ChildResultSummaryPart<'a> {
+    pub name: &'a str,
+    pub outcome: ChildOutcomeV1,
+    pub markdown: &'a str,
+}
 
 pub const CHILD_RESULT_NOTICE_SCHEMA_VERSION_V1: u16 = 1;
 
@@ -218,37 +229,41 @@ pub fn child_results_notice(parts: &[&ChildResultNoticeV1]) -> Option<(AgentNoti
     Some((notice, notice_text(&entries)))
 }
 
-/// What one notice says. A notice about one child says what that child's own
-/// Message says. A notice about several first names them by what became of
-/// each, then gives each one's section, as many as fit.
-fn notice_text(entries: &[&ChildResultPendingNoticeV1]) -> String {
+/// Formats one or more child outcomes into `(title, markdown)` using the shared
+/// grouping, section breaks, and length budget.
+///
+/// For a single child, `title` is `"{name} {phrase}"` (bounded to
+/// `max_title_bytes`) and `markdown` is that child's own section. For several
+/// children, `title` and the first line of `markdown` group children by what
+/// became of them, followed by each child's section up to `max_markdown_bytes`.
+pub fn child_results_summary(
+    entries: &[ChildResultSummaryPart<'_>],
+    max_title_bytes: usize,
+    max_markdown_bytes: usize,
+) -> (String, String) {
     if let [only] = entries {
-        return only.markdown.clone();
+        let title = truncate_utf8(
+            &format!("{} {}", only.name, only.outcome.phrase()),
+            max_title_bytes,
+        );
+        return (title, only.markdown.to_owned());
     }
-    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
-    for entry in entries.iter().take(NAMED_CHILDREN) {
-        let phrase = entry.outcome.phrase();
-        match groups.iter_mut().find(|(group, _)| *group == phrase) {
-            Some((_, names)) => names.push(&entry.name),
-            None => groups.push((phrase, vec![&entry.name])),
-        }
-    }
-    let mut line: Vec<String> = groups
-        .iter()
-        .map(|(phrase, names)| format!("{} {phrase}", names.join(", ")))
-        .collect();
-    if entries.len() > NAMED_CHILDREN {
-        line.push(format!("{} more", entries.len() - NAMED_CHILDREN));
-    }
-    let mut text = format!("{} runs need a look: {}\n", entries.len(), line.join(" · "));
+    let header = summary_line(entries, entries.len().min(NAMED_CHILDREN));
+    let title = bounded_summary_title(entries, max_title_bytes);
+    let mut text = format!("{header}\n");
     let mut left_out = 0;
-    for entry in entries {
-        if text.len() + SECTION_BREAK.len() + entry.markdown.len() > SECTIONS_BYTES {
+    for (index, entry) in entries.iter().enumerate() {
+        let reserve = if left_out > 0 || index + 1 < entries.len() {
+            TAIL_RESERVE
+        } else {
+            0
+        };
+        if text.len() + SECTION_BREAK.len() + entry.markdown.len() + reserve > max_markdown_bytes {
             left_out += 1;
             continue;
         }
         text.push_str(SECTION_BREAK);
-        text.push_str(&entry.markdown);
+        text.push_str(entry.markdown);
     }
     if left_out > 0 {
         text.push_str(SECTION_BREAK);
@@ -256,7 +271,67 @@ fn notice_text(entries: &[&ChildResultPendingNoticeV1]) -> String {
             "{left_out} more are left out for length. `dure wait --children any` says where each child stands.\n"
         ));
     }
-    text
+    (title, text)
+}
+
+fn summary_line(entries: &[ChildResultSummaryPart<'_>], named_limit: usize) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for entry in entries.iter().take(named_limit) {
+        let phrase = entry.outcome.phrase();
+        match groups.iter_mut().find(|(group, _)| *group == phrase) {
+            Some((_, names)) => names.push(entry.name),
+            None => groups.push((phrase, vec![entry.name])),
+        }
+    }
+    let mut line: Vec<String> = groups
+        .iter()
+        .map(|(phrase, names)| format!("{} {phrase}", names.join(", ")))
+        .collect();
+    if entries.len() > named_limit {
+        line.push(format!("{} more", entries.len() - named_limit));
+    }
+    format!("{} runs need a look: {}", entries.len(), line.join(" · "))
+}
+
+fn bounded_summary_title(entries: &[ChildResultSummaryPart<'_>], max_title_bytes: usize) -> String {
+    let mut limit = entries.len().min(NAMED_CHILDREN);
+    while limit > 0 {
+        let candidate = summary_line(entries, limit);
+        if candidate.len() <= max_title_bytes {
+            return candidate;
+        }
+        limit -= 1;
+    }
+    truncate_utf8(
+        &format!("{} runs need a look", entries.len()),
+        max_title_bytes,
+    )
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// What one notice says. A notice about one child says what that child's own
+/// Message says. A notice about several first names them by what became of
+/// each, then gives each one's section, as many as fit.
+fn notice_text(entries: &[&ChildResultPendingNoticeV1]) -> String {
+    let parts: Vec<_> = entries
+        .iter()
+        .map(|entry| ChildResultSummaryPart {
+            name: &entry.name,
+            outcome: entry.outcome,
+            markdown: &entry.markdown,
+        })
+        .collect();
+    child_results_summary(&parts, usize::MAX, SECTIONS_BYTES).1
 }
 
 #[cfg(test)]
@@ -484,5 +559,30 @@ mod tests {
             "{} more are left out for length. `dure wait --children any` says where each child stands.\n",
             40 - shown
         )));
+    }
+
+    #[test]
+    fn child_results_summary_caps_title_and_markdown_within_orchestration_limits() {
+        let names: Vec<String> = (0..40)
+            .map(|index| format!("worker-with-a-very-long-name-{index:02}"))
+            .collect();
+        let body = format!("{}\n", "x".repeat(4 * 1024));
+        let parts: Vec<_> = names
+            .iter()
+            .map(|name| ChildResultSummaryPart {
+                name,
+                outcome: ChildOutcomeV1::Stopped,
+                markdown: &body,
+            })
+            .collect();
+        let (title, markdown) = child_results_summary(&parts, 512, SECTIONS_BYTES);
+        assert!(title.len() <= 512, "title len {}", title.len());
+        assert!(title.starts_with("40 runs need a look: worker-with-a-very-long-name-00"));
+        assert!(title.contains(" more"));
+        assert!(
+            markdown.len() <= SECTIONS_BYTES,
+            "markdown len {}",
+            markdown.len()
+        );
     }
 }

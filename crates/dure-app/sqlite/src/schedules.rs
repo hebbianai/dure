@@ -243,19 +243,24 @@ async fn list(
     .fetch_all(pool)
     .await
     .map_err(|error| map_sqlx("list_schedules", error))?;
-    let complete = rows.len() <= maximum;
-    let records = rows
-        .into_iter()
-        .take(maximum)
-        .map(schedule_from_row)
-        .filter(|row| {
-            if ticking && let Err(error) = row {
+    let read = rows.len();
+    let mut records = Vec::with_capacity(read);
+    let mut unreadable = None;
+    for row in rows {
+        match schedule_from_row(row) {
+            Ok(record) => records.push(record),
+            Err(error) => {
                 log::warn!("Skipping an unreadable schedule: {error}");
-                return false;
+                unreadable = Some(error);
             }
-            true
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        }
+    }
+    // Without one readable record the list would look as if there were no schedules.
+    if let Some(error) = unreadable.filter(|_| records.is_empty() && !ticking) {
+        return Err(error);
+    }
+    records.truncate(maximum);
+    let complete = records.len() == read;
     Ok((records, complete))
 }
 

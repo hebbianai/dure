@@ -256,3 +256,38 @@ export function useBackendLoginRegistries(
 		return { registries, failed, loading };
 	}, [named, entries]);
 }
+
+/** Every backend snapshot this window currently holds for `providers` (selected
+ * route per backend profile), so proactive notices read the single registry
+ * owner instead of keeping a second copy. */
+export function useBackendLoginSnapshotsForProviders(
+	providers: readonly Provider[],
+): ReadonlyArray<{
+	readonly profileId: string;
+	readonly provider: Provider;
+	readonly snapshot: RecoverySettingsSnapshot;
+}> {
+	const entries = useEntries();
+	const providerKey = providers.join("\u0001");
+	return useMemo(() => {
+		const wanted = new Set<string>(providers);
+		const results: Array<{
+			readonly profileId: string;
+			readonly provider: Provider;
+			readonly snapshot: RecoverySettingsSnapshot;
+		}> = [];
+		for (const [key, entry] of Object.entries(entries)) {
+			if (!entry.registry) continue;
+			const parts = key.split("\u0000");
+			if (parts.length !== 3 || parts[2] !== "") continue;
+			const [profileId, provider] = parts;
+			if (!profileId || !wanted.has(provider)) continue;
+			results.push({
+				profileId,
+				provider: provider as Provider,
+				snapshot: entry.registry,
+			});
+		}
+		return results;
+	}, [entries, providerKey]);
+}

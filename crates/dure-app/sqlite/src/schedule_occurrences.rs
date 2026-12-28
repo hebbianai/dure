@@ -267,11 +267,11 @@ impl SqliteDomainStore {
     ) -> Result<Vec<(OperationIdV1, AgentIdV1)>, DomainStoreErrorV1> {
         validate_limit(limit)?;
         let rows = sqlx::query(
-            r#"SELECT occurrence.operation_id AS operation_id,
-                json_extract(receipt.receipt_json, '$.plan.agentId') AS agent_id
+            r#"SELECT occurrence.operation_id AS operation_id, receipt.planned_agent_id AS agent_id
             FROM schedule_occurrences AS occurrence
             JOIN agent_spawn_receipts AS receipt ON receipt.operation_id = occurrence.operation_id
-            WHERE ?1 IS NULL OR occurrence.operation_id > ?1
+            WHERE receipt.planned_agent_id IS NOT NULL
+              AND (?1 IS NULL OR occurrence.operation_id > ?1)
             ORDER BY occurrence.operation_id LIMIT ?2"#,
         )
         .bind(after.map(OperationIdV1::as_str))
@@ -325,7 +325,7 @@ impl SqliteDomainStore {
             r#"SELECT occurrence.operation_id AS operation_id
             FROM schedule_occurrences AS occurrence
             JOIN agent_spawn_receipts AS receipt ON receipt.operation_id = occurrence.operation_id
-            WHERE json_extract(receipt.receipt_json, '$.plan.agentId') = ?1 LIMIT 1"#,
+            WHERE receipt.planned_agent_id = ?1 LIMIT 1"#,
         )
         .bind(agent_id.as_str())
         .fetch_optional(&self.pool)
@@ -415,7 +415,8 @@ impl SqliteDomainStore {
                 LEFT JOIN workflow_dispatches AS dispatch ON dispatch.dispatch_id = occurrence.dispatch_id
                 WHERE occurrence.schedule_id = ?1 AND occurrence.scheduled_for_ms IS NOT NULL
                   AND (occurrence.state = 'failed' OR dispatch.state = 'completed'
-                    OR (occurrence.state = 'started' AND json_type(occurrence.run_template_json, '$.agentPrompt') IS NOT NULL))
+                    OR (occurrence.state = 'started' AND CASE WHEN json_valid(occurrence.run_template_json)
+                        THEN json_type(occurrence.run_template_json, '$.agentPrompt') END IS NOT NULL))
                 ORDER BY occurrence.scheduled_for_ms DESC LIMIT -1 OFFSET 256
             )"#).bind(record.schedule_id.as_str()).execute(&mut *connection).await
                 .map_err(|e| map_sqlx("compact_finished_schedule_occurrences", e))?;
@@ -434,14 +435,26 @@ impl SqliteDomainStore {
             .bind(schedule_id.map(ScheduleIdV1::as_str)).bind(maximum as i64).fetch_all(&self.pool).await
             .map_err(|e| map_sqlx("list_schedule_occurrences", e))?;
         let mut records = Vec::with_capacity(rows.len());
+        let mut unreadable = None;
         for row in rows {
-            let (mut record, _) = from_row(row)?;
+            let mut record = match from_row(row) {
+                Ok((record, _)) => record,
+                Err(error) => {
+                    log::warn!("Skipping an unreadable occurrence: {error}");
+                    unreadable = Some(error);
+                    continue;
+                }
+            };
             record.run = crate::schedule_runs::inspect(&self.pool, &record.idempotency_key)
                 .await?
                 .map(|(summary, _)| summary);
             records.push(record);
         }
-        Ok(records)
+        // Without one readable record it would look as if nothing had run.
+        match unreadable {
+            Some(error) if records.is_empty() => Err(error),
+            _ => Ok(records),
+        }
     }
 
     pub async fn schedule_occurrence(
