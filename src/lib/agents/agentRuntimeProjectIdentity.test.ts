@@ -27,6 +27,7 @@ vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
 
 import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { mergeRecoveryWaits } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { reconciledAgentBackendProfile } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
 import {
@@ -435,7 +436,8 @@ describe("committed project moves through the shared pane projector", () => {
 			projectId: agent.id, worktreePath: destination.path, branch: "", sessionId: target.sessionId,
 		});
 		const lists = { waits: [], signedOutSwitches: [], resting: { since: { [agent.id]: 5 }, afterFailure: {} } };
-		const reports = new Map([["local", { lists, covers: new Set([agent.id]), failures: 0 }]]);
+		const covers = new Map(snapshot.agents.map((a) => [a.id, agentCredentialReferenceId(a)]));
+		const reports = new Map([["local", { lists, covers, failures: 0 }]]);
 		expect(mergeRecoveryWaits(snapshot, reports).restingSince).toEqual(lists.resting.since);
 		expect(reconciledAgentBackendProfile(snapshot, snapshot.agents[0])).toBe("local");
 		projectAgentRuntimeTransition(agent.id, {

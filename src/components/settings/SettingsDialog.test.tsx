@@ -219,6 +219,14 @@ describe("SettingsDialog", () => {
     expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
   });
 
+  it("focuses the grouped notification switch when searching for the former bell switch", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    fireEvent.change(input, { target: { value: "터미널 벨" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.activeElement?.getAttribute("data-setting")).toBe("세션과 터미널");
+  });
+
   it("explains a Beta-only match without changing the user's mode", () => {
     render(<SettingsDialog onClose={vi.fn()} />);
     const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
@@ -622,4 +630,20 @@ it("keeps Plugins collapsed on Agents until opened, and expands it for openSetti
   expect(screen.getByRole("tab", { name: t("common.agent"), selected: true })).toBeTruthy();
   expect(document.querySelector<HTMLDetailsElement>('[data-section="plugins"]')?.open).toBe(true);
   await waitFor(() => expect(reads.plugins).toHaveBeenCalledOnce());
+});
+
+it("finds the Dictation speech model setting by keyword and focuses it in Appearance & language", () => {
+  Object.assign(globalThis, { __TAURI_INTERNALS__: { invoke: vi.fn().mockResolvedValue(null) } });
+  try {
+    render(<SettingsDialog initialPage="storage" onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const title = t("settings.general.dictation.model.title");
+    fireEvent.change(input, { target: { value: title } });
+    const result = screen.getByRole("button", { name: title });
+    fireEvent.click(result);
+    expect(screen.getByRole("tab", { name: t("settings.nav.appearance"), selected: true })).toBeTruthy();
+    expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
+  } finally {
+    Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
+  }
 });

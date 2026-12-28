@@ -11,6 +11,8 @@ pub struct AgentIdentityObservation {
     /// claim to the program status reported before the agent was seen to
     /// start.
     pub current_until: Option<Instant>,
+    /// A launcher establishes identity before the provider can take input.
+    pub(super) requires_editor: bool,
 }
 
 impl AgentIdentityObservation {
@@ -20,6 +22,15 @@ impl AgentIdentityObservation {
             agent,
             source: AgentIdentitySource::ProcessInspection,
             current_until: None,
+            requires_editor: false,
+        }
+    }
+
+    #[must_use]
+    pub fn managed_launch(agent: AgentProvider) -> Self {
+        Self {
+            requires_editor: true,
+            ..Self::process_inspection(Some(agent))
         }
     }
 

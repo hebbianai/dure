@@ -22,6 +22,9 @@ describe("personalCommands", () => {
 			input: { boxId: vector.requests[0].box_id, query },
 		});
 
+		const search: PersonalQuery = { read: "search", text: "pool timeout", kinds: ["dm"], limit: 50 };
+		expect(vector.queries).toContainEqual(search);
+
 		const naming: PersonalQuery = { read: "timeline", conversation: "cnv-0b", range: "latest", limit: 50, ...messageFeatures([MESSAGES_REPLACE]) };
 		expect(naming.reads).toHaveLength(1);
 		expect(vector.queries).toContainEqual(naming);
@@ -55,7 +58,7 @@ describe("personalCommands", () => {
 			{ do: "post", conversation: "cnv-0b", body: "Yes, that one.", clientId: "c-ans-6", answers: { seq: 7 } },
 		];
 		for (const command of answers) expect(vector.commands).toContainEqual(command);
-		expect(vector.catalog.personal).toEqual({ version: 1, answers: true, messagesReplaceV1: true });
+		expect(vector.catalog.personal).toEqual({ version: 1, answers: true, messagesReplaceV1: true, searchV1: true });
 	});
 
 	it("reads the computer's document, its refusal, and why there is none", () => {

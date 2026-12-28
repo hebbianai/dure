@@ -46,7 +46,7 @@ use super::attached_pictures::AttachedPictures;
 use super::host::{InboxWakes, LocalBox, RecordedConversations};
 use super::permission::{self, PhonePermission};
 use super::record_images::{RecordImages, RecordKey};
-use super::session_route::{ROUTES_FILES, route_files};
+use super::session_route::{OFFERS_ROUTED_FILES, route_files};
 use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::paste::NotRouted;
@@ -189,7 +189,7 @@ pub fn offers_question_answer(
 
 /// Whether the catalog offers pictures with a prompt (`AgentPromptV2`): a
 /// chat this desktop serves, on a computer that routes a picture to where
-/// the session's program reads it (`session_route::ROUTES_FILES`). Its
+/// the session's program reads it (`session_route::OFFERS_ROUTED_FILES`). Its
 /// agents read a picture by path, as they read a paste into the desktop's
 /// composer (`prompt_images`).
 #[must_use]
@@ -198,7 +198,7 @@ pub fn offers_prompt_images(
     provider_id: &str,
     lifecycle: &SessionLifecycle,
 ) -> bool {
-    ROUTES_FILES && offers_conversation(session_class, provider_id, lifecycle)
+    OFFERS_ROUTED_FILES && offers_conversation(session_class, provider_id, lifecycle)
 }
 
 /// Whether the catalog offers a prompt during a turn: a chat this desktop
