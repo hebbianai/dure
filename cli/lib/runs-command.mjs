@@ -25,7 +25,7 @@ import { formatRunCandidates } from "./run-candidates.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
 import { agentRunningConversation, conversationHolders, earlierHolders, runningSessions } from "./conversation-holders.mjs";
-import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
+import { collectRunConversationResume, formatRunConversationResume, newAgentNotice, RUNS_RESUME_CONVERSATION_HELP } from "./run-conversation-resume.mjs";
 import { FOLLOW_PR_HELP, supportsReviews, followChecksLine, formatFollowChecks, requestFollowChecks, pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
@@ -184,36 +184,7 @@ prints both.
 For live Session observations use dure ls. Use the Session/workspace from show
 with dure read <session-id> --workspace ID or dure send <session-id> --workspace ID.
 
-Resume --conversation continues an exact provider conversation in the Agent that has
-it: the one the backend recorded, or whose session on this computer runs or last ran it.
-When that Agent's session has ended, the same Agent gets a new session, on its own
-account or the --account given, and keeps its manager, children, inbox, goal and name.
-A session that still runs is refused and left running: to change its account, use
-switch-account, and don't stop the Agent first. Several Agents on one conversation are
-refused and listed, each with the command that continues it; --agent chooses one.
-The preview says which Agent goes on; its Apply names that Agent with --agent (--agent
-none when it found none) and is refused if it no longer has the conversation; run it
-again after an uncertain response.
-A new Agent is started when no Agent has the conversation, for example after the Agent
-was removed, or with --new-agent. If an Agent in the same folder ended without anyone
-recording its conversation, as in a reboot, it may be that one, so it is named and
-nothing starts without --new-agent; --agent says that it is that one. A backend that
-can't say which Agent has it starts a new one, and the preview and stderr say so.
---name accepts plain words in any language, as rename does.
---name, or a --project, --path or --worktree that isn't the Agent's own, needs
---new-agent while an Agent has the conversation. The new Agent's receipt then names the
-dure stop AGENT --keep that ends the earlier one (continuation.stopEarlier in --json).
---provider names the provider that owns the conversation. For a new Agent --project or --path
-selects the registered project; without either the current directory selects it.
-It runs as a terminal session in the project's root folder, or with --worktree in
-the project's existing Git worktree rooted at PATH, which also selects the project
-unless --project is given. That folder must be the one the conversation started
-in; dure runs resume AGENT_ID names it for a removed Agent. --account selects the
-account that owns the conversation, as for dure run. The preview records the plan
-and returns an exact Apply command; --confirm-restart starts the Agent and prints
-its Agent ID. A running local app lists it, as it does a dure run. A conversation
-another session still holds is refused, and that session keeps running. Keep the
-Apply command: it is also the retry after an uncertain response.
+${RUNS_RESUME_CONVERSATION_HELP}
 
 Switch-account previews by default; --confirm-restart executes the same backend
 transition as the UI account selector. It preserves the exact conversation and

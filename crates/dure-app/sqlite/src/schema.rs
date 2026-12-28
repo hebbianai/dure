@@ -2279,6 +2279,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
     crate::agent_spawn::ADD_LAUNCH_FEATURES,
     crate::agent_spawn::ADD_STARTED_BY_AGENT,
+    crate::agent_spawn::ADD_START_FOLDER,
+    crate::agent_runtime_transition::ADD_START_FOLDER,
     crate::client_link_consents::CREATE_CLIENT,
     crate::client_link_delivery::CREATE_ALL[0],
     crate::client_link_delivery::CREATE_ALL[1],
@@ -4433,6 +4435,34 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     119,
                     &statements,
                     "migrate_v118_to_v119",
+                )
+                .await?;
+            }
+            119 => {
+                // The subfolder inside a checkout that a resumed Claude
+                // terminal session starts in (#2062), frozen once at spawn
+                // preview and transition admission so every retry sends the
+                // exact same launch.
+                let mut statements = Vec::new();
+                for (table, statement) in [
+                    ("agent_spawn_events", crate::agent_spawn::ADD_START_FOLDER),
+                    (
+                        "agent_runtime_transitions",
+                        crate::agent_runtime_transition::ADD_START_FOLDER,
+                    ),
+                ] {
+                    if !table_column_exists(pool, table, "start_folder").await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    119,
+                    120,
+                    &statements,
+                    "migrate_v119_to_v120",
                 )
                 .await?;
             }
