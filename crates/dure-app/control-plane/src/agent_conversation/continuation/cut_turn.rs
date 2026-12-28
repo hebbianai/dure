@@ -640,12 +640,12 @@ fn text_with_messages(messages: &[&str]) -> Option<String> {
 }
 
 /// What the agent is told in place of a message that does not fit.
-const MESSAGE_TOO_LONG: &str = "Your last turn was cut off before it finished: Dure restarted \
-    this conversation's runtime. Nothing shows that you began on the message that started it, \
-    and it is too long to give again here. It is the last message before this one in this \
-    conversation: `dure transcript <your agent name> --json` prints the conversation with every \
-    message whole, and `dure whoami` prints your name. If you had begun on it, check what \
-    already happened before you repeat a step that changes something.";
+const MESSAGE_TOO_LONG: &str = "Your last turn was cut off before it finished: Dure restarted this \
+    conversation's runtime. Nothing shows that you began on the message of that turn, and it is \
+    too long to give again here. It is the last message before this one in this conversation: \
+    `dure transcript <your agent name> --json` prints the conversation with every message whole, \
+    and `dure whoami` prints your name. If you had begun on it, check what already happened before \
+    you repeat a step that changes something.";
 
 /// The same of a turn that held more than one message.
 const MESSAGES_TOO_LONG: &str = "Your last turn was cut off before it finished: Dure restarted \
@@ -970,9 +970,9 @@ mod tests {
         assert_eq!(
             text,
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime. Nothing shows that you began on the message that started it, so here it is \
-             again:\n\nrun the tests\n\nIf you had begun on it, check what already happened \
-             before you repeat a step that changes something."
+             runtime. Nothing shows that you began on this message, so here it is again:\n\nrun \
+             the tests\n\nIf you had begun on it, check what already happened before you repeat a \
+             step that changes something."
         );
     }
 
@@ -1086,10 +1086,10 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Your last turn was cut off before it finished: Dure restarted this \
-                 conversation's runtime. Nothing shows that you began on the message that \
-                 started it, so here it is again:\n\n{message}\n\nIf you had begun on it, check \
-                 what already happened before you repeat a step that changes something."
+                "Your last turn was cut off before it finished: Dure restarted this conversation's \
+                 runtime. Nothing shows that you began on this message, so here it is \
+                 again:\n\n{message}\n\nIf you had begun on it, check what already happened before \
+                 you repeat a step that changes something."
             )
         );
     }
@@ -1116,11 +1116,11 @@ mod tests {
         assert_eq!(
             text,
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime. Nothing shows that you began on the message that started it, and it is too \
-             long to give again here. It is the last message before this one in this \
-             conversation: `dure transcript <your agent name> --json` prints the conversation \
-             with every message whole, and `dure whoami` prints your name. If you had begun on \
-             it, check what already happened before you repeat a step that changes something."
+             runtime. Nothing shows that you began on the message of that turn, and it is too long \
+             to give again here. It is the last message before this one in this conversation: \
+             `dure transcript <your agent name> --json` prints the conversation with every message \
+             whole, and `dure whoami` prints your name. If you had begun on it, check what already \
+             happened before you repeat a step that changes something."
         );
     }
 

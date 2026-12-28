@@ -2929,9 +2929,9 @@ async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of
         told.heard,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime. Nothing shows that you began on the message that started it, so here it \
-             is again:\n\nwhat is left to do?\n\nIf you had begun on it, check what already \
-             happened before you repeat a step that changes something."
+             runtime. Nothing shows that you began on this message, so here it is again:\n\nwhat \
+             is left to do?\n\nIf you had begun on it, check what already happened before you \
+             repeat a step that changes something."
         ]
     );
     assert_eq!(
@@ -2996,9 +2996,9 @@ async fn the_notice_of_a_cut_leaves_out_a_message_deleted_while_its_turn_held_it
         told.heard,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime. Nothing shows that you began on the message that started it, so here it \
-             is again:\n\nand is the build green?\n\nIf you had begun on it, check what already \
-             happened before you repeat a step that changes something."
+             runtime. Nothing shows that you began on this message, so here it is again:\n\nand is \
+             the build green?\n\nIf you had begun on it, check what already happened before you \
+             repeat a step that changes something."
         ]
     );
     assert_eq!(
