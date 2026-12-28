@@ -1,6 +1,6 @@
-use super::backend_integration::{NotWritten, publish_at};
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
+use crate::source::provider_extension::backend_integration::{NotWritten, publish_at};
 use dure_app::MANAGED_HOOK_PROVIDERS_V1;
 #[cfg(unix)]
 use dure_app::managed_hook_integration_v1;
