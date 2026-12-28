@@ -972,6 +972,17 @@ async fn load_or_admit(
     source_authority
         .validate_for_transition(&source, &provider_conversation_ref)
         .map_err(store_error)?;
+    // Last, so that the person is asked only about a move that can follow.
+    if let Some(provider) = &target_provider {
+        Box::pin(crate::folder_questions::moves::admit(
+            state,
+            &source,
+            provider,
+            &idempotency_key,
+            body,
+        ))
+        .await?;
+    }
     // Another provider starts a conversation of its own.
     let (target_provider_id, target_conversation) = match &target_provider {
         Some(provider) => (provider, AgentProviderConversationPlanV1::fresh()),

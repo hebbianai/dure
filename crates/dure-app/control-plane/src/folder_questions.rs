@@ -28,6 +28,7 @@ use crate::start_attendance::Attendance;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) mod delegated;
+pub(crate) mod moves;
 
 use delegated::Waiting;
 
@@ -330,6 +331,10 @@ pub(crate) async fn forget_ended(state: &ServiceState) -> Result<(), String> {
                 delegated::forget_ended(state, &delegation).await?;
                 continue;
             }
+            Waiting::Move(agent) => {
+                moves::forget_ended(state, &agent, &start).await?;
+                continue;
+            }
             Waiting::Unknown => continue,
         }
         let receipt = state.store.agent_spawn_receipt(&start.operation_id).await;
@@ -375,6 +380,10 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             Waiting::Start => {}
             Waiting::Delegation(delegation) => {
                 questions.extend(delegated::question(state, &delegation, &start).await?);
+                continue;
+            }
+            Waiting::Move(agent) => {
+                questions.extend(moves::question(state, &agent, &start).await?);
                 continue;
             }
             Waiting::Unknown => continue,
@@ -459,9 +468,38 @@ pub(crate) struct Asked {
     pub(crate) account: Option<String>,
 }
 
-/// The question of this start, if Trust can answer it now. The Agent's lock is
-/// the caller's.
+/// The Agent whose start or move `operation_id` keeps waiting, if it is one that
+/// an answer from another computer reaches.
+pub(crate) async fn asked_agent(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<Option<AgentIdV1>, String> {
+    if let Waiting::Move(agent) = Waiting::of(operation_id) {
+        return Ok(Some(agent));
+    }
+    let receipt = state.store.agent_spawn_receipt(operation_id).await;
+    Ok(receipt
+        .map_err(store_error)?
+        .map(|receipt| receipt.plan.agent_id))
+}
+
+/// The question that `operation_id` keeps waiting, if Trust can answer it now.
+/// The Agent's lock is the caller's.
 pub(crate) async fn asked(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<Option<Asked>, String> {
+    if let Waiting::Move(_) = Waiting::of(operation_id) {
+        return moves::asked(state, operation_id).await;
+    }
+    let receipt = state.store.agent_spawn_receipt(operation_id).await;
+    match receipt.map_err(store_error)? {
+        Some(receipt) => asked_start(state, &receipt).await,
+        None => Ok(None),
+    }
+}
+
+async fn asked_start(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<Option<Asked>, String> {
@@ -532,6 +570,9 @@ pub(crate) async fn settle(
         Waiting::Start => {}
         Waiting::Delegation(delegation) => {
             return delegated::settle(state, &delegation, body.outcome).await;
+        }
+        Waiting::Move(agent) => {
+            return moves::settle(state, &agent, &start, body.outcome).await;
         }
         Waiting::Unknown => return Err("agent_spawn_operation_not_found".into()),
     }

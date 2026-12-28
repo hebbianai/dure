@@ -896,6 +896,41 @@ async fn limit_is_over(
     Ok(ends_at_ms.is_some_and(|ends_at_ms| ends_at_ms <= now_ms))
 }
 
+/// Whether the stop that recovery took up as `attempt_id` still stands, for a
+/// move that waits for its person's answer about the folder.
+pub(crate) async fn move_still_wanted(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    attempt_id: &str,
+) -> Result<bool, &'static str> {
+    let attempts = state
+        .store
+        .agent_recovery_attempts(agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let Some(record) = attempts
+        .into_iter()
+        .last()
+        .filter(|record| record.attempt_id() == attempt_id)
+    else {
+        return Ok(false);
+    };
+    let now_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    let over = match &record {
+        AgentRecoveryAttemptV1::Native(native) => {
+            native.continuation != dure_app::AgentNativeRecoveryContinuationV1::NotStarted
+                || native
+                    .native_failure
+                    .go_on_window
+                    .is_some_and(|window| window.limit_ends_at_ms <= now_ms)
+        }
+        AgentRecoveryAttemptV1::Conversation(_) => record
+            .resume_at_ms()
+            .is_some_and(|resume_at_ms| resume_at_ms <= now_ms),
+    };
+    Ok(!over && may_start(state, &record, false).await? != MayStartV1::Superseded)
+}
+
 /// Why the attempt's Agent can't go on with the other provider it holds once
 /// its terminal has no unsent text: Dure can't read its conversation.
 async fn unread_conversation(

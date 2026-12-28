@@ -109,6 +109,14 @@ pub(super) async fn admit_replacement(
                 )
                 .await?;
             }
+            Box::pin(crate::folder_questions::moves::admit(
+                state,
+                source,
+                target_provider,
+                &idempotency_key,
+                body,
+            ))
+            .await?;
             Some(launch)
         }
         None => body.target_launch_selection.clone(),
