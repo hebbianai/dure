@@ -597,7 +597,10 @@ fn a_window_a_page_names_like_a_full_window_is_not_a_caller() {
 
     let popout = window(&app, "win-popout-desk-a");
     let creation_refused = create_window(&popout, "win-8-8").unwrap_err();
-    assert!(creation_refused.contains("not allowed"), "win-8-8: {creation_refused}");
+    assert!(
+        creation_refused.contains("not allowed"),
+        "win-8-8: {creation_refused}"
+    );
     assert!(app.get_webview_window("win-8-8").is_none());
 
     let unrecorded = window(&app, "win-8-8");

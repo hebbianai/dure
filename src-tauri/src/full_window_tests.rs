@@ -440,6 +440,20 @@ fn secondary_window_configs_inherit_platform_chrome_and_apply_role_defaults() {
     assert_eq!(opaque_popout.title_bar_style, TitleBarStyle::Visible);
     assert!(!opaque_popout.hidden_title);
     assert!(opaque_popout.window_effects.is_none());
+    assert_eq!(opaque_popout.data_store_identifier, None);
+    assert_eq!(opaque_popout.data_directory, None);
+
+    // Missing main window config fails closed instead of inventing storage/chrome.
+    opaque_config.app.windows.clear();
+    assert!(
+        secondary_window_config(
+            &opaque_config,
+            &popout_spec,
+            "Desk 1".into(),
+            SecondaryWindowOptions::default(),
+        )
+        .is_err()
+    );
 }
 
 #[test]

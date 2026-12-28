@@ -438,7 +438,10 @@ fn secondary_window_spec(role: SecondaryWindowRole) -> Result<SecondaryWindowSpe
                 .as_deref()
                 .filter(|value| valid_source_identifier(value, MAX_WINDOW_LABEL_BYTES))
                 .unwrap_or(MAIN_WINDOW_LABEL);
-            let mut params = vec![("sessionWindow", agent_id.as_str()), ("sourceWindow", source_window)];
+            let mut params = vec![
+                ("sessionWindow", agent_id.as_str()),
+                ("sourceWindow", source_window),
+            ];
             if let Some(pane) = source_pane
                 .as_deref()
                 .filter(|value| valid_source_identifier(value, 512))
@@ -591,12 +594,7 @@ pub(crate) fn open_secondary_window<R: Runtime>(
             created: false,
         });
     }
-    let config = secondary_window_config(
-        app.config(),
-        &spec,
-        title,
-        options.unwrap_or_default(),
-    )?;
+    let config = secondary_window_config(app.config(), &spec, title, options.unwrap_or_default())?;
     match WebviewWindowBuilder::from_config(app, &config).and_then(WebviewWindowBuilder::build) {
         Ok(_) => Ok(SecondaryWindowOpened {
             label: spec.label,
