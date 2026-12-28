@@ -4,6 +4,7 @@ import {
 	ChatTurnFailureActions,
 	recoveryMoveText,
 	TurnFailureDetailLine,
+	UnconfirmedTurnAdvice,
 	useBoxedTurnFailure,
 	useChatRecoveryMove,
 	useLatestTurnFailure,
@@ -216,6 +217,7 @@ export function TurnFooter({
 					inTranscript
 				>
 					<TurnFailureDetailLine failure={boxed} className="text-muted-foreground" />
+					<UnconfirmedTurnAdvice failure={boxed} clientMessageId={turn.clientMessageId} />
 					{moved}
 					<ChatTurnFailureActions failure={boxed} clientMessageId={turn.clientMessageId} />
 				</FailedTurnBox>

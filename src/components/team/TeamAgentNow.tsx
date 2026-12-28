@@ -5,7 +5,7 @@
 // that this window can't reach it.
 import { ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, useContext } from "react";
-import { ChatTurnFailureActions, TurnFailureDetailLine } from "@/components/agents/chat/ChatTurnFailureActions";
+import { ChatTurnFailureActions, TurnFailureDetailLine, UnconfirmedTurnAdvice } from "@/components/agents/chat/ChatTurnFailureActions";
 import { FailedTurnBox } from "@/components/agents/chat/FailedTurnBox";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
@@ -81,6 +81,7 @@ export function FailedTurnBar({
 	stop = {},
 	reported,
 	atLimit,
+	clientMessageId,
 	children,
 }: {
 	failure?: TurnFailurePresentation;
@@ -88,6 +89,8 @@ export function FailedTurnBar({
 	reported?: string;
 	/** The turn stopped at a usage or rate limit, even without a loaded `failure`. */
 	atLimit?: boolean;
+	/** The message that began the failed turn. */
+	clientMessageId?: string | null;
 	/** What came of the last way on, under the reason. */
 	children?: ReactNode;
 }) {
@@ -104,8 +107,9 @@ export function FailedTurnBar({
 		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit || fromStop} unconfirmed={failure?.unconfirmed}>
 			<Quote message={reported} emphasis />
 			{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
+			<UnconfirmedTurnAdvice failure={failure} clientMessageId={clientMessageId} />
 			{children}
-			<ChatTurnFailureActions failure={{ recoveries }}>
+			<ChatTurnFailureActions failure={{ recoveries }} clientMessageId={clientMessageId}>
 				{openWork && (
 					<Button
 						type="button"

@@ -608,6 +608,14 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(failed("agentChat.uncertain").button?.textContent).toBe(t("talk.openChat"));
 	});
 
+	it("says what to do about a message nobody confirmed, not in a failure's colour (#4817)", () => {
+		const unsure: AgentChatLastFailure = { ...lost, copy: "work.conversations.deliveryUnconfirmed", detail: null, unconfirmed: true, recoveries: [] };
+		const { node, says } = draw(chatAgent(), unsure);
+		expect(says).toBe(t("ipc.agentConversation.deliveryUnconfirmed"));
+		expect(node?.classList).toContain("talk-ask--unconfirmed");
+		expect(node?.classList).not.toContain("talk-ask--failed");
+	});
+
 	it("stays for an agent that rests after it", () => {
 		expect(draw(chatAgent({ restingSinceMs: now - 1000 } as never), lost).says).toBe(t(lost.copy));
 	});

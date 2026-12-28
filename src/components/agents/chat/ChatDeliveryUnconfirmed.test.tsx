@@ -221,6 +221,8 @@ describe("the conversation's surface", () => {
 
 describe("a turn whose message nobody confirmed (#4817)", () => {
 	const words = t("work.conversations.deliveryUnconfirmed");
+	const goOn = t("agents.chat.recovery.goOn");
+	const sendAgainLabel = t("team.notDelivered.sendAgain");
 	const failure = t("agents.chat.turnFailure.providerError");
 	const failed: [Body, string] = [{ type: "lifecycle", state: "turn_failed", detail: "provider_error" }, "first"];
 	const confirmed: [Body, string] = [{ type: "provider_evidence", namespace: "dure.delivery", kind: "confirmed", value: {} }, "first"];
@@ -239,27 +241,43 @@ describe("a turn whose message nobody confirmed (#4817)", () => {
 	const reds = () => document.querySelectorAll('.text-destructive, .text-status-error, [data-tone="danger"]');
 	const names = () => screen.getAllByRole("button").map((each) => each.textContent || each.getAttribute("aria-label"));
 
-	it("says so once, in a neutral box with the ways on a refused start has", () => {
+	it("says so once, in a neutral box that sends it again and offers no Go on", () => {
 		render(<AgentChatSurface session={closed(refusedStart)} />);
 		expect(screen.getByText(failure)).toBeTruthy();
 		expect(reds().length).toBeGreaterThan(0);
-		const ways = names();
+		expect(names()).toContain(goOn);
+		expect(names()).not.toContain(sendAgainLabel);
 		cleanup();
-		render(<AgentChatSurface session={closed(lostStart)} />);
-		expect(document.querySelector("[data-agent-failed-turn]")?.textContent).toContain(words);
+		const sendAgain = vi.fn(async () => {});
+		render(<AgentChatSurface session={{ ...closed(lostStart), sendUnconfirmedAgain: sendAgain }} />);
+		const box = document.querySelector("[data-agent-failed-turn]");
+		expect(box?.textContent).toContain(words);
+		expect(box?.textContent).toContain("If the agent didn't answer it, send it again.");
 		expect(screen.queryByText(failure)).toBeNull();
 		expect(line()).toBeNull();
 		expect(reds()).toHaveLength(0);
-		expect(names()).toEqual(ways);
+		expect([...(box?.querySelectorAll("button") ?? [])].map((each) => each.textContent)).toEqual([sendAgainLabel]);
+		fireEvent.click(again()!);
+		expect(sendAgain).toHaveBeenCalledWith("first");
 	});
 
-	it("keeps Send again beside Go on for a message that waited in the queue", () => {
+	it("offers nothing more once it was sent again, and says to write it again where it can't be sent from here", () => {
+		const box = () => document.querySelector("[data-agent-failed-turn]");
+		const { rerender } = render(<AgentChatSurface session={{ ...closed(lostStart), sentAgainMessageId: "first" }} />);
+		expect(box()?.textContent).not.toContain("If the agent didn't answer it");
+		expect(box()?.querySelectorAll("button")).toHaveLength(0);
+		rerender(<AgentChatSurface session={{ ...closed(lostStart), sending: true }} />);
+		expect(box()?.textContent).toContain("If the agent didn't answer it, write it again.");
+		expect(box()?.querySelectorAll("button")).toHaveLength(0);
+	});
+
+	it("offers Send again for a message that waited in the queue", () => {
 		const queued: [Body, string] = [{ type: "queued_input", state: "dispatched" }, "first"];
 		const sendAgain = vi.fn(async () => {});
 		render(<AgentChatSurface session={{ ...closed([queued, ...lostStart]), sendUnconfirmedAgain: sendAgain }} />);
 		expect(document.querySelector("[data-agent-failed-turn]")?.textContent).toContain(words);
 		expect(line()).toBeNull();
-		expect(screen.getByRole("button", { name: t("agents.chat.recovery.goOn") })).toBeTruthy();
+		expect(names()).not.toContain(goOn);
 		fireEvent.click(screen.getByRole("button", { name: t("team.notDelivered.sendAgain") }));
 		expect(sendAgain).toHaveBeenCalledWith("first");
 	});

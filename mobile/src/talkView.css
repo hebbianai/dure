@@ -189,6 +189,10 @@
   color: var(--status-blocked);
 }
 
+.talk-ask--unconfirmed .talk-ask__why > .needs-you__ask {
+  color: var(--foreground);
+}
+
 .talk-ask__why > .talk-ask__more {
   margin-top: 2px;
 }

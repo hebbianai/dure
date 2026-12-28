@@ -1222,6 +1222,25 @@ describe("a row whose agent stopped (#4550)", () => {
     expect(spoken("limited")).toBeUndefined();
   });
 
+  it("says of a turn whose message nobody confirmed that, and not that it failed (#4817)", () => {
+    const rows = [failed("mine"), failed("other")];
+    const words = t("work.conversations.deliveryUnconfirmed");
+    const unsure = { sequence: 4, copy: "work.conversations.deliveryUnconfirmed", detail: null, unconfirmed: true as const, recoveries: [] };
+    const newest = { seq: 4, atMs: NOW - 4 * MINUTE, author: "prn-reader", text: "Run lint.", files: 0 };
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop(rows),
+        said: inbox([said("mine", "Run lint.", 4, { newest, messagesUnconfirmed: true }), said("other", "Halfway there.", 4)]),
+        chatFailures: Object.fromEntries(rows.map((row) => [row.session_id, unsure])),
+      }),
+      noActions,
+    );
+    for (const id of ["mine", "other"]) {
+      expect(rowOf(screen, id)?.textContent).toContain(words);
+      expect(rowOf(screen, id)?.textContent).not.toContain(t("agents.chat.lifecycle.turn_failed"));
+    }
+  });
+
   it("says that an agent cut off by a passing fault goes on, or waits for its provider, and on nobody (#4529)", () => {
     const cut = (id: string, more: Partial<HubProbeSession["presentation"]>) =>
       failed(id, { displayState: "waiting", recoveryFault: { cause: "connection_lost" }, ...more });

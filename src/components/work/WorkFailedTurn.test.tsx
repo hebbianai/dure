@@ -1556,6 +1556,7 @@ function closedStart(unconfirmed: boolean) {
 			...page,
 			latestFailure: { itemId: "start-2", createdAtMs: 5, reason: "provider_error" as const, userInput: "Review the login" },
 			rows: [
+				at(0, { type: "message", role: "user", markdown: "Review the login" }),
 				...(unconfirmed ? [at(1, { type: "error", code: "agent_conversation_turn_unconfirmed", message: DELIVERY_UNCONFIRMED_WORDS })] : []),
 				at(2, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
 			],
@@ -1563,15 +1564,29 @@ function closedStart(unconfirmed: boolean) {
 	};
 }
 
-it("says that a message's delivery is not confirmed, without a failure's colour and with the same presses", () => {
+it("says that a message's delivery is not confirmed, without a failure's colour, and sends it again", async () => {
 	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
 	failed("provider_error", closedStart(false));
 	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.providerError"));
-	const ways = names();
+	expect(names()).toContain(t("agents.chat.recovery.goOn"));
 	cleanup();
-	failed("provider_error", closedStart(true));
+	const sendUnconfirmedAgain = vi.fn(async () => {});
+	failed("provider_error", { ...closedStart(true), sendUnconfirmedAgain });
 	expect(screen.getByRole("status").textContent).toContain(t("work.conversations.deliveryUnconfirmed"));
 	expect(screen.getByRole("status").className).not.toContain("text-status-error");
 	expect(document.querySelector('[data-tone="danger"]')).toBeNull();
-	expect(names()).toEqual(ways);
+	expect(screen.getByText("If the agent didn't answer it, send it again.")).toBeTruthy();
+	expect(names()).toContain(t("team.notDelivered.sendAgain"));
+	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
+	await press(t("team.notDelivered.sendAgain"));
+	expect(sendUnconfirmedAgain).toHaveBeenCalledWith("message-1");
+});
+
+it("says to write such a message again where the page doesn't hold it", () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	const start = closedStart(true);
+	failed("provider_error", { page: { ...start.page, rows: start.page.rows.slice(1) } });
+	expect(screen.getByText("If the agent didn't answer it, write it again.")).toBeTruthy();
+	expect(names()).not.toContain(t("team.notDelivered.sendAgain"));
+	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
 });

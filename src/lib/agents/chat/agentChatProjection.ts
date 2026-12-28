@@ -439,20 +439,14 @@ function finishTurn(
 				!(presented?.unconfirmed && saysTurnUnconfirmed(row, failedMessageId)),
 		),
 	);
-	// One that waited in the queue can be sent again from here, as one that
-	// joined a turn can from the line under it.
-	const waited =
-		presented?.unconfirmed === true &&
-		timeline.some(
-			({ item }) =>
-				item.body.type === "queued_input" && item.clientMessageId === failedMessageId,
-		);
 	const failure = presented &&
 		terminalRow && {
 			itemId: terminalRow.item.itemId,
 			failedAtMs: terminalRow.item.createdAtMs,
 			...presented,
-			recoveries: waited
+			// Its message can be sent again from here, as one that joined a turn
+			// can from the line under it.
+			recoveries: presented.unconfirmed
 				? (["send_again"] as const)
 				: onlyItsMessage(turn, rows)
 					? presented.recoveries

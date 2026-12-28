@@ -18,6 +18,7 @@ import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
 import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
+import { standingFailureCopy } from "./agentChat";
 import { openedDiffs } from "./agentChatFiles";
 import {
 	addPermissionAnswers,
@@ -240,9 +241,9 @@ function failureSentences(card: NeedsYouCard, offered: HubModelOffer | undefined
 		return [t("agents.chat.turnFailure.groupLimit", { model: offered.group }), ...(resets ? [resets] : [])];
 	}
 	if (failure) {
-		const { copy, detail } = failure;
+		const { detail } = failure;
 		return [
-			t(copy),
+			t(standingFailureCopy(failure)),
 			...(resets ? [resets] : []),
 			...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : []),
 		];
@@ -272,7 +273,7 @@ export function renderFailureRow(
 	const press = actions.modelOffer?.(card);
 	const offered = press && card.view.goOnWithModel;
 	const atLimit = offered !== undefined || stoppedAtLimit(card);
-	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : "failed"}`);
+	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : card.failure?.unconfirmed ? "unconfirmed" : "failed"}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
 	wireCardOpen(item, openCard);

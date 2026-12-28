@@ -323,6 +323,12 @@ export interface AgentChatTurnFailure {
   readonly recoveries: readonly AgentChatRecovery[];
 }
 
+/** What a failed turn the conversation stands at says, as an i18n key. One whose
+ * message nobody confirmed says what to do: the phone has no button for it. */
+export function standingFailureCopy({ copy, unconfirmed }: AgentChatTurnFailure): string {
+  return unconfirmed ? "ipc.agentConversation.deliveryUnconfirmed" : copy;
+}
+
 /** The recoveries the phone performs on the latest failure, by what each
  * needs of it. The others need the computer: signing in, the model picker,
  * its update. */

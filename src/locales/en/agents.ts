@@ -338,6 +338,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.turnFailure.authenticationFailed": "Turn failed: this account's sign-in is no longer valid.",
 	"agents.chat.turnFailure.contextWindowExceeded": "Turn failed: the conversation exceeds the model's context window.",
 	"agents.chat.turnFailure.providerError": "Turn failed: the provider reported an error.",
+	"agents.chat.turnFailure.sendAgainIfUnanswered": "If the agent didn't answer it, send it again.",
+	"agents.chat.turnFailure.writeAgainIfUnanswered": "If the agent didn't answer it, write it again.",
 	"agents.chat.turnFailure.modelUnavailable": "Turn failed: the selected model isn't available.",
 	"agents.chat.turnFailure.requestRejected": "Turn failed: the provider refused the request.",
 	"agents.chat.turnFailure.providerUnavailable": "Turn failed: the provider is unavailable right now.",

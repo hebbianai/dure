@@ -1,7 +1,7 @@
 /** A failed turn in an agent's own chat (`agentChatView.ts`). */
 
 import type { TurnFailureDetail } from "@/lib/agents/chat/turnFailureReason";
-import type { AgentChatRecovery, AgentChatTurnFailure } from "./agentChat";
+import { type AgentChatRecovery, type AgentChatTurnFailure, standingFailureCopy } from "./agentChat";
 import { element, withMessageLang } from "./dom";
 import { choiceButtons, type GoesOn } from "./goesOn";
 import { t } from "./i18n";
@@ -71,9 +71,9 @@ function failureRow(
   recover: (recovery: AgentChatRecovery) => void,
   onRemove?: () => void,
 ): HTMLElement {
-  const look = past || failure.unconfirmed ? " agent-chat__failure--quiet" : failure.atLimit ? " agent-chat__failure--limit" : "";
+  const look = past ? " agent-chat__failure--quiet" : failure.unconfirmed ? " agent-chat__failure--unconfirmed" : failure.atLimit ? " agent-chat__failure--limit" : "";
   const block = element("div", `agent-chat__failure${look}`);
-  block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
+  block.append(element("p", "agent-chat__failure-sentence", t(past ? failure.copy : standingFailureCopy(failure))));
   // In place of the provider's words, as on the desktop: they may name another time.
   if (resets) {
     block.append(element("p", "agent-chat__failure-detail", resets));
@@ -81,7 +81,9 @@ function failureRow(
     const detail = detailText(failure.detail);
     block.append(withMessageLang(element("p", "agent-chat__failure-detail", detail), detail));
   }
-  if (failure.recoveries.length > 0 || onRemove) {
+  // The agent may be at work on a message that nobody confirmed.
+  const remove = failure.unconfirmed ? undefined : onRemove;
+  if (failure.recoveries.length > 0 || remove) {
     const actions = element("div", "agent-chat__failure-actions");
     for (const recovery of failure.recoveries) {
       const button = element("button", "chat__meta-action", t(RECOVERY_LABELS[recovery.kind]));
@@ -89,10 +91,10 @@ function failureRow(
       button.addEventListener("click", () => recover(recovery));
       actions.append(button);
     }
-    if (onRemove) {
+    if (remove) {
       const removeButton = element("button", "chat__meta-action chat__meta-action--destructive", t("agentRemove.action"));
       removeButton.type = "button";
-      removeButton.addEventListener("click", () => onRemove());
+      removeButton.addEventListener("click", () => remove());
       actions.append(removeButton);
     }
     block.append(actions);

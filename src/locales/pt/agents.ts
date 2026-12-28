@@ -338,6 +338,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.authenticationFailed": "Falha no turno: o login desta conta não é mais válido.",
 	"agents.chat.turnFailure.contextWindowExceeded": "Falha no turno: a conversa excede a janela de contexto do modelo.",
 	"agents.chat.turnFailure.providerError": "Falha no turno: o provedor relatou um erro.",
+	"agents.chat.turnFailure.sendAgainIfUnanswered": "Se o agente não respondeu a ela, envie-a de novo.",
+	"agents.chat.turnFailure.writeAgainIfUnanswered": "Se o agente não respondeu a ela, escreva-a de novo.",
 	"agents.chat.turnFailure.modelUnavailable": "Falha no turno: o modelo selecionado não está disponível.",
 	"agents.chat.turnFailure.requestRejected": "Falha no turno: o provedor recusou a solicitação.",
 	"agents.chat.turnFailure.providerUnavailable": "Falha no turno: o provedor está indisponível no momento.",
