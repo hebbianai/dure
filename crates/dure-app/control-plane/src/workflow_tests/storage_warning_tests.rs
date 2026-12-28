@@ -341,3 +341,52 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
     assert!(history.freed_bytes > 0);
     assert_eq!(history.removed_at_ms, 1_700_000_000_000);
 }
+
+#[test]
+fn the_record_is_never_larger_than_it_can_be_read_back() {
+    use dure_session_runtime::storage_pressure::{PressureEpisode, Reading, VolumePressure};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::{Duration, Instant};
+
+    let warning_with = |settled: usize, key_length: usize| {
+        let now = Reading {
+            at: Instant::now(),
+            since_boot: Duration::from_secs(1),
+            wall_ms: 1_000,
+        };
+        storage_warning::VolumeWarning {
+            pressure: VolumePressure::resumed(
+                PressureEpisode {
+                    opened_at_ms: 1_000,
+                    lowest_free_bytes: 1,
+                },
+                now,
+            ),
+            settled: (0..settled)
+                .map(|index| format!("{index:0>width$}", width = key_length))
+                .collect::<BTreeSet<_>>(),
+        }
+    };
+    let volumes = BTreeMap::from([
+        ("a".to_owned(), warning_with(2_000, 64)),
+        ("b".to_owned(), warning_with(3, 16)),
+        (
+            "closed".to_owned(),
+            storage_warning::VolumeWarning::default(),
+        ),
+    ]);
+    let source = storage_warning::bounded_record(&volumes).unwrap();
+    assert!(
+        source.len() < storage_warning::MAX_RECORD_BYTES,
+        "with its newline it still reads back"
+    );
+    let record: storage_warning::Record = serde_json::from_slice(&source).unwrap();
+    let volume_ids: Vec<&str> = record
+        .episodes
+        .iter()
+        .map(|episode| episode.volume_id.as_str())
+        .collect();
+    assert_eq!(volume_ids, ["a", "b"], "only open episodes are kept");
+    assert_eq!(record.episodes[1].settled.len(), 3);
+    assert!(record.episodes[0].settled.len() < 2_000);
+}

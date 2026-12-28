@@ -1,5 +1,5 @@
 //! Warns the leads of a host's live Runs, once per episode, when a volume
-//! holding their projects runs short of space ([`crate::storage_pressure`]).
+//! holding their projects runs short of space ([`dure_session_runtime::storage_pressure`]).
 //!
 //! Every few minutes the loop reads the free space of each volume holding a
 //! registered project. It scans folders only before sending a warning. The
@@ -21,10 +21,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use dure_git_checkout::auto_remove::{
-    AUTO_REMOVE_MIN_AGE, WorktreeAutoRemoveProgress, read_prefs, record_history,
-    sweep_opted_in_repositories,
+    AUTO_REMOVE_MAX_PER_PROJECT, AUTO_REMOVE_MIN_AGE, AUTO_REMOVE_SCAN_BUDGET,
+    WorktreeAutoRemoveProgress, read_prefs, record_sweep_history, sweep_opted_in_repositories,
 };
 use dure_git_checkout::{GitCheckoutVolume, git_repository_identity, list_checkouts};
+use dure_session_runtime::storage_pressure::{
+    PressureChange, PressureEpisode, Reading, ReclaimableBuildOutputHint, SAMPLE_INTERVAL,
+    VolumePressure, warning_message_with_candidates,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::MissedTickBehavior;
@@ -34,17 +38,13 @@ use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
 use crate::run_links::{ChildRuntime, LinkedParent, RunLink, child_ended, child_runtime};
-use crate::storage_pressure::{
-    PressureChange, PressureEpisode, Reading, ReclaimableBuildOutputHint, SAMPLE_INTERVAL,
-    VolumePressure, warning_message_with_candidates,
-};
 use crate::store_upkeep::StoreUpkeep;
 use crate::{BackendDispatchError, ControlPlaneError, ServiceState, now_ms, projects_catalog};
 
 const RECORD_FILE: &str = "storage-warnings-v1.json";
 /// The record is read back with this cap; it is written with a newline, so
 /// its JSON stays below it.
-const MAX_RECORD_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_RECORD_BYTES: usize = 64 * 1024;
 
 /// Reads the free space of the volume holding a path.
 pub(crate) type VolumeReader = fn(&Path) -> Option<GitCheckoutVolume>;
@@ -69,8 +69,6 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 }
 
 const AUTO_REMOVE_INTERVAL: Duration = Duration::from_secs(30 * 60);
-const AUTO_REMOVE_SCAN_BUDGET: Duration = Duration::from_secs(15);
-const AUTO_REMOVE_MAX_PER_PROJECT: usize = 16;
 
 #[derive(Default)]
 struct WorktreeAutoRemove {
@@ -82,15 +80,14 @@ impl WorktreeAutoRemove {
     async fn pass(&mut self, state: &ServiceState) {
         if self
             .last_pass
-            .is_some_and(|last| last.elapsed() < AUTO_REMOVE_INTERVAL)
+            .is_some_and(|t| t.elapsed() < AUTO_REMOVE_INTERVAL)
         {
             return;
         }
-        let Ok(now_ms) = now_ms() else {
-            return;
-        };
-        let _ = auto_remove_tick(state, &mut self.progress, SystemTime::now(), now_ms).await;
-        self.last_pass = Some(Instant::now());
+        if let Ok(ms) = now_ms() {
+            let _ = auto_remove_tick(state, &mut self.progress, SystemTime::now(), ms).await;
+            self.last_pass = Some(Instant::now());
+        }
     }
 }
 
@@ -103,61 +100,52 @@ pub(crate) async fn auto_remove_tick(
     if !state.is_mutation_authority() {
         return Ok(0);
     }
-    let dure_home = state.home.clone();
-    if !read_prefs(&dure_home).values().any(|pref| pref.enabled) {
-        progress.project_cursor = None;
-        progress.worktree_cursors.clear();
+    let home = state.home.clone();
+    if !read_prefs(&home).values().any(|p| p.enabled) {
+        progress.clear();
         return Ok(0);
     }
     let Some(walk) = state.storage_inspection.turn().await else {
         return Ok(0);
     };
     let catalog = projects_catalog(state).await?;
-    let roots: Vec<PathBuf> = catalog
-        .projects()
-        .map(|project| project.root().to_path_buf())
-        .collect();
-    let mut pass_progress = std::mem::take(progress);
-    let home = dure_home.clone();
-    let (results, updated) = tokio::task::spawn_blocking(move || {
+    let roots: Vec<PathBuf> = catalog.projects().map(|p| p.root().to_path_buf()).collect();
+    let mut next = std::mem::take(progress);
+    let h = home.clone();
+    let (results, next) = tokio::task::spawn_blocking(move || {
         let _walk = walk;
-        let deadline = Instant::now() + AUTO_REMOVE_SCAN_BUDGET;
-        let outcomes = sweep_opted_in_repositories(
-            &home,
+        let end = Instant::now() + AUTO_REMOVE_SCAN_BUDGET;
+        let out = sweep_opted_in_repositories(
+            &h,
             &roots,
             &roots,
             now,
             AUTO_REMOVE_MIN_AGE,
             AUTO_REMOVE_MAX_PER_PROJECT,
-            &mut pass_progress,
-            || Instant::now() >= deadline,
+            &mut next,
+            || Instant::now() >= end,
         );
-        (outcomes, pass_progress)
+        (out, next)
     })
     .await
     .map_err(|_| BackendDispatchError::from("worktree_auto_remove_failed"))?;
-    *progress = updated;
-    let mut total_removed = 0_u32;
-    if !results.is_empty() {
-        state.credential_profiles.prune_worktree_trust().await;
-        if let Some(root) = state.canonical_descriptor_path.parent() {
-            let _ = crate::service_lifecycle::with_descriptor_transition(root, |_| {
-                if !state.is_mutation_authority() {
-                    return Err(ControlPlaneError::Invalid(
-                        "storage_warning_authority_unavailable",
-                    ));
-                }
-                for (key, outcome) in &results {
-                    let _ = record_history(&dure_home, key, *outcome, now_ms);
-                }
-                Ok(())
-            });
-        }
-        for (_, outcome) in results {
-            total_removed = total_removed.saturating_add(outcome.removed_count);
-        }
+    *progress = next;
+    if results.is_empty() {
+        return Ok(0);
     }
-    Ok(total_removed)
+    state.credential_profiles.prune_worktree_trust().await;
+    if let Some(root) = state.canonical_descriptor_path.parent() {
+        let _ = crate::service_lifecycle::with_descriptor_transition(root, |_| {
+            if !state.is_mutation_authority() {
+                return Err(ControlPlaneError::Invalid(
+                    "storage_warning_authority_unavailable",
+                ));
+            }
+            record_sweep_history(&home, &results, now_ms);
+            Ok(())
+        });
+    }
+    Ok(results.iter().map(|(_, o)| o.removed_count).sum())
 }
 
 /// What this control plane knows between passes.
@@ -168,10 +156,10 @@ pub(crate) struct StorageWarnings {
 }
 
 #[derive(Default)]
-struct VolumeWarning {
-    pressure: VolumePressure,
+pub(crate) struct VolumeWarning {
+    pub(crate) pressure: VolumePressure,
     /// The leads told, or found gone for good, in the open episode.
-    settled: BTreeSet<String>,
+    pub(crate) settled: BTreeSet<String>,
 }
 
 #[cfg(test)]
@@ -183,17 +171,17 @@ impl StorageWarnings {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Record {
+pub(crate) struct Record {
     schema_version: u16,
-    episodes: Vec<RecordedEpisode>,
+    pub(crate) episodes: Vec<RecordedEpisode>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RecordedEpisode {
-    volume_id: String,
+pub(crate) struct RecordedEpisode {
+    pub(crate) volume_id: String,
     episode: PressureEpisode,
-    settled: Vec<String>,
+    pub(crate) settled: Vec<String>,
 }
 
 pub(crate) async fn tick(
@@ -521,7 +509,7 @@ fn load(state: &ServiceState, now: Reading) -> Option<BTreeMap<String, VolumeWar
 /// record larger than it can be read back, the most recent are left out:
 /// after a restart those leads could hear once more, which is better than a
 /// record nobody can read.
-fn bounded_record(volumes: &BTreeMap<String, VolumeWarning>) -> Option<Vec<u8>> {
+pub(crate) fn bounded_record(volumes: &BTreeMap<String, VolumeWarning>) -> Option<Vec<u8>> {
     let mut record = Record {
         schema_version: 1,
         episodes: volumes
@@ -568,52 +556,4 @@ fn save(
         crate::private_record::write(&path, &record)
     })
     .map_err(|_| unavailable())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn warning_with(settled: usize, key_length: usize) -> VolumeWarning {
-        let now = Reading {
-            at: Instant::now(),
-            since_boot: Duration::from_secs(1),
-            wall_ms: 1_000,
-        };
-        VolumeWarning {
-            pressure: VolumePressure::resumed(
-                PressureEpisode {
-                    opened_at_ms: 1_000,
-                    lowest_free_bytes: 1,
-                },
-                now,
-            ),
-            settled: (0..settled)
-                .map(|index| format!("{index:0>width$}", width = key_length))
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn the_record_is_never_larger_than_it_can_be_read_back() {
-        let volumes = BTreeMap::from([
-            ("a".to_owned(), warning_with(2_000, 64)),
-            ("b".to_owned(), warning_with(3, 16)),
-            ("closed".to_owned(), VolumeWarning::default()),
-        ]);
-        let source = bounded_record(&volumes).unwrap();
-        assert!(
-            source.len() < MAX_RECORD_BYTES,
-            "with its newline it still reads back"
-        );
-        let record: Record = serde_json::from_slice(&source).unwrap();
-        let volume_ids: Vec<&str> = record
-            .episodes
-            .iter()
-            .map(|episode| episode.volume_id.as_str())
-            .collect();
-        assert_eq!(volume_ids, ["a", "b"], "only open episodes are kept");
-        assert_eq!(record.episodes[1].settled.len(), 3);
-        assert!(record.episodes[0].settled.len() < 2_000);
-    }
 }

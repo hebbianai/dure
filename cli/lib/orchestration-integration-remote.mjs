@@ -15,6 +15,7 @@ import {
   failSshExchange,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
+import { INSTALLABLE_PROVIDERS } from "./orchestration-integration-target.mjs";
 import { createOrchestrationIntegrationDeliveryPackage } from "./orchestration-integration-bundle.mjs";
 import {
   integrationStatusExpectation,
@@ -351,7 +352,7 @@ export async function runRemoteOrchestrationIntegration(
     !new Set(["install", "update", "uninstall", "status"]).has(action) ||
     typeof backend !== "string" ||
     backend.length === 0 ||
-    (provider !== undefined && !new Set(["codex", "claude"]).has(provider))
+    (provider !== undefined && !INSTALLABLE_PROVIDERS.includes(provider))
   ) {
     fail("orchestration_integration_remote_profile_required");
   }
@@ -413,7 +414,7 @@ export async function runRemoteOrchestrationIntegration(
     current: currentInstall(action, deliveryPackage.identity, { channel, transportRef }),
     deliveryDigest: deliveryPackage.digest,
     payloadDigest: deliveryPackage.identity.payloadDigest,
-    providers: provider === undefined ? ["claude", "codex"] : [provider],
+    providers: provider === undefined ? INSTALLABLE_PROVIDERS : [provider],
     transportRef,
   });
 }

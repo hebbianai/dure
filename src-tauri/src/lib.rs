@@ -8,6 +8,7 @@ mod app_channel;
 mod app_instance;
 mod app_update;
 mod app_run_record;
+pub mod app_sign_in;
 mod worktree_release;
 mod app_home;
 #[cfg(test)]

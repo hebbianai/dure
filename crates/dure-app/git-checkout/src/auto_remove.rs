@@ -288,6 +288,31 @@ pub struct WorktreeAutoRemoveProgress {
     pub worktree_cursors: BTreeMap<String, Option<String>>,
 }
 
+impl WorktreeAutoRemoveProgress {
+    pub fn clear(&mut self) {
+        self.project_cursor = None;
+        self.worktree_cursors.clear();
+    }
+}
+
+/// Default per-pass scan budget and per-project removal cap for background sweeps.
+pub const AUTO_REMOVE_SCAN_BUDGET: Duration = Duration::from_secs(15);
+pub const AUTO_REMOVE_MAX_PER_PROJECT: usize = 16;
+
+/// Records non-empty outcomes from a sweep pass in `worktree-auto-remove-history-v1.json`.
+pub fn record_sweep_history(
+    dure_home: &Path,
+    outcomes: &[(String, WorktreeAutoRemoveOutcome)],
+    removed_at_ms: i64,
+) -> u32 {
+    let mut total = 0_u32;
+    for (key, outcome) in outcomes {
+        let _ = record_history(dure_home, key, *outcome, removed_at_ms);
+        total = total.saturating_add(outcome.removed_count);
+    }
+    total
+}
+
 /// Sweeps opted-in repositories in deterministic key order, resuming with the
 /// next project after the one that used the previous pass's budget so later
 /// projects never starve, and rechecking each project's switch under the
