@@ -760,15 +760,9 @@ pub(crate) async fn tick(
         generation: state.descriptor.generation.clone(),
     };
     for listed in items {
-        let Some(_claim) = state.start_queue.try_claim(&listed.queue_id) else {
-            continue;
-        };
-        let Ok(Some(item)) = state.store.queued_agent_start(&listed.queue_id).await else {
-            continue;
-        };
         if let Ok(Some(existing)) = state
             .store
-            .agent_spawn_receipt_by_idempotency_key(&item.idempotency_key)
+            .agent_spawn_receipt_by_idempotency_key(&listed.idempotency_key)
             .await
             && matches!(
                 existing.state,
@@ -776,27 +770,39 @@ pub(crate) async fn tick(
                     | AgentSpawnJournalStateV1::PromptDeliveryUncertain
             )
         {
-            let _ = state.store.remove_queued_agent_start(&item.queue_id).await;
+            let _ = state
+                .store
+                .remove_queued_agent_start(&listed.queue_id)
+                .await;
             continue;
         }
         if matches!(
-            item.wait_reason,
+            listed.wait_reason,
             Some(QueuedStartWaitReasonV1::StartBlocked { .. })
         ) {
             continue;
         }
-        if let Err(reason) = room::check_item_eligibility(state, &item, observed_at_ms, None).await
+        // Check eligibility before claiming so waiting items do not inflate
+        // `in_flight()` or block concurrent `remove`/`start_now`.
+        if let Err(reason) =
+            room::check_item_eligibility(state, &listed, observed_at_ms, None).await
         {
-            if item.wait_reason.as_ref() != Some(&reason) {
+            if listed.wait_reason.as_ref() != Some(&reason) {
                 let _ = state
                     .store
-                    .update_queued_agent_start_wait(&item.queue_id, Some(&reason), observed_at_ms)
+                    .update_queued_agent_start_wait(&listed.queue_id, Some(&reason), observed_at_ms)
                     .await;
             }
             continue;
         }
+        let Some(_claim) = state.start_queue.try_claim(&listed.queue_id) else {
+            continue;
+        };
+        let Ok(Some(item)) = state.store.queued_agent_start(&listed.queue_id).await else {
+            continue;
+        };
         // Re-check computer load, memory pressure and working count before each start.
-        // Drop `_claim` isn't counted in `computer_room` for this item itself: subtract 1.
+        // Subtract 1 because `_claim` is counted in `in_flight()` for this item itself.
         let mut current_room = room::computer_room(state).await;
         current_room.working_agents = current_room.working_agents.saturating_sub(1);
         if !current_room.has_room() {

@@ -171,6 +171,10 @@ export function environmentRecipeRefusalDetails(details) {
   };
 }
 
+function safeShortLabel(value) {
+  return typeof value === "string" && value.length <= 160 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
 function parseQueueWaitReason(reason) {
   if (!reason || typeof reason !== "object" || Array.isArray(reason) || !validTransportToken(reason.kind)) {
     return undefined;
@@ -178,9 +182,9 @@ function parseQueueWaitReason(reason) {
   return {
     kind: reason.kind,
     ...(validTransportToken(reason.providerId) ? { providerId: reason.providerId } : {}),
-    ...(typeof reason.accountName === "string" && reason.accountName.length <= 160 ? { accountName: reason.accountName } : {}),
+    ...(safeShortLabel(reason.accountName) ? { accountName: reason.accountName } : {}),
     ...(Number.isSafeInteger(reason.resetsAtMs) ? { resetsAtMs: reason.resetsAtMs } : {}),
-    ...(typeof reason.model === "string" && reason.model.length <= 160 ? { model: reason.model } : {}),
+    ...(safeShortLabel(reason.model) ? { model: reason.model } : {}),
     ...(typeof reason.trustRequired === "boolean" ? { trustRequired: reason.trustRequired } : {}),
     ...(validTransportToken(reason.code) ? { code: reason.code } : {}),
     ...(Number.isSafeInteger(reason.workingAgents) ? { workingAgents: reason.workingAgents } : {}),

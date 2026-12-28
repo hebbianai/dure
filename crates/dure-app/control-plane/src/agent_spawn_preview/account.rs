@@ -60,6 +60,9 @@ pub(crate) struct Launch<'a> {
     /// Passes over a login with less than this left, in percent, in any of its
     /// windows (`has_included_room`).
     pub(crate) included_room: Option<f64>,
+    /// True for read-only observations (`agent_spawn.queue.list`/`get`), which
+    /// must not write recovery usage rows into SQLite.
+    pub(crate) read_only: bool,
 }
 
 /// Who needs an account.
@@ -166,7 +169,7 @@ async fn first(
     now: i64,
     root: &std::path::Path,
 ) -> Option<(AgentExecutionProfileV1, Notice)> {
-    let choice = chosen(state, request, model, now, root, true);
+    let choice = chosen(state, request, model, now, root, true, false);
     let limit = std::time::Duration::from_millis(650);
     let profile = tokio::time::timeout(limit, choice).await.ok()??;
     let login = state
@@ -188,7 +191,19 @@ pub(crate) async fn alternative(
     now: i64,
     root: &std::path::Path,
 ) -> Option<AgentExecutionProfileV1> {
-    chosen(state, request, model, now, root, false).await
+    chosen(state, request, model, now, root, false, false).await
+}
+
+/// Read-only check for whether another account in the switching list can take
+/// this start right now without writing to SQLite.
+pub(crate) async fn observe_alternative(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    model: Option<&str>,
+    now: i64,
+    root: &std::path::Path,
+) -> Option<AgentExecutionProfileV1> {
+    chosen(state, request, model, now, root, false, true).await
 }
 
 async fn chosen(
@@ -198,6 +213,7 @@ async fn chosen(
     now: i64,
     root: &std::path::Path,
     may_stay: bool,
+    read_only: bool,
 ) -> Option<AgentExecutionProfileV1> {
     let provider = &request.provider_id;
     let source = &request.execution_profile;
@@ -220,6 +236,7 @@ async fn chosen(
             root,
             may_stay,
             included_room: None,
+            read_only,
         }),
     )
     .await
@@ -245,6 +262,7 @@ pub(crate) async fn for_cloud(
         root,
         may_stay,
         included_room: Some(included_room),
+        read_only: false,
     };
     candidate(
         state,
@@ -312,8 +330,8 @@ pub(crate) async fn candidate(
             .accounts
             .retain(|account| account.profile == *offered);
     }
-    let mut pool = if launch.is_none() {
-        // Offering a move must not reconcile or update the recovery journal.
+    let mut pool = if launch.is_none_or(|launch| launch.read_only) {
+        // Offering a move or observing the queue must not reconcile or update the recovery journal.
         state
             .credential_profiles
             .observe_recovery_pool(source, model, matching, &policy, now, terminal)

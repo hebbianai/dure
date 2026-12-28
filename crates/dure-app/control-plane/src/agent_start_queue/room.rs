@@ -468,7 +468,7 @@ async fn check_concrete_login_room(
         return Ok(());
     };
     if !fixed_account && login.allows_alternative(source) {
-        if agent_spawn_preview::alternative(state, intent, model, now_ms, root)
+        if agent_spawn_preview::observe_alternative(state, intent, model, now_ms, root)
             .await
             .is_some()
         {

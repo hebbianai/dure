@@ -93,10 +93,11 @@ pub(crate) fn is_supported(
         return true;
     }
     if candidate.settings.interaction_preference.is_none()
-        && state
-            .structured_runtimes
-            .new_session_availability(provider_id)
-            .is_err()
+        && (candidate.settings.has_setup_command
+            || state
+                .structured_runtimes
+                .new_session_availability(provider_id)
+                .is_err())
     {
         let mut terminal = candidate;
         terminal.settings.interaction_preference =
