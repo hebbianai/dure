@@ -3,7 +3,8 @@
 // messages and mentions; an agent of both counts once, as unread (#2970).
 // So does an agent of whom nobody knows whether it has the person's message
 // (#4301): its row waits in Work's list, and the number and the list agree.
-// A stopped one's row only says so, and the number leaves it out.
+// A stopped one's row only says so, and the number leaves it out, where the
+// list pairs the conversation with that agent.
 // The app icon's badge and the menu bar item (#3098) show this one number.
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -133,14 +134,13 @@ export function readWorkUnread(): TeamUnread {
 		// with what it needs and what it told. It can run through an entry the
 		// list doesn't read. Any other counts by its conversation, so two
 		// servers' agents of one id count twice.
-		const app =
-			id === undefined
-				? undefined
-				: agents.find((agent) => {
-						const runsOn = agentBackendProfileId(agent);
-						return agent.id === id && (runsOn === profile || !listed.has(runsOn));
-					});
-		if (!unconfirmedWaits(app && { session: sessionOfState(states[app.id]) }, row)) continue;
+		const runs = id === undefined ? [] : agents.filter((agent) => agent.id === id);
+		// Work's list pairs a conversation with the agent its own entry lists, and
+		// only that row knows of a stop: read through another entry the row
+		// waits as before, and the number with it.
+		const own = runs.find((agent) => agentBackendProfileId(agent) === profile);
+		if (!unconfirmedWaits(own && { session: sessionOfState(states[own.id]) }, row)) continue;
+		const app = own !== undefined || runs.some((agent) => !listed.has(agentBackendProfileId(agent)));
 		if (app || !lost.has(conversation)) lost.set(conversation, app ? id : undefined);
 	}
 	const unconfirmedFrom = [
@@ -212,7 +212,9 @@ export function followLocalUnread(changed: () => void): () => void {
 			state.recoveryWaits !== previous.recoveryWaits ||
 			state.waitsForLead !== previous.waitsForLead ||
 			state.restingAfterFailure !== previous.restingAfterFailure ||
-			// An ended agent of which the app can't tell whether it ended.
+			// Whether an agent that isn't running is stopped, at rest, or nobody
+			// knows: a stopped one's unconfirmed message isn't counted.
+			state.restingSince !== previous.restingSince ||
 			state.recoveryUnknown !== previous.recoveryUnknown
 		) {
 			changed();

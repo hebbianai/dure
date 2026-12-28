@@ -317,6 +317,11 @@ describe("WorkSideTeam", () => {
 		const waits = screen.getByText(t("work.side.team.waitsForYou")).closest("section");
 		expect(waits?.textContent).toContain(workerA.name);
 		expect(waits?.textContent).not.toContain(workerB.name);
+		// Its job is among the finished ones, and says so there.
+		expect(screen.queryByText(t("work.conversations.deliveryUnconfirmed"))).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("work.side.team.finished", { count: 2 }) }));
+		const words = await screen.findByText(t("work.conversations.deliveryUnconfirmed"));
+		expect(words.closest("li")?.textContent).toContain(workerB.name);
 	});
 
 	it("reads the claims again once this computer's backend is up (#4418)", async () => {

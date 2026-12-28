@@ -118,6 +118,15 @@ describe("waitingCount", () => {
 			lost("b", { messagesUnconfirmed: undefined, messagesReceived: true }),
 		];
 		expect(waitingCount()).toBe(1);
+		// The list pairs the stopped agent with its conversation through its own
+		// entry alone. Through the second one nobody knows that it stopped: that
+		// row waits as before, and the number counts it.
+		useAgentAttention.setState({ displayStates: { a: "exited" } });
+		expect(waitingCount()).toBe(1);
+		direct.rows = [lost("a")];
+		expect(waitingCount()).toBe(0);
+		direct.rows = [lost("a"), lost("a", { key: "other\na", source: { profile: "other" } })];
+		useAgentAttention.setState({ displayStates: {} });
 		// Words of the agent's that the number doesn't count, in a muted conversation
 		// or a list that is behind, leave it counted once: its row waits on top.
 		direct.rows = [lost("a", { unread: 1 }), lost("a", { key: "other\na", source: { profile: "other" }, unread: 1 })];
@@ -165,6 +174,16 @@ describe("followWaitingCount", () => {
 		stop();
 		useWorkListChoices.setState(noChoices);
 		expect(changed).toHaveBeenCalledTimes(2);
+	});
+
+	it("tells when an agent that isn't running turns out to be at rest, or nobody knows any more whether it ended", () => {
+		const changed = vi.fn();
+		const stop = followWaitingCount(changed);
+		useAgentAttention.setState({ restingSince: { a: 1 } });
+		expect(changed).toHaveBeenCalledTimes(1);
+		useAgentAttention.setState({ recoveryUnknown: { a: true } });
+		expect(changed).toHaveBeenCalledTimes(2);
+		stop();
 	});
 
 	it("tells of each fact the number reads until stopped, and not of the badge's switch", () => {

@@ -62,8 +62,8 @@ export interface TeamJobRow {
 	/** Second line: the waiting request's own words, or the claim's note when
 	 * `gh` had no answer for an issue claim. */
 	readonly subtitle?: string;
-	/** Nobody knows whether an agent of it has the person's message (#4301),
-	 * and its second line, with no other words, says that. */
+	/** Nobody knows whether the agent its row opens has the person's message
+	 * (#4301), and its second line, with no other words, says that. */
 	readonly unconfirmed?: true;
 	/** Issue number when this job is linked to a GitHub issue. */
 	readonly issueNumber?: number;
@@ -230,9 +230,11 @@ function representativeAgent(agents: readonly TeamAgentFact[]): TeamAgentFact {
 	return (
 		// The one whose words the row says, so the row opens that agent.
 		agents.find((agent) => agent.waits && agent.waitingWords) ??
+		agents.find((agent) => agent.waits && agent.unconfirmed) ??
 		agents.find((agent) => agent.waits) ??
 		agents.find((agent) => agent.displayState === "working") ??
 		agents.find((agent) => agent.displayState !== "exited") ??
+		agents.find((agent) => agent.unconfirmed) ??
 		agents[0]
 	);
 }
@@ -377,7 +379,6 @@ export function buildWorkTeamJobs({
 		// job finished while an agent of it waits and nobody knows whether it has
 		// the person's message (#4301): its row in Work's list waits on top too.
 		// A stopped agent's row there keeps its place, and so does its job here.
-		const lost = groupAgents.some((agent) => agent.unconfirmed);
 		const isFinished =
 			!groupAgents.some((agent) => agent.unconfirmed && agent.waits) &&
 			(issueSummary?.closed === true || (!hasClaim && allEnded));
@@ -403,7 +404,7 @@ export function buildWorkTeamJobs({
 				title = issueSummary.title;
 			} else {
 				title = group.rawIssue;
-				if (!waits && !lost && claimNote) subtitle = claimNote;
+				if (!waits && !primary.unconfirmed && claimNote) subtitle = claimNote;
 			}
 		} else if (claimNote) {
 			title = claimNote;
@@ -416,7 +417,7 @@ export function buildWorkTeamJobs({
 			const waitingWords = groupAgents.find((agent) => agent.waits && agent.waitingWords)?.waitingWords;
 			if (waitingWords) subtitle = waitingWords;
 		}
-		const unconfirmed = !subtitle && lost;
+		const unconfirmed = !subtitle && primary.unconfirmed === true;
 
 		const bucket: TeamJobRow["bucket"] = isFinished
 			? "finished"

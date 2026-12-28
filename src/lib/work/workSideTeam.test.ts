@@ -218,6 +218,22 @@ describe("buildWorkTeamJobs", () => {
 		const kept = buildWorkTeamJobs({ agents: [stopped], claims: [], github: githubLookup(), nowMs: NOW });
 		expect(kept.waiting).toEqual([]);
 		expect(kept.finished).toMatchObject([{ selectKey: "local\nstopped", waits: false, unconfirmed: true }]);
+		// Beside an agent that runs, the job opens that one and says nothing of
+		// the stopped one, whose own row in the list does.
+		const on = (...holders: TeamAgentFact[]) =>
+			buildWorkTeamJobs({
+				agents: holders,
+				claims: holders.map((holder, index) => claim({ holder: `h${index}`, sessionId: holder.sessionId, issue: "9" })),
+				github: githubLookup(),
+				nowMs: NOW,
+			}).inProgress;
+		const beside = on(stopped, agent({ id: "runs", title: "fix" }));
+		expect(beside).toMatchObject([{ selectKey: "local\nruns", waits: false }]);
+		expect(beside[0].unconfirmed).toBeUndefined();
+		// Of two stopped ones it opens the one its words are about.
+		expect(on(agent({ id: "done", title: "docs", displayState: "exited" }), stopped)).toMatchObject([
+			{ selectKey: "local\nstopped", waits: false, unconfirmed: true },
+		]);
 		// Two agents on one job: the first waits only for its message, the second asks.
 		const lost = agent({ id: "lost", title: "tests", waits: true, unconfirmed: true });
 		const asks = agent({ id: "asks", title: "fix", displayState: "input", waits: true, waitingWords: "Run it?" });

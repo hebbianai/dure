@@ -172,8 +172,14 @@ describe("workConversationList", () => {
 			["local\nstopped", false],
 		]);
 		// Resumed, it waits like the others. So does one the app can't reach, which
-		// proves no stop, and one that exited by itself.
-		for (const now of [{ session: "live" }, { session: "unreached" }, { session: "ended", needsPerson: true }] as const)
+		// proves no stop, one that exited by itself, and one at rest whose computer
+		// doesn't answer.
+		for (const now of [
+			{ session: "live" },
+			{ session: "unreached" },
+			{ session: "ended", needsPerson: true },
+			{ session: "ended", restingSince: 50 },
+		] as const)
 			expect(rows(now)).toEqual([
 				["local\nmoved", true],
 				["local\nstopped", true],

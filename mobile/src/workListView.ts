@@ -138,7 +138,8 @@ function time(item: WorkItem, now: number): HTMLElement | undefined {
 }
 
 /** Nobody knows whether the row's agent has a message of the person's
- * (#4301): the row waits for them and says why, as the desktop's does. */
+ * (#4301): the row says so, as the desktop's does, and waits for them
+ * unless its agent is stopped (`unconfirmedWaits`). */
 function deliveryUnconfirmed(item: WorkItem): boolean {
 	const row = item.talk?.row;
 	return row !== undefined && readerMessageUnconfirmed(row);
