@@ -760,7 +760,9 @@ fn note_projection(note: Option<(ResourceId, u64)>) -> Value {
     )
 }
 
-fn note_client_id(receipt: &AgentSpawnJournalReceiptV1) -> Result<ClientId, BackendDispatchError> {
+pub(crate) fn note_client_id(
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<ClientId, BackendDispatchError> {
     ClientId::new(format!("start-{}", receipt.operation_id.as_str())).map_err(|_| invalid())
 }
 

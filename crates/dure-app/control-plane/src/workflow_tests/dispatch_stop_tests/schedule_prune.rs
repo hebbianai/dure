@@ -98,12 +98,13 @@ async fn terminal_with_conversation(
         .hmux_identity
         .discovery_root
         .join("current-session.json");
-    let host = runtime_native_rehost_tests::ready_hmux_session_json(
+    let mut host = runtime_native_rehost_tests::ready_hmux_session_json(
         seed.current_session.as_ref().unwrap(),
         "dispatch-conversation-current",
         None,
         Some(1),
     );
+    host["agentRuntimeState"]["last_turn_by_person"] = json!(false);
     fs::write(&path, host.to_string()).unwrap();
     (root, state, seed, path, host)
 }
@@ -446,18 +447,38 @@ async fn an_open_goal_stays_even_while_paused() {
 }
 
 #[tokio::test]
-async fn a_terminal_with_an_unread_message_stays() {
+async fn a_terminal_with_an_inbox_message_stays_even_after_reading_it() {
     let (_root, state, seed, _, _) = terminal().await;
     let run = create_native_run(&state, &seed, "enroll", "enroll")
         .await
         .unwrap();
     let context = &run["receipt"]["context"];
+    let body = guarded_stop(&state, &seed).await;
     invoke_orchestration(&state, "message", "interaction.message.open.exact-session", json!({
         "schemaVersion":1, "session":seed.current_session, "expectedEndpointRef":context["endpointFence"]["endpointRef"],
         "idempotencyKey":"message", "interactionId":"message", "title":"Please review",
         "descriptionMarkdown":"One more change", "openedAtMs":1100
     })).await;
-    assert_eq!(cleanup(&state).await["reason"], "messages");
+    assert_eq!(
+        state
+            .store
+            .unread_agent_messages(&seed.agent_id)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(cleanup(&state).await["reason"], "input");
+    inbox_digest_tests::worker_read(&state, context, "read", &json!(0), 128, None).await;
+    assert_eq!(
+        state
+            .store
+            .unread_agent_messages(&seed.agent_id)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(cleanup(&state).await["reason"], "input");
+    refused_stop(&state, &seed, body).await;
 }
 
 #[tokio::test]
@@ -660,7 +681,7 @@ async fn personal_question(terminal_run: bool) {
             "answers": { "seq": question["seq"], "value": { "kind": "select", "optionIds": ["2"] } },
         },
     });
-    kept_notice_tests::personal(&state, "team.personal_command", choose)
+    let posted = kept_notice_tests::personal(&state, "team.personal_command", choose)
         .await
         .unwrap();
     let messages = kept_notice_tests::timeline(&state, &question["conversation"]).await;
@@ -669,10 +690,20 @@ async fn personal_question(terminal_run: bool) {
         .find(|it| it["seq"] == question["seq"])
         .unwrap();
     assert_eq!(asked["ask"]["state"], "answered");
-    if let Some(session) = &seed.current_session {
-        retire_native_runtime(&state, session);
+    if terminal_run {
+        let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
+        let delivery = opened
+            .message_deliveries(
+                serde_json::from_value(question["conversation"].clone()).unwrap(),
+                vec![posted["reply"]["seq"].as_u64().unwrap()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(delivery.len(), 1);
+        assert_eq!(cleanup(&state).await["reason"], "input");
+    } else {
+        prune(&state, &seed).await;
     }
-    prune(&state, &seed).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -681,7 +712,7 @@ async fn a_sleeping_chat_keeps_its_personal_question_until_answered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_terminal_keeps_its_personal_question_until_answered() {
+async fn a_terminal_keeps_its_personal_question_and_the_answer_as_input() {
     personal_question(true).await;
 }
 
@@ -698,10 +729,7 @@ async fn an_unreadable_personal_workspace_protects_chat_and_terminal_even_after_
 
 #[tokio::test]
 async fn a_chat_asleep_at_the_usage_limit_can_be_pruned_without_a_completed_turn() {
-    use dure_app::{
-        AgentTimelineLifecycleStateV1::{TurnFailed, TurnStarted},
-        ScheduleBlockReasonV1, ScheduleProgressV1,
-    };
+    use dure_app::AgentTimelineLifecycleStateV1::{TurnFailed, TurnStarted};
     let (_root, mut state, seed, mut chat) = scheduled().await;
     make_fixture_mutation_authority(&mut state);
     chat.commit(
@@ -712,6 +740,13 @@ async fn a_chat_asleep_at_the_usage_limit_can_be_pruned_without_a_completed_turn
         ],
     )
     .await;
+    record_limit(&state).await;
+    put_to_rest(&state, &seed.agent_id, "sleep").await;
+    prune(&state, &seed).await;
+}
+
+pub(in crate::workflow_tests) async fn record_limit(state: &ServiceState) {
+    use dure_app::{ScheduleBlockReasonV1, ScheduleProgressV1};
     let (run, _) = state.store.schedule_occurrence(KEY).await.unwrap().unwrap();
     state
         .store
@@ -724,6 +759,143 @@ async fn a_chat_asleep_at_the_usage_limit_can_be_pruned_without_a_completed_turn
         )
         .await
         .unwrap();
-    put_to_rest(&state, &seed.agent_id, "sleep").await;
+}
+
+#[tokio::test]
+async fn a_second_finished_terminal_turn_counts_as_input_even_when_dure_typed_it() {
+    let (_root, state, seed, path, mut host) = terminal().await;
+    let body = guarded_stop(&state, &seed).await;
+    host["agentRuntimeState"]["turn_completed_count"] = json!("2");
+    fs::write(path, host.to_string()).unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "input");
+    refused_stop(&state, &seed, body).await;
+}
+
+async fn first_note(state: &ServiceState, seed: &DispatchStopSeed) -> dure_team::id::ResourceId {
+    use crate::phone_hub::personal_ops;
+    use dure_team::host::Settlement;
+    let (opened, home) = personal_ops::opened(state, None).await.unwrap();
+    let agent = dure_team::id::AgentRef::new(seed.agent_id.as_str()).unwrap();
+    let client =
+        team_personal_tests::client(&format!("start-{}", seed.spawn_operation_id.as_str()));
+    let kept = opened
+        .keep_start_note(
+            &home,
+            agent,
+            "Reviewer".into(),
+            "Review".into(),
+            vec![],
+            client.clone(),
+        )
+        .await
+        .unwrap();
+    let crate::team::Decided::Done((conversation, _)) = kept else {
+        panic!("{kept:?}")
+    };
+    opened
+        .finish_start_note(&home, client, Settlement::Taken)
+        .await
+        .unwrap();
+    conversation
+}
+
+#[tokio::test]
+async fn the_launch_prompt_alone_does_not_protect_a_terminal() {
+    let (_root, state, seed, _, _) = terminal().await;
+    first_note(&state, &seed).await;
+    retire_native_runtime(&state, seed.current_session.as_ref().unwrap());
     prune(&state, &seed).await;
+}
+
+async fn terminal_followup(taken: bool) {
+    use crate::phone_hub::personal_ops;
+    use dure_team::{conversation::DeliveryState, host::Settlement};
+    let (_root, state, seed, path, mut host) = terminal().await;
+    let conversation = first_note(&state, &seed).await;
+    if taken {
+        host["agentRuntimeState"]["attention"] = json!("error");
+        host["agentRuntimeState"]["attention_id"] = json!("limit");
+        host["agentRuntimeState"]["turn_failure"] = json!("usage_limit");
+        fs::write(path, host.to_string()).unwrap();
+    }
+    let body = guarded_stop(&state, &seed).await;
+    let post = team_personal_tests::post(&conversation, "Review", "later");
+    let reply = team_personal_tests::command(&state, None, &post)
+        .await
+        .unwrap();
+    let seq = reply["reply"]["seq"].as_u64().unwrap();
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let mut deliveries = opened
+        .message_deliveries(conversation, vec![seq])
+        .await
+        .unwrap();
+    let delivery = deliveries.pop().unwrap();
+    assert_eq!(delivery.state, DeliveryState::Pending);
+    if taken {
+        let plan = crate::team::Planned::of(vec![], vec![(delivery.id.clone(), Settlement::Taken)]);
+        opened.keep(&home, plan).await.unwrap();
+        assert_eq!(
+            opened.delivery(&delivery.id).await.unwrap().state,
+            DeliveryState::Taken
+        );
+    }
+    assert_eq!(cleanup(&state).await["reason"], "input");
+    refused_stop(&state, &seed, body).await;
+}
+
+#[tokio::test]
+async fn a_terminal_that_took_a_work_message_at_its_limit_stays() {
+    terminal_followup(true).await;
+}
+
+#[tokio::test]
+async fn a_terminal_with_a_work_message_still_waiting_stays() {
+    terminal_followup(false).await;
+}
+
+#[tokio::test]
+async fn a_provider_hanging_after_preview_cannot_hold_up_manager_choices() {
+    let (_root, mut state, seed, chat) = scheduled().await;
+    known_agent(&state, "worker", "worker-project").await;
+    let body = guarded_stop(&state, &seed).await;
+    child_result_delivery_tests::run_chat_provider(
+        &mut state,
+        &chat.binding,
+        ProviderActivity::Hangs,
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        refused_stop(&state, &seed, body).await;
+        agent_manager_tests::choose(&state, &["worker"], json!({"agentId":seed.agent_id}))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("a failed confirmation must release the manager lock");
+}
+
+#[tokio::test]
+async fn a_work_channel_message_counts_only_for_the_addressed_terminal() {
+    use team_personal_tests::{add, command, notes, post, switch};
+    let (_root, state, seed, _, _) = terminal().await;
+    switch(&state, true).await;
+    let channel = notes(&state).await;
+    let principal = add(&state, seed.agent_id.as_str(), &channel).await;
+    command(&state, None, &post(&channel, "News", "news"))
+        .await
+        .unwrap();
+    let body = guarded_stop(&state, &seed).await;
+    let mut mention = post(&channel, "Review please", "request");
+    let dure_team::host::Command::Post { mentions, .. } = &mut mention else {
+        unreachable!()
+    };
+    mentions.push(principal.clone());
+    command(&state, None, &mention).await.unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "input");
+    let leave = dure_team::host::Command::UnseatAgent {
+        conversation: channel,
+        agent: principal,
+    };
+    command(&state, None, &leave).await.unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "input");
+    refused_stop(&state, &seed, body).await;
 }

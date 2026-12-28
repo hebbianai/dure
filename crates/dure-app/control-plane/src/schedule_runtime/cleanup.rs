@@ -14,6 +14,8 @@ use dure_app::{
     WorkflowSessionGenerationV1,
 };
 
+pub(super) const TIMEOUT: Duration = Duration::from_secs(8);
+
 pub(super) async fn inspect(
     state: &ServiceState,
     run: &ScheduleOccurrenceRecordV2,
@@ -50,13 +52,18 @@ pub(crate) async fn confirm(
     operation: &OperationIdV1,
     revision: &str,
 ) -> Option<Option<AgentTimelineCursorV1>> {
-    let store = &state.store;
-    let spawn = store.agent_spawn_receipt(operation).await.ok()??;
-    let key = &spawn.plan.request.idempotency_key;
-    let (run, _) = store.schedule_occurrence(key).await.ok()??;
-    let name = name(state, &spawn).await?;
-    let (current, cursor) = check(state, &run, &spawn, &name).await.ok()?;
-    (current == revision).then_some(cursor)
+    // Confirmation holds the manager lock. Give it the same budget as preview.
+    tokio::time::timeout(TIMEOUT, async {
+        let store = &state.store;
+        let spawn = store.agent_spawn_receipt(operation).await.ok()??;
+        let key = &spawn.plan.request.idempotency_key;
+        let (run, _) = store.schedule_occurrence(key).await.ok()??;
+        let name = name(state, &spawn).await?;
+        let (current, cursor) = check(state, &run, &spawn, &name).await.ok()?;
+        (current == revision).then_some(cursor)
+    })
+    .await
+    .ok()?
 }
 
 fn unreadable<E>(_: E) -> &'static str {
@@ -89,13 +96,8 @@ async fn check(
     if name != spawn.plan.request.agent_name {
         return Err("renamed");
     }
-    if run.run.as_ref().is_some_and(|r| r.blocked_by.is_some())
-        || has_open_question(state, id).await?
-    {
+    if run.run.as_ref().is_some_and(|r| r.blocked_by.is_some()) {
         return Err("decision");
-    }
-    if store.agent_kept_awake(id).await.map_err(unreadable)? {
-        return Err("awake");
     }
     let rest = observed.resting_since_ms();
     let (selection, authority) = match &observed {
@@ -109,6 +111,11 @@ async fn check(
         ),
         _ => return Err("unreadable"),
     };
+    let terminal = matches!(authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. });
+    check_work(state, spawn, terminal).await?;
+    if store.agent_kept_awake(id).await.map_err(unreadable)? {
+        return Err("awake");
+    }
     if selection.revision != 1 {
         check_update(state, spawn, selection, authority).await?;
     }
@@ -125,7 +132,7 @@ async fn check(
         return Err("goal");
     }
     if stake.unread_messages > 0 {
-        return Err("messages");
+        return Err(if terminal { "input" } else { "messages" });
     }
     let facts = (run, selection, rest, name);
     let (snapshot, cursor) = match authority {
@@ -140,7 +147,7 @@ async fn check(
                 .map_err(unreadable)?
                 .ok_or("unreadable")?;
             let runtime = host.agent_runtime_state.as_ref().ok_or("unreadable")?;
-            if runtime.last_turn_by_person {
+            if runtime.last_turn_by_person || host.turn_completed_count().ok_or("unreadable")? > 1 {
                 return Err("input");
             }
             if host.is_agent_working()
@@ -154,6 +161,13 @@ async fn check(
                 authority,
                 &selection.provider_id,
             );
+            if store
+                .terminal_has_inbox_input(&session)
+                .await
+                .map_err(unreadable)?
+            {
+                return Err("input");
+            }
             (
                 serde_json::to_vec(&(facts, session, runtime.revision(), &host.output_seq)),
                 None,
@@ -205,20 +219,34 @@ async fn check(
     Ok((format!("{:x}", Sha256::digest(snapshot)), cursor))
 }
 
-async fn has_open_question(
+async fn check_work(
     state: &ServiceState,
-    id: &dure_app::AgentIdV1,
-) -> Result<bool, &'static str> {
+    spawn: &AgentSpawnJournalReceiptV1,
+    terminal: bool,
+) -> Result<(), &'static str> {
     let Some(workspace) = personal_ops::existing(state).await.map_err(unreadable)? else {
-        return Ok(false);
+        return Ok(());
     };
     let home = personal_ops::home_of(state).map_err(unreadable)?;
-    let agent = dure_team::id::AgentRef::new(id.as_str()).map_err(unreadable)?;
+    let agent = dure_team::id::AgentRef::new(spawn.plan.agent_id.as_str()).map_err(unreadable)?;
     let questions = workspace
         .open_questions(&home, &agent)
         .await
         .map_err(unreadable)?;
-    Ok(questions.is_some_and(|(_, open)| !open.is_empty()))
+    if questions.is_some_and(|(_, open)| !open.is_empty()) {
+        return Err("decision");
+    }
+    if terminal {
+        let first = crate::agent_start::note_client_id(spawn).map_err(unreadable)?;
+        if workspace
+            .has_followup(&home, &agent, &first, spawn.created_at_ms)
+            .await
+            .map_err(unreadable)?
+        {
+            return Err("input");
+        }
+    }
+    Ok(())
 }
 
 /// Only the last start cause is retained. At revision two it can account
@@ -305,13 +333,14 @@ async fn check_chat(
     if !resting {
         let runtimes = &state.structured_runtimes;
         let provider = runtimes.resolve(&binding.provider_id).ok_or("unreadable")?;
-        let live = provider
-            .source_activity(binding)
+        let reports_work = provider.reports_background_work();
+        // Like source_work, let the Host finish even if our deadline expires.
+        let binding = binding.clone();
+        let live = tokio::spawn(async move { provider.source_activity(&binding).await })
             .await
+            .map_err(unreadable)?
             .map_err(unreadable)?;
-        if provider.reports_background_work()
-            && live.as_ref().and_then(|a| a.background_work).is_none()
-        {
+        if reports_work && live.as_ref().and_then(|a| a.background_work).is_none() {
             return Err("unreadable");
         }
         if live.is_some_and(|a| {

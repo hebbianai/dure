@@ -6644,3 +6644,22 @@ async fn first_setup_allows_chat_to_sleep_and_wake() {
     .unwrap();
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn schedule_prune_keeps_a_sleeping_blocked_chat_waiting_for_a_reset() {
+    use dispatch_stop_tests::schedule_prune::{cleanup, record_limit, register_chat};
+    let reset = now_ms().unwrap() + 60 * 60 * 1000;
+    let (root, state, _, agent) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset)).await;
+    register_chat(&root, &state, &agent).await;
+    record_limit(&state).await;
+    let hold = crate::agent_recovery::advance(&state, &agent)
+        .await
+        .unwrap();
+    assert!(matches!(
+        hold,
+        crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_)
+    ));
+    put_to_rest(&state, &agent, "sleep").await;
+    assert_eq!(cleanup(&state).await["reason"], "working");
+}

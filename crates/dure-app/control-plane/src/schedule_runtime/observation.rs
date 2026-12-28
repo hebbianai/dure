@@ -23,8 +23,12 @@ pub(super) async fn occurrences(
     cleanup: bool,
 ) -> Value {
     // One shared budget bounds the whole history read, including stale Hosts.
-    let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(if cleanup { 8_000 } else { 800 });
+    let budget = if cleanup {
+        super::cleanup::TIMEOUT
+    } else {
+        Duration::from_millis(800)
+    };
+    let deadline = tokio::time::Instant::now() + budget;
     let values: Vec<Value> = stream::iter(occurrences.to_vec())
         .map(|occurrence| async move {
             let mut value = json!(occurrence);

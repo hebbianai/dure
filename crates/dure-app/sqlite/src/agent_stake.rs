@@ -32,7 +32,43 @@ pub(crate) async fn schedule_input_on(
     .map_err(|e| map_sqlx("schedule_input", e))
 }
 
+// Follow the exact launch to its worker's deliveries. Enrollment has no
+// message, and reading or acknowledging a delivery never erases the input.
+const TERMINAL_INBOX: &str = "
+    SELECT 1
+    FROM workflow_dispatch_launches AS launch INDEXED BY workflow_dispatch_launches_active_session_idx
+    CROSS JOIN workflow_interaction_authorities AS inbox ON inbox.dispatch_id = launch.dispatch_id
+    CROSS JOIN workflow_interaction_deliveries AS delivery ON delivery.authority_key = inbox.authority_key
+    CROSS JOIN workflow_interaction_events AS event
+      ON event.authority_key = delivery.authority_key AND event.cursor = delivery.event_cursor
+    WHERE launch.state = 'active' AND launch.session_id = ?1 AND launch.workspace_id = ?2
+      AND launch.provider_id = ?3 AND launch.runner_principal = ?4 AND launch.runner_instance = ?5
+      AND launch.channel_epoch = ?6 AND launch.host_instance_id = ?7 AND launch.terminal_epoch = ?8
+      AND json_extract(delivery.delivery_json, '$.receipt.participant') = json_extract(inbox.worker_endpoint_json, '$.participant')
+      AND json_extract(event.event_json, '$.target.dispatchId') = launch.dispatch_id
+      AND json_extract(event.event_json, '$.kind.kind') IN ('interaction_opened', 'decision_answered')
+    LIMIT 1";
+
 impl crate::SqliteDomainStore {
+    pub async fn terminal_has_inbox_input(
+        &self,
+        session: &dure_app::WorkflowSessionGenerationV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query(TERMINAL_INBOX)
+            .bind(&session.session_id)
+            .bind(&session.workspace_id)
+            .bind(session.provider_id.as_str())
+            .bind(&session.runner_principal)
+            .bind(&session.runner_instance)
+            .bind(&session.channel_epoch)
+            .bind(&session.host_instance_id)
+            .bind(&session.terminal_epoch)
+            .fetch_optional(&self.pool)
+            .await
+            .map(|row| row.is_some())
+            .map_err(|e| map_sqlx("schedule_input", e))
+    }
+
     pub async fn schedule_has_input(
         &self,
         binding: &dure_app::AgentInteractionBindingV1,
