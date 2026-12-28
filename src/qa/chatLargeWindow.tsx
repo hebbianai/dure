@@ -12,9 +12,9 @@ import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntim
 import { serveAgentChatFixtureForQa } from "@/lib/agents/chat/agentChatSessionRuntime";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
-import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
+import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import { rehydrateDurableStore } from "@/lib/persistence/durableStoreRehydration";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { qaLog } from "@/lib/qa/qaLog";

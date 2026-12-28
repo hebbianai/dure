@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	lookupSecondaryWindow,
+	pollForWindow,
 	type RevealableSecondaryWindow,
 	revealSecondaryWindow,
 	SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
@@ -43,6 +44,48 @@ describe("secondary window operations", () => {
 		).rejects.toThrow("secondary window lookup timed out");
 
 		await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS);
+		await pending;
+	});
+
+	it("polls until the window appears, or returns null when stopped or timed out", async () => {
+		vi.useFakeTimers();
+		const target = revealableWindow();
+		const find = vi
+			.fn<() => Promise<RevealableSecondaryWindow | null>>()
+			.mockResolvedValueOnce(null)
+			.mockResolvedValueOnce(null)
+			.mockResolvedValueOnce(target);
+
+		const found = pollForWindow(find, 1_000, 100);
+		await vi.advanceTimersByTimeAsync(250);
+		await expect(found).resolves.toBe(target);
+		expect(find).toHaveBeenCalledTimes(3);
+
+		let stopped = false;
+		const findNever = vi.fn(async () => null);
+		const cancelled = pollForWindow(findNever, 1_000, 100, () => stopped);
+		await vi.advanceTimersByTimeAsync(150);
+		stopped = true;
+		await vi.advanceTimersByTimeAsync(100);
+		await expect(cancelled).resolves.toBeNull();
+
+		const findTimedOut = vi.fn(async () => null);
+		const timedOut = pollForWindow(findTimedOut, 250, 100);
+		await vi.advanceTimersByTimeAsync(300);
+		await expect(timedOut).resolves.toBeNull();
+	});
+
+	it("bounds a stalled poll lookup by the remaining polling deadline", async () => {
+		vi.useFakeTimers();
+		const find = vi
+			.fn<() => Promise<RevealableSecondaryWindow | null>>()
+			.mockResolvedValueOnce(null)
+			.mockImplementationOnce(() => new Promise(() => {}));
+
+		const pending = expect(pollForWindow(find, 500, 100)).rejects.toThrow(
+			"secondary window lookup timed out",
+		);
+		await vi.advanceTimersByTimeAsync(550);
 		await pending;
 	});
 });

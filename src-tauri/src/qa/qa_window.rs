@@ -8,13 +8,13 @@
 
 use serde::Deserialize;
 use tauri::utils::config::{BackgroundThrottlingPolicy, Config, WindowConfig};
-use tauri::{Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const MAX_QA_LABEL_BYTES: usize = 128;
 const MAX_QA_URL_BYTES: usize = 2_048;
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct QaWindowRequest {
     pub(super) label: String,
     #[serde(default)]
@@ -36,24 +36,26 @@ pub(super) struct QaWindowRequest {
     #[serde(default)]
     pub(super) y: Option<f64>,
     #[serde(default)]
-    pub(super) visible: bool,
+    pub(super) visible: Option<bool>,
     #[serde(default)]
-    pub(super) focus: bool,
+    pub(super) focus: Option<bool>,
     #[serde(default)]
-    pub(super) focusable: bool,
+    pub(super) focusable: Option<bool>,
     #[serde(default)]
-    pub(super) always_on_top: bool,
+    pub(super) always_on_top: Option<bool>,
     #[serde(default)]
     pub(super) accept_first_mouse: Option<bool>,
     #[serde(default)]
     pub(super) inherit_main_chrome: bool,
 }
 
-fn validate_qa_label(label: &str) -> Result<(), String> {
+fn validate_qa_label(label: &str, from_config: bool) -> Result<(), String> {
     if label.is_empty()
         || label.len() > MAX_QA_LABEL_BYTES
         || label == crate::full_window::MAIN_WINDOW_LABEL
         || label == crate::quick_message::QUICK_MESSAGE_LABEL
+        || label == crate::design_mode::DESIGN_MODE_WINDOW_LABEL
+        || (!from_config && !label.starts_with("win-"))
         || !label
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
@@ -96,7 +98,7 @@ fn finite_position(x: Option<f64>, y: Option<f64>) -> (Option<f64>, Option<f64>)
 }
 
 fn qa_window_config(config: &Config, request: &QaWindowRequest) -> Result<WindowConfig, String> {
-    validate_qa_label(&request.label)?;
+    validate_qa_label(&request.label, request.from_config)?;
     let mut base = if request.from_config {
         if request.url.is_some() {
             return Err("invalid_qa_window_url".to_owned());
@@ -113,7 +115,7 @@ fn qa_window_config(config: &Config, request: &QaWindowRequest) -> Result<Window
         }
     } else {
         let url = validate_qa_url(request.url.as_deref().unwrap_or_default())?;
-        if request.inherit_main_chrome {
+        let mut built = if request.inherit_main_chrome {
             let main = crate::full_window::main_window_config(config, "qa_window_unavailable")?;
             WindowConfig {
                 label: request.label.clone(),
@@ -127,7 +129,12 @@ fn qa_window_config(config: &Config, request: &QaWindowRequest) -> Result<Window
             }
         } else {
             crate::webview_storage::window_config(config, &request.label, url)?
-        }
+        };
+        built.visible = false;
+        built.focus = false;
+        built.focusable = false;
+        built.always_on_top = false;
+        built
     };
     if let Some(title) = request.title.as_ref() {
         base.title = title.clone();
@@ -148,10 +155,18 @@ fn qa_window_config(config: &Config, request: &QaWindowRequest) -> Result<Window
         base.x = Some(x);
         base.y = Some(y);
     }
-    base.visible = request.visible;
-    base.focus = request.focus;
-    base.focusable = request.focusable;
-    base.always_on_top = request.always_on_top;
+    if let Some(visible) = request.visible {
+        base.visible = visible;
+    }
+    if let Some(focus) = request.focus {
+        base.focus = focus;
+    }
+    if let Some(focusable) = request.focusable {
+        base.focusable = focusable;
+    }
+    if let Some(always_on_top) = request.always_on_top {
+        base.always_on_top = always_on_top;
+    }
     if let Some(accept_first_mouse) = request.accept_first_mouse {
         base.accept_first_mouse = accept_first_mouse;
     }
@@ -188,13 +203,17 @@ mod tests {
     use tauri::{Manager, TitleBarStyle, WebviewUrl};
 
     use super::{open_qa_window, qa_window_config, QaWindowRequest};
+    use crate::design_mode::DESIGN_MODE_WINDOW_LABEL;
     use crate::full_window::test_support::{self, invoke, window, MockApp};
     use crate::full_window::{FullWindows, MAIN_WINDOW_LABEL};
     use crate::quick_message::QUICK_MESSAGE_LABEL;
 
     fn app() -> MockApp {
         let plugin = tauri::plugin::Builder::<MockRuntime>::new("window-focus-qa")
-            .invoke_handler(tauri::generate_handler![open_qa_window])
+            .invoke_handler(tauri::generate_handler![
+                open_qa_window,
+                super::super::storage_probe::storage_peer,
+            ])
             .build();
         test_support::app(
             tauri::test::mock_builder()
@@ -282,6 +301,34 @@ mod tests {
             );
             assert!(app.get_webview_window("win-denied").is_none());
         }
+
+        // Disallowed fields (such as storage overrides) fail deserialization.
+        let unknown = invoke(
+            &main,
+            "plugin:window-focus-qa|open_qa_window",
+            json!({
+                "request": {
+                    "label": "win-qa-storage-attempt",
+                    "url": "index.html?qa=1",
+                    "dataStoreIdentifier": [1, 2, 3, 4],
+                }
+            }),
+        )
+        .unwrap_err();
+        assert!(unknown.contains("unknown field"), "{unknown}");
+        assert!(app.get_webview_window("win-qa-storage-attempt").is_none());
+
+        // storage_peer refuses unconfigured/invalid proof and non-main callers.
+        let refused_peer = invoke(
+            &main,
+            "plugin:window-focus-qa|storage_peer",
+            json!({ "proof": "unconfigured-proof", "role": "isolated" }),
+        )
+        .unwrap_err();
+        assert!(
+            refused_peer.contains("not enabled"),
+            "storage_peer should require matching env proof: {refused_peer}"
+        );
 
         // main navigated to another site is refused too.
         main.navigate("https://example.com/".parse().unwrap()).unwrap();
@@ -374,9 +421,9 @@ mod tests {
                 height: Some(600.0),
                 x: Some(-4000.0),
                 y: Some(-2000.0),
-                visible: true,
-                focus: false,
-                focusable: false,
+                visible: Some(true),
+                focus: Some(false),
+                focusable: Some(false),
                 inherit_main_chrome: true,
                 ..Default::default()
             },
@@ -389,7 +436,7 @@ mod tests {
         assert_eq!(large.title_bar_style, TitleBarStyle::Overlay);
         assert_eq!(large.data_store_identifier, Some([9; 16]));
 
-        // Declared create=false window from launch config: inherits declared URL, frame and chrome.
+        // Declared create=false window from launch config: inherits declared URL, frame, flags and chrome.
         let deferred = qa_window_config(
             &config,
             &QaWindowRequest {
@@ -397,9 +444,7 @@ mod tests {
                 from_config: true,
                 min_width: Some(720.0),
                 min_height: Some(480.0),
-                visible: true,
-                focus: true,
-                focusable: true,
+                focus: Some(true),
                 accept_first_mouse: Some(true),
                 ..Default::default()
             },
@@ -446,9 +491,18 @@ mod tests {
             "invalid_qa_window_url"
         );
 
-        // Reserved and malformed labels are refused.
-        let too_long = "a".repeat(129);
-        for bad_label in ["", MAIN_WINDOW_LABEL, QUICK_MESSAGE_LABEL, "a b", "../x", too_long.as_str()] {
+        // Reserved, non-win-prefixed and malformed labels are refused.
+        let too_long = format!("win-{}", "a".repeat(125));
+        for bad_label in [
+            "",
+            MAIN_WINDOW_LABEL,
+            QUICK_MESSAGE_LABEL,
+            DESIGN_MODE_WINDOW_LABEL,
+            "arbitrary-peer",
+            "win-a b",
+            "../x",
+            too_long.as_str(),
+        ] {
             let err = qa_window_config(
                 &config,
                 &QaWindowRequest {

@@ -128,10 +128,16 @@ fn no_capability_grants_js_window_creation_and_qa_plugin_is_debug_only() {
     assert!(!capabilities.contains_key("window-creation"));
     for (name, capability) in &capabilities {
         let permissions = capability["permissions"].to_string();
-        assert!(
-            !permissions.contains("create-webview-window"),
-            "the capability {name:?} grants JS window creation: {permissions}"
-        );
+        for forbidden in [
+            "create-webview-window",
+            "create-webview",
+            "core:window:allow-create",
+        ] {
+            assert!(
+                !permissions.contains(forbidden),
+                "the capability {name:?} grants JS window creation ({forbidden}): {permissions}"
+            );
+        }
     }
     let lib = include_str!("lib.rs");
     assert!(

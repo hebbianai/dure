@@ -24,8 +24,8 @@ import { normalizeAgentInteractionProfileV1 } from "@/lib/agents/chat/agentInter
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile, writeFile } from "@/lib/ipc";
-import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
+import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import {
 	rehydrateDurableStore,
 	subscribeDurableStoreLayoutProjection,

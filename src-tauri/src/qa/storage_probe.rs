@@ -1,4 +1,4 @@
-use tauri::{Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const PROOF_ENV: &str = "DURE_QA_WEBVIEW_STORAGE_PROOF";
 

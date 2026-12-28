@@ -141,7 +141,7 @@ async function run() {
 		observations,
 		origin: location.origin,
 		limitations:
-			"Dure initial, JS/native secondary and recreated WebViews. The client separately verifies native-process restart persistence; Dure service/runtime restart is not exercised here.",
+			"Dure initial, debug Rust-opened secondary, recreated and isolated WebViews. The client separately verifies native-process restart persistence; Dure service/runtime restart is not exercised here.",
 	});
 }
 
