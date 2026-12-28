@@ -162,6 +162,7 @@ async fn after_the_reconnect(
     .expect("the stopped turn ends");
     let page = page(service, &binding).await;
     assert_eq!(turn_ends(&page).last().unwrap(), "TurnCanceled");
+    release(root, "three");
     manager.stop_binding(&binding, false).await.unwrap();
 }
 

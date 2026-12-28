@@ -11,6 +11,7 @@ const RELEASE = "https://storage.googleapis.com/antigravity-public/antigravity-c
 const ARCHIVES = {
   "linux-x64": ["linux-x64/cli_linux_x64.tar.gz", "ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272"],
   "linux-arm64": ["linux-arm/cli_linux_arm64.tar.gz", "4ccca64dd7eb8aafcc0513350f4d7f3b46c71c2a71751eca329a0c492b4c59fe627d9e741786dcba0fb02c70143747392eb1380573ce0629690868afee409265"],
+  "darwin-x64": ["darwin-x64/cli_mac_x64.tar.gz", "722eef2cb110c311eda0ea161cc87234d87591f52c3af3c87f4f1c64071fd4cbcf273ac4f4670f06d2f17dfc2dfaa493c0eccf3b672d58e97453da4eddc68d3e"],
   "darwin-arm64": ["darwin-arm/cli_mac_arm64.tar.gz", "e250fdfbb7203499e66f1516668378a42695ce4500808cfc2bed571579c0f567d66fd7918c60782021685642cf4ac1ccb371f8785e5b3c69b6ea97b6b43c31e9"],
 };
 
@@ -43,6 +44,8 @@ async function agyProgram() {
 
 // What each turn asks the model for, in the words of antigravity_tests.rs.
 const observations = [];
+// The joined messages that each request holds, the whole conversation included.
+const joinedMessages = [];
 const server = http.createServer(async (request, response) => {
   let bytes = "";
   for await (const chunk of request) bytes += chunk;
@@ -50,7 +53,9 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(200, { "Content-Type": "application/json" }).end('{"models":[]}');
     return;
   }
-  const newest = JSON.stringify(JSON.parse(bytes).contents.at(-1));
+  const { contents } = JSON.parse(bytes);
+  const newest = JSON.stringify(contents.at(-1));
+  joinedMessages.push([...JSON.stringify(contents).matchAll(/DURE_QA_JOINED ([a-z-]+)/gu)].map((match) => match[1]));
   const joined = newest.includes("DURE_QA_JOINED");
   const command = newest.match(/DURE_QA_COMMAND_(\w+?)_END/u)?.[1];
   observations.push(joined ? "joined" : command ? `command ${command}` : "answer");
@@ -79,7 +84,9 @@ try {
   assert.match(await run(agy, ["--version"], { env }), new RegExp(`(^|\\s)${VERSION.replaceAll(".", "\\.")}(\\s|$)`, "u"), "qualify and update the pinned provider contract before changing this version");
   process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_antigravity_"], { env }));
   console.log(`The model was asked: ${observations.join(", ")}`);
-  assert.equal(observations.filter((entry) => entry === "joined").length, 2, "agy reads each message that joined a turn once, and never one it refused or a Stop dropped");
+  assert.equal(observations.filter((entry) => entry === "joined").length, 2, "each message that joined a turn is answered once");
+  assert.deepEqual(joinedMessages.at(-1), ["one", "two"], "the conversation holds each message agy took, once");
+  assert.deepEqual([...new Set(joinedMessages.flat())], ["one", "two"], "the model never gets a message agy refused or a Stop dropped");
   console.log(`agy ${VERSION} conformance passed`);
 } finally {
   server.closeAllConnections();
