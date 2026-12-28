@@ -1,8 +1,12 @@
 use super::backend_integration::{NotWritten, publish_at};
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
-use dure_app::{MANAGED_HOOK_PROVIDERS_V1, managed_hook_integration_v1};
+use dure_app::MANAGED_HOOK_PROVIDERS_V1;
+#[cfg(unix)]
+use dure_app::managed_hook_integration_v1;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::process::Command;
 
 use BackendIntegration::{AppPublished, Published, Unavailable};
@@ -80,8 +84,7 @@ fn codex_launcher(source: &ChannelProviderRuntimeIntegrationSource) -> PathBuf {
 }
 
 fn owner_directory(path: &Path) -> PathBuf {
-    fs::create_dir_all(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(path).unwrap();
     path.to_path_buf()
 }
 
@@ -104,6 +107,7 @@ fn installation(root: &Path, version: &str) -> (PathBuf, PathBuf) {
 /// reads it rather than the kernel executing it: this process wrote it, and
 /// a parallel test's fork can still hold that descriptor (`ETXTBSY`, see
 /// `fixture_executable`).
+#[cfg(unix)]
 fn run_hook(control_dir: &Path) -> String {
     let output = Command::new("/bin/sh")
         .arg(control_dir.join("managed-claude-backend-hook.sh"))
@@ -116,6 +120,7 @@ fn run_hook(control_dir: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -124,8 +129,7 @@ fn mode(path: &Path) -> u32 {
 /// the given providers.
 fn app_publication(control_dir: &Path, providers: &[&str]) -> Vec<u8> {
     let settings = control_dir.join("managed-claude-settings.json");
-    fs::write(&settings, b"{}\n").unwrap();
-    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::private_record::write_bytes(&settings, b"{}\n").unwrap();
     let document = ProviderRuntimeIntegrationsV1 {
         schema_version: dure_app::PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
         channel: "stable".into(),
@@ -143,11 +147,11 @@ fn app_publication(control_dir: &Path, providers: &[&str]) -> Vec<u8> {
     };
     let contents = serde_json::to_vec(&document).unwrap();
     let path = control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
-    fs::write(&path, &contents).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::private_record::write_bytes(&path, &contents).unwrap();
     contents
 }
 
+#[cfg(unix)]
 #[test]
 fn a_host_without_an_app_gets_claudes_integration_from_its_backend() {
     let root = tempfile::tempdir().unwrap();
@@ -210,6 +214,7 @@ fn a_host_without_an_app_gets_claudes_integration_from_its_backend() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn each_start_names_the_backend_that_runs_now_and_keeps_the_document() {
     let root = tempfile::tempdir().unwrap();
@@ -234,6 +239,7 @@ fn each_start_names_the_backend_that_runs_now_and_keeps_the_document() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_backends_own_document_from_a_moved_home_is_rewritten_for_this_one() {
     let root = tempfile::tempdir().unwrap();
@@ -293,6 +299,7 @@ fn an_apps_publication_is_left_as_it_is() {
 /// On an app's first start its backend runs before the app publishes. What
 /// the backend wrote then must follow later updates: an agent may run it, and
 /// a file that names a release keeps that release installed.
+#[cfg(unix)]
 #[test]
 fn what_a_backend_wrote_before_the_app_published_names_the_backend_that_runs_now() {
     let root = tempfile::tempdir().unwrap();
@@ -361,7 +368,10 @@ fn codex_keeps_running_the_persons_own_notify_chain() {
     let (digest, wrapper) = dure_app::codex_user_notify_wrapper_v1(&chain);
     let notify = home.join(format!("managed-codex-backend-user-notify-{digest}.sh"));
     assert_eq!(fs::read(&notify).unwrap(), wrapper);
+    #[cfg(unix)]
     assert_eq!(mode(&notify), 0o700);
+    #[cfg(windows)]
+    dure_private_files::assert_owner_regular_file(&notify).unwrap();
     assert_eq!(
         fs::read(codex_launcher(&source)).unwrap(),
         dure_app::codex_native_launcher_v1(&control_plane, &hmux_runtime, Some(&notify)).unwrap()
@@ -435,7 +445,7 @@ fn a_hooks_directory_others_can_open_leaves_its_providers_out_and_claude_and_cod
     let home = owner_directory(&root.path().join("home"));
     let hooks = home.join("managed-backend-hooks");
     fs::create_dir(&hooks).unwrap();
-    fs::set_permissions(&hooks, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::fixture_files::share_directory(&hooks);
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
     let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
 
@@ -467,7 +477,7 @@ fn a_channel_no_app_ran_for_gets_an_owner_only_directory() {
         publish(&source, &control_plane, &hmux_runtime).unwrap(),
         Published
     );
-    assert_eq!(mode(&control_dir), 0o700);
+    crate::fixture_files::assert_private_directory(&control_dir);
     assert!(source.inspect(&claude()).is_ok());
     let document: ProviderRuntimeIntegrationsV1 = serde_json::from_slice(
         &fs::read(control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)).unwrap(),
@@ -481,8 +491,7 @@ fn a_document_or_directory_that_fails_its_check_is_left_for_doctor_to_name() {
     let root = tempfile::tempdir().unwrap();
     let home = owner_directory(&root.path().join("home"));
     let document = home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
-    fs::write(&document, b"not a document").unwrap();
-    fs::set_permissions(&document, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::private_record::write_bytes(&document, b"not a document").unwrap();
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
     let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
     assert_eq!(
@@ -494,7 +503,7 @@ fn a_document_or_directory_that_fails_its_check_is_left_for_doctor_to_name() {
 
     let shared = root.path().join("shared");
     fs::create_dir(&shared).unwrap();
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::fixture_files::share_directory(&shared);
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", shared.clone());
     assert_eq!(
         publish(&source, &control_plane, &hmux_runtime).unwrap(),
@@ -605,7 +614,7 @@ fn a_refused_start_names_a_hooks_directory_others_can_open() {
     let home = owner_directory(&root.path().join("home"));
     let hooks = home.join("managed-backend-hooks");
     fs::create_dir(&hooks).unwrap();
-    fs::set_permissions(&hooks, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::fixture_files::share_directory(&hooks);
     let (_, source) = started(
         &home,
         &installation(root.path(), "1.0.0"),

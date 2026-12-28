@@ -1009,6 +1009,40 @@ pub(super) fn run_chat_provider(
     );
 }
 
+#[tokio::test]
+async fn enabling_turn_notices_waits_for_the_chat_childs_background_work() {
+    use super::child_result_policy_tests::set_policy;
+
+    let (_root, mut state, _, wakes) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    set_policy(&state, &child, "attention").await;
+    let chat = stops::finish_chat_turn(&mut state, &child.plan.agent_id).await;
+    run_chat_provider(
+        &mut state,
+        &chat.binding,
+        ProviderActivity::background_work(Some(true)),
+    );
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    delivery_pass(&state, &mut deliveries).await;
+    assert!(wakes.requests().is_empty());
+
+    // The policy changes without a new conversation row.
+    set_policy(&state, &child, "all").await;
+    delivery_pass(&state, &mut deliveries).await;
+    assert!(wakes.requests().is_empty(), "the child is still working");
+
+    run_chat_provider(
+        &mut state,
+        &chat.binding,
+        ProviderActivity::background_work(Some(false)),
+    );
+    delivery_pass(&state, &mut deliveries).await;
+    delivery_pass(&state, &mut deliveries).await;
+    assert_eq!(wakes.requests().len(), 1);
+}
+
 /// A chat child that finished a turn while background work its provider
 /// started still runs is working, as a terminal child whose Host shows such
 /// work is: its parent hears of the turn once that work ends, though nothing
@@ -3719,7 +3753,7 @@ async fn subscribe_over_test_connection(
         "body": body,
         "connection": { "mode": "persistent_v1" }
     });
-    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let (client, server) = crate::fixture_stream::pair().await;
     let handled = tokio::spawn(handle_connection(state, server.into()));
     let mut client = BufReader::new(client);
     let mut source = serde_json::to_vec(&request).unwrap();

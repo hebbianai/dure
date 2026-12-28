@@ -63,7 +63,7 @@ const launchAccount = {
 
 const cloudStepScenes = ["waiting", "other", "sent"]
   .flatMap((state) => ["", "-ko"].map((lang) => `cloud_environment_unavailable-${state}-narrow${lang}`))
-const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused"]
+const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused", "busy", "also", "kept"]
   .flatMap((why) => [`place-${why}`, `place-${why}-ko`]);
 
 const paneHealthHover = {
@@ -72,6 +72,12 @@ const paneHealthHover = {
     ["stopped-known", "stopped-unknown", "error-known", "error-unknown", "recovering-known", "stopped-nothing"].map(
       (scene) => `${scene}${lang}`,
     )),
+};
+
+const settingsStorage = {
+  page: "scripts/qa/settings-storage.fixture.html",
+  scenes: ["en", "ko", "fr"].flatMap((lang) =>
+    ["rows", "confirm-one", "confirm-many", "result"].map((state) => `${state}-${lang}`)),
 };
 
 /**
@@ -123,7 +129,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/first-start.fixture.html",
     viewport: { width: 440, height: 500 },
     scenes: startPlaceScenes,
-    about: "Where Dure started an agent for the cloud if possible, and why, in a narrow pane",
+    about: "Where Dure started an agent for the cloud if possible, and why, and the question whether a repository's tasks may use the cloud, in a narrow pane",
   },
   "launch-account": {
     ...launchAccount,
@@ -147,7 +153,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
-    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "changed-windows", "missing", "mode", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
   },
   "pane-health-hover": {
@@ -294,6 +300,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "An agent pane's toolbar, a form selector and the chat composer",
   },
+  "settings-storage": {
+    ...settingsStorage,
+    viewport: { width: 760, height: 760 },
+    about: "Settings → Storage worktrees with ignored files: rows, single and scrolling multi-worktree confirmations, and post-removal result line in English, Korean and French",
+  },
   "project-move": {
     page: "scripts/qa/project-move.fixture.html",
     viewport: { width: 1000, height: 800 },
@@ -338,6 +349,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 460, height: 360 },
     scenes: ["one", "few", "many", "one-ko", "few-ko"],
     about: "Bundled 3-day sign-in expiry corner notice with one, few, and many expiring logins",
+  },
+  "account-folder-conflict": {
+    page: "scripts/qa/account-folder-conflict.fixture.html",
+    viewport: { width: 480, height: 640 },
+    scenes: ["menu", "empty", "few", "many", "few-ko"],
+    about: "Account switcher disclosing an occupied target folder (Folder in use) and offering an alternative account and separate sign-in",
   },
   "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
   "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },

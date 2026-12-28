@@ -69,8 +69,15 @@ export function loadShellCornerRadius(): Promise<number> {
  * `windowEffects.radius`가 네이티브로 따로 깎기 때문이다. 그쪽은
  * useNativeShellRadius가 맞춘다.
  */
+/** Whether the OS draws a native window caption with its own title and window
+ *  controls. macOS uses a frameless overlay title bar so Dure draws the top
+ *  strip; Windows and Linux keep the OS caption. */
+export function windowHasNativeCaption(macPlatform = isMacPlatform()): boolean {
+  return !macPlatform;
+}
+
 function windowUsesCustomShell(fullscreen: boolean, macPlatform: boolean): boolean {
-  return macPlatform && !fullscreen;
+  return !windowHasNativeCaption(macPlatform) && !fullscreen;
 }
 
 /** The CSS frame complements the frameless macOS overlay window. Windows and

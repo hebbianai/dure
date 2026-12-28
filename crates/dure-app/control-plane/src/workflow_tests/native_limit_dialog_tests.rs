@@ -59,10 +59,8 @@ pub(super) async fn claude() -> Claude {
     let accounts = home.join("accounts");
     let folder = accounts.join("claude-account-a");
     let project = folder.join("projects/project");
+    dure_private_files::create_private_folders(&folder).unwrap();
     fs::create_dir_all(&project).unwrap();
-    for directory in [&accounts, &folder] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
     let login = hosts
         .state
         .credential_profiles
