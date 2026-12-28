@@ -34,7 +34,7 @@ impl TurnClient {
             "connection": { "mode": "persistent_v1" }
         });
         let (client, server) = UnixStream::pair().unwrap();
-        let served = tokio::spawn(handle_connection(Arc::clone(state), server));
+        let served = tokio::spawn(handle_connection(Arc::clone(state), server.into()));
         let mut reader = BufReader::new(client);
         reader
             .get_mut()
