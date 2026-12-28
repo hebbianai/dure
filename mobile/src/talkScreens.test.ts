@@ -718,18 +718,22 @@ describe("the Work list over the last conversation", () => {
 			expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ talk });
 		};
 		const workspace = root.querySelector<HTMLElement>(".workspace--detail")!;
+		// How far the page went: a finger's first 10 px only say which way it goes.
+		const travelled = (node: HTMLElement) => Number(node.style.getPropertyValue("--work-progress")) * window.innerWidth;
 		const session = root.querySelector(".session");
-		const list = body();
+		let slid: HTMLElement | undefined;
 		for (const finish of ["short", "reverse", "touchcancel", "second finger", "open"]) {
 			touch(scroll, "touchstart", 20, 0);
 			expect(touch(scroll, "touchmove", 55, 150)).toBe(true);
-			expect(workspace.style.getPropertyValue("--work-offset")).toBe("35px");
+			expect(travelled(workspace)).toBeCloseTo(25);
 			if (finish !== "short") {
 				touch(scroll, "touchmove", 220, 300);
-				expect(workspace.style.getPropertyValue("--work-offset")).toBe("200px");
+				expect(travelled(workspace)).toBeCloseTo(190);
 			}
 			expect(root.querySelector(".session")).toBe(session);
-			expect(body()).toBe(list);
+			const list = body();
+			expect(list.isConnected).toBe(true);
+			slid = list;
 			if (finish === "second finger") touch(scroll, "touchstart", 220, 310, 2);
 			if (finish === "reverse") touch(scroll, "touchmove", 35, 380);
 			const end = finish === "short" ? 55 : finish === "reverse" ? 35 : 220;
@@ -742,7 +746,10 @@ describe("the Work list over the last conversation", () => {
 				check();
 			}
 		}
-		expect(root.querySelector(".workspace--drawer .workspace__behind .talk")).not.toBeNull();
+		// The slide ends in the very nodes it moved: the page and the list drawn as it began.
+		expect(root.querySelector(".workspace--drawer")).toBe(workspace);
+		expect(root.querySelector(".workspace__behind")).toBe(session);
+		expect(body()).toBe(slid);
 		expect(body().scrollTop).toBe(115);
 		body().scrollTop = 162;
 		kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "Still here" });
@@ -752,7 +759,7 @@ describe("the Work list over the last conversation", () => {
 		const drawer = root.querySelector<HTMLElement>(".workspace--drawer")!;
 		touch(row, "touchstart", 300, 0);
 		expect(touch(row, "touchmove", 155, 190)).toBe(true);
-		expect(drawer.style.getPropertyValue("--work-offset")).toBe("-145px");
+		expect(travelled(drawer)).toBeCloseTo(window.innerWidth - 135);
 		expect(root.querySelector(".workspace__behind .chat__scroll")).toBe(scroll);
 		expect(kept.read).toBe(1);
 		touch(row, "touchend", 155, 210);

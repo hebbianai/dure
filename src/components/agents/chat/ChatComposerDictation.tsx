@@ -1,4 +1,5 @@
 import { Mic, Square } from "lucide-react";
+import { useHeldFor } from "@/components/agents/chat/useHeldFor";
 import type { Dictation } from "@/components/agents/chat/useDictation";
 import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -52,7 +53,8 @@ export function ChatComposerDictationButton({
  * question before a model is fetched, then one quiet line for each step. */
 export function ChatComposerDictationLine({ dictation }: { dictation: Dictation }) {
 	const { phase, slow, status } = dictation;
-	if (phase === "idle") return null;
+	const reading = useHeldFor(phase === "reading", 1_000);
+	if (phase === "idle" || (phase === "reading" && !reading)) return null;
 	if (phase === "asking") {
 		return (
 			<InlineConfirmRow

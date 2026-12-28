@@ -282,6 +282,10 @@ export function useHubSidebarLayoutForSpaces(
 		() => (agent: Agent) => {
 			const { displayState } = stateOf(agent);
 			const failed = isFailedDisplayState(displayState);
+			// One that goes on by itself after its limit's reset can go on now too.
+			const offered =
+				failed ||
+				(displayState === "waiting" && recoveryWaits[agent.id] !== undefined && recoveryFaults[agent.id] === undefined);
 			return {
 				...publishedWait(
 					recoveryWaits[agent.id],
@@ -293,8 +297,8 @@ export function useHubSidebarLayoutForSpaces(
 				limitResetsAtMs:
 					matchedLimitResetMs(displayState, runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now()) ??
 					(failed ? chatLimits[agent.id]?.resetsAtMs : undefined),
-				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
-				modelChangeWaits: failed ? modelOffers[agent.id]?.waits : undefined,
+				goOnWithModel: offered ? modelOffers[agent.id]?.offer : undefined,
+				modelChangeWaits: offered ? modelOffers[agent.id]?.waits : undefined,
 				// One that ended is told nothing any more; one that rests wakes.
 				goOnUntold: untoldAgents[agent.id] && (displayState !== "exited" || restingSince[agent.id] !== undefined),
 				restingSinceMs: restingSince[agent.id],

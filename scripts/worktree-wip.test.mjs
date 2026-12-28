@@ -268,6 +268,35 @@ describe("owner-scoped worktree WIP checkpoints", { timeout: 30_000 }, () => {
     expectWip(fixture.first, "first");
   });
 
+  test("checkpoint cleanup preserves submodule edits with recursive Git enabled", () => {
+    const { first, repository } = createRepository();
+    runGit(first, [
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      repository,
+      "lib",
+    ]);
+    commit(first, "add submodule");
+    runGit(first, ["config", "submodule.recurse", "true"]);
+    write(first, "upstream.txt", "parent edit\n");
+    write(first, "lib/upstream.txt", "submodule edit\n");
+
+    const result = runNode(first, wipCli, ["checkpoint"]);
+
+    expect(fs.readFileSync(path.join(first, "lib/upstream.txt"), "utf8")).toBe(
+      "submodule edit\n",
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("worktree_wip_cleanup_incomplete");
+    const ref = runGit(first, [
+      "for-each-ref", "--format=%(refname)", "refs/hebbian-wip",
+    ]).stdout.trim();
+    expect(result.stderr).toContain(ref);
+    expect(runGit(first, ["show", `${ref}:upstream.txt`]).stdout).toBe("parent edit\n");
+  });
+
   test("round-trips a checkpoint containing only untracked files", () => {
     const fixture = createRepository();
     write(fixture.first, "only-untracked.txt", "only untracked\n");
