@@ -1421,8 +1421,11 @@ describe("a row whose agent isn't running (#3407)", () => {
       const line = rowOf(screen, id)?.querySelector(".work-row__words");
       expect(id === "resting" ? line?.lastChild?.textContent : line?.textContent).toBe(t("work.conversations.deliveryUnconfirmed"));
       expect(line?.textContent).not.toContain("Run lint.");
-      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
-      expect(rowOf(screen, id)?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+      // A stopped agent takes nothing until someone resumes it: its row says so
+      // and calls nobody. One that exited by itself calls for that.
+      const waits = id !== "stopped";
+      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(waits);
+      expect(rowOf(screen, id)?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(waits ? t("work.waiting") : undefined);
     }
     // A screen reader still hears that its agent isn't running, beside its name.
     expect(spoken(rowOf(screen, "stopped"))).toBe(`, ${t("work.row.notRunning")}`);

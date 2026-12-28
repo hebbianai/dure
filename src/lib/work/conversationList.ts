@@ -251,6 +251,24 @@ function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?
 	);
 }
 
+/** What the list knows of an agent's session from the state the app shows
+ * of it. */
+export function sessionOfState(state: AgentDisplayState | undefined): ListAgent["session"] {
+	return state === "exited" ? "ended" : !state || state === "unknown" ? "unreached" : "live";
+}
+
+/** Nobody knows whether the agent has a message of the person's (#4301), and
+ * its row waits for them over it: on top, counted, and not to be hidden. A
+ * stopped agent takes nothing until someone resumes it, so its row only says
+ * so, in its place, and waits like the others once the agent runs again. One
+ * that exited by itself waits for the person over that (`needsPerson`). */
+export function unconfirmedWaits(
+	agent: Pick<ListAgent, "session"> | undefined,
+	direct: TeamRecentConversation | undefined,
+): boolean {
+	return direct !== undefined && readerMessageUnconfirmed(direct) && agent?.session !== "ended";
+}
+
 function row<A extends ListAgent, D extends ListDirect>(
 	key: string,
 	agent: A | undefined,
@@ -258,7 +276,7 @@ function row<A extends ListAgent, D extends ListDirect>(
 	startWaits = false,
 ): WorkConversationRow<A, D> {
 	const waits = startWaits || agent?.needsPerson === true
-		|| (direct !== undefined && (waitsForPerson(direct) || readerMessageUnconfirmed(direct)));
+		|| (direct !== undefined && waitsForPerson(direct)) || unconfirmedWaits(agent, direct);
 	const atMs = direct?.newest.atMs;
 	return {
 		key,

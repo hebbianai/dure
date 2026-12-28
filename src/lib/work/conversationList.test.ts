@@ -152,6 +152,35 @@ describe("workConversationList", () => {
 		]);
 	});
 
+	it("leaves a stopped agent's such row in its place, until the agent is resumed (#4301)", () => {
+		const lost = (agentId: string, atMs: number) =>
+			direct(agentId, atMs, {
+				newest: { seq: 2, atMs, author: "p-person", text: "still there?", files: 0 },
+				lastReadSeq: 2,
+				messagesUnconfirmed: true,
+			});
+		const rows = (stopped: Partial<ListAgent>) =>
+			workConversationList(
+				[agent("newer"), agent("stopped", stopped), agent("moved")],
+				[direct("newer", 300), lost("stopped", 100), lost("moved", 200)],
+			).rows.map((row) => [row.key, row.waits]);
+		// A stopped agent takes nothing until someone resumes it, so nothing calls
+		// the person for it. One that runs somewhere else stands on top.
+		expect(rows({ session: "ended" })).toEqual([
+			["local\nmoved", true],
+			["local\nnewer", false],
+			["local\nstopped", false],
+		]);
+		// Resumed, it waits like the others. So does one the app can't reach, which
+		// proves no stop, and one that exited by itself.
+		for (const now of [{ session: "live" }, { session: "unreached" }, { session: "ended", needsPerson: true }] as const)
+			expect(rows(now)).toEqual([
+				["local\nmoved", true],
+				["local\nstopped", true],
+				["local\nnewer", false],
+			]);
+	});
+
 	it("counts an unread word as waiting", () => {
 		const list = workConversationList([agent("a"), agent("b")], [direct("a", 300), direct("b", 100, { unread: 2 })]);
 		expect(keys(list)).toEqual(["local\nb", "local\na"]);

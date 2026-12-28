@@ -3,18 +3,18 @@
 // messages and mentions; an agent of both counts once, as unread (#2970).
 // So does an agent of whom nobody knows whether it has the person's message
 // (#4301): its row waits in Work's list, and the number and the list agree.
+// A stopped one's row only says so, and the number leaves it out.
 // The app icon's badge and the menu bar item (#3098) show this one number.
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, watchDirectConversations } from "@/lib/team/direct/appDirectConversations";
-import { readerMessageUnconfirmed } from "@/lib/team/recentConversations";
 import { conversationKey, type ConversationKey, conversationOf } from "@/lib/team/teamModel";
 import { needYouOnly, sameTeamUnread, type TeamUnread } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
-import { agentKey, partyAgentId } from "@/lib/work/conversationList";
+import { agentKey, partyAgentId, sessionOfState, unconfirmedWaits } from "@/lib/work/conversationList";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { needsPersonOnWork, waitingStarts } from "@/lib/work/workNeedsPerson";
@@ -57,7 +57,9 @@ export function readWorkUnread(): TeamUnread {
 	const { agents } = useStore.getState();
 	const { starts, waits } = useFailedStarts.getState();
 	const choices = useWorkListChoices.getState();
-	const inputs = [team, rows, sources, agents, starts, waits, choices.hidden, readWorkNeedsPerson()];
+	// The states Work's list reads its agents' sessions from.
+	const states = listedDisplayStates(useAgentAttention.getState());
+	const inputs = [team, rows, sources, agents, starts, waits, choices.hidden, readWorkNeedsPerson(), states];
 	if (last && inputs.every((input, index) => input === last?.inputs[index])) return last.counted;
 
 	const here = rows.length ? list.workspaceOf(LOCAL_BACKEND_PROFILE)?.organization : undefined;
@@ -113,7 +115,8 @@ export function readWorkUnread(): TeamUnread {
 	}
 	// Nobody knows whether these agents have the person's message (#4301).
 	// Such a row waits in Work's list and can't be hidden, on this computer
-	// or a server. One whose own words wait unread counts as unread.
+	// or a server, unless its agent is stopped (`unconfirmedWaits`). One whose
+	// own words wait unread counts as unread.
 	const lost = new Map<ConversationKey, string | undefined>();
 	const unreadToo = new Set<ConversationKey>();
 	for (const row of rows) {
@@ -126,17 +129,18 @@ export function readWorkUnread(): TeamUnread {
 		// out a muted conversation and can be ahead of the list: ask what it told.
 		const local = profile === LOCAL_BACKEND_PROFILE || (workspace !== undefined && workspace === here);
 		if (local ? id !== undefined && told.has(agentKey(LOCAL_BACKEND_PROFILE, id)) : row.unread > 0) unreadToo.add(conversation);
-		if (!readerMessageUnconfirmed(row)) continue;
 		// An agent the app lists, through either entry, counts under its id: once
 		// with what it needs and what it told. It can run through an entry the
 		// list doesn't read. Any other counts by its conversation, so two
 		// servers' agents of one id count twice.
 		const app =
-			id !== undefined &&
-			agents.some((agent) => {
-				const runsOn = agentBackendProfileId(agent);
-				return agent.id === id && (runsOn === profile || !listed.has(runsOn));
-			});
+			id === undefined
+				? undefined
+				: agents.find((agent) => {
+						const runsOn = agentBackendProfileId(agent);
+						return agent.id === id && (runsOn === profile || !listed.has(runsOn));
+					});
+		if (!unconfirmedWaits(app && { session: sessionOfState(states[app.id]) }, row)) continue;
 		if (app || !lost.has(conversation)) lost.set(conversation, app ? id : undefined);
 	}
 	const unconfirmedFrom = [
@@ -207,7 +211,9 @@ export function followLocalUnread(changed: () => void): () => void {
 			state.waitingSince !== previous.waitingSince ||
 			state.recoveryWaits !== previous.recoveryWaits ||
 			state.waitsForLead !== previous.waitsForLead ||
-			state.restingAfterFailure !== previous.restingAfterFailure
+			state.restingAfterFailure !== previous.restingAfterFailure ||
+			// An ended agent of which the app can't tell whether it ended.
+			state.recoveryUnknown !== previous.recoveryUnknown
 		) {
 			changed();
 		}

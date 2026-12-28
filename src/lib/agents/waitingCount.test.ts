@@ -91,6 +91,12 @@ describe("waitingCount", () => {
 		// The app runs "a"; "server" is an agent only its conversation names.
 		direct.rows = [lost("a"), lost("server")];
 		expect(waitingCount()).toBe(2);
+		// A stopped agent takes nothing until someone resumes it: its row says so
+		// and the number leaves it out. Resumed, it counts like the others.
+		useAgentAttention.setState({ displayStates: { a: "exited" } });
+		expect(waitingCount()).toBe(1);
+		useAgentAttention.setState({ displayStates: { a: "waiting" } });
+		expect(waitingCount()).toBe(2);
 		// One that needs the person too, or whose words wait unread, counts once.
 		useAgentAttention.setState({ displayStates: { a: "blocked" } });
 		expect(waitingCount()).toBe(2);

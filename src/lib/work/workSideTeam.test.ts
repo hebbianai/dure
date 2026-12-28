@@ -208,10 +208,16 @@ describe("buildWorkTeamJobs", () => {
 	});
 
 	it("keeps such a job out of Finished, and opens the agent whose words its row says (#4301)", () => {
+		// It ended by itself, which is a need of its own.
 		const ended = agent({ id: "ended", title: "lint-run", displayState: "exited", waits: true, unconfirmed: true });
 		const alone = buildWorkTeamJobs({ agents: [ended], claims: [], github: githubLookup(), nowMs: NOW });
 		expect(alone.finished).toEqual([]);
 		expect(alone.waiting.map((row) => row.selectKey)).toEqual(["local\nended"]);
+		// A stopped agent waits for nobody: its job keeps its place and says so there.
+		const stopped = agent({ id: "stopped", title: "old-run", displayState: "exited", unconfirmed: true });
+		const kept = buildWorkTeamJobs({ agents: [stopped], claims: [], github: githubLookup(), nowMs: NOW });
+		expect(kept.waiting).toEqual([]);
+		expect(kept.finished).toMatchObject([{ selectKey: "local\nstopped", waits: false, unconfirmed: true }]);
 		// Two agents on one job: the first waits only for its message, the second asks.
 		const lost = agent({ id: "lost", title: "tests", waits: true, unconfirmed: true });
 		const asks = agent({ id: "asks", title: "fix", displayState: "input", waits: true, waitingWords: "Run it?" });

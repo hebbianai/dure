@@ -4,7 +4,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { agentKey, type ListAgent } from "@/lib/work/conversationList";
+import { agentKey, type ListAgent, sessionOfState } from "@/lib/work/conversationList";
 import type { PinnedPanes } from "@/lib/workspace/pane/panePin";
 import type { Agent } from "@/types";
 
@@ -50,7 +50,7 @@ export function workListAgents(
 			...(lead === undefined ? {} : { lead: agentKey(agentBackendProfileId(lead), lead.id) }),
 			leads: relations.managedBy(id).length > 0,
 			needsPerson: needsPerson.has(id),
-			session: state === "exited" ? "ended" : !state || state === "unknown" ? "unreached" : "live",
+			session: sessionOfState(state),
 			...(activityAt === undefined ? {} : { activityAt }),
 			...(restingSince[id] === undefined ? {} : { restingSince: restingSince[id] }),
 			...(app.startedAtMs === undefined ? {} : { startedAt: app.startedAtMs }),
