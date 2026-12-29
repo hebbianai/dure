@@ -5702,3 +5702,40 @@ async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
         "account names must be read once per provider"
     );
 }
+
+/// What a recovery gives its agent again is read when its turn is prepared
+/// (#4399). A message its sender deleted while the recovery waited for the
+/// reset is not given again (#5119): a turn that took nothing else is told
+/// to continue.
+#[tokio::test]
+async fn a_recovery_gives_no_message_its_sender_deleted_while_it_waited() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("deleted-recovery.sqlite");
+    let input = start_turn().client_message_id;
+    let store = initialized_with(
+        &path,
+        continue_policy(),
+        vec![
+            reset_evidence(1, input.as_str(), 10_000),
+            limit_failure(2, input.as_str()),
+        ],
+    )
+    .await;
+    let waits = prepare(&store).await;
+    assert_eq!(waits.input, start_turn().input);
+
+    let session = start_turn().interaction_session_id;
+    let withdrawn = store.withdraw_held_agent_input(&session, &input, 250);
+    withdrawn.await.unwrap();
+    let said = store.say_agent_input_deleted(&session, &input, 250);
+    assert!(said.await.unwrap());
+    let sent = store
+        .prepare_agent_recovery_turn(&waits.attempt_id, waits.resume_at_ms.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sent.intent.input,
+        "Your previous turn stopped at a usage limit. Continue where you left off."
+    );
+}

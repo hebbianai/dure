@@ -337,3 +337,87 @@ async fn a_message_deleted_before_its_copy_has_a_row_reads_as_deleted_where_it_s
             .contains(&message.input)
     );
 }
+
+/// A failed turn answered the newest message that it took and that still
+/// stands (#5119). One its sender deleted is not offered for sending again
+/// and is not what a recovery gives the agent, whatever the turn failed of:
+/// the message before it is, and none where the turn took no other.
+#[tokio::test]
+async fn a_failed_turn_names_no_message_its_sender_deleted() {
+    for reason in ["usage_limit", "provider_error"] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("deleted-failed.sqlite")).await;
+        let (session, first) = (session(), start_turn());
+        store.record_agent_turn_intent(&first, None).await.unwrap();
+        let steer = AgentStartTurnIntentV1 {
+            client_message_id: id("client-message-steered"),
+            input: STEERED.into(),
+            requested_at_ms: 112,
+            ..start_turn()
+        };
+        store.record_agent_steer_intent(&steer, None).await.unwrap();
+        acknowledge(&store, 1, "client-message-steered").await;
+        acknowledge(&store, 1, "client-message-1").await;
+        let user = |markdown: &str| AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown: markdown.into(),
+        };
+        let of = |message: &'static str| Some(("turn-1", message));
+        host_records_of(&store, 1, 1, of("client-message-1"), user(&first.input)).await;
+        host_records_of(&store, 1, 2, of("client-message-steered"), user(STEERED)).await;
+        let failed = AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some(reason.into()),
+        };
+        host_records_of(&store, 1, 3, of("client-message-1"), failed).await;
+        let answered = async || tail(&store).await.latest_failure.unwrap().user_input;
+        assert_eq!(answered().await.as_deref(), Some(STEERED), "{reason}");
+
+        for (gone, left) in [
+            ("client-message-steered", Some(first.input.clone())),
+            ("client-message-1", None),
+        ] {
+            let gone = id(gone);
+            let withdrawn = store.withdraw_held_agent_input(&session, &gone, 130);
+            withdrawn.await.unwrap();
+            let said = store.say_agent_input_deleted(&session, &gone, 130);
+            assert!(said.await.unwrap(), "{reason}");
+            assert_eq!(answered().await, left, "{reason}");
+        }
+    }
+}
+
+/// A turn took Dure's notice of a cut with several messages inside it, and
+/// failed. The notice is one input, and nothing takes a message's words out
+/// of what a turn took: once the sender of one of its messages deletes that
+/// message, the failed turn names no message for sending again (#3633).
+/// Until then it names the whole notice. A recovery asks the same of what
+/// its turn took, which this test does not reach.
+#[tokio::test]
+async fn a_failed_turn_gives_no_notice_again_that_holds_a_deleted_message() {
+    for deleted in ["client-message-steered", "client-message-1"] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("deleted-in-failed-notice.sqlite")).await;
+        let session = session();
+        let (whole, _) = notice_of_a_cut_waits(&store, None, false, false).await;
+        let next = runtime(2);
+        let given = store.prepare_queued_agent_turn(&session, &next, 190);
+        given.await.unwrap().expect("the notice starts a turn");
+        acknowledge(&store, 2, "client-message-1-queued").await;
+        let failed = AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some("usage_limit".into()),
+        };
+        let notice = Some(("client-message-1-queued", "client-message-1-queued"));
+        host_records_of(&store, 2, 2, notice, failed).await;
+        let answered = async || tail(&store).await.latest_failure.unwrap().user_input;
+        assert_eq!(answered().await, Some(whole.input.clone()), "{deleted}");
+
+        let gone = id(deleted);
+        let withdrawn = store.withdraw_held_agent_input(&session, &gone, 200);
+        withdrawn.await.unwrap();
+        let said = store.say_agent_input_deleted(&session, &gone, 200);
+        assert!(said.await.unwrap(), "{deleted}");
+        assert_eq!(answered().await, None, "{deleted}");
+    }
+}
