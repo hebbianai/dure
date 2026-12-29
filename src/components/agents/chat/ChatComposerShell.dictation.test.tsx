@@ -11,6 +11,7 @@ import { useStore } from "@/store";
 
 const ipc = vi.hoisted(() => ({
 	model: "ready",
+	cpu: false,
 	checked: Promise.resolve(),
 	recording: null as number | null,
 	words: null as { settled: string; provisional: string } | null,
@@ -26,14 +27,17 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		words: turn === ipc.recording ? ipc.words : null,
 		model: ipc.model,
 		modelBytes: 1,
-		onGraphicsChip: true,
+		onGraphicsChip: !ipc.cpu,
+		fasterModel: ipc.cpu ? { id: "whisper-base-q5_1", bytes: 59_707_625, installed: false } : null,
 		receivedBytes: 0,
 		downloadFailure: null,
 		recording: ipc.recording,
 		level: 0.3,
 		ended: ipc.ended,
 	})),
-	dictationModelDownload: async () => undefined,
+	dictationModelDownload: async (modelId?: string, fasterForTurn?: number) => {
+		ipc.calls.push(`download:${modelId}:${fasterForTurn}`);
+	},
 	dictationStart: async (turn: number) => {
 		ipc.calls.push("start");
 		ipc.recording = turn;
@@ -99,6 +103,7 @@ describe("the composer's microphone", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		ipc.model = "ready";
+		ipc.cpu = false;
 		ipc.checked = Promise.resolve();
 		ipc.recording = null;
 		ipc.ended = null;
@@ -471,6 +476,31 @@ describe("the composer's microphone", () => {
 		read();
 		await settle();
 		expect(draft().value).toBe("먼저 빌드하고 테스트 돌려줘");
+	});
+
+	it("requests a faster model for this reading without sending or losing the draft", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		ipc.cpu = true;
+		const sent = vi.fn();
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		render(<Composer sent={sent} />);
+		fireEvent.click(microphone()!);
+		await settle();
+		const turn = ipc.recording;
+		fireEvent.click(microphone()!);
+		await settle();
+		await act(async () => vi.advanceTimersByTimeAsync(10_100));
+		fireEvent.click(screen.getByRole("button", {
+			name: t("agents.chat.dictation.downloadFaster", { model: "Whisper Base", size: "57 MB" }),
+		}));
+		await settle();
+		expect(ipc.calls).toEqual(["start", "finish", `download:whisper-base-q5_1:${turn}`]);
+		fireEvent.change(draft(), { target: { value: "먼저" } });
+		finish();
+		await settle();
+		expect(draft().value).toBe("먼저 테스트 돌려줘");
+		expect(sent).not.toHaveBeenCalled();
 	});
 
 	it("ends the reading on Escape, adds nothing, and dictates again at once", async () => {

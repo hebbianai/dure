@@ -1,0 +1,331 @@
+@ plain 2988 18 work
+0  ❯ test plain
+2  ⠋ Thinking... (esc to cancel)
+@ plain 4411 18 work
+1  ❯ test plain
+3  ⠏ Answer 1
+@ plain 4483 18 done
+1  ❯ test plain
+3  * Answer 1
+@ fast 7180 18 work
+0  ❯ test fast
+2  ⠋ Thinking... (esc to cancel)
+@ fast 7290 18 done
+1  ❯ test fast
+3  * Answer 1
+@ three 8666 18 work
+0  ❯ test three
+2  ⠋ Thinking... (esc to cancel)
+@ three 10035 18 work
+1  ❯ test three
+3  ⠧ Thinking... (esc to cancel)
+@ three 11581 18 work
+1  ❯ test three
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  ⠧ Thinking... (esc to cancel)
+@ three 13124 18 work
+1  ❯ test three
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  * run_commands(printf step2)
+7    ⎿ step2
+9  * run_commands(printf step3)
+10    ⎿ step3
+12  ⠋ Thinking... (esc to cancel)
+@ three 14569 18 done
+1  ❯ test three
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  * run_commands(printf step2)
+7    ⎿ step2
+9  * run_commands(printf step3)
+10    ⎿ step3
+12  * Answer 4
+@ quiet 7707 18 work
+0  ❯ test mcp
+2  ⠋ Thinking... (esc to cancel)
+@ quiet 29217 18 work
+1  ❯ test mcp
+3  ⠧ fixture__quiet({})
+@ quiet 45012 18 work
+1  ❯ test mcp
+3  ⠸ fixture__quiet({})
+@ quiet 55630 18 work
+1  ❯ test mcp
+3  * fixture__quiet({})
+4      finished sleep
+6  ⠏ Answer 2
+@ quiet 55710 18 done
+1  ❯ test mcp
+3  * fixture__quiet({})
+4      finished sleep
+6  * Answer 2
+@ background 8087 18 work
+0  ❯ test background
+2  ⠋ Thinking... (esc to cancel)
+@ background 9527 18 work
+1  ❯ test background
+3  ⠇ Thinking... (esc to cancel)
+@ background 10973 18 work
+1  ❯ test background
+3  * run_commands(sleep 12 >bg.log 2>&1 &)
+4    ⎿
+6  ⠏ Answer 2
+@ background 11060 18 done
+1  ❯ test background
+3  * run_commands(sleep 12 >bg.log 2>&1 &)
+4    ⎿
+6  * Answer 2
+@ cancel 7575 18 work
+0  ❯ test cancel
+2  ⠋ Thinking... (esc to cancel)
+@ cancel 8895 18 cancel
+escape 8857
+1  ❯ test cancel
+3  * Answer 1
+@ error 7302 18 work
+0  ❯ test error
+2  ⠋ Thinking... (esc to cancel)
+@ error 8579 18 error
+1  ❯ test error
+3  * Error: Fixture error
+@ retry 7269 18 work
+0  ❯ test retry
+2  ⠋ Thinking... (esc to cancel)
+@ retry 9517 18 work
+1  ❯ test retry
+3  ⠇ Thinking... (esc to cancel)
+@ retry 11897 18 work
+1  ❯ test retry
+3  ⠏ Answer 2
+@ retry 11976 18 done
+1  ❯ test retry
+3  * Answer 2
+@ queue 8540 18 work
+0  ❯ test queue
+2  ⠋ Thinking... (esc to cancel)
+@ queue 11109 18 work
+1  ❯ test queue
+3  ⠸ Answer 1
+13 ╭──────────────────────────────────────────────────────────────────────────────╮
+14 │ Queued messages:                                                             │
+15 │    second                                                                    │
+16 │ Enter with empty input to steer first · ↑ select or edit                     │
+17 ╰──────────────────────────────────────────────────────────────────────────────╯
+@ queue 11169 18 gap
+1  ❯ test queue
+3  * Answer 1
+13 ╭──────────────────────────────────────────────────────────────────────────────╮
+14 │ Queued messages:                                                             │
+15 │    second                                                                    │
+16 │ Enter with empty input to steer first · ↑ select or edit                     │
+17 ╰──────────────────────────────────────────────────────────────────────────────╯
+@ queue 11184 18 gap
+1  ❯ test queue
+3  * Answer 1
+5  ❯ second
+@ queue 11202 18 work
+1  ❯ test queue
+3  * Answer 1
+5  ❯ second
+7  ⠋ Thinking... (esc to cancel)
+@ queue 13684 18 work
+1  ❯ test queue
+3  * Answer 1
+5  ❯ second
+7  ⠸ Answer 2
+@ queue 13737 18 done
+1  ❯ test queue
+3  * Answer 1
+5  ❯ second
+7  * Answer 2
+@ resume 7082 18 resume
+1  ❯ test plain
+3  * Answer 1
+@ narrow 7886 18 work
+0  ❯ test narrow
+2  ⠋ Thinking... (esc to cancel)
+@ narrow 9386 18 done
+1  ❯ test narrow
+3  * Answer 1
+@ short 9200 6 work
+0  ❯ test short
+2  ⠋ Thinking... (esc to cancel)
+@ short 10708 6 done
+1  ❯ test short
+3  * Answer 1
+@ scroll 8048 18 work
+0  ❯ test scroll
+2  ⠋ Thinking... (esc to cancel)
+@ scroll 8685 18 work
+1  ❯ test scroll
+3  ⠇ Thinking... (esc to cancel)
+@ scroll 8791 18 clipped
+0    line 67
+2    line 68
+4    line 69
+6    line 70
+8    line 71
+10    line 72
+12    line 73
+14    line 74
+16    line 75
+17                                                                                ▄
+@ scroll 12353 18 clipped
+0    line 67
+2    line 68
+4    line 69
+6    line 70
+8    line 71
+10    line 72
+12    line 73
+14    line 74
+16    line 75
+17                                                                                ▄
+@ quote 8821 18 work
+0  ❯ test quote
+2  ⠋ Thinking... (esc to cancel)
+@ quote 10280 18 work
+1  ❯ test quote
+3  ⠇ Here
+5     ⠙ Thinking... (esc to cancel)
+@ quote 10329 18 done
+1  ❯ test quote
+3  * Here
+5     ⠙ Thinking... (esc to cancel)
+@ echo 7858 18 work
+0  ❯ test echo
+2  ⠋ Thinking... (esc to cancel)
+@ echo 9308 18 work
+1  ❯ test echo
+3  ⠇ Thinking... (esc to cancel)
+@ echo 10825 18 work
+1  ❯ test echo
+3  * run_commands(printf ' ⠙ Thinking... (esc to cancel)')
+4    ⎿  ⠙ Thinking... (esc to cancel)
+6  ⠋ Answer 2
+@ echo 10932 18 done
+1  ❯ test echo
+3  * run_commands(printf ' ⠙ Thinking... (esc to cancel)')
+4    ⎿  ⠙ Thinking... (esc to cancel)
+6  * Answer 2
+@ fake 7367 18 work
+0  ❯ test fake
+2  ⠋ Thinking... (esc to cancel)
+@ fake 8888 18 done
+1  ❯ test fake
+3  * Error: Fixture error
+@ next 7835 18 work
+0  ❯ test next
+2  ⠋ Thinking... (esc to cancel)
+@ next 12576 18 work
+0    line 69
+2    line 70
+4    line 71
+6    line 72
+8    line 73
+10    line 74
+12    line 75
+14  ❯ next
+16  ⠇ Answer 2
+17                                                                                ▄
+@ next 12665 18 done
+0    line 69
+2    line 70
+4    line 71
+6    line 72
+8    line 73
+10    line 74
+12    line 75
+14  ❯ next
+16  * Answer 2
+17                                                                                ▄
+@ draft 9796 18 work
+1  ❯ test draft
+3  ⠧ Answer 1
+@ draft 9811 18 work next request
+1  ❯ test draft
+3  ⠧ Answer 1
+@ draft 12640 18 done next request
+1  ❯ test draft
+3  * Answer 1
+@ key-draft-esc 8736 18 work next request
+1  ❯ test key-draft-esc
+3  ⠦ Answer 1
+@ key-draft-esc 9372 18 cancel next request
+escape 9330
+1  ❯ test key-draft-esc
+3  * Answer 1
+@ key-draft-ctrl 8990 18 work next request
+1  ❯ test key-draft-ctrl
+3  ⠧ Answer 1
+@ key-draft-ctrl 9592 18 work
+ctrl-c 9583
+1  ❯ test key-draft-ctrl
+3  ⠼ Answer 1
+@ key-draft-ctrl 11824 18 done
+1  ❯ test key-draft-ctrl
+3  * Answer 1
+@ picker 8818 18 work
+1  ❯ test key-draft-picker-esc
+3  ⠦ Answer 1
+@ picker 9351 18 clipped /co
+1  ❯ test key-draft-picker-esc
+3  ⠹ Answer 1
+12 ╭──────────────────────────────────────────────────────────────────────────────╮
+13 │ ❯ /compact                                                   Compact context │
+14 │   /account                                                View Cline account │
+15 │   /settings                                       Modify agent configuration │
+16 │   /theme                                                  Change color theme │
+17 ╰──────────────────────────────────────────────────────────────────────────────╯
+@ picker 9535 18 work /co
+escape 9489
+1  ❯ test key-draft-picker-esc
+3  ⠼ Answer 1
+@ picker 10004 18 work /co
+1  ❯ test key-draft-picker-esc
+3  ⠋ Answer 1
+@ picker 11744 18 done /co
+1  ❯ test key-draft-picker-esc
+3  * Answer 1
+@ compact 8415 18 work
+1  ❯ test smallauto
+3  ⠹ Thinking... (esc to cancel)
+@ compact 10984 18 work
+1  ❯ test smallauto
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  ⠇ ✻ Auto compacting messages ✻ ────────────────────────────────────────
+8  ⠧ Thinking... (esc to cancel)
+@ compact 12443 18 work
+1  ❯ test smallauto
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  ── ✻ Context compacted · 8k → 8k tokens · 3 → 3 messages ✻ ─────────────────
+8  ⠴ Thinking... (esc to cancel)
+@ compact 15284 18 done
+1  ❯ test smallauto
+3  * run_commands(printf step1)
+4    ⎿ step1
+6  ── ✻ Context compacted · 8k → 8k tokens · 3 → 3 messages ✻ ─────────────────
+8  * Answer 3
+@ draft-long 8714 18 work
+1  ❯ test draft-long
+3  ⠦ Answer 1
+@ draft-long 9136 14 work
+1  ❯ test draft-long
+3  ⠦ Answer 1
+@ draft-long 11619 14 done
+1  ❯ test draft-long
+3  * Answer 1
+@ resize 9225 18 work
+1  ❯ test resize
+3  ⠏ Answer 1
+@ resize 9301 18 done
+1  ❯ test resize
+3  * Answer 1
+@ resize 9537 18 done
+resize 9428
+1  ❯ test resize
+3  * Answer 1

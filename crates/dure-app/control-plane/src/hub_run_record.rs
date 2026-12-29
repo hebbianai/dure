@@ -602,7 +602,10 @@ mod tests {
     }
 
     fn exited_process_id() -> u32 {
-        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let mut child = std::process::Command::new(crate::fixture_programs::shell())
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
         let process_id = child.id();
         child.wait().unwrap();
         process_id
@@ -722,8 +725,9 @@ mod tests {
     fn a_successor_leaves_a_live_or_lock_holding_predecessor_running() {
         let home = backend_root();
         let directory = ensure_owner_subdirectory(home.path(), RUNS_DIRECTORY).unwrap();
-        let mut sleeper = std::process::Command::new("/bin/sleep")
-            .arg("30")
+        let mut sleeper = std::process::Command::new(crate::fixture_programs::UNTIL_INPUT_ENDS)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let live = write_predecessor(&directory, &predecessor(sleeper.id(), "local-v1-current"));
@@ -738,7 +742,11 @@ mod tests {
 
         HubRunRecorder::start(home.path(), "local-v1-current", "build-1", launch()).unwrap();
 
+        // On Windows the lock alone tells (`process_exists`).
+        #[cfg(unix)]
         assert_eq!(read_record(&live).exit, None);
+        #[cfg(windows)]
+        assert!(read_record(&live).exit.is_some());
         assert_eq!(read_record(&locked).exit, None);
         drop(lock);
         sleeper.kill().unwrap();

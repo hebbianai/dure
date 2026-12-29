@@ -11,6 +11,11 @@ await checkEditor({
   provider: "command-code", binary: "DURE_QA_COMMAND_CODE_BIN", version: "1.100.3",
   args: ["--model", "fixture/model-a", "--", firstBrief],
   trustBrief: firstBrief,
+  directArgs: ["--model", "fixture/model-a", "--trust", "--yolo"],
+  // The built-in command rejects a leading sleep and defaults to a 30 s timeout.
+  quietTool: { name: "shell_command", arguments: JSON.stringify({
+    command: "python3 -c 'import time; time.sleep(45)'", timeout: 65000,
+  }) },
   configure({ env, write, url }) {
     env.CMD_LOCAL_ONLY = "1";
     write(".commandcode/config.json", { withoutAccount: true,

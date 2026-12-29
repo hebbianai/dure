@@ -18,7 +18,7 @@ async fn changed_worktree_input_is_not_replaced(change_branch_mode: bool) {
     let providers = crate::provider_extension::test_local_agent_provider_registry();
     let mut first = dedicated_request(&"a".repeat(40), "agent/codex-1");
     if let AgentSpawnWorktreePolicyV1::Dedicated { checkout_path, .. } = &mut first.worktree {
-        *checkout_path = Some("/repo/custom/codex-1".into());
+        *checkout_path = Some(crate::fixture_programs::absolute("/repo/custom/codex-1"));
     }
     let original = preview_with_service_resolved_base(
         &store,
@@ -43,7 +43,7 @@ async fn changed_worktree_input_is_not_replaced(change_branch_mode: bool) {
         if change_branch_mode {
             *branch_mode = dure_app::AgentSpawnBranchModeV1::Existing;
         } else {
-            *checkout_path = Some("/repo/another/codex-1".into());
+            *checkout_path = Some(crate::fixture_programs::absolute("/repo/another/codex-1"));
         }
     }
     let result = preview_with_service_resolved_base(

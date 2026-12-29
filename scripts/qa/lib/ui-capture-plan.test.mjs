@@ -85,6 +85,18 @@ it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (wi
 });
 
 describe("ui:capture fixtures", () => {
+  it("captures both faster model offers and a CPU default in both themes", () => {
+    for (const [name, scenes] of [
+      ["chat-dictation", ["download", "installed"]],
+      ["settings-dictation", ["cpu"]],
+    ]) {
+      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[name]);
+      for (const scene of scenes) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("shows the Work limit warning beside a folder question at three window widths", () => {
     for (const width of [1440, 1000, 720]) {
       const fixture = UI_CAPTURE_FIXTURES[`work-corner-${width}`];

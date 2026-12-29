@@ -1278,9 +1278,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.error.saveFailed": "Impossible d'enregistrer votre choix de modèle vocal. Réessayez.",
 	"settings.general.dictation.error.modelInUse": "Ce modèle vocal est en cours d'utilisation et ne peut pas être supprimé.",
 	"settings.general.dictation.error.removeFailed": "Impossible de supprimer ce modèle vocal. Réessayez.",
-	"settings.general.dictation.model.base.tradeoff": "Environ 17 fois plus rapide que le modèle par défaut. Bon en anglais ; plus approximatif en coréen et en discours mixte.",
-	"settings.general.dictation.model.small.tradeoff": "Environ 5 fois plus rapide que le modèle par défaut. Bon en anglais et en coréen ; plus d'erreurs sur les termes mixtes.",
-	"settings.general.dictation.model.turbo.tradeoff": "Modèle par défaut : vitesse et précision équilibrées en anglais, coréen et discours mixte.",
-	"settings.general.dictation.model.large.tradeoff": "Environ 10 à 15 % plus lent que le modèle par défaut. Le plus précis en coréen ; proche du modèle par défaut en anglais et en discours mixte.",
+	"settings.general.dictation.model.base.tradeoff": "Environ 17 fois plus rapide que Turbo. Bon en anglais, moins précis en coréen ou quand vous mélangez les deux langues.",
+	"settings.general.dictation.model.small.tradeoff": "Environ 5 fois plus rapide que Turbo. Bon en anglais et en coréen, mais fait plus d’erreurs sur les termes mêlant les deux langues.",
+	"settings.general.dictation.model.turbo.tradeoff": "Équilibre vitesse et précision en anglais, en coréen et quand vous mélangez les deux langues.",
+	"settings.general.dictation.model.large.tradeoff": "Environ 10 à 15 % plus lent que Turbo. Le plus précis en coréen, proche de Turbo en anglais ou quand vous mélangez les deux langues.",
 	"settings.general.dictation.model.unknown.tradeoff": "Modèle local de reconnaissance vocale.",
 };

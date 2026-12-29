@@ -103,7 +103,7 @@ export function SignInTerminalFooter({
 						: t("agents.signIn.terminal.closesWhenFinished")}
 				</p>
 			)}
-			<div className="flex shrink-0 items-center gap-2">
+			<div className="ml-auto flex shrink-0 items-center gap-2">
 				{failed ? (
 					<>
 						<Button type="button" variant={secondaryVariant} size="sm" onClick={onClose}>

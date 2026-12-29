@@ -73,15 +73,16 @@ mod records;
 mod report;
 
 use super::agent_runtime::InputAcknowledgement;
+use super::line_reading::LINE_SETTLE;
 use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
 use super::provider_prompt::REPORT_DELAY;
-use super::{TerminalReplay, TerminalReplayError};
+use super::{InterruptKey, TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
     AgentProvider, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
 use open_review::OpenReviews;
-use records::ProgramStatusRecords;
+use records::{ProgramStatusRecords, RootWork};
 use report::{ProgramStatusCommand, RecordId};
 use std::time::{Duration, Instant};
 
@@ -327,8 +328,10 @@ impl ProgramStatus {
     /// turn must see its own work, even when startup or resume said done.
     pub(super) fn controller_submitted(&mut self, continuing: bool) {
         self.empty_launch_turn = None;
-        if !continuing || self.state().is_none_or(at_rest) {
-            self.records.forget_root_work();
+        if !continuing || self.turn_state().is_none_or(at_rest) {
+            self.records.work = None;
+        } else if let Some(RootWork::Drawn { interrupted_at, .. }) = &mut self.records.work {
+            *interrupted_at = None;
         }
     }
 
@@ -337,13 +340,153 @@ impl ProgramStatus {
         // A retry can go straight from error to done. Every other settled
         // outcome consumes the working report exactly once.
         if self.state() != Some(ProgramStatusState::Error) {
-            self.records.forget_root_work();
+            self.records.work = None;
+        }
+    }
+
+    pub(super) fn turn_state(&self) -> Option<ProgramStatusState> {
+        match self.records.work {
+            Some(RootWork::Drawn {
+                state,
+                unreadable_since,
+                ..
+            }) => unreadable_since.is_none().then_some(state),
+            _ => self.state(),
+        }
+    }
+
+    pub(super) fn drawn_work(&self) -> bool {
+        matches!(self.records.work, Some(RootWork::Drawn { .. }))
+    }
+
+    pub(super) fn forget_drawn_work(&mut self) {
+        if self.drawn_work() {
+            self.records.work = None;
+        }
+    }
+
+    /// A split repaint hides the reading and interrupts rest. Repeated
+    /// fragments cannot renew it. A real dialog instead reports Blocked.
+    pub(super) fn drawn_unreadable(&mut self, now: Instant) {
+        if let Some(RootWork::Drawn {
+            unreadable_since, ..
+        }) = &mut self.records.work
+        {
+            unreadable_since.get_or_insert(now);
+        }
+    }
+
+    pub(super) fn expire_drawn_repaint(&mut self, now: Instant) {
+        if let Some(RootWork::Drawn {
+            unreadable_since: Some(start),
+            ..
+        }) = self.records.work
+            && now.saturating_duration_since(start) >= LINE_SETTLE
+        {
+            self.records.work = None;
+        }
+    }
+
+    /// Cline clears a draft on Ctrl+C (or exits without one). Continue
+    /// draws an explicit interrupted outcome. Only these combinations
+    /// paint a cancellation like an ordinary answer.
+    pub(super) fn drawn_interrupt(
+        &mut self,
+        key: InterruptKey,
+        dialog: Option<ProgramStatusBlockedKind>,
+        now: Instant,
+    ) {
+        use AgentProvider::{Cline, CommandCode};
+        use InterruptKey::Escape;
+        use ProgramStatusState::{Blocked, Working};
+
+        self.expire_drawn_repaint(now);
+        if let Some(RootWork::Drawn {
+            provider,
+            state,
+            interrupted_at,
+            ..
+        }) = &mut self.records.work
+            && matches!(
+                (*provider, *state, key, dialog),
+                (Cline, Working, Escape, None)
+                    | (CommandCode, Working, _, None)
+                    // Escape dismisses the approval with the usual finish.
+                    // Ctrl+C leaves the menu up.
+                    | (CommandCode, Blocked, Escape, Some(ProgramStatusBlockedKind::Permission))
+            )
+        {
+            *interrupted_at = Some(now);
+        }
+    }
+
+    pub(super) fn drawn_interrupted(&self) -> bool {
+        matches!(
+            self.records.work,
+            Some(RootWork::Drawn {
+                interrupted_at: Some(_),
+                ..
+            })
+        )
+    }
+
+    /// A standing answer, including one on resume, cannot start a turn.
+    pub(super) fn drawn(
+        &mut self,
+        provider: AgentProvider,
+        state: ProgramStatusState,
+        now: Instant,
+    ) {
+        // A complete screen may arrive before the next periodic tick.
+        self.expire_drawn_repaint(now);
+        if let Some(RootWork::Drawn {
+            working_at,
+            state: previous,
+            unreadable_since,
+            interrupted_at,
+            ..
+        }) = &mut self.records.work
+        {
+            *previous = state;
+            *unreadable_since = None;
+            if state == ProgramStatusState::Working {
+                *working_at = now;
+                // Even a denied approval finished repainting within 145 ms
+                // under load. A spinner that persists can mean the key
+                // just closed a menu.
+                if interrupted_at.is_some_and(|key| {
+                    now.saturating_duration_since(key) >= Duration::from_millis(250)
+                }) {
+                    *interrupted_at = None;
+                }
+            }
+        } else if state == ProgramStatusState::Working {
+            self.records.work = Some(RootWork::Drawn {
+                provider,
+                working_at: now,
+                state,
+                unreadable_since: None,
+                interrupted_at: None,
+            });
         }
     }
 
     fn controller_work(&self, provider: AgentProvider) -> Option<(Instant, Duration)> {
-        let (app, working_at) = self.records.root_work()?;
-        let (expected, rest) = (self.controller_turn)(app, self.state()?)?;
+        let (expected, working_at, rest) = match self.records.work? {
+            RootWork::Reported(at) => {
+                let (expected, rest) =
+                    (self.controller_turn)(self.records.root_app()?, self.state()?)?;
+                (expected, at, rest)
+            }
+            // Linux PTY: up to 105 ms between queued messages, 688 ms
+            // to the last repaint and 427 ms on resize. Use the same
+            // one-second interval for rest and incomplete repaints.
+            RootWork::Drawn {
+                provider,
+                working_at,
+                ..
+            } => (provider, working_at, LINE_SETTLE),
+        };
         (provider == expected).then_some((working_at, rest))
     }
 
@@ -360,6 +503,9 @@ impl ProgramStatus {
     /// Whether the program says that its turn is over
     /// (`ProgramStatusAdapter::ends_turn`).
     pub(super) fn ends_turn(&self, controller: bool) -> bool {
+        if controller && self.drawn_work() {
+            return self.turn_state().is_some_and(at_rest);
+        }
         self.root().is_some_and(|root| {
             if !(self.ends_turn)(&root) {
                 return false;
@@ -590,6 +736,28 @@ impl TerminalReplay {
         self.program_state().is_some_and(at_rest)
     }
 
+    /// Both reported and drawn work use the same lease and continuous
+    /// rest, dated at the PTY read. A different outcome restarts the grace.
+    pub(super) fn program_work_changed(
+        &mut self,
+        previous: Option<ProgramStatusState>,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let started = self.follow_program_work(now)?;
+        if self.controller_rest(now).is_some() {
+            self.may_have_left_work |= !self.empty_launch_turn();
+            let state = self.program_status.turn_state();
+            if self.program_status.drawn_work() && state == Some(ProgramStatusState::Working) {
+                self.working_deadline = self.default_working_deadline(now);
+            }
+            let before = self.rest_beside_turn.filter(|_| state == previous);
+            self.rest_beside_turn = state
+                .is_some_and(at_rest)
+                .then(|| self.program_status.shown_since(before, now));
+        }
+        Ok(started)
+    }
+
     /// Publishes the program's changed records. A program that reports
     /// itself at rest (idle, done or failed: neither working nor waiting on
     /// the person) has closed the dialog it reported open, so the person's
@@ -617,21 +785,11 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        let started = self.follow_program_work(now)?;
-        // Date a controller turn's rest at the PTY read, not the next
-        // periodic tick. A change of outcome starts its own grace.
-        if self.controller_rest(now).is_some() {
-            self.may_have_left_work |= !self.empty_launch_turn();
-            let same = self
-                .running_agent()
-                .and_then(|state| state.program_status.as_ref())
-                .map(|root| root.state)
-                == self.program_state();
-            let before = self.rest_beside_turn.filter(|_| same);
-            self.rest_beside_turn = self
-                .program_rests()
-                .then(|| self.program_status.shown_since(before, now));
-        }
+        let previous = self
+            .running_agent()
+            .and_then(|state| state.program_status.as_ref())
+            .map(|root| root.state);
+        let started = self.program_work_changed(previous, now)?;
         self.program_reported_past_start();
         self.held_brief_start_moved(now);
         // A manual /compact may be cancelled without a provider hook.
@@ -707,6 +865,73 @@ mod tests {
 
     fn state(status: &ProgramStatus) -> Option<ProgramStatusState> {
         status.root().map(|root| root.state)
+    }
+
+    #[test]
+    fn drawn_interrupts_belong_to_one_program_and_one_repaint() {
+        use AgentProvider::{Cline, CommandCode, Continue};
+        use InterruptKey::{ControlC, Escape};
+        use ProgramStatusState::{Done, Working};
+
+        for (provider, key, cancels) in [
+            (Cline, Escape, true),
+            (Cline, ControlC, false),
+            (CommandCode, Escape, true),
+            (CommandCode, ControlC, true),
+            (Continue, ControlC, false),
+        ] {
+            let mut status = ProgramStatus::default();
+            let now = Instant::now();
+            status.drawn(provider, Working, now);
+            status.drawn_unreadable(now);
+            status.drawn_interrupt(key, None, now);
+            status.drawn(provider, Working, now + Duration::from_millis(20));
+            assert_eq!(status.drawn_interrupted(), cancels);
+            let later = now + Duration::from_millis(500);
+            status.drawn(provider, Working, later);
+            status.drawn(provider, Done, later);
+            assert!(!status.drawn_interrupted());
+            status.drawn_interrupt(key, None, later);
+            assert!(!status.drawn_interrupted());
+        }
+    }
+
+    #[test]
+    fn only_escape_at_a_visible_command_code_approval_cancels() {
+        use ProgramStatusBlockedKind::{Permission, Question};
+
+        let mut status = ProgramStatus::default();
+        let now = Instant::now();
+        status.drawn(AgentProvider::CommandCode, ProgramStatusState::Working, now);
+        status.drawn(AgentProvider::CommandCode, ProgramStatusState::Blocked, now);
+        status.drawn_interrupt(InterruptKey::ControlC, Some(Permission), now);
+        assert!(!status.drawn_interrupted());
+        status.drawn_interrupt(InterruptKey::Escape, Some(Question), now);
+        assert!(!status.drawn_interrupted());
+        status.drawn_unreadable(now);
+        status.drawn_interrupt(InterruptKey::Escape, None, now);
+        assert!(!status.drawn_interrupted());
+        status.drawn(AgentProvider::CommandCode, ProgramStatusState::Blocked, now);
+        status.drawn_interrupt(InterruptKey::Escape, Some(Permission), now);
+        assert!(status.drawn_interrupted());
+    }
+
+    #[test]
+    fn unreadable_frames_cannot_extend_a_repaint_or_confirm_a_stale_finish() {
+        let mut status = ProgramStatus::default();
+        let now = Instant::now();
+        let provider = AgentProvider::Cline;
+        status.drawn(provider, ProgramStatusState::Working, now);
+        status.drawn_unreadable(now);
+        status.drawn_unreadable(now + Duration::from_millis(800));
+        assert!(status.drawn_work());
+        assert_eq!(status.turn_state(), None);
+        status.drawn(
+            provider,
+            ProgramStatusState::Done,
+            now + Duration::from_secs(1),
+        );
+        assert!(!status.drawn_work());
     }
 
     #[test]

@@ -139,6 +139,7 @@ async fn initialized_client(endpoint: &Path) -> Socket {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "Codex isn't supported on Windows yet (#1954)")]
 async fn abandoned_queued_handshake_preserves_provider_and_next_ui_connection() {
     let directory = tempfile::tempdir().unwrap();
     let upstream_path = crate::fixture_stream::endpoint(directory.path(), "upstream.sock");
@@ -226,6 +227,7 @@ async fn abandoned_queued_handshake_preserves_provider_and_next_ui_connection() 
 /// the next one, which gets each word once. A backend that ended without
 /// letting go lost the words in flight to it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "Codex isn't supported on Windows yet (#1954)")]
 async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
     use crate::json_rpc_socket_client::{ConnectionEnd, JsonRpcSocketClient};
 
@@ -339,6 +341,7 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
 /// Codex's to Codex, drops such a notification, tells the backend of each,
 /// and runs on.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "Codex isn't supported on Windows yet (#1954)")]
 async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_runs_on() {
     use crate::json_rpc_socket_client::JsonRpcSocketClient;
 
@@ -468,6 +471,7 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
 /// promptly on macOS without hitting tungstenite's O(N^2) 8 KiB send-buffer
 /// drain stall (#3442).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "Codex isn't supported on Windows yet (#1954)")]
 async fn a_large_message_under_the_limit_passes_through_the_driver_intact() {
     use crate::json_rpc_socket_client::JsonRpcSocketClient;
 

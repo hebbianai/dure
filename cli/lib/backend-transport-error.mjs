@@ -173,10 +173,33 @@ export function environmentRecipeRefusalDetails(details) {
   };
 }
 
+function safeShortLabel(value) {
+  return typeof value === "string" && value.length <= 160 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function parseQueueWaitReason(reason) {
+  if (!reason || typeof reason !== "object" || Array.isArray(reason) || !validTransportToken(reason.kind)) {
+    return undefined;
+  }
+  return {
+    kind: reason.kind,
+    ...(validTransportToken(reason.providerId) ? { providerId: reason.providerId } : {}),
+    ...(safeShortLabel(reason.accountName) ? { accountName: reason.accountName } : {}),
+    ...(Number.isSafeInteger(reason.resetsAtMs) ? { resetsAtMs: reason.resetsAtMs } : {}),
+    ...(safeShortLabel(reason.model) ? { model: reason.model } : {}),
+    ...(typeof reason.trustRequired === "boolean" ? { trustRequired: reason.trustRequired } : {}),
+    ...(validTransportToken(reason.code) ? { code: reason.code } : {}),
+    ...(Number.isSafeInteger(reason.workingAgents) ? { workingAgents: reason.workingAgents } : {}),
+    ...(Number.isSafeInteger(reason.maxWorking) ? { maxWorking: reason.maxWorking } : {}),
+    ...(typeof reason.loadCritical === "boolean" ? { loadCritical: reason.loadCritical } : {}),
+    ...(typeof reason.memoryCritical === "boolean" ? { memoryCritical: reason.memoryCritical } : {}),
+  };
+}
+
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, alternative } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, alternative, queueId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
@@ -184,6 +207,7 @@ export function remoteRefusalDetails(profile, error) {
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
   const outboxFull = parseOutboxFull(error.details?.outboxFull);
+  const waitReason = parseQueueWaitReason(error.details?.waitReason);
   return {
     code: error.code,
     ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
@@ -213,6 +237,9 @@ export function remoteRefusalDetails(profile, error) {
     // When the usage limit a resting agent waits for resets (#3928).
     ...(Number.isSafeInteger(error.details?.limitResetsAtMs) ? { limitResetsAtMs: error.details.limitResetsAtMs } : {}),
     ...(outboxFull ? { outboxFull } : {}),
+    // Why a queued start could not launch immediately (#4858).
+    ...(validTransportToken(queueId) ? { queueId } : {}),
+    ...(waitReason ? { waitReason } : {}),
     // The profile a consent refused for another of its backend's is on through.
     ...(validTransportToken(throughProfileId) ? { throughProfileId } : {}),
   };

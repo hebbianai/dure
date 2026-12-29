@@ -70,6 +70,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod agent_start_queue;
 mod asked_folders;
 mod attach_progress;
 mod backend_dispatch_error;
@@ -109,6 +110,8 @@ pub mod fixture_executable;
 #[cfg(test)]
 pub mod fixture_files;
 #[cfg(test)]
+mod fixture_programs;
+#[cfg(test)]
 mod fixture_stream;
 mod folder_questions;
 mod gateway;
@@ -142,7 +145,7 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(all(test, unix))]
 mod managed_create_recovery_test_support;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod managed_launch;
 mod managed_launch_left;
 mod managed_provider_connection;
@@ -933,6 +936,7 @@ struct ServiceState {
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
+    start_queue: Arc<agent_start_queue::StartQueue>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -4452,7 +4456,7 @@ fn workflow_response(
     Ok(value)
 }
 
-async fn dispatch_authorized(
+pub(crate) async fn dispatch_authorized(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     request: &BackendRequest,
@@ -4708,6 +4712,9 @@ async fn dispatch_authorized(
         }
         agent_spawn_preview::suggest::OPERATION => {
             boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
+        }
+        op if agent_start_queue::takes(op) => {
+            boxed_operation(|| agent_start_queue::invoke(state, &authority, request)).await
         }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
