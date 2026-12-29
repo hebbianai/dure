@@ -507,33 +507,10 @@ impl BackendProgram {
 }
 
 #[cfg(target_os = "macos")]
-macro_rules! release {
-    ($identifier:literal) => {
-        concat!(
-            "identifier \"",
-            $identifier,
-            "\" and anchor apple generic",
-            " and certificate 1[field.1.2.840.113635.100.6.2.6]",
-            " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
-            " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
-        )
-    };
-}
+pub const RELEASE: &str = dure_code_signature::released!("dure-control-plane");
 
 #[cfg(target_os = "macos")]
-pub const RELEASE: &str = release!("dure-control-plane");
-
-/// Every release of the app has a version from 0.1 on. The program that starts
-/// sessions carries the app's identifier with a version below that.
-#[cfg(target_os = "macos")]
-macro_rules! app_version {
-    () => {
-        "info[CFBundleShortVersionString] >= \"0.1\""
-    };
-}
-
-#[cfg(target_os = "macos")]
-const DESKTOP_RELEASE: &str = concat!(release!("io.hebbian.ade"), " and ", app_version!());
+const DESKTOP_RELEASE: &str = dure_code_signature::released_app!();
 
 #[cfg(target_os = "macos")]
 pub enum BackendProgram {
@@ -825,45 +802,4 @@ fn a_bundle_without_the_command_is_not_the_app_even_where_only_root_writes() {
     assert!(!trusted());
     std::fs::create_dir_all(contents.join("Resources/resources/dure-cli")).unwrap();
     assert!(trusted());
-}
-
-/// The version part of the app's requirement, asked of bundles signed here:
-/// only a release has the rest of it.
-#[cfg(all(test, target_os = "macos"))]
-#[test]
-fn the_apps_requirement_leaves_out_a_program_with_its_identifier_and_no_release_version() {
-    use security_framework::os::macos::code_signing::SecRequirement;
-
-    DESKTOP_RELEASE.parse::<SecRequirement>().unwrap();
-    let ours: SecRequirement = concat!("identifier \"io.hebbian.ade\" and ", app_version!())
-        .parse()
-        .unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let is_the_app = |name: &str, version: &str| {
-        let app = root.path().join(name);
-        let contents = app.join("Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-        std::fs::copy("/usr/bin/true", contents.join("MacOS/Dure")).unwrap();
-        std::fs::write(
-            contents.join("Info.plist"),
-            format!(
-                "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Dure</string>\
-                 <key>CFBundleIdentifier</key><string>io.hebbian.ade</string>{version}</dict></plist>"
-            ),
-        )
-        .unwrap();
-        let signed = std::process::Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(&app)
-            .status()
-            .unwrap();
-        assert!(signed.success());
-        dure_code_signature::sealed_code_hash(&app, &ours).is_some()
-    };
-    let version =
-        |value: &str| format!("<key>CFBundleShortVersionString</key><string>{value}</string>");
-    assert!(is_the_app("Release.app", &version("0.3.96")));
-    assert!(is_the_app("Later.app", &version("1.0.0")));
-    assert!(!is_the_app("Sessions.app", &version("0.0.1")));
-    assert!(!is_the_app("Unversioned.app", ""));
 }
