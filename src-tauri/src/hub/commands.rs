@@ -1662,7 +1662,7 @@ impl HubSessionAccountReply {
                 let outside_project = reply_text(choice.outside_project);
                 let outside_project_confirm = outside_project
                     .as_ref()
-                    .and_then(|_| choice.outside_project_confirm)
+                    .and(choice.outside_project_confirm)
                     .and_then(|confirm| {
                         Some(OutsideProjectConfirm {
                             agent_id: reply_text(confirm.agent_id)?,
