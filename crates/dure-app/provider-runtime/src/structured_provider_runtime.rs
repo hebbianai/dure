@@ -185,7 +185,7 @@ pub type StructuredProviderRuntimeFuture<'a, T> =
 
 /// Who took the stop for this exact runtime generation.
 #[derive(Debug)]
-pub(crate) enum StopAuthority {
+pub enum StopAuthority {
     Host {
         build_version: String,
     },
@@ -209,7 +209,7 @@ impl StructuredStop {
         }
     }
 
-    pub(crate) fn cloud(retired: bool) -> Self {
+    pub fn cloud(retired: bool) -> Self {
         Self {
             outcome: ManagedStopOutcome::Stopped,
             // An absent registration can be closed, but cannot attest to the stop.
