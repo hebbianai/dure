@@ -15,7 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const MAX_INSTALL_METADATA_BYTES: u64 = 16 * 1024;
+const MAX_INSTALL_METADATA_BYTES: u64 = 64 * 1024;
 const MAX_INSTALL_OUTPUT_BYTES: usize = 64 * 1024;
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKEND_RECONCILE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -915,6 +915,49 @@ mod tests {
         )
         .unwrap();
         assert!(read_cli_identity(&command).is_err());
+    }
+
+    #[test]
+    fn reads_install_metadata_with_full_advertised_capability_list() {
+        let root = tempfile::tempdir().unwrap();
+        let version = "0.3.96+abc1234567890def";
+        let install_root = root.path().join("versions").join(version);
+        let bin = install_root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let command = bin.join("dure.mjs");
+        fs::write(&command, "#!/usr/bin/env node\n").unwrap();
+        let limit = dure_app_protocol::MAX_ADVERTISED_BACKEND_CAPABILITIES_V1;
+        let capabilities: Vec<String> = (0..limit)
+            .map(|index| {
+                format!("agent_runtime.capability_limit_check.long_feature_name_{index:0>4}.v1")
+            })
+            .collect();
+        let payload = serde_json::to_string_pretty(&serde_json::json!({
+            "schemaVersion": 3,
+            "buildId": version,
+            "packageVersion": "0.3.96",
+            "sourceDigest": "a".repeat(64),
+            "command": command.to_string_lossy(),
+            "controlPlaneCommand": install_root.join("bin/dure-control-plane").to_string_lossy(),
+            "compatibilityCommands": [],
+            "bundle": {
+                "schemaVersion": 2,
+                "artifactDigest": "b".repeat(64),
+                "controlPlane": {
+                    "apiVersion": "dure.control_plane/v1",
+                    "kind": "dure.control_plane.identity",
+                    "capabilities": capabilities,
+                },
+            },
+        }))
+        .unwrap();
+        assert!(
+            payload.len() > 16 * 1024,
+            "fixture must exceed the legacy 16 KiB limit so future limit raises are caught"
+        );
+        fs::write(install_root.join("install.json"), format!("{payload}\n")).unwrap();
+
+        assert_eq!(read_cli_identity(&command).unwrap().version, version);
     }
 
     #[cfg(unix)]

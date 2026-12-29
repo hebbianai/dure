@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 } from "../cli/lib/backend-capabilities.mjs";
+import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
+import { BACKEND_TRANSPORT_API_VERSION, performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
 import { clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "../cli/lib/client-project-backend.mjs";
+import { localEndpoint } from "./lib/dure-cli-local-backend-fixture.mjs";
 
 /** The guidance with no Host links unless a test gives some, so nothing
  * reads the Dure home of whoever runs the tests. */
@@ -17,7 +21,7 @@ describe("client project backend guidance", () => {
     const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, project: { id: "operations" }, root: "/work/operations" } }));
     const result = await guidance(registration, { environment: { DURE_BACKEND_PROFILE: "remote" }, loadProfiles, requestBackend });
     expect(result).toEqual({ state: "registered", backendProfileId: "local", executionHost: "local", projectId: "operations", root: "/work/operations", registration: "existing", scheduleArguments: ["--project", "operations", "--backend", "local"] });
-    expect(requestBackend).toHaveBeenCalledExactlyOnceWith(local, { operation: "projects.resolve", requiredCapabilities: ["projects.resolve"], body: { schemaVersion: 1, path: registration.project.path } }, { deadlineMs: 2500, maxResponseBytes: 16384, resolveSshReferences: expect.any(Function) });
+    expect(requestBackend).toHaveBeenCalledExactlyOnceWith(local, { operation: "projects.resolve", requiredCapabilities: ["projects.resolve"], body: { schemaVersion: 1, path: registration.project.path } }, { deadlineMs: 2500, resolveSshReferences: expect.any(Function) });
     expect(formatClientProjectBackendGuidance(result)).toContain("--project operations --backend local");
   });
 
@@ -307,6 +311,83 @@ describe("client project backend guidance", () => {
       });
       expect(noProfile).toMatchObject({ state: "unavailable", registration: "failed", reason: "backend_profiles_config_unavailable" });
       expect(requestBackend).not.toHaveBeenCalled();
+    });
+
+    it("reads projects.resolve and projects.register responses carrying a full advertised capability list", async () => {
+      const capabilities = [
+        "projects.resolve",
+        "projects.register",
+        ...Array.from(
+          { length: MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 - 2 },
+          (_, index) => `agent_runtime.capability_limit_check.long_feature_name_${String(index).padStart(4, "0")}.v1`,
+        ),
+      ];
+      const profile = parseBackendProfiles(JSON.stringify({
+        schemaVersion: 1,
+        kind: "dure.backend_profiles",
+        profiles: [{
+          id: "local",
+          default: true,
+          transport: { kind: "local", endpoint: localEndpoint(join(tmpdir(), "dure-project-cap-limit.sock")) },
+          auth: { kind: "peer" },
+          trust: { kind: "local_peer" },
+          expected: {
+            backendId: "local-backend",
+            generation: "generation-local-1",
+            protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 3 } },
+            capabilities,
+          },
+          deadlineMs: 2500,
+        }],
+      })).profiles[0];
+
+      let registeredId = null;
+      const operations = [];
+      const localExchange = async (_endpoint, input, { maxResponseBytes }) => {
+        const request = JSON.parse(input.toString("utf8"));
+        operations.push(request.operation);
+        let result;
+        if (request.operation === "projects.register") {
+          registeredId = request.body.projectId;
+          result = { schemaVersion: 1, project: { id: registeredId } };
+        } else {
+          result = registeredId
+            ? { schemaVersion: 1, project: { id: registeredId }, root: registration.project.path }
+            : { schemaVersion: 1, project: null, root: null };
+        }
+        const stdout = Buffer.from(`${JSON.stringify({
+          schemaVersion: 1,
+          apiVersion: BACKEND_TRANSPORT_API_VERSION,
+          kind: "dure.backend.response",
+          requestId: request.requestId,
+          backend: {
+            id: profile.expected.backendId,
+            generation: profile.expected.generation,
+            protocol: { major: 1, minor: 1 },
+            capabilities,
+            observedAtMs: 900,
+          },
+          result,
+        })}\n`, "utf8");
+        expect(stdout.length).toBeGreaterThan(16 * 1024);
+        if (stdout.length > maxResponseBytes) return { kind: "output_limit", stdout: Buffer.alloc(0) };
+        return { kind: "ok", stdout };
+      };
+
+      const result = await guidance(registration, {
+        loadProfiles: () => ({ profiles: [profile] }),
+        requestBackend: (selected, operation, options) =>
+          performBackendProfileRequest(selected, operation, { ...options, localExchange, now: () => 1_000 }),
+        registerBackend: true,
+      });
+      expect(operations).toEqual(["projects.resolve", "projects.register", "projects.resolve"]);
+      expect(result).toMatchObject({
+        state: "registered",
+        backendProfileId: "local",
+        projectId: registeredId,
+        root: registration.project.path,
+        registration: "created",
+      });
     });
   });
 });
