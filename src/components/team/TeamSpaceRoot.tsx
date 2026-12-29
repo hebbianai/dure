@@ -85,7 +85,7 @@ export function useTeamSpace(): TeamSpaceStatus | undefined {
  * sidebar and main area together. Where the switch is offered and off, only
  * this device's own list of its workspaces, for Settings. Whenever this
  * computer's backend hosts a founded personal workspace, its client sits
- * beside that one (#2651) for unread counts, alerts, and shared read marks. */
+ * beside that one (#2651) for unread counts and shared read marks. */
 export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	const space = useSyncExternalStore(teamSpace.subscribe, teamSpace.getSnapshot);
 	useEffect(() => teamSpace.start(), []);

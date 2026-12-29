@@ -100,7 +100,7 @@ export function createPersonalSpaceSource(
 		if (workspace !== undefined) return;
 		settled = false;
 		wait = ASK_AGAIN_MS;
-		look();
+		void poll();
 	};
 
 	return {
@@ -118,6 +118,7 @@ export function createPersonalSpaceSource(
 				stop = () => {
 					newest += 1;
 					reading = false;
+					wait = ASK_AGAIN_MS;
 					window.removeEventListener("focus", ask);
 					stopUp();
 					clearTimer();

@@ -544,7 +544,8 @@ struct StatusSaid {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PersonalSaid {
-    on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     organization_id: Option<OrgId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1085,6 +1086,19 @@ mod tests {
         assert_eq!(
             told(json!({ "on": false, "features": features, "unavailable": "run this: rm" })),
             json!({ "on": false, "features": features, "unavailable": true })
+        );
+        // A future backend that drops the retired `on` switch still reads cleanly.
+        assert_eq!(
+            told(json!({ "organizationId": "org-1", "person": "prn-1", "features": features })),
+            json!({ "organizationId": "org-1", "person": "prn-1", "features": features })
+        );
+        assert_eq!(
+            heard(
+                PersonalOperation::Status,
+                &json!({ "schemaVersion": 1, "personal": { "on": "yes", "features": features } }),
+                &reader
+            ),
+            Err(TeamError::host_error())
         );
     }
 
