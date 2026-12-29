@@ -142,6 +142,18 @@ async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire(
         assert_eq!(missing.disposition, BackendFailureDispositionV1::Terminal);
         assert_eq!(missing.code, code);
     }
+    // One that already says in words what to do keeps its code beside them.
+    let worded = BackendDispatchError::terminal("backend_project_root_writable_by_others")
+        .with_message("Choose the folder in the window.");
+    // What a schedule records of it, and of one that names its reason.
+    let coded = worded.clone().into_coded();
+    assert_eq!(coded, "backend_project_root_writable_by_others");
+    let reason = "agent_spawn_provider_preflight_failed:model_selection_unsupported";
+    assert_eq!(BackendDispatchError::from(reason).into_coded(), reason);
+    let worded = backend_error_body(agent_spawn_preview_failure(&state, &body, worded).await);
+    assert_eq!(worded["code"], "backend_project_root_writable_by_others");
+    assert_eq!(worded["message"], "Choose the folder in the window.");
+    assert_eq!(worded["details"]["disposition"], "terminal");
 }
 
 #[tokio::test]

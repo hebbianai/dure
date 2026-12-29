@@ -1223,6 +1223,21 @@ impl BackendDispatchError {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
     }
 
+    /// Whether its message is a sentence for the person. Any other begins with
+    /// the code, and may name the reason behind it.
+    fn is_worded(&self) -> bool {
+        !self.message.starts_with(&self.code)
+    }
+
+    /// Its code, with the reason where the message names one.
+    fn into_coded(self) -> String {
+        if self.is_worded() {
+            self.code
+        } else {
+            self.message
+        }
+    }
+
     fn with_message(mut self, message: &str) -> Self {
         self.message = message.into();
         self
@@ -2423,8 +2438,8 @@ async fn agent_spawn_preview_failure(
     body: &Value,
     error: BackendDispatchError,
 ) -> BackendDispatchError {
-    // A structured refusal already has its wire code, guidance and disposition.
-    if error.details.is_some() {
+    // A refusal with details or words of its own has its wire code already.
+    if error.details.is_some() || error.is_worded() {
         return error;
     }
     let code = error.message;
