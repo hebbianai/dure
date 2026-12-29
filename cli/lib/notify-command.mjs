@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { missingOptionValue } from "./option-value.mjs";
 import { classifyMessageArgs, misplacedMessageOption } from "./message-arguments.mjs";
 import { requestAppControl } from "./app-control-client.mjs";
 import { BACKEND_ADMISSION_REFUSALS, requestPastAdmission } from "./backend-admission.mjs";
@@ -523,6 +524,11 @@ export async function runNotifyCommand(args, {
   try {
     ({ values, positionals } = parseArgs({ args, allowPositionals: true, options: NOTIFY_OPTIONS }));
   } catch (error) {
+    const last = args.at(-1);
+    if (error.code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" && options[last] === 1) {
+      stderr(missingOptionValue(last) + "\n");
+      return 2;
+    }
     const to = error.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" && error.message.startsWith("Unknown option '--to'");
     stderr(to ? `${NO_TO}\n` : `${error.message}\n\n${NOTIFY_FORMS}\n`);
     return 2;

@@ -2311,11 +2311,21 @@ impl TerminalReplay {
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }
-        if let Some(projection) = self.settle_unreported_end(now)? {
+        // Identity can arrive after the program first reports its work.
+        if let Some(started) = self.follow_program_work(now)? {
+            return Ok(Some(started));
+        }
+        let controller_rest = self.controller_rest(now);
+        if let Some(projection) = self.settle_unreported_end(now, controller_rest)? {
             return Ok(Some(projection));
         }
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
+        }
+        // A confirmed turn keeps its lease through silence, retries and
+        // the settling interval, even when rest first arrives after expiry.
+        if controller_rest.is_some() {
+            return Ok(None);
         }
         let Some(deadline) = self.working_deadline.filter(|due| now >= due.expires_at) else {
             return Ok(None);

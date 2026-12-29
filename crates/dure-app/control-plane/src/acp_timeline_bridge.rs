@@ -95,7 +95,9 @@ struct State {
     /// The agent's ID of the newest message it wrote.
     message: Option<String>,
     /// The messages that joined the active turn since: the agent reads them
-    /// before it writes the next one, and a Stop drops those it hasn't read.
+    /// before it writes the next one. Those a Stop cuts off it keeps, and
+    /// reads with the next turn, whenever that comes (agy 1.6.4). A Stop still
+    /// names them, so that a notice of Dure's among them starts that turn.
     joined: Vec<AgentClientMessageIdV1>,
     pending: BTreeMap<String, Pending>,
 }

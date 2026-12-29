@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./option-value.mjs";
 import { execFile, spawn } from "./program-launch.mjs";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -49,9 +50,11 @@ export function parseGithubShare(args) {
   let destination, repository, port;
   for (let i = 1; i < args.length; i += 1) {
     const arg = args[i];
+    if (arg === "--repo" && i + 1 === args.length) throw new GithubReadError("--repo needs [HOST/]OWNER/REPO.");
     if (arg === "--repo" && repository === undefined) repository = githubReadRepository(args[++i]);
     else if (arg === "--port" && port === undefined) {
       const value = args[++i];
+      if (value === undefined) throw new GithubReadError(missingOptionValue("--port"));
       if (!/^[1-9][0-9]*$/.test(value) || Number(value) > 65535)
         throw new GithubReadError("Invalid SSH port.");
       port = Number(value);

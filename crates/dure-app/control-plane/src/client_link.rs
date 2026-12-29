@@ -102,7 +102,7 @@ mod relay;
 pub(crate) mod servers;
 pub(crate) use budget::Rates;
 #[cfg(test)]
-pub(crate) use budget::{Budgets, Rate, RelayRecipients};
+pub(crate) use budget::{Budgets, Rate};
 pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]

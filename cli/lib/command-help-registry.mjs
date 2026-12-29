@@ -9,6 +9,7 @@ import { ORCH_COMMANDS } from "./orchestration-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 import { PROJECTS_COMMANDS } from "./projects-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./provider-defaults-commands-help.mjs";
+import { RUNS_COMMANDS } from "./runs-commands-help.mjs";
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
 import { SESSIONS_COMMANDS } from "./sessions-commands-help.mjs";
 import { SKILLS_COMMANDS } from "./skills-commands-help.mjs";
@@ -24,6 +25,7 @@ const HELP_GROUPS = Object.freeze({
   orch: ORCH_COMMANDS,
   spaces: SPACES_COMMANDS,
   sessions: SESSIONS_COMMANDS,
+  runs: RUNS_COMMANDS,
   skills: SKILLS_COMMANDS,
   "provider-defaults": PROVIDER_DEFAULTS_COMMANDS,
   integration: INTEGRATION_COMMANDS,

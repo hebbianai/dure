@@ -5,13 +5,14 @@
 //
 // A group is `{ command, title, rows, notes }`: `command` is what it is run as. Each row is one form of a
 // subcommand: `name`, its `usage` lines (a continuation starts with spaces)
-// and its `summary` lines; `unlisted` leaves it out of the group's listing.
+// and its optional `summary` lines; `unlisted` leaves it out of the group's listing.
 // A subcommand with two forms has two rows of the same name. Each note is a
 // paragraph `about` the subcommands it explains, or the whole group; groups
 // that share a note list the same object, and a parent's help shows it once.
 // A group may hold `groups`, child groups by the word that runs each, as
 // `dure client` holds `pane`: its help lists theirs, and a word naming one
-// asks that one.
+// asks that one. A group without a title starts at Usage. Its optional
+// footer ends each subcommand's help.
 
 /** The column a row's description starts at, as `dure --help` lays it out. */
 const DESCRIPTION_COLUMN = 38;
@@ -24,8 +25,9 @@ const isHelpFlag = (word) => word === "-h" || word === "--help";
 export function formatCommandRows(rows) {
   const indent = " ".repeat(DESCRIPTION_COLUMN);
   return rows
-    .flatMap(({ usage, summary: [first, ...more] }) => {
+    .flatMap(({ usage, summary: [first, ...more] = [] }) => {
       const lines = usage.map((line) => `  ${line}`);
+      if (first === undefined) return lines;
       const last = lines.pop();
       const beside = last.length + 2 <= DESCRIPTION_COLUMN;
       return [
@@ -72,7 +74,7 @@ function withNotes(text, notes) {
 /** Help over several groups, as their parent command's: `title`, every
  * group's listed rows, then the notes about them, each note once. */
 function formatGroupsHelp(title, groups) {
-  const usage = `${title}\n\nUsage:\n${formatCommandRows(groups.flatMap(listedRows))}`;
+  const usage = `${title ? title + "\n\n" : ""}Usage:\n${formatCommandRows(groups.flatMap(listedRows))}`;
   const notes = groups.flatMap((group) => {
     const rows = listedRows(group);
     return notesAbout(group, (name) => rows.some((row) => row.name === name));
@@ -99,7 +101,8 @@ export const formatGroupHelp = (group) =>
 /** `dure <group> <name> --help`: the subcommand's rows and the notes about it. */
 export function formatSubcommandHelp(group, name) {
   const usage = `Usage:\n${formatCommandRows(group.rows.filter((row) => row.name === name))}`;
-  return withNotes(usage, notesAbout(group, (about) => about === name));
+  const help = withNotes(usage, notesAbout(group, (about) => about === name));
+  return group.footer ? `${help}\n\n${group.footer}` : help;
 }
 
 /** The help that `args`, the words after the group's command, ask for: the

@@ -23,7 +23,7 @@ fn assert_schema_four_upgrade(source_build: &str) {
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     copy_fixture_executable(&hmux, root.join("hmux-runtime"));
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    dure_private_files::create_private_directory(&root.join("hmux-discovery")).unwrap();
     fs::set_permissions(
         root.join("hmux-discovery"),
         fs::Permissions::from_mode(0o700),

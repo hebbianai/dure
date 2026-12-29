@@ -2133,6 +2133,7 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
         AgentRuntimeAttention::Error => return Some(ChildOutcomeV1::Error),
         AgentRuntimeAttention::None => {}
     }
+    // Tell the parent the answer is finished even if unreported background commands still run.
     (inspection.is_agent_quiescent() && inspection.turn_completed_count().unwrap_or(0) > 0)
         .then_some(ChildOutcomeV1::TurnCompleted)
 }
@@ -2675,7 +2676,16 @@ mod tests {
     use serde_json::json;
 
     fn inspection(lifecycle: &str, runtime: serde_json::Value) -> HmuxSessionInspection {
+        inspection_with_capabilities(lifecycle, runtime, &[])
+    }
+
+    fn inspection_with_capabilities(
+        lifecycle: &str,
+        runtime: serde_json::Value,
+        capabilities: &[&str],
+    ) -> HmuxSessionInspection {
         serde_json::from_value(json!({
+            "capabilities": capabilities,
             "schema_version": 1,
             "session_id": "child-session",
             "workspace_id": "child-workspace",
@@ -2749,6 +2759,122 @@ mod tests {
             "attention_id": if attention == "none" { None } else { Some("attention-1") },
             "background_work": false,
         })
+    }
+
+    #[test]
+    fn current_program_work_vetoes_a_stop_beside_a_provider_report() {
+        let mut state = runtime("waiting", "none", "1");
+        state["source"] = json!("provider_event");
+        state["program_status"] = json!({"app": "goose", "state": "working"});
+        let mut host = inspection("ready", state);
+        assert!(host.is_stop_boundary());
+        host.provider_id = "goose".into();
+        assert!(!host.is_stop_boundary());
+    }
+
+    #[test]
+    fn program_turns_reach_a_parent_without_proving_a_fresh_restart_safe() {
+        for source in ["controller_input", "process_lifecycle"] {
+            for (status, count, attention, outcome) in [
+                ("idle", "0", "none", None),
+                ("done", "1", "none", Some(ChildOutcomeV1::TurnCompleted)),
+                ("error", "0", "error", Some(ChildOutcomeV1::Error)),
+            ] {
+                let mut state = runtime("waiting", attention, count);
+                state["source"] = json!(source);
+                state["program_status"] = json!({"app": "goose", "state": status});
+                let mut host = inspection("ready", state);
+                host.provider_id = "goose".into();
+                assert_eq!(classify(&host), outcome);
+                assert!(!host.provider_reported());
+                assert!(host.fresh_start_refusal().is_some());
+                let quiet = attention == "none";
+                assert_eq!(host.is_stop_boundary(), quiet, "{source} {status}");
+                assert_eq!(host.is_agent_at_rest(), quiet);
+                assert!(
+                    host.agent_runtime_state
+                        .as_ref()
+                        .unwrap()
+                        .may_be_at_rest("terminal")
+                );
+                assert_eq!(host.managed_stop_quiescence_fence().is_ok(), quiet);
+                assert_eq!(stops::idle_stop(&host).is_some(), status == "done");
+                assert_eq!(host.settled_untyped_error(), !quiet);
+            }
+        }
+    }
+
+    #[test]
+    fn program_status_only_vetoes_stops_during_the_providers_own_work() {
+        use hmux_session_protocol::{
+            MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY as SCHEDULED,
+            MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY as ERROR,
+        };
+
+        fn allowed(host: &HmuxSessionInspection) -> [bool; 6] {
+            [
+                host.managed_stop_quiescence_fence().is_ok(),
+                host.is_agent_at_rest(),
+                host.is_settled_with_background_work(),
+                host.managed_stop_scheduled_work_fence().is_ok(),
+                stops::idle_stop(host).is_some(),
+                !crate::schedule_runtime::cleanup::terminal_busy(host),
+            ]
+        }
+
+        let providers = [
+            ("goose", "goose"),
+            ("hermes", "hermes"),
+            ("kimi", "kimi-code"),
+            ("oh-my-pi", "omp"),
+            ("copilot", "copilot"),
+            ("codex", "goose"),
+        ];
+        let reports = [
+            None,
+            Some("idle"),
+            Some("done"),
+            Some("error"),
+            Some("working"),
+        ];
+        for count in ["0", "1"] {
+            // Base decisions in the order of allowed(), on a Host with both capabilities.
+            let quiet = [true, true, false, false, count == "1", true];
+            let error = [true, false, false, false, false, true];
+            let background = [false, false, true, false, false, false];
+            let scheduled = [false, true, true, true, false, false];
+            for (activity, attention, busy, scheduled_only, base) in [
+                ("waiting", "none", false, false, quiet),
+                ("waiting", "error", false, false, error),
+                ("working", "none", false, false, [false; 6]),
+                ("working", "none", true, false, background),
+                ("working", "none", true, true, scheduled),
+            ] {
+                let mut state = runtime(activity, attention, count);
+                state["background_work"] = json!(busy);
+                state["scheduled_only"] = json!(scheduled_only);
+                for source in ["controller_input", "process_lifecycle", "provider_event"] {
+                    state["source"] = json!(source);
+                    for (provider, app) in providers {
+                        for status in reports {
+                            state["program_status"] =
+                                json!(status.map(|s| json!({"app": app, "state": s})));
+                            let mut host = inspection_with_capabilities(
+                                "ready",
+                                state.clone(),
+                                &[SCHEDULED, ERROR],
+                            );
+                            host.provider_id = provider.into();
+                            let veto = provider != "codex" && status == Some("working");
+                            let expected = base.map(|admitted| admitted && !veto);
+                            assert_eq!(host.program_prevents_stop(), veto, "{provider} {state}");
+                            assert_eq!(host.is_stop_boundary(), expected[0], "{provider} {state}");
+                            assert_eq!(allowed(&host), expected, "{provider} {state}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
