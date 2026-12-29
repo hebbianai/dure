@@ -56,6 +56,7 @@ mod agent_spawn_preview;
 mod agent_spawn_worktree;
 mod agent_start;
 mod agent_turn_model;
+mod agent_unfinished;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
@@ -950,6 +951,7 @@ struct ServiceState {
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
     agent_mutes: Arc<agent_mute::AgentMutes>,
+    agent_unfinished: Arc<agent_unfinished::AgentUnfinished>,
     /// Starts that wait for the person to trust their folder.
     folder_questions: folder_questions::FolderQuestions,
     /// The client outbox's wake signal, read slots and waiting reads.
@@ -4619,6 +4621,12 @@ pub(crate) async fn dispatch_authorized(
         agent_mute::SET_OPERATION => {
             boxed_operation(|| agent_mute::set(state, &request.body)).await
         }
+        agent_unfinished::LIST_OPERATION => {
+            boxed_operation(|| agent_unfinished::list(state, &request.body)).await
+        }
+        agent_unfinished::DISMISS_OPERATION => {
+            boxed_operation(|| agent_unfinished::dismiss(state, &request.body)).await
+        }
         agent_name::SET_OPERATION => {
             boxed_operation(|| agent_name::set(state, &request.body)).await
         }
@@ -5442,6 +5450,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         }
         if request.operation == agent_mute::SUBSCRIBE_OPERATION {
             return agent_mute::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_unfinished::SUBSCRIBE_OPERATION {
+            return agent_unfinished::handle_subscription(state, reader, request).await;
         }
         if request.operation == folder_questions::SUBSCRIBE {
             let required = &request.expected.required_capabilities;
