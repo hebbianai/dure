@@ -1085,6 +1085,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.status.deliveryDisabled": "A permissão de entrega de notificações está desativada.",
 	"settings.macosPerms.fullDisk.label": "Acesso total ao disco",
 	"settings.macosPerms.accessibility.label": "Acessibilidade",
+	"settings.macosPerms.accessibility.v27.label": "Controle do Dispositivo e Acesso a Dados",
+	"settings.macosPerms.accessibility.v273.label": "Ignorar Proteção do Sistema e dos Apps",
 	"settings.privacy.credentials.desc": "Os logins dos provedores permanecem no diretório de contas deste dispositivo e nunca saem do app. Você pode ver o local em Locais de dados.",
 	"settings.agentTooling.actionRequiredAria": "Ferramentas de agente que exigem ação",
 	"settings.shortcuts.cmd.termLineEnd": "Fim da linha (^E)",

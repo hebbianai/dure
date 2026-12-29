@@ -1084,6 +1084,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.status.deliveryDisabled": "通知の配信権限がオフです。",
 	"settings.macosPerms.fullDisk.label": "フルディスクアクセス",
 	"settings.macosPerms.accessibility.label": "アクセシビリティ",
+	"settings.macosPerms.accessibility.v27.label": "デバイスの制御とデータへのアクセス",
+	"settings.macosPerms.accessibility.v273.label": "システムとアプリの保護を無視",
 	"settings.privacy.credentials.desc": "プロバイダーのログインはこの端末のアカウントディレクトリに残り、アプリの外には出ません。場所は「データの場所」で確認できます。",
 	"settings.agentTooling.actionRequiredAria": "対応が必要なエージェントツール",
 	"settings.shortcuts.cmd.termLineEnd": "行末へ (^E)",
