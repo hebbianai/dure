@@ -137,7 +137,7 @@ impl ProviderLoginObservationV1 {
     /// ahead. A window short of its limit (Claude also reports a passing
     /// capacity throttle as a rate limit) or a reset already passed says
     /// nothing.
-    pub(crate) fn used_up_until(&self, observed_at_ms: i64) -> Option<i64> {
+    pub fn used_up_until(&self, observed_at_ms: i64) -> Option<i64> {
         self.usage
             .limiting_window()
             .filter(|window| window.used_percent >= 100.0)?
@@ -147,7 +147,7 @@ impl ProviderLoginObservationV1 {
 
     /// When a login whose windows are used up can be used again: the last of
     /// their resets, while it is ahead. None where one says no reset.
-    pub(crate) fn opens_at_ms(&self, now_ms: i64) -> Option<i64> {
+    pub fn opens_at_ms(&self, now_ms: i64) -> Option<i64> {
         self.used_up_until(now_ms)?;
         let full = [self.usage.five_hour, self.usage.weekly]
             .into_iter()
