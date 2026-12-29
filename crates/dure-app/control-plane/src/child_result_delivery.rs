@@ -1264,7 +1264,7 @@ async fn deliver_outcome(
                     &context,
                     &mut [delivery],
                     now,
-                    false,
+                    true,
                 )
                 .await?;
             } else {

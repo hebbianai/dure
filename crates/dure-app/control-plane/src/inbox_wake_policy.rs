@@ -92,6 +92,14 @@ pub(crate) async fn invoke(
                     has_inbox: true,
                     ..
                 })) => {}
+                Some(agent_inbox::AgentInbox::Conversation(_)) => {
+                    return Err(
+                        BackendDispatchError::terminal("agent_runtime_wake_without_inbox")
+                            .with_message(
+                                "--batch needs a durable inbox and this agent uses Chat.",
+                            ),
+                    );
+                }
                 _ => return Err(BackendDispatchError::terminal(
                     "agent_runtime_wake_without_inbox",
                 )
@@ -223,7 +231,7 @@ pub(super) async fn describe(state: &ServiceState, receipt: &mut Value) {
     let Ok(target) = serde_json::from_value::<InteractionTarget>(value.clone()) else {
         return;
     };
-    if let Some((_, ms)) = batch_for_target(state, &target).await {
+    if let Some((_, _, ms)) = batch_for_target(state, &target).await {
         receipt["batchMs"] = json!(ms);
     }
 }
@@ -231,7 +239,7 @@ pub(super) async fn describe(state: &ServiceState, receipt: &mut Value) {
 async fn batch_for_target(
     state: &ServiceState,
     target: &InteractionTarget,
-) -> Option<(WorkflowSessionGenerationV1, i64)> {
+) -> Option<(WorkflowSessionGenerationV1, AgentIdV1, i64)> {
     let task = TaskIdV1::new(target.task_id.as_str()).ok()?;
     let dispatch = DispatchIdV1::new(target.dispatch_id.as_str()).ok()?;
     let generation = i64::try_from(target.generation.get()).ok()?;
@@ -247,31 +255,48 @@ async fn batch_for_target(
     )
     .await?;
     let ms = state.store.wake_batch(&agent).await.ok()??;
-    Some((session, ms))
+    Some((session, agent, ms))
 }
 
 /// A Decision can address a coordinator (no terminal endpoint) or the
 /// worker itself. Only a delivery bound to the exact worker may wake it.
+/// Because the decision or answer is already committed in SQLite, wake
+/// errors are best-effort and never fail the committed RPC.
 pub(super) async fn wake_decision(
     state: &ServiceState,
     target: &InteractionTarget,
     deliveries: &mut [agent_orchestration::contract::DeliveryReceipt],
     at: i64,
-) -> Result<(), BackendDispatchError> {
+) {
     if deliveries
         .iter()
         .all(|delivery| delivery.endpoint.is_none())
     {
-        return Ok(());
+        return;
     }
-    if let Some((session, _)) = batch_for_target(state, target).await {
-        let context = exact_orchestration_context(state, &session).await?;
-        if context.target == *target {
-            interaction_wake::wake_exact_session_delivery(
-                state, &session, &context, deliveries, at, true,
-            )
-            .await?;
+    let Some((mut session, agent, _)) = batch_for_target(state, target).await else {
+        return;
+    };
+    if let Some(rest) = rests_for_a_message(state, &agent).await
+        && rest.session == session
+    {
+        let _ = crate::agent_runtime_transition_apply::deferred::wake_for_kept_message(
+            state,
+            &agent,
+            dure_app::AgentStartCauseV1::Message,
+        )
+        .await;
+        if let Some((fresh, _, _)) = batch_for_target(state, target).await {
+            session = fresh;
         }
     }
-    Ok(())
+    let Ok(context) = exact_orchestration_context(state, &session).await else {
+        return;
+    };
+    if context.target == *target {
+        let _ = interaction_wake::wake_exact_session_delivery(
+            state, &session, &context, deliveries, at, true,
+        )
+        .await;
+    }
 }

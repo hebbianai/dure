@@ -557,7 +557,12 @@ async fn terminal_digest(deleted: bool) -> Seen {
         };
         withdraw_all(&state, &agent, &ids, true).await.unwrap();
     }
-    crate::interaction_wake::retry_queued_wakes(&state, now + 60_005, &mut HashMap::new()).await;
+    crate::interaction_wake::retry_queued_wakes(
+        &state,
+        now + 60_005,
+        &mut std::collections::HashMap::new(),
+    )
+    .await;
     let mut given: Vec<(&'static str, String)> = deliverer
         .requests()
         .into_iter()

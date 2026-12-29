@@ -156,7 +156,7 @@ pub(crate) async fn invoke_orchestration(
                     &mut receipt.deliveries,
                     at,
                 )
-                .await?;
+                .await;
             }
             serde_json::to_value(receipt)
                 .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
@@ -211,7 +211,7 @@ pub(crate) async fn invoke_orchestration(
                 &mut receipt.deliveries,
                 at,
             )
-            .await?;
+            .await;
             serde_json::to_value(receipt)
                 .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
         }

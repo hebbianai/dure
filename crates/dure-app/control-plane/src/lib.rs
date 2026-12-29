@@ -5543,11 +5543,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                             request.operation == storage_api::CONVERSATIONS_REMOVE_OPERATION;
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
-                                || request.operation == inbox_wake_policy::PUT
                                 || remove_conversations
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
+                                        || request.operation == inbox_wake_policy::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });

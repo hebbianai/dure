@@ -22,7 +22,7 @@ const WAKE_WAITS = {
 };
 // Wakes another wake carries: a newer copy's, or an earlier unread wake's,
 // whose inbox read returns the message too. Nothing at the prompt holds them.
-const CARRIED_BY_ANOTHER_WAKE = new Set(["superseded_by_repeat", "superseded_by_replacement", "earlier_wake_unread"]);
+const CARRIED_BY_ANOTHER_WAKE = new Set(["superseded_by_repeat", "superseded_by_replacement", "earlier_wake_unread", "withdrawn"]);
 const NOT_READY =
   "The target's prompt was not taking input, so no wake prompt was written yet: a turn was running, a question, an approval or a dialog was open, or what a person's Enter opened there (such as a /model list) may still have been on screen, or the agent has not shown since it started that its prompt is ready. Dure retries the wake for up to 24 hours. A provider that takes input during a turn, such as Claude Code, gets it at its next step once nothing is open; any other once it is idle or a person interrupts its turn with Esc. The message stays in the inbox.";
 

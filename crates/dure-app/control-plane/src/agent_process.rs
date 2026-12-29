@@ -304,6 +304,12 @@ pub(crate) async fn checked_caller(
     .await
     .map_err(|_| "processes_unreadable")??;
     let Some((agent, host)) = identified else {
+        // Also deny any caller descending from a live Hmux session that is not
+        // in StartedHosts (e.g., an imported/standalone session or one surviving
+        // an ungraceful backend restart), so it can never pose as the person.
+        if is_any_live_agent_descendant(state, &peer.0).await? {
+            return Err("not_the_agent");
+        }
         return Ok(None);
     };
     if session_root(state, &agent).await? != host {
