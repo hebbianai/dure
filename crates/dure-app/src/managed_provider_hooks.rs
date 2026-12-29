@@ -539,7 +539,8 @@ const CLINE_LOOKUP: &str = r#"read_help history
         ''|*[!A-Za-z0-9_-]*) ;;
         *)
           record="${HOME:-}/.cline/data/sessions/$argument/$argument.messages.json"
-          if [ -n "${HOME:-}" ] && [ -z "${CLINE_CONFIG_DIR:-}${CLINE_DATA_DIR:-}${CLINE_SANDBOX:-}" ] &&
+          if [ -n "${HOME:-}" ] && [ -z "${CLINE_DIR:-}${CLINE_CONFIG_DIR:-}${CLINE_SANDBOX:-}" ] &&
+             [ -z "${CLINE_DATA_DIR:-}${CLINE_SESSION_DATA_DIR:-}" ] &&
              [ -f "$record" ] && [ -r "$record" ] && [ -s "$record" ]; then
             break
           fi

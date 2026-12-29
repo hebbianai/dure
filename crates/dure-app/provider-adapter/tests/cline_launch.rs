@@ -10,7 +10,8 @@ use std::{path::Path, process::Command};
 mod fixture_executable;
 
 fn cline_launch(
-    export: &str,
+    export: bool,
+    custom_store: bool,
     conversation: NativeProviderConversationReference<'_>,
     prompt: Option<&str>,
 ) -> std::process::Output {
@@ -60,7 +61,15 @@ printf '%s\n' "$@"
         .args(["-c", script, "launcher"])
         .current_dir(root.path())
         .env("HOME", root.path())
-        .env("EXPORT", export)
+        .env("EXPORT", if export { "yes" } else { "no" })
+        .env_remove("CLINE_DIR")
+        .env_remove("CLINE_DATA_DIR")
+        .env_remove("CLINE_CONFIG_DIR")
+        .env_remove("CLINE_SANDBOX")
+        .env(
+            "CLINE_SESSION_DATA_DIR",
+            if custom_store { "another-store" } else { "" },
+        )
         .arg(&cli)
         .args(plan.arguments)
         .output()
@@ -73,14 +82,14 @@ use NativeProviderConversationReference::{Exact, Fresh};
 
 #[test]
 fn cline_without_history_export_starts_as_before() {
-    let old = cline_launch("no", Exact("1798498227582_saved"), None);
+    let old = cline_launch(false, false, Exact("1798498227582_saved"), None);
     assert!(old.status.success());
     assert!(old.stdout.ends_with(b"--id\n1798498227582_saved\n"));
 }
 
 #[test]
 fn cline_never_opens_the_editor_for_a_missing_session() {
-    let missing = cline_launch("yes", Exact("1798498227582_other"), None);
+    let missing = cline_launch(true, false, Exact("1798498227582_other"), None);
     assert!(!missing.status.success());
     assert!(missing.stdout.is_empty());
     assert_eq!(
@@ -91,16 +100,23 @@ fn cline_never_opens_the_editor_for_a_missing_session() {
 
 #[test]
 fn cline_checks_saved_messages_only_when_resuming() {
-    let large = cline_launch("yes", Exact("1798498227582_large"), None);
+    let large = cline_launch(true, false, Exact("1798498227582_large"), None);
     assert!(
         large.status.success(),
         "a local record needs no HTML export"
     );
-    let saved = cline_launch("yes", Exact("1798498227582_saved"), None);
+    let saved = cline_launch(true, false, Exact("1798498227582_saved"), None);
     assert!(saved.status.success());
     assert_eq!(saved.stdout, b"--tui\n--id\n1798498227582_saved\n");
-    let fresh = cline_launch("yes", Fresh, Some("--id"));
+    let fresh = cline_launch(true, false, Fresh, Some("--id"));
     assert!(fresh.status.success());
     assert!(fresh.stderr.is_empty());
     assert_eq!(fresh.stdout, b"--tui\n--\n\n--id\n");
+}
+
+#[test]
+fn cline_does_not_use_another_stores_record_for_a_resume() {
+    let result = cline_launch(true, true, Exact("1798498227582_large"), None);
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
 }
