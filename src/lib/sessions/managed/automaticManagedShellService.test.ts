@@ -49,6 +49,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 
 vi.mock("@/lib/workspace/desktop/desktopVisibilityLease", () => ({
 	isDesktopWorkspaceWindowLabel: () => true,
+	syncDesktopVisibilityLeasesFromNative: () => Promise.resolve(),
 	assessDesktopVisibilityLeases: () => ({
 		complete: true,
 		visibleDesktopIds: new Set(mocks.visibleDesktopIds),

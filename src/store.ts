@@ -92,6 +92,12 @@ import {
   type NotifyPrefs,
 } from "@/lib/settings/notifyPrefs";
 export { DEFAULT_NOTIFY_PREFS, type AppStats, type NotifyPrefs };
+import {
+  enqueueAppStatsDelta,
+  readInitialAppStats,
+  sameAppStats,
+} from "@/lib/settings/appStatsStorage";
+import { migrateLegacyChatSubmissionsIfNeeded } from "@/lib/agents/chat/agentChatSubmissionStore";
 
 export interface AppState
   extends SpaceDesktopCompatibilitySlice,
@@ -104,7 +110,6 @@ export interface AppState
     AppPrefsStoreSlice,
     ProjectsStoreSlice,
     AgentRegistryStoreSlice {
-  chatSubmissions?: PersistedAppState["chatSubmissions"];
   /** 고정된 pane (panePinKey → true) — 닫기 전 확인 (lib/panePin) */
   pinnedPanes: Record<string, boolean>;
   togglePanePin: (paneId: string) => void;
@@ -171,7 +176,6 @@ export const useStore = create<AppState>()(
       activeDesktopId: DEFAULT_SPACE.id,
       desktopVisits: INITIAL_SPACE_VISITS,
       pinnedPanes: {},
-      chatSubmissions: {},
       layouts: {},
       focusCtx: null,
       fileTreeSelected: {},
@@ -202,6 +206,9 @@ export const useStore = create<AppState>()(
         set({ projects });
       }),
       ...createAppPrefsStoreSlice(set),
+      stats: readInitialAppStats(undefined, (stats) =>
+        applyRehydratedAppStats(stats),
+      ),
       ...createAccountProfilesStoreSlice(set, get),
       ...createProviderLaunchDefaultsStoreSlice<AppState>(set),
 
@@ -401,6 +408,40 @@ export async function rehydrateAppStoreFromDurableStorage(): Promise<void> {
 	);
 }
 
-useStore.subscribe(() => {
+let applyingRemoteStats = false;
+
+/** Applies authoritative stats committed by this or another window without
+ * re-enqueuing them as a new local delta. */
+export function applyRehydratedAppStats(stats: AppStats): void {
+	if (sameAppStats(useStore.getState().stats, stats)) return;
+	applyingRemoteStats = true;
+	try {
+		useStore.setState({ stats });
+	} finally {
+		applyingRemoteStats = false;
+	}
+}
+
+// Eagerly migrate any retained chat submissions from legacy `agent-ide` into
+// `agent-ide-chat-submissions` before the first `agent-ide` write strips them.
+void migrateLegacyChatSubmissionsIfNeeded().catch(() => {});
+
+useStore.subscribe((state, previous) => {
 	pageWork.counts["write.app"]++;
+	if (!applyingRemoteStats && !sameAppStats(state.stats, previous.stats)) {
+		enqueueAppStatsDelta(
+			{
+				agentsStarted: Math.max(
+					0,
+					state.stats.agentsStarted - previous.stats.agentsStarted,
+				),
+				prsCreated: Math.max(
+					0,
+					state.stats.prsCreated - previous.stats.prsCreated,
+				),
+				activeMs: Math.max(0, state.stats.activeMs - previous.stats.activeMs),
+			},
+			applyRehydratedAppStats,
+		);
+	}
 });

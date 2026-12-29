@@ -1,16 +1,18 @@
+import { durableChatSubmissionsStorage } from "@/lib/agents/chat/agentChatSubmissionStore";
 import { omitRemovedAgentRecords } from "@/lib/agents/removedAgentRecords";
 import {
 	type DurableProjectionCleanupCandidates,
 	type DurableProjectionDepartures,
 	rehydrateDurableProjectionRuntime,
 } from "@/lib/persistence/durableProjectionRuntimeCleanup";
+import { flushAppStatsStorage } from "@/lib/settings/appStatsStorage";
 import { rehydrateAppStoreFromDurableStorage, useStore } from "@/store";
 
 /** Reconciles this WebView's latest projection and installs the durable result. */
 export async function settleDurableAppState(
 	additionalDepartures?: DurableProjectionCleanupCandidates,
 ): Promise<DurableProjectionDepartures> {
-	return rehydrateDurableProjectionRuntime({
+	const departures = await rehydrateDurableProjectionRuntime({
 		current: useStore.getState,
 		rehydrate: rehydrateAppStoreFromDurableStorage,
 		...(additionalDepartures ? { additionalDepartures } : {}),
@@ -33,4 +35,11 @@ export async function settleDurableAppState(
 				),
 			})),
 	});
+	await Promise.all([
+		flushAppStatsStorage().catch((error) => {
+			console.warn("[app-stats] stats flush failed during settlement", error);
+		}),
+		durableChatSubmissionsStorage.flush(),
+	]);
+	return departures;
 }
