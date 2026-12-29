@@ -499,5 +499,9 @@ INSERT INTO agent_start_queue_settings (singleton, max_working, updated_at_ms)
 VALUES (1, 4, 1699999980000);
 
 -- step 122 -> 123
+INSERT INTO agent_unfinished_dismissals (agent_id, episode, dismissed_at_ms)
+VALUES ('agents.agent_id', 'rest:term:spawn-1:1', 1699999980000);
+
+-- step 123 -> 124
 INSERT INTO pull_request_review_messages (slot, state, speaker, answered_by)
 VALUES (1, 'yes', 'agent-2', 'person');

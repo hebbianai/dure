@@ -368,11 +368,11 @@ async fn pr_review_before_person_answers_keeps_the_pending_readers_message() {
     for step in steps::record()
         .await
         .iter()
-        .take_while(|step| step.to <= 122)
+        .take_while(|step| step.to <= 123)
     {
         builder.take(&rows, step).await.unwrap();
     }
-    assert_eq!(builder.version, 122);
+    assert_eq!(builder.version, 123);
     builder.connection.close().await.unwrap();
     let (store, heard) = steps::listen(SqliteDomainStore::open(
         directory.path().join("built.sqlite"),
@@ -383,7 +383,7 @@ async fn pr_review_before_person_answers_keeps_the_pending_readers_message() {
         heard
             .steps
             .iter()
-            .any(|step| step.from == 122 && step.to == 123 && !step.rebuilds)
+            .any(|step| step.from == 123 && step.to == 124 && !step.rebuilds)
     );
     let pending = store.pending_reviews(10).await.unwrap();
     assert_eq!(pending.len(), 1);

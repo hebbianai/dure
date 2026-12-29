@@ -39,7 +39,7 @@ import {
 } from "./installed-releases.mjs";
 import { prepareCheckpointHookRemoval, prepareIntegrationUninstall } from "./orchestration-integration-removal.mjs";
 import { spawnSync } from "./program-launch.mjs";
-import { CONTROL_EXTENSION_LOCATIONS, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
+import { CONTROL_EXTENSION_LOCATIONS, lastChannel, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 import { PUBLISHED_FILES } from "./release-uses.mjs";
 
 const REQUEST_DEADLINE_MS = 10_000;
@@ -128,6 +128,7 @@ function ownFiles({ home, dureHome, installRoot }) {
   const place = { home, installRoots: [installRoot, join(home, ".local", "share", basename(installRoot))] };
   const units = join(home, ".config", "systemd", "user");
   const accounts = join(dureHome, "accounts");
+  const shared = lastChannel(installRoot, dureHome, entries) ? LIFECYCLE_EXTENSION_LOCATIONS : [];
   const there = (kind, paths) => paths.filter((path) => at(path)).map((path) => ({ kind, path }));
   const service = there("file", [join(units, "default.target.wants", SERVICE), join(units, SERVICE)]);
   const files = [
@@ -141,7 +142,7 @@ function ownFiles({ home, dureHome, installRoot }) {
       ...CONTROL_EXTENSION_LOCATIONS.map((location) => join(dureHome, location)),
       join(dureHome, "runtimes", "claude-code"),
       ...[home, ...entries(accounts).map((name) => join(accounts, name))]
-        .flatMap((folder) => LIFECYCLE_EXTENSION_LOCATIONS.map((location) => join(folder, location))),
+        .flatMap((folder) => shared.map((location) => join(folder, location))),
       ...entries(join(home, ".cache")).filter((name) => INSTALL_LEFTOVER.test(name)).map((name) => join(home, ".cache", name)),
       join(home, ".cache", "dure", "cli-verification"),
     ]),
