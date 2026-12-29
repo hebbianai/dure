@@ -55,7 +55,7 @@ describe("unfinishedNotice", () => {
 	});
 
 	it.each([
-		[[], "Nobody is working on #5212 and #5230 yet", "Nobody is working on #5212, #5230 and 2 more yet"],
+		[[], "Nobody is working on #5212 or #5230 yet", "Nobody is working on #5212, #5230 and 2 more yet"],
 		[[{ kind: "queued_start", interrupted: true }], "The starts for #5212 and #5230 were interrupted", "The starts for #5212, #5230 and 2 more were interrupted"],
 		[[{ kind: "run", agentId: "worker", status: "ended" }], "The agents on #5212 and #5230 ended before they delivered", "The agents on #5212, #5230 and 2 more ended before they delivered"],
 	] as const)("names at most two issues for %j and counts the rest without linking them", (evidence, two, four) => {

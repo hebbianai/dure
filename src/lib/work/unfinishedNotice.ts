@@ -108,7 +108,10 @@ export function claimNotice(claims: readonly WorkClaimProgressV1[] | undefined) 
 	if (count > 0) {
 		labels.push(count === 1 ? t("work.unfinished.moreOne") : t("work.unfinished.moreOther", { count }));
 	}
-	const issues = listOf(labels, { serialComma: false });
+	const issues = listOf(labels, {
+		serialComma: false,
+		disjunction: reason === "plain" && selected.length === 2,
+	});
 	const one = selected.length === 1;
 	const text = reason === "worker"
 		? t(one ? "work.unfinished.workerEndedOne" : "work.unfinished.workerEndedOther", { issues })

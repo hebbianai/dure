@@ -134,6 +134,8 @@ describe("claimed issues in Work", () => {
 		expect(screen.getAllByText("Nobody on it yet")).toHaveLength(6);
 		await answer(plain, ...starts);
 		check("The starts for #5212, #5230 and 1 more were interrupted", ["#5212", "#5230"]);
+		await answer(...starts.slice(0, 2).map((claim) => ({ ...claim, evidence: [] })));
+		check("Nobody is working on #5230 or #5213 yet", ["#5230", "#5213"]);
 		await answer(plain);
 		check("Nobody is working on #5000 yet", []);
 	});
