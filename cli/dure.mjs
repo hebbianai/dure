@@ -102,6 +102,8 @@ import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCom
 import { RUNS_COMMANDS } from "./lib/runs-commands-help.mjs";
 import { helpForCommandGroup } from "./lib/command-help-registry.mjs";
 import { INTEGRATION_COMMANDS } from "./lib/integration-commands-help.mjs";
+import { LEAD_COMMANDS } from "./lib/lead-commands-help.mjs";
+import { LEAD_MERGE_POLICIES, leadRunPrompt } from "./lib/lead-run-prompt.mjs";
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
 import { PROJECTS_COMMANDS } from "./lib/projects-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
@@ -1791,13 +1793,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const { cloudRunProblem, cloudTask } = await import("./lib/agent-start-query.mjs");
   const problem = cloudRunProblem(providerId, opts);
   if (problem) fail(problem, 2);
-  const leadRun =
-    opts.lead === true || opts.mergePolicy !== undefined
-      ? await import("./lib/lead-run-prompt.mjs")
-      : null;
   const { AGENT_SPAWN_SEND_DELIVERIES } = await import("./lib/agent-spawn-query.mjs");
   const usageProblem = runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn,
-    mergePolicies: leadRun?.LEAD_MERGE_POLICIES ?? [], sendDeliveries: AGENT_SPAWN_SEND_DELIVERIES, notifyModes: CHILD_RESULT_NOTIFY_MODES });
+    mergePolicies: LEAD_MERGE_POLICIES, sendDeliveries: AGENT_SPAWN_SEND_DELIVERIES, notifyModes: CHILD_RESULT_NOTIFY_MODES });
   if (usageProblem) fail(`${usageProblem}\n${RUN_OPTIONS_HINT}`);
   if (opts.listEnvironments) {
     const { listCloudEnvironments } = await import("./lib/run-cloud-environments.mjs");
@@ -1812,14 +1810,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     }
     return;
   }
-  // --lead: the prompt is the goal; the Run carries the bundled
-  // lead brief in front of it. Composed here, after validation, so an empty
-  // goal is refused by the usage check above like any missing prompt.
+  // Validate the goal before adding the lead instructions so an empty goal still fails.
   const task = cloudTask(prompt, opts.push);
-  const runPrompt =
-    opts.lead === true
-      ? leadRun.leadRunPrompt(task, { mergePolicy: opts.mergePolicy })
-      : task || undefined;
+  const runPrompt = opts.lead === true ? leadRunPrompt(task, { mergePolicy: opts.mergePolicy }) : task || undefined;
   const { failedRunPresentation, hasPresentableAgentRuntime, presentAgentRunRuntime, registerAgentRunInBackground, resolveRunSpaceTarget, runCommandExitCode, runReceiptSummary } = await import("./lib/run-presentation.mjs");
   const { callerForRun } = await import("./lib/caller-agent.mjs");
   const { keepsClientOutbox } = await import("./lib/client-introduction.mjs");
@@ -3202,6 +3195,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       --worktree NAME selects a dedicated checkout. Local runs default to the project root
                                       --setup-command runs in the same pane before the provider
                                       Opens no pane when started by another agent; pass --space to open one
+${formatGroupRows(LEAD_COMMANDS)}
   dure spawn [run options] [prompt] Deprecated alias for the same Run path
   dure spawn --reuse --project <project> --name <name> [--agent <provider>]
                                       Reuse an existing Agent or successor without creating a provider
@@ -3531,6 +3525,11 @@ async function main() {
   if (backendModule) {
     process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection });
     return;
+  }
+  if (cmd === "lead") {
+    if (!groupSubcommand(LEAD_COMMANDS, rest, ["brief", "labels"])) return;
+    const { runLeadCommand } = await import("./lib/lead-command.mjs");
+    return runLeadCommand(rest, fail);
   }
   if (cmd === "github" || (cmd === "help" && rest[0] === "github")) {
     const { runGithubShareCommand } = await import("./lib/github-share-command.mjs");
