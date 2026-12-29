@@ -23,8 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
+    AGENT_RUNTIME_LOGIN_CHECKS, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1,
 };
+use dure_provider_profile::CHANGEABLE_BY_OTHERS;
 
 /// The codes a runtime gives for its own login, which the clients word
 /// (`cli/lib/contracts/agent-login-failures.mjs`): `AGENT_LOGIN_FAILURES`,
@@ -63,28 +65,30 @@ fn windows_account_refusal_is_public_without_becoming_a_journal_check() {
     assert_eq!(preparation_check(Some(&detail)), None);
 }
 
-/// The sentence says what it is and what to do. A journal keeps the listed
-/// check that comes closest.
+/// A start's sentence says what it is and what to do.
 #[test]
 fn what_others_may_change_is_named_to_the_person() {
-    for (what, check) in [
-        ("codex-work in accounts", "credential_directory_untrusted"),
-        ("accounts in .dure", "credential_directory_untrusted"),
-        ("Dure's own folder .dure", "credential_directory_untrusted"),
-        ("auth.json in codex-work", "credential_file_untrusted"),
-        (
-            "your user folder's .codex",
-            "credential_overlay_source_untrusted",
-        ),
+    for what in [
+        "codex-work in accounts",
+        "auth.json in codex-work",
+        "Dure's own folder .dure",
+        "your user folder's .codex",
     ] {
         let refusal = format!(
-            "{}: Other accounts on this computer may change {what}. Take their access away under \
-             its Properties, Security, then try again.",
-            dure_provider_profile::CHANGEABLE_BY_OTHERS
+            "{CHANGEABLE_BY_OTHERS}: Other accounts on this computer may change {what}. Take \
+             their access away under its Properties, Security, then try again."
         );
         let detail = format!("codex account work could not be prepared for launch: {refusal}");
         assert_eq!(public_check_in(&detail), Some(refusal.as_str()));
-        assert_eq!(preparation_check(Some(&detail)), Some(check));
+        assert_eq!(preparation_check(Some(&detail)), Some(CHANGEABLE_BY_OTHERS));
+    }
+}
+
+/// A journal's record with a check that its reader doesn't list is not read.
+#[test]
+fn a_journal_keeps_only_the_domain_s_checks() {
+    for check in PREPARATION_CHECKS {
+        assert!(AGENT_RUNTIME_LOGIN_CHECKS.contains(&journal_check(check)));
     }
 }
 
@@ -129,11 +133,22 @@ pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {
     })
 }
 
-// The checks of an account's folder a launch prepares it by, which a
-// refusal of that login names beside its code as `reasonCheck`, and the
-// clients word (`PREPARATION_CHECK_WORDS` in the same contract): the
-// domain's closed list, which a transition's journal also keeps (#2662).
-pub(crate) use dure_app::AGENT_RUNTIME_LOGIN_CHECKS as PREPARATION_CHECKS;
+const JOURNAL_CHECKS: usize = AGENT_RUNTIME_LOGIN_CHECKS.len();
+
+/// The checks of an account's folder a launch prepares it by, which a
+/// refusal of that login names beside its code as `reasonCheck`, and the
+/// clients word (`PREPARATION_CHECK_WORDS` in the same contract): the
+/// domain's closed list, which a transition's journal also keeps (#2662),
+/// and the one a journal keeps as another ([`journal_check`]).
+pub(crate) const PREPARATION_CHECKS: [&str; JOURNAL_CHECKS + 1] = {
+    let mut checks = [CHANGEABLE_BY_OTHERS; JOURNAL_CHECKS + 1];
+    let mut at = 0;
+    while at < JOURNAL_CHECKS {
+        checks[at] = AGENT_RUNTIME_LOGIN_CHECKS[at];
+        at += 1;
+    }
+    checks
+};
 
 /// Checks a start's message names only by their code, which its detail
 /// still names, with the endings of the messages that are read as them (any,
@@ -177,25 +192,21 @@ pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
                 })
         })
     })?;
-    let code = match check.split(':').next()? {
-        dure_provider_profile::CHANGEABLE_BY_OTHERS => changeable_by_others_check(check),
-        code => code,
-    };
+    let code = check.split(':').next()?;
     PREPARATION_CHECKS
         .iter()
         .copied()
         .find(|known| *known == code)
 }
 
-/// The listed check whose words fit what others may change: a journal keeps
-/// only listed ones, and its clients word each of them already.
-fn changeable_by_others_check(refusal: &str) -> &'static str {
-    if refusal.contains(" may change auth.json in ") {
-        "credential_file_untrusted"
-    } else if refusal.contains(" may change your user folder's ") {
-        "credential_overlay_source_untrusted"
-    } else {
+/// The check a transition's journal keeps for `check`: it takes only the
+/// domain's, and the closest of them for the one that isn't is that the
+/// account's folder isn't private.
+pub(crate) fn journal_check(check: &str) -> &str {
+    if check == CHANGEABLE_BY_OTHERS {
         "credential_directory_untrusted"
+    } else {
+        check
     }
 }
 
@@ -245,6 +256,9 @@ pub(crate) fn preparation_check_words(check: &str) -> Option<&'static str> {
         }
         "credential_directory_untrusted" => {
             "its folder, or Dure's accounts folder, is a link or isn't private to the backend's user, so make it a real folder that only that user can open."
+        }
+        CHANGEABLE_BY_OTHERS => {
+            "other accounts of this computer may change its folder, its sign-in, or Dure's or the provider's own folder, so take their access away under Properties, Security."
         }
         _ => return None,
     })

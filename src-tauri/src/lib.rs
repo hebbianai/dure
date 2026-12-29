@@ -722,7 +722,7 @@ fn prepare_local_managed_create_launch(
             Ok(environment) => (credential_id, credential_generation, environment),
             // A provider that keeps an account's login in the account's folder
             // would run on the person's own login instead: say why it can't
-            // start rather than resume there. On Windows no provider does.
+            // start rather than resume there. So does any provider on Windows.
             Err(error)
                 if (credential_id.is_some() || credential_directory.is_some())
                     && (cfg!(windows)
@@ -1950,7 +1950,7 @@ mod tests {
                 terminal_default_colors: Default::default(),
             },
         );
-        // On Windows no account's conversation goes on under another login.
+        // On Windows an account that can't be prepared says why instead.
         if cfg!(windows) {
             assert!(prepared.is_err());
             return;

@@ -40,6 +40,7 @@ export const PREPARATION_CHECK_WORDS = Object.freeze({
   provider_account_login_unreadable: "Dure couldn't check that its sign-in is private, so check that the backend's user can read the account's folder.",
   credential_file_untrusted: "its sign-in file is a link or another file that isn't private to this user, so add the account again under a different name and sign in.",
   credential_directory_untrusted: "its folder, or Dure's accounts folder, is a link or isn't private to the backend's user, so make it a real folder that only that user can open.",
+  credential_changeable_by_others: "other accounts of this computer may change its folder, its sign-in, or Dure's or the provider's own folder, so take their access away under Properties, Security.",
 });
 
 const SIGN_IN_FILE = "the account's sign-in file is a private file of the backend's user, not a link.";
@@ -63,6 +64,7 @@ export const PENDING_CHECK_WORDS = Object.freeze({
   provider_account_login_unreadable: "the backend's user can read the account's folder.",
   credential_file_untrusted: SIGN_IN_FILE,
   credential_directory_untrusted: "the account's folder and Dure's accounts folder are real folders that only the backend's user can open.",
+  credential_changeable_by_others: "other accounts of this computer can no longer change the account's folder or its sign-in, or Dure's or the provider's own folder.",
 });
 
 /** A change that restarts the session on its own login, such as a project

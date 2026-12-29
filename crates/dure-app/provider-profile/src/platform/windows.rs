@@ -15,6 +15,7 @@ pub(crate) fn multiple_accounts_of(provider: &str) -> Result<(), String> {
 }
 
 const CHANGED_BY_OTHERS: &str = "other accounts on this computer may change it";
+const SOMEONE_ELSES: &str = "it belongs to another account of this computer";
 
 /// Reading an account's sign-in to send it to a server.
 pub(super) fn may_send_sign_in() -> Result<(), String> {
@@ -35,8 +36,15 @@ pub(super) fn restrict_mode(path: &Path, _mode: u32) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
-        entry.way_out().unwrap_or(CHANGED_BY_OTHERS),
+        why_not_closed(&entry).unwrap_or(CHANGED_BY_OTHERS),
     ))
+}
+
+/// Why an entry can't be closed where taking others' access away won't help.
+fn why_not_closed(entry: &Entry) -> Option<&'static str> {
+    entry
+        .way_out()
+        .or_else(|| (!entry.is_this_accounts()).then_some(SOMEONE_ELSES))
 }
 
 /// Whether [`restrict_mode`] refused what other accounts may change.
@@ -137,8 +145,8 @@ fn changed_by_nobody_else(
     match Entry::at(&directory) {
         Ok(entry) if entry.is_this_accounts() && !entry.others_may_write_inside() => Ok(directory),
         entry => {
-            let way_out = entry.ok().and_then(|entry| entry.way_out());
-            Err(match way_out {
+            let why = entry.ok().and_then(|entry| why_not_closed(&entry));
+            Err(match why {
                 Some(why) => {
                     typed_error("credential_directory_untrusted", format!("{label}: {why}"))
                 }

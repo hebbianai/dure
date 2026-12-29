@@ -645,6 +645,21 @@ fn what_others_may_have_changed_is_refused_and_stays() {
     }
 }
 
+/// Taking others' access away doesn't help where one of them is the owner.
+#[test]
+fn a_folder_of_another_account_is_refused_for_its_owner() {
+    let (_root, home, account) = codex_account();
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    // The system, which may open any folder of this account's too.
+    give(&account, "*S-1-5-18");
+    let refused = platform::restrict_mode(&account, 0o700).unwrap_err();
+    assert!(!platform::changed_by_others(&refused), "{refused}");
+    assert!(
+        refused.to_string().contains("belongs to another account"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_sign_in_with_a_second_name_is_refused_and_a_missing_one_is_not() {
     let (_root, home, account) = codex_account();
