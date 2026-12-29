@@ -1,7 +1,8 @@
 use super::super::{CODEX_OVERLAY_POLICY, prepare_codex_overlay_for_test};
 use super::*;
 use std::fs;
-use std::os::unix::fs::symlink;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 fn account(home: &Path) -> PathBuf {
     let account = home.join(".dure/accounts/codex-work");
@@ -31,23 +32,20 @@ fn login_directories_become_links_only_on_launch_and_only_where_shared() {
     fs::create_dir(&private).unwrap();
     fs::create_dir_all(&tooling).unwrap();
     let empty = account.join("memories");
-    let original = fs::symlink_metadata(&empty).unwrap().ino();
-    check_provider_profile_links("codex", home, &account).unwrap();
-    assert_eq!(fs::symlink_metadata(&empty).unwrap().ino(), original);
+    let original = Entry::at(&empty).unwrap().id();
+    check_links("codex", home, &account).unwrap();
+    assert_eq!(Entry::at(&empty).unwrap().id(), original);
     assert!(!home.join(".codex").exists());
 
     prepare_codex_overlay_for_test(home, &account, None).unwrap();
     let canonical = home.join(".codex").canonicalize().unwrap();
-    assert_eq!(fs::read_link(empty).unwrap(), canonical.join("memories"));
+    assert!(folder_link_leads_to(&empty, &canonical.join("memories")).unwrap());
     assert!(fs::symlink_metadata(private).unwrap().is_dir());
     assert!(fs::symlink_metadata(&tooling).unwrap().is_dir());
 
     fs::create_dir_all(canonical.join("packages/standalone")).unwrap();
     prepare_codex_overlay_for_test(home, &account, None).unwrap();
-    assert_eq!(
-        fs::read_link(tooling).unwrap(),
-        canonical.join("packages/standalone")
-    );
+    assert!(folder_link_leads_to(&tooling, &canonical.join("packages/standalone")).unwrap());
 }
 
 #[test]
@@ -56,15 +54,15 @@ fn a_hidden_file_or_another_conflict_leaves_every_entry_in_place() {
     let home = tmp.path();
     let account = account(home);
     let empty = account.join("memories");
-    let original = fs::symlink_metadata(&empty).unwrap().ino();
+    let original = Entry::at(&empty).unwrap().id();
     fs::create_dir(account.join("plugins")).unwrap();
     let hidden = account.join("plugins/.keep");
     fs::write(&hidden, b"").unwrap();
     let elsewhere = home.join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
-    symlink(&elsewhere, account.join("sessions")).unwrap();
+    link_folder(&elsewhere, account.join("sessions")).unwrap();
     fs::create_dir(account.join("history.jsonl")).unwrap();
-    let refusal = check_provider_profile_links("codex", home, &account).unwrap_err();
+    let refusal = check_links("codex", home, &account).unwrap_err();
     assert!(
         refusal.contains("plugins, sessions and history.jsonl"),
         "{refusal}"
@@ -73,8 +71,8 @@ fn a_hidden_file_or_another_conflict_leaves_every_entry_in_place() {
         prepare_codex_overlay_for_test(home, &account, None).unwrap_err(),
         refusal
     );
-    assert_eq!(fs::symlink_metadata(empty).unwrap().ino(), original);
-    assert_eq!(fs::read_link(account.join("sessions")).unwrap(), elsewhere);
+    assert_eq!(Entry::at(&empty).unwrap().id(), original);
+    assert!(folder_link_leads_to(&account.join("sessions"), &elsewhere).unwrap());
     assert!(
         fs::symlink_metadata(account.join("history.jsonl"))
             .unwrap()
@@ -85,6 +83,7 @@ fn a_hidden_file_or_another_conflict_leaves_every_entry_in_place() {
     assert!(!home.join(".codex").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unreadable_or_foreign_directory_stays_blocked() {
     let tmp = tempfile::tempdir().unwrap();
@@ -136,6 +135,7 @@ fn a_failed_link_restores_the_original_mode_unless_the_space_was_claimed() {
         let home = tmp.path();
         let account = account(home);
         let empty = account.join("memories");
+        #[cfg(unix)]
         fs::set_permissions(&empty, fs::Permissions::from_mode(0o751)).unwrap();
         let entry = pending(home, &account, "memories");
         let mut transaction = OverlayTransaction::default();
@@ -148,9 +148,9 @@ fn a_failed_link_restores_the_original_mode_unless_the_space_was_claimed() {
                     assert!(!destination.exists());
                     if occupied {
                         fs::write(destination, b"new")?;
-                        return symlink(source, destination);
+                        return link_folder(source, destination);
                     }
-                    Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+                    Err(std::io::ErrorKind::StorageFull.into())
                 },
             )
             .unwrap_err();
@@ -161,6 +161,7 @@ fn a_failed_link_restores_the_original_mode_unless_the_space_was_claimed() {
         } else {
             let restored = fs::symlink_metadata(&empty).unwrap();
             assert!(restored.is_dir());
+            #[cfg(unix)]
             assert_eq!(restored.mode() & 0o7777, 0o751);
         }
     }
@@ -223,15 +224,15 @@ fn preflight_accepts_a_link_published_during_inspection() {
     let source = home.canonicalize().unwrap().join(".codex/memories");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("shared"), b"content").unwrap();
-    let original = fs::symlink_metadata(&empty).unwrap();
-    let inspect = || {
+    let mut seen_before = [(); 2].map(|()| Entry::at(&empty).unwrap()).into_iter();
+    let mut inspect = || {
         Link::Directory
-            .inspect_entry(&source, None, &empty, Some(original.clone()))
+            .inspect_entry(&source, None, &empty, seen_before.next())
             .unwrap()
     };
     fs::remove_dir(&empty).unwrap();
     assert!(matches!(inspect(), SharedEntry::Missing));
-    symlink(&source, &empty).unwrap();
+    link_folder(&source, &empty).unwrap();
     assert!(matches!(inspect(), SharedEntry::Shared(_)));
 }
 

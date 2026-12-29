@@ -1,5 +1,6 @@
 use super::*;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::DirBuilder;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 /// Give `path` the mode `mode` unless it has it. Setting the mode a file
 /// already has still changes its attributes, and a running provider that
@@ -117,6 +118,10 @@ impl FileGeneration {
         }
     }
 
+    pub(super) fn access(self) -> Access {
+        self.mode & 0o7777
+    }
+
     pub(super) fn identity(self) -> (u64, u64) {
         (self.device, self.inode)
     }
@@ -145,96 +150,83 @@ pub(super) fn open_lock(lock_path: &Path) -> std::io::Result<File> {
         .open(lock_path)
 }
 
-pub(super) fn prepare_links(
-    home: &Path,
-    account_directory: &Path,
-    policy: &OverlayPolicy,
-    fault: &mut FaultInjection,
-) -> Result<LinkedProfile, String> {
-    let account_root = require_owned_real_directory(
-        account_directory.parent().ok_or_else(|| {
-            typed_error(
-                "credential_directory_untrusted",
-                "profile has no account root",
-            )
-        })?,
-        "account root",
-    )?;
-    restrict_mode(&account_root, 0o700).map_err(|error| {
-        typed_error(
-            "credential_overlay_io",
-            format!("secure account root: {error}"),
-        )
-    })?;
-    let account_directory = require_owned_real_directory(account_directory, "profile directory")?;
-    let profile_name = account_directory
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            typed_error(
-                "credential_directory_untrusted",
-                "profile name is not valid UTF-8",
-            )
-        })?;
-    let lock = lock_profile(&account_root, profile_name)?;
-
-    let entries = overlay_topology::SharedEntries::inspect(home, &account_directory, policy)?;
-    restrict_mode(&account_directory, 0o700).map_err(|error| {
-        typed_error(
-            "credential_overlay_io",
-            format!("secure profile directory: {error}"),
-        )
-    })?;
-    let credential = account_directory.join(policy.credential_file_name);
-    match std::fs::symlink_metadata(&credential) {
-        Ok(metadata) => {
-            if !metadata.is_file()
-                || metadata.file_type().is_symlink()
-                || metadata.uid() != unsafe { libc::geteuid() }
-                || metadata.nlink() != 1
-            {
-                return Err(typed_error(
-                    "credential_file_untrusted",
-                    format!(
-                        "{} credential must be a real file owned by the current user",
-                        policy.credential_label
-                    ),
-                ));
-            }
-            if metadata.permissions().mode() & 0o7777 != 0o600 {
-                std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|error| {
-                        typed_error(
-                            "credential_overlay_io",
-                            format!("secure credential file: {error}"),
-                        )
-                    })?;
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+/// A sign-in is a real file of this account with one name. Its mode is set so
+/// that nobody else reads it. No file is no sign-in.
+pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String> {
+    let metadata = match std::fs::symlink_metadata(credential) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
             return Err(typed_error(
                 "credential_overlay_io",
                 format!("inspect credential file: {error}"),
             ));
         }
+    };
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.nlink() != 1
+    {
+        return Err(typed_error(
+            "credential_file_untrusted",
+            format!("{label} credential must be a real file owned by the current user"),
+        ));
     }
+    if metadata.permissions().mode() & 0o7777 != 0o600 {
+        std::fs::set_permissions(credential, std::fs::Permissions::from_mode(0o600)).map_err(
+            |error| {
+                typed_error(
+                    "credential_overlay_io",
+                    format!("secure credential file: {error}"),
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
 
-    let mut transaction = OverlayTransaction::default();
-    let canonical = overlay_topology::publish_shared_links(
-        home,
-        &account_directory,
-        policy,
-        entries,
-        &mut transaction,
-        fault,
-    )?;
-    Ok(LinkedProfile {
-        transaction,
-        _lock: lock,
-        account: account_directory,
-        canonical,
+/// The person's own folder of the provider, made when it is missing.
+pub(super) fn own_provider_directory(path: &Path) -> Result<PathBuf, String> {
+    create_or_require_owned_directory(path, "canonical provider state", 0o700)
+}
+
+/// A new folder that accounts share, in the provider's own folder.
+pub(super) fn reserve_shared_directory(path: &Path) -> std::io::Result<()> {
+    DirBuilder::new().mode(0o700).create(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).inspect_err(|_| {
+        let _ = std::fs::remove_dir(path);
     })
+}
+
+/// A new file that accounts share, in the provider's own folder.
+pub(super) fn reserve_shared_file(path: &Path) -> std::io::Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })
+}
+
+/// Who may use an entry: its mode.
+pub(super) type Access = u32;
+
+/// Make a folder that was removed again, with the mode it had. One that stands
+/// there by now stays as it is.
+pub(super) fn make_directory_again(path: &Path, access: Access) -> std::io::Result<()> {
+    // Set the old mode on the directory handle so the umask cannot narrow it.
+    DirBuilder::new().mode(0o700).create(path)?;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?
+        .set_permissions(std::fs::Permissions::from_mode(access))
 }
 
 pub(super) fn trust_lock(folder: &Path) -> std::io::Result<File> {
@@ -277,11 +269,7 @@ pub(crate) fn safe_parent(folder: &Path, above: usize) -> std::io::Result<bool> 
 }
 
 pub(crate) fn private_folders(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
+    DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
 pub(crate) fn new_private_file(new: &Path) -> std::io::Result<File> {

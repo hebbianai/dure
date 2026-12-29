@@ -20,20 +20,99 @@ pub fn prepare_provider_profile_launch(
     Err(multiple_accounts())
 }
 
-pub(super) fn prepare_links(
-    _home: &Path,
-    _account_directory: &Path,
-    _policy: &OverlayPolicy,
-    _fault: &mut FaultInjection,
-) -> Result<LinkedProfile, String> {
-    Err(multiple_accounts())
+/// Let nobody else open `path`, a folder or file of this account's own. One
+/// that others may only read is closed, and one a program running as
+/// administrator made changes hands. What another account may have changed is
+/// refused: closed, it would pass for this account's own.
+pub(super) fn restrict_mode(path: &Path, _mode: u32) -> io::Result<()> {
+    let entry = Entry::closed_at(path)?;
+    if entry.owner_only() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        entry.way_out().unwrap_or(
+            "other accounts on this computer may change it; take their access away under \
+             Properties, Security",
+        ),
+    ))
 }
 
-// Windows creates these directories private. A pre-existing one must
-// already be private, since changing the read-only bit cannot secure it.
-pub(super) fn restrict_mode(path: &Path, _mode: u32) -> io::Result<()> {
-    dure_private_files::assert_owner_directory(path)
-        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
+/// A sign-in is a real file of this account with one name, closed to others
+/// where they could only read it. No file is no sign-in: the provider can keep
+/// it in Windows' credential store.
+pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String> {
+    let entry = match Entry::at(credential) {
+        Ok(entry) => entry,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(typed_error(
+                "credential_overlay_io",
+                format!("inspect credential file: {error}"),
+            ));
+        }
+    };
+    if !entry.metadata().is_file()
+        || entry.is_link()
+        || !entry.is_this_accounts()
+        || entry.links() != 1
+    {
+        return Err(typed_error(
+            "credential_file_untrusted",
+            format!("{label} credential must be a real file owned by the current user"),
+        ));
+    }
+    restrict_mode(credential, 0o600).map_err(|error| {
+        typed_error(
+            "credential_file_untrusted",
+            format!("secure {label} credential: {error}"),
+        )
+    })
+}
+
+/// The person's own folder of the provider, made when it is missing. Who may
+/// read it stays as it is: a provider's sandbox can run commands as an account
+/// of its own that reads there. Nobody else may change it, since accounts take
+/// their settings from it.
+pub(super) fn own_provider_directory(path: &Path) -> Result<PathBuf, String> {
+    const LABEL: &str = "canonical provider state";
+    match reserve_shared_directory(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+            return Err(typed_error(
+                "credential_directory_create_failed",
+                format!("{LABEL}: {error}"),
+            ));
+        }
+        _ => {}
+    }
+    let directory = require_owned_real_directory(path, LABEL)?;
+    match Entry::at(&directory) {
+        Ok(entry) if entry.only_owner_changes() => Ok(directory),
+        _ => Err(typed_error(
+            "credential_directory_untrusted",
+            format!("{LABEL} may be changed by other accounts on this computer"),
+        )),
+    }
+}
+
+/// A new folder that accounts share, in the provider's own folder. It takes
+/// that folder's access list, as what the provider makes there does.
+pub(super) fn reserve_shared_directory(path: &Path) -> io::Result<()> {
+    std::fs::create_dir(path)
+}
+
+/// A new file that accounts share, by the same rule.
+pub(super) fn reserve_shared_file(path: &Path) -> io::Result<()> {
+    File::create_new(path)?.sync_all()
+}
+
+/// Who may use an entry: whether it is this account's alone.
+pub(super) type Access = bool;
+
+/// Make a folder that was removed again. One that stands there by now stays as
+/// it is.
+pub(super) fn make_directory_again(path: &Path, _access: Access) -> io::Result<()> {
+    create_private_directory(path)
 }
 
 pub(super) fn open_lock(path: &Path) -> io::Result<File> {
@@ -119,6 +198,10 @@ impl FileGeneration {
     }
 
     pub(super) fn private_copy(self) -> bool {
+        self.owner_only
+    }
+
+    pub(super) fn access(self) -> Access {
         self.owner_only
     }
 
