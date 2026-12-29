@@ -558,6 +558,21 @@ describe("composer dictation", () => {
 		expect(status).not.toHaveBeenCalled();
 	});
 
+	it("keeps polling when another download hides the offer and shows it once that download ends", async () => {
+		const { state } = await slowReading({ fasterModel: null });
+		expect(faster()).toBeNull();
+		await wait(1_200);
+		state.status = { ...state.status, fasterModel: base };
+		await wait(600);
+		expect(screen.getByRole("button", { name: "Use Whisper Base (57 MB)" })).toBeTruthy();
+	});
+
+	it("does not show an earlier download failure beside a fresh offer before the person presses it", async () => {
+		await slowReading({ fasterModel: { ...base, downloadFailure: "model_corrupt" } });
+		expect(screen.getByRole("button", { name: "Use Whisper Base (57 MB)" })).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
 	it("offers no smaller model at Base or on a graphics chip", async () => {
 		await slowReading({ fasterModel: null });
 		expect(line()).toBe(t("agents.chat.dictation.readingSlowly"));

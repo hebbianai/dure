@@ -76,6 +76,7 @@ export function useDictation({
 		| { kind: "selected"; modelId: string }
 		| { kind: "error"; error: string }
 	>();
+	const [sawFasterDownload, setSawFasterDownload] = useState(false);
 	const downloadingFasterId = useRef<string | null>(null);
 	const readingTurn = useRef(0);
 	const current = useRef(phase);
@@ -138,6 +139,7 @@ export function useDictation({
 			readingTurn.current = said;
 			downloadingFasterId.current = null;
 			setChoice(undefined);
+			setSawFasterDownload(false);
 			setPhase("reading");
 			// The app may need a while to stop; the composer is free at once.
 			const left = new Promise<null>((resolve) => {
@@ -229,7 +231,12 @@ export function useDictation({
 	const faster = phase === "reading" && slow ? status?.fasterModel : undefined;
 	const changing = choice?.kind === "pending" || choice?.kind === "selected";
 	const select = !changing && !faster?.downloading && provider.chooseFasterModel;
-	const rawFasterError = choice?.kind === "error" ? choice.error : faster?.downloadFailure;
+	const rawFasterError =
+		choice?.kind === "error"
+			? choice.error
+			: sawFasterDownload
+				? faster?.downloadFailure
+				: undefined;
 	const fasterError = rawFasterError && rawFasterError !== "model_download_cancelled" ? rawFasterError : undefined;
 	const selectedFasterModel =
 		phase === "reading" && slow && choice?.kind === "selected"
@@ -248,6 +255,7 @@ export function useDictation({
 				return setChoice({ kind: "selected", modelId: faster.id });
 			}
 			downloadingFasterId.current = faster.id;
+			setSawFasterDownload(true);
 			setStatus((last) => last && {
 				...last,
 				fasterModel: { ...faster, downloading: true, receivedBytes: 0, downloadFailure: null },
@@ -275,6 +283,7 @@ export function useDictation({
 			if (!live || !next || (phase === "listening" && !turn.current)) return;
 			setStatus(next);
 			if (phase === "reading") {
+				if (next.fasterModel?.downloading) setSawFasterDownload(true);
 				const requested = downloadingFasterId.current;
 				if (requested) {
 					if (next.fasterModel?.downloadFailure) {
@@ -287,8 +296,6 @@ export function useDictation({
 						return;
 					}
 				}
-				// Base or switched: this reading has no more offers to follow.
-				if (!next.fasterModel) clearInterval(timer);
 				return;
 			}
 			if (phase === "listening") {
