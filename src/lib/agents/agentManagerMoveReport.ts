@@ -1,13 +1,44 @@
-// What a person reads when a backend leaves agents where they were after a
-// move (agentManagerChoiceState.ts): one sentence that says so, then why, in
-// the app's language. A refusal code the backend names maps to its own
-// sentence and any other to a general one, so no code is ever shown. A
-// backend that predates manager links offers the update check, which is the
-// fix.
-import type { AgentManagerMoveFailure } from "@/lib/agents/agentManagerChoiceState";
+// Work reports top-level placements and explains backend refusals.
+import { agentTitle } from "@/lib/agents/agentTitle";
+import type { RetainedNoticeParent } from "@/lib/ipc/dureAgentManager";
 import { t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
-import { showErrorToast } from "@/lib/toast";
+import { showErrorToast, showToast } from "@/lib/toast";
+import { useStore } from "@/store";
+
+/** Agents a backend left where they were: it predates manager links, or it
+ * refused the move with `code`. */
+export type AgentManagerMoveFailure = {
+	readonly agentIds: readonly string[];
+} & (
+	| { readonly reason: "backend_outdated" }
+	| { readonly reason: "refused"; readonly code: string }
+);
+
+/** Only the confirmed move knows which parent will still hear from a worker.
+ * A later choice may already have replaced the optimistic placement. */
+export function reportTopLevelMoves(
+	moved: ReadonlySet<string>,
+	retained: ReadonlyMap<string, RetainedNoticeParent>,
+): void {
+	const state = useStore.getState();
+	const agents = new Map(state.agents.map((agent) => [agent.id, agent]));
+	const lines: string[] = [];
+	for (const id of moved) {
+		const worker = agents.get(id);
+		if (!worker?.managerChoice || !("topLevel" in worker.managerChoice)) continue;
+		const name = agentTitle(worker, state);
+		const parent = retained.get(id);
+		if (!parent) {
+			lines.push(t("agents.manager.atTopLevel", { worker: name }));
+			continue;
+		}
+		const listed = agents.get(parent.agentId);
+		const agent = parent.name ?? (listed ? agentTitle(listed, state) : parent.agentId);
+		lines.push(t("agents.manager.atTopLevelWithParent", { worker: name, agent }));
+	}
+	if (lines.length) showToast(lines.join("\n"), { ms: 6000 });
+}
 
 /** Each refusal `agent_manager.choose` names, as the reason a person reads. */
 const REFUSAL_REASONS: Readonly<Record<string, string>> = {

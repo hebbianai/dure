@@ -98,7 +98,25 @@ describe("dure runs parent", () => {
   it("puts an agent at the top level with --no-parent", async () => {
     const { report, requests } = await runsParent(["agent-w1", "--no-parent"]);
     expect(requests[0].body).toEqual({ schemaVersion: 1, caller: null, agentIds: ["agent-w1"], managerChoice: { topLevel: true } });
-    expect(formatRunsCommand(report).split("\n")[0]).toBe("worker-1: now at the top level");
+    expect(formatRunsCommand(report)).toBe("worker-1 is at the top level now.");
+  });
+
+  it("names the retained recipient of each top-level worker except those with notices off", async () => {
+    const { report } = await runsParent(["agent-w1", "agent-w2", "--no-parent"], fixtureBackend({
+      answer: { schemaVersion: 1, managerChoice: { topLevel: true },
+        agents: [{ agentId: "agent-w1", changed: true }, { agentId: "agent-w2", changed: true }],
+        noticeParents: { "agent-w1": "agent-lead" }, names: { "agent-lead": "Sam" }, leadsNotTold: ["agent-w2"] },
+    }));
+    expect(formatRunsCommand(report)).toBe("worker-1 is at the top level now. Its results still go to Sam.\n" +
+      "worker-2 is at the top level now.");
+  });
+
+  it("can still name a top-level worker's recipient from the app list", async () => {
+    const { report } = await runsParent(["agent-w1", "--no-parent"], fixtureBackend({
+      answer: { schemaVersion: 1, managerChoice: { topLevel: true },
+        agents: [{ agentId: "agent-w1", changed: true }], noticeParents: { "agent-w1": "agent-lead" } },
+    }));
+    expect(formatRunsCommand(report)).toBe("worker-1 is at the top level now. Its results still go to batch-lead.");
   });
 
   it("puts an agent back under the parent its Run recorded with --run-parent", async () => {

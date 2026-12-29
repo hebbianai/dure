@@ -885,6 +885,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.notifications.muted": "Notifications muted",
 	"agents.manager.moveUnder": "Move under",
 	"agents.manager.listedOnly": "Only changes where it's listed. The new manager doesn't get its results.",
+	"agents.manager.atTopLevel": "{worker} is at the top level now.",
+	"agents.manager.atTopLevelWithParent": "{worker} is at the top level now. Its results still go to {agent}.",
 	"agents.manager.moveToTopLevel": "Move to top level",
 	"agents.manager.moveManyUnder": "Move {n} agents under",
 	"agents.manager.moveManyToTopLevel": "Move {n} agents to top level",

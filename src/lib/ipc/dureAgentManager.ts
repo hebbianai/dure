@@ -148,6 +148,21 @@ export async function readAgentManagerLinks(
 	}
 }
 
+/** The same worker-to-recipient IDs appear on a link read and on a
+ * top-level move. The backend resolves them independently of the listing. */
+function readNoticeParents(value: unknown): Map<string, string> | undefined {
+	const record = asRecord(value ?? {});
+	if (!record) return undefined;
+	const parents = new Map<string, string>();
+	for (const [worker, agentId] of Object.entries(record)) {
+		if (typeof agentId !== "string" || agentId === worker || !parseAgentRunParentV1({ agentId })) {
+			return undefined;
+		}
+		parents.set(worker, agentId);
+	}
+	return parents;
+}
+
 /** Exactly one answer per requested Agent at most, each with a fact; anything
  * else is not this read's answer. */
 function parseLinks(
@@ -164,7 +179,7 @@ function parseLinks(
 	) {
 		return undefined;
 	}
-	const noticeParents = asRecord(result.noticeParents ?? {});
+	const noticeParents = readNoticeParents(result.noticeParents);
 	if (!noticeParents) return undefined;
 	const links = new Map<string, AgentManagerLinkV1>();
 	for (const entry of answers) {
@@ -194,9 +209,7 @@ function parseLinks(
 		) {
 			return undefined;
 		}
-		const noticeParentId = Object.prototype.hasOwnProperty.call(noticeParents, agentId) ? noticeParents[agentId] : undefined;
-		if (noticeParentId !== undefined && (typeof noticeParentId !== "string" || noticeParentId === agentId ||
-			!parseAgentRunParentV1({agentId: noticeParentId}))) return undefined;
+		const noticeParentId = noticeParents.get(agentId);
 		links.set(agentId, {
 			...(noticeParentId ? { noticeParentId } : {}),
 			...(runParent ? { runParent } : {}),
@@ -242,6 +255,11 @@ function parseLinks(
 /** Back where an Agent was before a person moved it. */
 const LET_GO: AgentManagerChoiceV1 = { runParent: true };
 
+export interface RetainedNoticeParent {
+	readonly agentId: string;
+	readonly name?: string;
+}
+
 /** Only release an older local listing after the agent's backend has
  * accepted the move. A refusal leaves both links in place. */
 export async function chooseAgentManager(
@@ -250,7 +268,8 @@ export async function chooseAgentManager(
 	managerChoice: AgentManagerChoiceV1,
 	managerHere = false,
 	invokeCommand?: DureBackendInvoke,
-): Promise<void> {
+): Promise<ReadonlyMap<string, RetainedNoticeParent> | undefined> {
+	let retained: ReadonlyMap<string, RetainedNoticeParent> | undefined;
 	const own = { source: { profileId }, choice: managerChoice };
 	const here = {
 		source: agentManagerSourceHere(profileId),
@@ -260,7 +279,8 @@ export async function chooseAgentManager(
 	const steps = managerHere ? [here] : profileId === LOCAL ? [own] : both;
 	for (const { source, choice } of steps) {
 		try {
-			await recordChoice(source, agentIds, choice, invokeCommand);
+			const recipients = await recordChoice(source, agentIds, choice, invokeCommand);
+			if (recipients) retained = recipients;
 		} catch (error) {
 			// A backend that predates the record has none to let go of.
 			if (!(choice === LET_GO && agentManagerUnsupported(error))) {
@@ -268,6 +288,7 @@ export async function chooseAgentManager(
 			}
 		}
 	}
+	return retained;
 }
 
 async function recordChoice(
@@ -275,7 +296,7 @@ async function recordChoice(
 	agentIds: readonly string[],
 	managerChoice: AgentManagerChoiceV1,
 	invokeCommand?: DureBackendInvoke,
-): Promise<void> {
+): Promise<ReadonlyMap<string, RetainedNoticeParent> | undefined> {
 	const { result } = await requester(source.profileId, invokeCommand)(
 		"agent_manager.choose",
 		{ ...requestBody(source, agentIds), managerChoice, ...(managerChoice === LET_GO ? {} : { caller: null }) },
@@ -296,6 +317,17 @@ async function recordChoice(
 	) {
 		throw invalidResponse();
 	}
+	if (!("topLevel" in managerChoice) || !receipt.noticeParents) return;
+	const parents = readNoticeParents(receipt.noticeParents);
+	const names = asRecord(receipt.names);
+	const retained = new Map<string, RetainedNoticeParent>();
+	for (const id of agentIds) {
+		const agentId = parents?.get(id);
+		if (!agentId) continue;
+		const name = names?.[agentId];
+		retained.set(id, { agentId, ...(typeof name === "string" && name.trim() ? { name } : {}) });
+	}
+	return retained;
 }
 
 export interface AgentNameChangeV1 {

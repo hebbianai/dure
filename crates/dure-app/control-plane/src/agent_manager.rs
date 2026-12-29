@@ -453,7 +453,7 @@ pub(crate) async fn choose(
     // One choice at a time: two crossing moves checked side by side could
     // each pass and together store a loop.
     let _serial = state.agent_manager_lock.write().await;
-    let mut quiet = Vec::new();
+    let mut plan = notices::Plan::default();
     let changed = match &body.profile_id {
         Some(_) if route => {
             return Err(BackendDispatchError::terminal("agent_manager_client_link"));
@@ -472,13 +472,11 @@ pub(crate) async fn choose(
         }
         None => {
             check_choice(&state.store, &agent_ids, &choice).await?;
-            let moves = if route {
+            if route {
                 let caller = notices::caller(state, body.caller.as_ref()).await?;
-                notices::plan(state, &agent_ids, &choice, caller.as_ref(), &mut quiet).await?
-            } else {
-                Vec::new()
-            };
-            choose_own(state, &agent_ids, &choice, &moves, None).await?
+                plan = notices::plan(state, &agent_ids, &choice, caller.as_ref()).await?;
+            }
+            choose_own(state, &agent_ids, &choice, &plan.moves, None).await?
         }
     };
     for (agent_id, _) in agent_ids
@@ -497,8 +495,12 @@ pub(crate) async fn choose(
             .map(|(agent_id, changed)| json!({ "agentId": agent_id, "changed": changed }))
             .collect::<Vec<_>>(),
     });
-    if !quiet.is_empty() {
-        answer["leadsNotTold"] = json!(quiet);
+    if !plan.quiet.is_empty() {
+        answer["leadsNotTold"] = json!(plan.quiet);
+    }
+    if !plan.retained.is_empty() {
+        answer["noticeParents"] = json!(plan.retained);
+        answer["names"] = json!(plan.names);
     }
     Ok(answer)
 }
@@ -532,13 +534,12 @@ pub(crate) async fn hand_off_workers(
         let ids = std::slice::from_ref(worker);
         let attempt = async {
             check_choice(&state.store, ids, &choice).await?;
-            let mut silent = Vec::new();
-            let moves = notices::plan(state, ids, &choice, Some(from), &mut silent).await?;
-            if moves.is_empty() {
+            let plan = notices::plan(state, ids, &choice, Some(from)).await?;
+            if plan.moves.is_empty() {
                 return Err(request_invalid());
             }
-            choose_own(state, ids, &choice, &moves, Some((from, key))).await?;
-            quiet.extend(silent);
+            choose_own(state, ids, &choice, &plan.moves, Some((from, key))).await?;
+            quiet.extend(plan.quiet);
             Ok(())
         }
         .await;

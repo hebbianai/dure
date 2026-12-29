@@ -5,7 +5,9 @@ import {
 	installAgentManagerLinkSync,
 } from "@/lib/agents/agentManagerLinkSync";
 import { withReportedAgentManagerLinks } from "@/lib/agents/relations/agentManagerLink";
+import { currentLang, setLang } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import * as toast from "@/lib/toast";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -29,6 +31,36 @@ const choiceOf = (id: string) =>
 	useStore.getState().agents.find((agent) => agent.id === id)?.managerChoice;
 
 describe("chooseAgentManagers", () => {
+	it.each([
+		["a transferred parent", "new-lead", false, " Its results still go to Sam."],
+		["no parent", undefined, false, ""],
+		["notices disabled", "new-lead", true, ""],
+	] as const)("reports a confirmed top-level move with %s", async (_, recipient, quiet, suffix) => {
+		const lang = currentLang();
+		setLang("en");
+		const show = vi.spyOn(toast, "showToast").mockReturnValue(1);
+		try {
+			useStore.setState({
+				agents: [
+					managedAgentFixture({
+						id: "worker",
+						name: "Scout",
+						nameSupplied: true,
+						runParent: recipient ? { agentId: "original" } : undefined,
+						leadNotTold: quiet || undefined,
+					}),
+				],
+			});
+			await chooseAgentManagers(["worker"], { topLevel: true }, async () =>
+				recipient && !quiet ? new Map([["worker", { agentId: recipient, name: "Sam" }]]) : undefined,
+			);
+			expect(show.mock.calls.map(([text]) => text)).toEqual([`Scout is at the top level now.${suffix}`]);
+		} finally {
+			show.mockRestore();
+			setLang(lang);
+		}
+	});
+
 	it("asks each backend that runs some of the agents once, and records what it confirmed", async () => {
 		useStore.setState({
 			agents: [
@@ -203,10 +235,10 @@ describe("chooseAgentManagers", () => {
 			["worker-1"],
 			{ topLevel: true },
 			() =>
-				new Promise<void>((resolve) => {
+				new Promise<undefined>((resolve) => {
 					confirm = () => {
 						recorded = { topLevel: true };
-						resolve();
+						resolve(undefined);
 					};
 				}),
 		);

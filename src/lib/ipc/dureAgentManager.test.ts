@@ -179,6 +179,19 @@ describe("readAgentManagerLinks", () => {
 });
 
 describe("chooseAgentManager", () => {
+	it("reads the retained notice recipient from a confirmed top-level move", async () => {
+		const invoke = vi.fn().mockResolvedValue(answer({
+			schemaVersion: 1,
+			managerChoice: { topLevel: true },
+			agents: [{ agentId: "worker", changed: true }, { agentId: "quiet", changed: true }],
+			noticeParents: { worker: "new-lead" },
+			names: { "new-lead": "Sam" },
+			leadsNotTold: ["quiet"],
+		}));
+		const heardBy = await chooseAgentManager(profileId, ["worker", "quiet"], { topLevel: true }, false, invoke);
+		expect(heardBy).toEqual(new Map([["worker", { agentId: "new-lead", name: "Sam" }]]));
+	});
+
 	it("records a choice and checks the receipt names every Agent in order", async () => {
 		const invokeCommand = vi.fn().mockResolvedValue(
 			answer({

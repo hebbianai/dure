@@ -30,13 +30,20 @@ async fn starting(
         .and_then(|p| RowManager::from(p).agent()))
 }
 
+#[derive(Default)]
+pub(super) struct Plan {
+    pub moves: Vec<NoticeMove>,
+    pub quiet: Vec<AgentIdV1>,
+    pub retained: BTreeMap<AgentIdV1, AgentIdV1>,
+    pub names: BTreeMap<AgentIdV1, Option<String>>,
+}
+
 pub(super) async fn plan(
     state: &ServiceState,
     agents: &[AgentIdV1],
     choice: &AgentManagerChoiceV1,
     caller: Option<&AgentIdV1>,
-    quiet: &mut Vec<AgentIdV1>,
-) -> Result<Vec<NoticeMove>, BackendDispatchError> {
+) -> Result<Plan, BackendDispatchError> {
     let store = &state.store;
     let parents = crate::run_links::NoticeParents::read(store).await?;
     if let Some(to) = choice.manager()
@@ -46,7 +53,7 @@ pub(super) async fn plan(
             "agent_manager_manager_not_found",
         ));
     }
-    let mut moves = Vec::new();
+    let mut plan = Plan::default();
     let mut next = BTreeMap::new();
     for child in agents {
         if !store
@@ -99,7 +106,31 @@ pub(super) async fn plan(
         if crate::child_result_policy::notify(state, &run.operation_id).await?
             == ChildResultNotifyV1::None
         {
-            quiet.push(child.clone());
+            plan.quiet.push(child.clone());
+        } else if matches!(choice, AgentManagerChoiceV1::TopLevel)
+            && let Some(parent) = current
+        {
+            // The listing is about to lose its manager. Report the recipient
+            // from this same snapshot, including any earlier transfer.
+            if !plan.names.contains_key(parent)
+                && store
+                    .agent_present(parent)
+                    .await
+                    .map_err(|_| unavailable())?
+            {
+                let name = match agent_name::called_now(store, parent).await? {
+                    Some(name) => Some(name),
+                    None => store
+                        .agent(parent)
+                        .await
+                        .map_err(|_| unavailable())?
+                        .map(|a| a.display_name),
+                };
+                plan.names.insert(parent.clone(), name);
+            }
+            if plan.names.contains_key(parent) {
+                plan.retained.insert(child.clone(), parent.clone());
+            }
         }
         let target = match choice {
             AgentManagerChoiceV1::TopLevel => continue,
@@ -111,7 +142,7 @@ pub(super) async fn plan(
         }
         let parent = target.filter(|p| Some(*p) != start.as_ref()).cloned();
         next.insert(child.clone(), target.cloned());
-        moves.push(NoticeMove {
+        plan.moves.push(NoticeMove {
             child: child.clone(),
             previous: current.cloned(),
             run: run.operation_id,
@@ -141,5 +172,5 @@ pub(super) async fn plan(
             };
         }
     }
-    Ok(moves)
+    Ok(plan)
 }

@@ -189,6 +189,7 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
     const both = [own, letGo];
     const changed = new Set();
     const quiet = new Set();
+    const retained = new Map();
     const caller = callerClaim(environment);
     if (caller && backend.profile.transport?.kind !== "local") {
       throw new AgentManagerError("agent_manager_client_link", REFUSALS.agent_manager_client_link);
@@ -211,7 +212,16 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
       const result = await managerRequest(CHOOSE_OPERATION,
         { agentIds, managerChoice: choice, ...(move ? { caller } : {}) }, { ...asked, requestBackend });
       for (const id of result?.leadsNotTold ?? []) quiet.add(id);
-      for (const entry of receiptAgents(result, agentIds, choice)) if (entry.changed) changed.add(entry.agentId);
+      for (const entry of receiptAgents(result, agentIds, choice)) {
+        if (entry.changed) changed.add(entry.agentId);
+        if (!choice.topLevel || quiet.has(entry.agentId)) continue;
+        const agentId = result.noticeParents?.[entry.agentId];
+        if (!isDureDomainIdV1(agentId) || agentId === entry.agentId) continue;
+        const name = result.names?.[agentId];
+        const listed = now?.agents?.find((agent) => agent.id === agentId);
+        retained.set(entry.agentId, { agentId, name: typeof name === "string" && name.trim() ? name
+          : listed && agentMayRunOn(listed, backend) ? agentDisplayName(listed) : agentId });
+      }
     }
     const shown = (agent) => agent && { agentId: agent.agentId, name: agent.name,
       ...(agent.listed === undefined ? {} : { listed: agent.listed }) };
@@ -220,7 +230,8 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
       managerChoice,
       parent: shown(manager),
       ...(quiet.size ? { leadsNotTold: [...quiet] } : {}),
-      agents: agentIds.map((id) => ({ ...shown(named.get(id)), changed: changed.has(id), manager: shown(manager) })),
+      agents: agentIds.map((id) => ({ ...shown(named.get(id)), changed: changed.has(id), manager: shown(manager),
+        ...(retained.has(id) ? { noticeParent: retained.get(id) } : {}) })),
     };
   } catch (error) {
     if (!(error instanceof AgentManagerError)) throw error;
@@ -229,16 +240,20 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
   }
 }
 
-const PLACED = (agent, managerChoice) => agent.manager ? `under ${agent.manager.name}`
-  : managerChoice?.runParent ? "back under the parent its Run recorded" : "at the top level";
+function placement(agent, choice) {
+  if (choice?.topLevel) {
+    const still = agent.noticeParent ? ` Its results still go to ${agent.noticeParent.name}.` : "";
+    return `${agent.name} is at the top level now.${still}`;
+  }
+  const where = agent.manager ? `under ${agent.manager.name}` : "back under the parent its Run recorded";
+  return `${agent.name}: ${agent.changed ? "now" : "already"} ${where}`;
+}
 
 export function formatAgentManagerChoice(report) {
   return [
-    ...report.agents.map((agent) => `${agent.name}: ${agent.changed ? "now" : "already"} ` +
-      PLACED(agent, report.managerChoice)),
-    ...(report.managerChoice?.topLevel ? ["Notices stay with the current parent."]
-      : ["Child results and dure wait --children follow the new parent."]),
-    ...report.agents.filter((agent) => report.leadsNotTold?.includes(agent.agentId))
+    ...report.agents.map((agent) => placement(agent, report.managerChoice)),
+    ...(report.managerChoice?.topLevel ? [] : ["Child results and dure wait --children follow the new parent."]),
+    ...report.agents.filter((agent) => !report.managerChoice?.topLevel && report.leadsNotTold?.includes(agent.agentId))
       .map((agent) => `${agent.name}: --notify none. The new parent won't hear from this worker.`),
     // The Work view places only the agents the app lists; the choice waits
     // in the backend until it does.

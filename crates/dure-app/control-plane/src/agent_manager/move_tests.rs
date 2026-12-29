@@ -337,3 +337,48 @@ async fn child_move_withdraws_only_its_part_of_a_chat_queue() {
         assert_eq!(part.pending.is_some(), i == 1);
     }
 }
+
+#[tokio::test]
+async fn agent_manager_top_level_names_only_the_parent_still_hearing_results() {
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 3]).await;
+    let busy = BusyLead::start(&state, &["worker", "quiet", "sam"]).await;
+    let [worker, quiet, next] = busy.runs.as_slice() else {
+        panic!("expected three workers")
+    };
+    let alone = known_agent(&state, "alone", "project-one").await;
+    let worker_id = &worker.plan.agent_id;
+    let next_id = &next.plan.agent_id;
+    let top = json!({"topLevel": true});
+    let original = change(&state, worker_id, top.clone(), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        original["noticeParents"][worker_id.as_str()],
+        "chat-coordinator"
+    );
+    change(&state, worker_id, json!({"agentId":next_id}), Value::Null)
+        .await
+        .unwrap();
+    crate::child_result_policy::invoke(
+        &state,
+        crate::child_result_policy::PUT_OPERATION,
+        &json!({"schemaVersion":1,"operationId":quiet.operation_id,"notify":"none"}),
+    )
+    .await
+    .unwrap();
+    let answer = crate::agent_manager::choose(
+        &state,
+        &json!({
+            "schemaVersion":1, "caller":null, "agentIds":[worker_id, quiet.plan.agent_id, alone],
+            "managerChoice":top,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer["noticeParents"],
+        json!({(worker_id.as_str()):next_id})
+    );
+    assert_eq!(answer["names"][next_id.as_str()], "sam");
+    assert_eq!(answer["leadsNotTold"], json!([quiet.plan.agent_id]));
+}

@@ -887,6 +887,8 @@ export const agents: Record<string, string> = {
 	"agents.notifications.muted": "알림 꺼짐",
 	"agents.manager.moveUnder": "다른 에이전트 아래로 이동",
 	"agents.manager.listedOnly": "목록에서의 위치만 바뀝니다. 새 관리자는 결과를 받지 않습니다.",
+	"agents.manager.atTopLevel": "{worker} 에이전트가 최상위로 이동했습니다.",
+	"agents.manager.atTopLevelWithParent": "{worker} 에이전트가 최상위로 이동했습니다. 결과는 계속 {agent} 에이전트에게 전달됩니다.",
 	"agents.manager.moveToTopLevel": "최상위로 이동",
 	"agents.manager.moveManyUnder": "{n}개를 다른 에이전트 아래로 이동",
 	"agents.manager.moveManyToTopLevel": "{n}개를 최상위로 이동",

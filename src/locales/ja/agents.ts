@@ -881,6 +881,8 @@ export const agents: Record<string, string> = {
 	"agents.notifications.muted": "通知はミュート中",
 	"agents.manager.moveUnder": "別のエージェントの下へ移動",
 	"agents.manager.listedOnly": "一覧での位置だけが変わります。新しい管理役に結果は届きません。",
+	"agents.manager.atTopLevel": "{worker} は最上位に移動しました。",
+	"agents.manager.atTopLevelWithParent": "{worker} は最上位に移動しました。結果は引き続き {agent} に届きます。",
 	"agents.manager.moveToTopLevel": "最上位へ移動",
 	"agents.manager.moveManyUnder": "{n} 件を別のエージェントの下へ移動",
 	"agents.manager.moveManyToTopLevel": "{n} 件を最上位へ移動",
