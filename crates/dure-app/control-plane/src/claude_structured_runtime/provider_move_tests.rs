@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentRecordV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeReplacementAuthorityV1,
+    AgentIdV1, AgentRecordV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeReplacementAuthorityV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionIntentV1, AgentTimelineEpochV1, ProjectIdV1, ProjectRecordV1,
     WorkspaceIdV1, WorkspaceRecordV1,
