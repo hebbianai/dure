@@ -322,6 +322,7 @@ export const PROVIDERS = {
   kilocode: {
     label: "Kilo Code",
     cmd: "kilo",
+    detectNames: ["kilo", "kilocode"],
     credentialFiles: [],
     logo: "kilocode",
     // `kilocode`와 `kilo`는 같은 바이너리(@kilocode/cli/bin/kilo)다. 조사 결과는

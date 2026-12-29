@@ -1,5 +1,6 @@
 use super::*;
-use crate::workflow_tests::{fixture, schedule_runtime_tests::prepare_project};
+use crate::service_fixture::fixture;
+use crate::workflow_tests::schedule_runtime_tests::prepare_project;
 use crate::{provider_extension, schedule_runtime};
 
 fn schedule_model_body(provider: &str) -> Value {

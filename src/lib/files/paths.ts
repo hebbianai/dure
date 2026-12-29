@@ -11,6 +11,11 @@ function isWindowsPath(path: string): boolean {
 	return /^(?:[A-Za-z]:(?:[\\/]|$)|\\\\)/.test(path);
 }
 
+/** An absolute POSIX, Windows drive, or UNC path. */
+export function isAbsolutePath(path: string): boolean {
+	return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
 /** The names a path is made of. */
 export function pathNames(path: string): string[] {
 	return path.split(isWindowsPath(path) ? /[\\/]/ : "/").filter(Boolean);
@@ -70,12 +75,13 @@ export function normalizeSlashPath(value: string): string {
 	return normalized || "/";
 }
 
-/** The same folder without its trailing slashes; the root stays "/". Unlike
- *  trimTrailingSlash it keeps whitespace, which a folder name may end with. */
+/** The same folder without its trailing slashes; the root stays "/" (and a
+ * Windows drive root keeps one separator). Unlike trimTrailingSlash it keeps
+ * whitespace, which a folder name may end with. */
 export function withoutTrailingSlash(path: string): string {
-	if (isWindowsPath(path) && !/^[A-Za-z]:[\\/]*$/.test(path)) {
-		return path.replace(/[\\/]+$/, "") || path;
-	}
+	const driveRoot = /^((?:\\\\\?\\)?[A-Za-z]:)([\\/]+)$/.exec(path);
+	if (driveRoot) return `${driveRoot[1]}${driveRoot[2][0]}`;
+	if (isWindowsPath(path)) return path.replace(/[\\/]+$/, "") || path;
 	return path.replace(/\/+$/, "") || path;
 }
 

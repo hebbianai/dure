@@ -6,8 +6,7 @@ export const RUN_HEADLESS_HELP = `  --space ID|NAME  Open a pane in this Space. 
     Headless agents use Chat if available. A local agent the app adopts
     normally uses a terminal.
   --permission-override MODE  Only on request. See dure provider-defaults get.
-    require_approvals keeps normal checks; refused for an agent that runs
-    commands without asking. auto_edit permits work folder edits.
+    require_approvals keeps normal checks. auto_edit permits work folder edits.
     bypass_approvals skips approvals and can disable the sandbox (as in Codex).
   --skip-permissions  Same as bypass_approvals.
   Even headless agents wait for approvals. The person answers in the app

@@ -353,6 +353,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.providerError": "轮次失败：提供方报告了错误。",
 	"agents.chat.turnFailure.sendAgainIfUnanswered": "如果智能体没有回复，请重新发送。",
 	"agents.chat.turnFailure.writeAgainIfUnanswered": "如果智能体没有回复，请重新写一遍再发送。",
+	"agents.chat.turnFailure.heldDeleted": "此轮次包含已删除的消息，因此无法重试。",
 	"agents.chat.turnFailure.modelUnavailable": "轮次失败：所选模型不可用。",
 	"agents.chat.turnFailure.requestRejected": "轮次失败：提供方拒绝了请求。",
 	"agents.chat.turnFailure.providerUnavailable": "轮次失败：提供方目前不可用。",

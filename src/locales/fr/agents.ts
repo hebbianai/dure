@@ -352,6 +352,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.providerError": "Échec du tour : le fournisseur a signalé une erreur.",
 	"agents.chat.turnFailure.sendAgainIfUnanswered": "Si l’agent n’y a pas répondu, renvoyez-le.",
 	"agents.chat.turnFailure.writeAgainIfUnanswered": "Si l’agent n’y a pas répondu, réécrivez-le.",
+	"agents.chat.turnFailure.heldDeleted": "Ce tour ne peut pas être réessayé, car il contenait un message qui a été supprimé.",
 	"agents.chat.turnFailure.modelUnavailable": "Échec du tour : le modèle sélectionné n'est pas disponible.",
 	"agents.chat.turnFailure.requestRejected": "Échec du tour : le fournisseur a refusé la requête.",
 	"agents.chat.turnFailure.providerUnavailable": "Échec du tour : le fournisseur est indisponible pour le moment.",

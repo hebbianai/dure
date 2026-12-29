@@ -168,6 +168,36 @@ fn readable_note<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwne
     Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
 }
 
+/// The one pull request this computer chose for the agent's menu. The state
+/// is a word so an older phone can still open a pull request in a new state.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPullRequest {
+    pub number: u64,
+    pub url: String,
+    pub state: String,
+    pub checks_failed: bool,
+}
+
+fn readable_pull_request<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<SessionPullRequest>, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    if !value.is_object() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<SessionPullRequest>(value)
+        .ok()
+        .filter(|pr| {
+            pr.number > 0
+                && !pr.state.trim().is_empty()
+                && pr
+                    .url
+                    .strip_prefix("https://")
+                    .is_some_and(|address| !address.trim().is_empty())
+        }))
+}
+
 fn program_report<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
     use crate::notice::{MAX_NOTICE_CODE_POINTS, is_unseen_character};
     let serde_json::Value::String(text) = serde_json::Value::deserialize(input)? else {
@@ -641,6 +671,13 @@ pub struct SessionPresentation {
     /// an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_pull_request: Option<bool>,
+    /// Known by this agent's own backend, even when there is no follow switch.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_pull_request"
+    )]
+    pub pull_request: Option<SessionPullRequest>,
     /// The agent's account is signed out: it waits for someone to sign it
     /// in, or for recovery to move it to another account. It rides beside
     /// `display_state: "input"`, the wait an older phone already lists as
@@ -2104,6 +2141,59 @@ mod tests {
 
         let older: SessionPresentation = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(older.follow_pull_request, None);
+    }
+
+    #[test]
+    fn an_agents_pull_request_is_optional_and_a_bad_one_never_costs_the_catalog() {
+        use serde_json::json;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OlderRow {
+            follow_pull_request: bool,
+        }
+
+        let received = |row: serde_json::Value| {
+            let mut wire = serde_json::to_value(catalog()).unwrap();
+            wire["sessions"][0]["presentation"] = row;
+            let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
+            let catalog = read(&mut frame.as_slice()).unwrap();
+            serde_json::to_value(&catalog.sessions[0].presentation).unwrap()
+        };
+        let older = json!({"followPullRequest": true});
+        assert_eq!(received(older.clone()), older);
+        let pr = json!({"number": 42, "url": "https://example.org/pull/42", "state": "open", "checksFailed": true});
+        let mut row = json!({"followPullRequest": true, "pullRequest": pr});
+        assert_eq!(received(row.clone()), row);
+        assert!(
+            serde_json::from_value::<OlderRow>(row.clone())
+                .unwrap()
+                .follow_pull_request
+        );
+        row["pullRequest"]["state"] = json!("later");
+        let mut newer = row.clone();
+        newer["pullRequest"]["extra"] = json!(1);
+        assert_eq!(received(newer), row);
+        for bad in [
+            json!(null),
+            json!(false),
+            json!({}),
+            json!([42, "https://example.org/pull/42", "open", false]),
+        ] {
+            row["pullRequest"] = bad;
+            assert_eq!(received(row.clone()), older);
+        }
+        for (key, value) in [
+            ("number", json!(0)),
+            ("number", json!(1.5)),
+            ("url", json!("http://example.org")),
+            ("url", json!("https://")),
+            ("state", json!(false)),
+            ("checksFailed", json!("true")),
+        ] {
+            row["pullRequest"] = pr.clone();
+            row["pullRequest"][key] = value;
+            assert_eq!(received(row.clone()), older, "{key}");
+        }
     }
 
     /// A sign-out travels beside the input wait older phones show, under the

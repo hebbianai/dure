@@ -164,8 +164,21 @@ fn an_antigravity_launch_needs_its_launcher_and_an_activity_only_one_does_not() 
 
 struct ChangingIntegration(AtomicUsize);
 
+// The fixture publishes Unix wrappers without a channel. Windows ignores those
+// wrappers, including when it rebuilds the command for an exact resume.
+fn assert_native_command(command: &str, args: &[String], wrapper: &str, program: &str) {
+    if cfg!(windows) {
+        assert_eq!(command, program);
+        assert!(!args.iter().any(|arg| arg == wrapper));
+        assert_ne!(args.first().map(String::as_str), Some(program));
+    } else {
+        assert_eq!(command, wrapper);
+        assert_eq!(args[0], program);
+    }
+}
+
 #[test]
-fn pi_native_settings_launch_installs_the_reporter_and_keeps_the_exact_selection() {
+fn pi_native_launch_keeps_the_exact_selection_with_or_without_a_wrapper() {
     let registry = test_local_agent_provider_registry();
     let plan = registry
         .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
@@ -180,8 +193,12 @@ fn pi_native_settings_launch_installs_the_reporter_and_keeps_the_exact_selection
         })
         .unwrap()
         .unwrap();
-    assert_eq!(plan.launch.executable, "/fixture/managed-pi-launch.sh");
-    assert_eq!(plan.launch.arguments[0], "pi");
+    assert_native_command(
+        &plan.launch.executable,
+        &plan.launch.arguments,
+        "/fixture/managed-pi-launch.sh",
+        "pi",
+    );
     for pair in [
         ["--session", CONVERSATION],
         ["--model", "fixture/model-b"],
@@ -207,7 +224,7 @@ fn pi_native_settings_launch_installs_the_reporter_and_keeps_the_exact_selection
 struct NativeWrapperIntegration;
 
 #[test]
-fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
+fn gemini_and_qwen_use_the_same_native_command_for_fresh_and_exact_resume() {
     let registry = test_local_agent_provider_registry();
     for (provider, executable, launcher, auto_edit, model) in [
         (
@@ -240,8 +257,12 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
                 })
                 .unwrap()
                 .unwrap();
-            assert_eq!(plan.launch.executable, launcher);
-            assert_eq!(plan.launch.arguments[0], executable);
+            assert_native_command(
+                &plan.launch.executable,
+                &plan.launch.arguments,
+                launcher,
+                executable,
+            );
             assert!(plan.launch.arguments.contains(&auto_edit.into()));
             let recipe = ManagedRehostRecipe::new(
                 std::iter::once(plan.launch.executable)
@@ -251,7 +272,7 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
             )
             .unwrap();
             let resumed = recipe.render_command(CONVERSATION).unwrap();
-            assert_eq!(&resumed[..2], [launcher, executable]);
+            assert_native_command(&resumed[0], &resumed[1..], launcher, executable);
             assert!(
                 resumed
                     .windows(2)
@@ -272,8 +293,7 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
             None,
         );
         if cfg!(windows) || provider.as_str() == "gemini" {
-            // Nothing is published for these on Windows, and Gemini's hook
-            // extension is optional, so they start by themselves.
+            // Windows launches and Gemini on every platform can start without reporting.
             assert_eq!(without.unwrap().executable, executable);
         } else {
             assert_eq!(
@@ -285,7 +305,7 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
 }
 
 #[test]
-fn openclaude_launches_carry_its_activity_reporter_when_published() {
+fn openclaude_launch_and_resume_use_a_published_shell_wrapper_only_on_unix() {
     let registry = test_local_agent_provider_registry();
     let provider = ProviderIdV1::new("openclaude").unwrap();
     for conversation in [None, Some(CONVERSATION)] {
@@ -302,11 +322,13 @@ fn openclaude_launches_carry_its_activity_reporter_when_published() {
             })
             .unwrap()
             .unwrap();
-        assert_eq!(
-            plan.launch.executable,
-            "/fixture/managed-openclaude-launch.sh"
+        let wrapper = "/fixture/managed-openclaude-launch.sh";
+        assert_native_command(
+            &plan.launch.executable,
+            &plan.launch.arguments,
+            wrapper,
+            "openclaude",
         );
-        assert_eq!(plan.launch.arguments[0], "openclaude");
         let recipe = ManagedRehostRecipe::new(
             std::iter::once(plan.launch.executable)
                 .chain(plan.resume_arguments.unwrap())
@@ -315,10 +337,7 @@ fn openclaude_launches_carry_its_activity_reporter_when_published() {
         )
         .unwrap();
         let resumed = recipe.render_command(CONVERSATION).unwrap();
-        assert_eq!(
-            &resumed[..2],
-            ["/fixture/managed-openclaude-launch.sh", "openclaude"]
-        );
+        assert_native_command(&resumed[0], &resumed[1..], wrapper, "openclaude");
         assert!(
             resumed
                 .windows(2)
@@ -346,7 +365,7 @@ fn openclaude_launches_carry_its_activity_reporter_when_published() {
 }
 
 #[test]
-fn opencode_family_terminal_launches_carry_their_activity_reporter_when_published() {
+fn opencode_family_terminal_launches_use_a_published_shell_wrapper_only_on_unix() {
     for (provider, executable, launcher) in [
         (
             "opencode",
@@ -376,8 +395,7 @@ fn opencode_family_terminal_launches_carry_their_activity_reporter_when_publishe
                 Some(CONVERSATION),
             )
             .unwrap();
-        assert_eq!(plan.executable, launcher);
-        assert_eq!(plan.arguments[0], executable);
+        assert_native_command(&plan.executable, &plan.arguments, launcher, executable);
         assert!(
             plan.arguments
                 .windows(2)
@@ -593,7 +611,7 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
         first_run_prompts: Vec::new(),
     };
     let provider = ProviderIdV1::new("claude").unwrap();
-    super::launch::bind_session_channel(&provider, &Channel, &mut plan).unwrap();
+    super::launch::bind_session_channel(&provider, &Channel, None, &mut plan).unwrap();
     dure_app::WorkflowSessionLaunchRequestV1 {
         runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
         launch_idempotency_key: "test-launch".into(),

@@ -262,6 +262,7 @@ mod tests {
                 Some(WindowsLaunch {
                     channel: "stable",
                     command_directory: directory,
+                    hook: None,
                     setup: None,
                     program: &provider[0],
                     arguments: &provider[1..],
@@ -285,6 +286,49 @@ mod tests {
         ] {
             assert_eq!(WindowsLaunch::parse(&strings(broken)), None, "{broken:?}");
         }
+    }
+
+    #[test]
+    fn windows_hooks_survive_setup_resume_and_a_channel_command_refresh() {
+        let launcher = "dure-control-plane.exe";
+        let hook = r"C:\a & b\managed-pi-extension.mjs";
+        let recorded = strings(&[
+            launcher,
+            "managed-launch",
+            "stable",
+            "--commands",
+            "old",
+            "--hook",
+            hook,
+            "--",
+            "pi.exe",
+            "--resume",
+            "exact",
+        ]);
+        let launch = WindowsLaunch::from_command(launcher, &recorded[1..]).unwrap();
+        assert_eq!(launch.hook, Some(hook));
+        assert_eq!(launch.to_command(launcher), recorded);
+        let setup = WindowsLaunch {
+            setup: Some("echo ready"),
+            ..launch
+        };
+        let updated = managed_launch_with_command_directory(&setup.to_command(launcher), |_| {
+            Some("new".into())
+        })
+        .unwrap();
+        let refreshed = WindowsLaunch::from_command(launcher, &updated[1..]).unwrap();
+        assert_eq!(
+            refreshed,
+            WindowsLaunch {
+                command_directory: Some("new"),
+                ..setup
+            }
+        );
+        assert_eq!(managed_launch_program(&updated), Some("pi.exe"));
+        assert_eq!(refreshed.arguments, ["--resume", "exact"]);
+        assert!(
+            WindowsLaunch::parse(&strings(&["stable", "--hook", "", "--", "pi.exe"])).is_none()
+        );
     }
 
     #[test]

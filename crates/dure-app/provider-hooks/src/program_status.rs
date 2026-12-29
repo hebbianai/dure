@@ -168,6 +168,71 @@ pub fn menu_row(provider: &str) -> Option<&'static str> {
     (provider == "antigravity").then_some("Keyboard: ")
 }
 
+/// A matcher for a full-screen startup dialog that `provider`'s program draws
+/// without reporting OSC 7501 `blocked`.
+///
+/// Codex 0.166.0–0.180.0 shows a model migration menu before opening its
+/// composer whenever the resolved model has an unacknowledged upgrade, and
+/// emits no OSC 7501 status for it (unlike its folder-trust and hooks-review
+/// prompts). Text sent into it is lost and Enter confirms the selected option,
+/// switching the configured model without the person choosing it.
+#[must_use]
+pub fn startup_dialog(provider: &str) -> Option<fn(&str) -> bool> {
+    (provider == "codex").then_some(is_codex_model_migration_dialog)
+}
+
+/// Whether `screen` shows Codex's full-screen startup model migration prompt:
+/// the two choices (`1. Try new model`, `2. Use existing model`, one selected
+/// with `›` or `>`) immediately above its `enter/esc confirm` footer at the
+/// bottom of the screen.
+///
+/// Checking the bottom of the screen works for every upgraded model name,
+/// macOS (`⌃c`) and Windows/Linux (`ctrl+c`), narrow panes where the footer
+/// wraps, and never matches text quoted in a conversation where Codex's
+/// composer and shortcut bar stand below it.
+fn is_codex_model_migration_dialog(screen: &str) -> bool {
+    let rows: Vec<&str> = screen
+        .lines()
+        .map(str::trim)
+        .filter(|row| !row.is_empty())
+        .collect();
+    let footer = match rows.as_slice() {
+        [.., row] if row.starts_with("enter/esc confirm") => rows.len() - 1,
+        [.., row, tail]
+            if (row.starts_with("enter/esc confirm") && tail.ends_with("quit"))
+                || (*row == "enter/esc"
+                    && tail.starts_with("confirm")
+                    && tail.ends_with("quit")) =>
+        {
+            rows.len() - 2
+        }
+        _ => return false,
+    };
+    fn parse_option(row: &str) -> (bool, &str) {
+        if let Some(rest) = row.strip_prefix('›').or_else(|| row.strip_prefix('>')) {
+            (true, rest.trim_start())
+        } else {
+            (false, row)
+        }
+    }
+    let options = &rows[footer.saturating_sub(12)..footer];
+    let first = options.iter().enumerate().find_map(|(index, row)| {
+        let (selected, text) = parse_option(row);
+        (text == "1. Try new model").then_some((index, selected))
+    });
+    let second = options.iter().enumerate().find_map(|(index, row)| {
+        let (selected, text) = parse_option(row);
+        (text == "2. Use existing model").then_some((index, selected))
+    });
+    matches!(
+        (first, second),
+        (
+            Some((first_row, first_selected)),
+            Some((second_row, second_selected))
+        ) if first_row < second_row && (first_selected ^ second_selected)
+    )
+}
+
 /// The primary usage-limit menu heading agy (1.6.4) draws below its prompt.
 /// Kept in one place for both Host guarded Escape ([`limit_menu_heading`],
 /// [`host_dismisses_limit_menu`]) and older-Host fallback ([`open_menu`]).
@@ -299,6 +364,58 @@ mod tests {
             Some("Quota limit reached")
         );
         assert_eq!(limit_menu_heading("claude"), None);
+    }
+
+    #[test]
+    fn only_codexs_model_migration_prompt_is_an_unreported_startup_dialog() {
+        let matcher = startup_dialog("codex").expect("codex registers a startup dialog matcher");
+        assert!(startup_dialog("claude").is_none());
+        assert!(startup_dialog("antigravity").is_none());
+
+        for screen in [
+            // macOS 80x24, option 1 selected.
+            "  Meet GPT-6 Sol\n\n  Our latest Sol is more intelligent.\n\n\
+             › 1. Try new model\n  2. Use existing model\n\n  enter/esc confirm · ⌃c quit\n",
+            // Windows / Linux, option 2 selected with ASCII marker.
+            "  Meet GPT-6 Luna\n\n  1. Try new model\n> 2. Use existing model\n\n\
+             enter/esc confirm · ctrl+c quit\n",
+            // Narrow pane where the footer wraps onto two lines.
+            "  Meet Future Model\n› 1. Try new model\n  2. Use existing model\n\
+             enter/esc confirm ·\n  ctrl+c quit\n",
+            // Override subtitle between the two choices.
+            "  Meet GPT-6 Sol\n› 1. Try new model\n\
+               A higher-priority setting overrides this choice.\n\
+               2. Use existing model\n\n  enter/esc confirm · ⌃c quit\n",
+            // Very narrow pane with wrapped override subtitle and wrapped footer.
+            "  Meet GPT-6 Sol\n› 1. Try new model\n\
+               A higher-priority\n  setting overrides\n  this choice.\n\
+               2. Use existing model\n  enter/esc\n  confirm · ctrl+c quit\n",
+        ] {
+            assert!(matcher(screen), "expected migration dialog:\n{screen}");
+        }
+
+        for not_migration in [
+            // Normal Codex composer after startup.
+            "  >_ OpenAI Codex (v0.180.0)\n\n› Ask Codex to do anything\n\n\
+             GPT-6 Astra default · /work\n  ← for agents · ? for shortcuts\n",
+            // Conversation quoting the exact migration prompt above the composer.
+            "  Meet GPT-6 Sol\n› 1. Try new model\n  2. Use existing model\n\
+             enter/esc confirm · ⌃c quit\n\n› Ask Codex to do anything\n\
+             ← for agents · ? for shortcuts\n",
+            // Quoted options without a selection marker.
+            "  1. Try new model\n  2. Use existing model\n  enter/esc confirm · ⌃c quit\n",
+            // Folder trust prompt (already reported over OSC 7501).
+            "  Folder access\n› 1. Trust and continue\n  2. Back to Agent Command Center\n\
+             enter continue · esc back · ⌃c quit\n",
+            // Hooks review prompt (already reported over OSC 7501 and driver).
+            "  Hooks need review\n› 1. Review hooks\n  2. Trust all and continue\n\
+             enter confirm · esc skip\n",
+        ] {
+            assert!(
+                !matcher(not_migration),
+                "unexpected match:\n{not_migration}"
+            );
+        }
     }
 
     #[test]

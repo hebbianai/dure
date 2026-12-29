@@ -24,6 +24,7 @@ import {
 } from "@/lib/hub/agentSettingWire";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubSessions, RowRoute } from "./allSessions";
+import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconBell from "./assets/icon-bell.svg";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import iconGitPullRequest from "./assets/icon-git-pull-request.svg";
@@ -136,6 +137,47 @@ export function agentSettingActions(
     }
   }
   return actions;
+}
+
+function pullRequestItem(routes: readonly RowRoute[], open: (url: string) => void): RowMenuItem | undefined {
+  for (const { hub, session } of routes) {
+    const pr = session.presentation?.pullRequest;
+    if (!hub.reachable || !session.presentation?.agentId || !pr) continue;
+    const { number, url, state, checksFailed } = pr;
+    if (!Number.isSafeInteger(number) || number < 1 || typeof url !== "string" || !url.startsWith("https://")) continue;
+    try {
+      new URL(url);
+    } catch {
+      continue;
+    }
+    let key = "agentSetting.pr.open";
+    if (state === "merged") key = "agentSetting.pr.merged";
+    if (state === "closed") key = "agentSetting.pr.closed";
+    if (state === "open" && checksFailed === true) key = "agentSetting.pr.failed";
+    return { id: "pull-request", label: t(key, { number }), icon: iconArrowUpRight, run: () => open(url) };
+  }
+}
+
+/** The link occupies the follow switch's place even when that switch is absent. */
+export function agentSettingMenuItems(
+  routes: readonly RowRoute[],
+  menu: {
+    close: () => void;
+    change: (action: AgentSettingAction) => void;
+    open: (url: string) => void;
+  },
+): RowMenuItem[] {
+  const actions = agentSettingActions(routes);
+  const items: RowMenuItem[] = [];
+  for (const kind of HUB_AGENT_SETTING_KINDS) {
+    if (kind === "follow_pull_request") {
+      const link = pullRequestItem(routes, (url) => { menu.close(); menu.open(url); });
+      if (link) items.push(link);
+    }
+    const action = actions.find((item) => item.setting.kind === kind);
+    if (action) items.push(agentSettingMenuItem(action, () => { menu.close(); menu.change(action); }));
+  }
+  return items;
 }
 
 /** The row menu's item for an action: its words, glyph and, for a switch,

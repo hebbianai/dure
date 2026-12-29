@@ -1,4 +1,5 @@
 import type { AgentRunReceiptWorktree } from "@/lib/agents/agentRunWorkspacePresentation";
+import { isAbsolutePath } from "@/lib/files/paths";
 import type { ExistingWorktreeRef } from "@/lib/ipc/git";
 import { asRecord as record } from "@/lib/payloadGuards";
 import {
@@ -27,7 +28,7 @@ export type DureAgentRunWorktreeV1 =
 export function validAbsolutePath(value: unknown): value is string {
 	return (
 		typeof value === "string" &&
-		value.startsWith("/") &&
+		isAbsolutePath(value) &&
 		value.length <= 4096 &&
 		!Array.from(value).some((character) => {
 			const codePoint = character.codePointAt(0);

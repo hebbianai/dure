@@ -45,7 +45,7 @@ pub(super) fn antigravity(line: &str) -> Vec<u8> {
 }
 
 /// Codex 0.178.0 (bold `›` between horizontal rules).
-fn codex(line: &str) -> Vec<u8> {
+pub(super) fn codex(line: &str) -> Vec<u8> {
     let rule = "─".repeat(100);
     let hint = if line.is_empty() {
         "Ask Codex to do anything"
