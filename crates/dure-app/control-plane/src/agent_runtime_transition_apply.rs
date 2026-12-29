@@ -55,7 +55,11 @@ mod drive;
 pub(super) use drive::drive_locked;
 use drive::drive_prepared;
 mod request_replay;
-pub(super) use request_replay::{apply, apply_asked_locked, apply_locked, apply_recovery_locked};
+#[cfg(test)]
+pub(super) use request_replay::apply;
+pub(super) use request_replay::{
+    apply_asked_locked, apply_locked, apply_recovery_locked, apply_with_override,
+};
 pub(super) mod native;
 mod replacement;
 pub(super) use replacement::retry_parked_chat;

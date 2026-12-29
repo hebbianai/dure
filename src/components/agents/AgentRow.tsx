@@ -82,6 +82,7 @@ const HELD_ROW_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	unlisted: "agents.row.heldUnlisted",
 	outside_group: "agents.row.heldOutsideGroup",
 	other_organization: "agents.row.heldOtherOrganization",
+	project_accounts: "agents.row.heldProjectAccounts",
 };
 
 /** What a program waits on in its terminal, in Dure's words, by the name

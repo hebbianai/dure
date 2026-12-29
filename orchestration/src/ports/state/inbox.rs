@@ -117,7 +117,8 @@ impl StoreState {
                 && !wake.reason_code.as_ref().is_some_and(|reason| {
                     reason.as_str() == crate::contract::UNCONFIRMED_WAKE_REASON
                 })
-                && (receipt.state == DeliveryState::Queued || !wake.rides_with_earlier_wake())
+                && (receipt.state == DeliveryState::Queued
+                    || !(wake.rides_with_earlier_wake() || wake.intentional_hold()))
         })
     }
 
@@ -134,9 +135,32 @@ impl StoreState {
         .then_some(wake.updated_at_ms)
     }
 
-    pub(super) fn inbox_backlog(&self, delivery_index: usize) -> InboxBacklog {
+    fn intentional(&self, index: usize) -> bool {
+        self.deliveries[index]
+            .receipt
+            .wake
+            .as_ref()
+            .is_some_and(DeliveryWakeReceipt::intentional_hold)
+    }
+
+    pub(super) fn inbox_backlog(&self, delivery_index: usize, batch: bool) -> InboxBacklog {
         let senders = Senders::new(self);
-        let backlog = self.backlog_of(&senders, delivery_index);
+        let mut backlog = self.backlog_of(&senders, delivery_index);
+        // An ordinary wake (including urgent input) cannot prematurely
+        // count or cover a scheduled digest. A digest uses the same
+        // selection here and in cover_digested_wakes.
+        backlog.retain(|&index| {
+            !self.deliveries[index]
+                .receipt
+                .wake
+                .as_ref()
+                .and_then(|wake| wake.reason_code.as_ref())
+                .is_some_and(|code| code.as_str() == "withdrawn")
+        });
+        backlog.retain(|&index| {
+            index == delivery_index
+                || (self.intentional(index) == batch && (!batch || self.wake_held(index)))
+        });
         let cursors: Vec<_> = backlog
             .iter()
             .map(|&index| self.deliveries[index].receipt.event_cursor)
@@ -163,8 +187,8 @@ impl StoreState {
         let (answers, held): (Vec<usize>, Vec<usize>) = others
             .iter()
             .copied()
-            .filter(|&index| self.wake_held(index))
-            .chain([delivery_index])
+            .filter(|&index| self.wake_held(index) && !self.intentional(index))
+            .chain((!batch).then_some(delivery_index))
             .partition(|&index| {
                 senders.unattributed_answer(self.deliveries[index].receipt.event_cursor)
             });
@@ -236,6 +260,7 @@ impl StoreState {
         &mut self,
         delivery_index: usize,
         through: EventCursor,
+        batch: bool,
         effect_ref: &WakeEffectRef,
         at_ms: i64,
     ) {
@@ -246,6 +271,7 @@ impl StoreState {
                 .filter(|&index| {
                     index != delivery_index
                         && self.deliveries[index].receipt.event_cursor <= through
+                        && self.intentional(index) == batch
                         && self.wake_held(index)
                 })
                 .collect()

@@ -342,6 +342,27 @@ where
     answer_with_key((replace, no_key), &may, answer, put).await
 }
 
+/// Signs `bytes` for `machine` with this app's key, installing or replacing
+/// the key on the server first when requested.
+pub(crate) async fn sign_server_bytes<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    (profile_id, machine): (&str, &OneMachine),
+    install_key: bool,
+    replace: bool,
+    bytes: impl Fn(&str, u64) -> Vec<u8> + Send + 'static,
+) -> Result<SignedAnswer, HostHubFailure> {
+    let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+    let id = HostHub::through(machine).backend_id().await?;
+    let server = (profile_id, machine);
+    let server = server_ids::may_sign_for(&app_data, server, server_ids::BACKEND, id)?;
+    if install_key || replace {
+        put_key(&app_data, machine, replace, &|| Ok(())).await?;
+    }
+    let at = |signer: &mut Signer| signer.folder_answer_at(now_ms());
+    let work = move || sign(&app_data, &server, at, bytes);
+    in_the_keystore(work).await.map_err(unprepared)
+}
+
 /// Give `answer`, after `put` put this app's key there where the person replaces
 /// another's, or where the Host has none, which it refuses with `no_key`: its
 /// backend was set up before an app did. Each of them only while `may` allows it.

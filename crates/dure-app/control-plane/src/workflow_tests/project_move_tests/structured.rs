@@ -870,3 +870,179 @@ async fn a_failed_destination_opens_once_and_a_rejected_commit_quiesces_it() {
     );
     assert_eq!(runtime.opens.lock().unwrap().len(), 1);
 }
+
+#[cfg(not(windows))]
+mod manual_move_hold_tests {
+    use super::*;
+    use crate::project_accounts::ProjectAccountsManualMoveOverrideV1::LocalPermit;
+    use base64::Engine as _;
+    use dure_app::{
+        AgentRecoveryStore as _, ProviderCredentialProfileStore as _, ProviderRecoveryStore as _,
+    };
+    use dure_provider_profile::{
+        MANUAL_MOVE_PERMIT_TTL_MS as TTL, write_manual_move_permit as wr_perm,
+        write_project_accounts as wr_pa,
+    };
+
+    fn auth(dir: &Path, user: &str) {
+        let c = json!({"https://api.openai.com/auth":{"chatgpt_plan_type":"team","chatgpt_user_id":user}});
+        let t = format!(
+            "h.{}.s",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(c.to_string())
+        );
+        crate::private_record::write_bytes(
+            &dir.join("auth.json"),
+            json!({"tokens":{"account_id":"org-1","id_token":t}})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    }
+
+    async fn setup_set(
+        extra: Option<&str>,
+    ) -> (
+        TempDir,
+        TempDir,
+        ServiceState,
+        Arc<WorkspaceRuntime>,
+        AgentExecutionProfileV1,
+        Option<AgentExecutionProfileV1>,
+        String,
+    ) {
+        let (r, d, mut st, rt) = fixture("codex", false, false).await;
+        make_fixture_mutation_authority(&mut st);
+        auth(&st.home.join("accounts/codex-move"), "u-work");
+        let cx = ProviderIdV1::new("codex").unwrap();
+        let wk = st
+            .store
+            .provider_credential_profiles(&cx)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.reference_id == "move-account")
+            .unwrap();
+        let ex = if let Some(id) = extra {
+            let nm = format!("codex-{id}");
+            let dir = st.home.join("accounts").join(&nm);
+            fs::create_dir_all(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            auth(&dir, id);
+            let p = st
+                .credential_profiles
+                .register(serde_json::from_value(json!({"schemaVersion":1,"providerId":"codex","referenceId":id,"profileDirectoryName":nm})).unwrap())
+                .await
+                .unwrap();
+            let pol = serde_json::from_value(json!({"schemaVersion":1,"providerId":"codex","expectedRevision":0,"idempotencyKey":"r","enabled":true,"accounts":[{"profile":wk,"name":"W"},{"profile":p,"name":id}],"continueAfterReset":true})).unwrap();
+            st.store
+                .put_provider_recovery_policy(&pol, now_ms().unwrap() - 10_000)
+                .await
+                .unwrap();
+            Some(p.execution_profile())
+        } else {
+            None
+        };
+        let aid = AgentIdV1::new("coordinator-1").unwrap();
+        let ws = st.store.agent(&aid).await.unwrap().unwrap().workspace_id;
+        let src = st.store.workspace(&ws).await.unwrap().unwrap().project_id;
+        (r, d, st, rt, wk.execution_profile(), ex, src.to_string())
+    }
+
+    fn allow(h: &Path, p: &str, a: &str) {
+        let rec = serde_json::from_value(json!({"schemaVersion":1,"projectId":p,"accounts":[{"providerId":"codex","accountId":a}],"updatedAtMs":now_ms().unwrap()})).unwrap();
+        wr_pa(h, &rec).unwrap();
+    }
+
+    fn perm(h: &Path, tok: &str, target: Value) {
+        let now = now_ms().unwrap();
+        let p = serde_json::from_value(json!({"schemaVersion":1,"agentId":"coordinator-1","target":target,"issuedAtMs":now,"expiresAtMs":now + TTL})).unwrap();
+        wr_perm(h, tok, &p).unwrap();
+    }
+
+    async fn assert_held(
+        st: &ServiceState,
+        rt: &WorkspaceRuntime,
+        aid: &AgentIdV1,
+        want: &AgentExecutionProfileV1,
+    ) {
+        let b = st
+            .store
+            .agent_interaction_for_agent(aid)
+            .await
+            .unwrap()
+            .unwrap();
+        super::super::super::agent_recovery_tests::fail_chat(st, b, None, now_ms().unwrap() + 10)
+            .await;
+        assert_eq!(
+            crate::agent_recovery::advance(st, aid).await,
+            Err("agent_recovery_accounts_exhausted")
+        );
+        assert_eq!(rt.opens.lock().unwrap().len(), 1);
+        assert_eq!(
+            st.store
+                .agent_runtime_selection(aid)
+                .await
+                .unwrap()
+                .unwrap()
+                .execution_profile,
+            *want
+        );
+    }
+
+    async fn move_with(st: &ServiceState, tok: &str, key: &str) {
+        let ov = json!({"kind":"local_permit","token":tok});
+        let plan = project_move::preview(st, serde_json::from_value(json!({"schemaVersion":1,"agentId":"coordinator-1","projectId":"destination","idempotencyKey":key,"projectAccountsOverride":ov})).unwrap()).await.unwrap()["plan"].clone();
+        project_move::apply(st, serde_json::from_value(json!({"schemaVersion":1,"plan":plan,"confirmRestart":true,"projectAccountsOverride":ov})).unwrap()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn confirmed_manual_moves_complete_and_hold_on_usage_limit() {
+        let aid = AgentIdV1::new("coordinator-1").unwrap();
+        let dst = json!({"kind":"project","projectId":"destination"});
+        let pinned = |p: Option<dure_app::AgentRecoveryPinV1>| p.is_some_and(|x| x.pinned);
+        // 1. Confirmed account switch outside set -> pinned -> usage limit holds.
+        let (_r1, _d1, st, rt, _w, out, src) = setup_set(Some("outside")).await;
+        let out = out.unwrap();
+        allow(&st.home, &src, "move-account");
+        perm(
+            &st.home,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            json!({"kind":"account","providerId":"codex","accountId":"outside"}),
+        );
+        let body = serde_json::from_value(json!({"schemaVersion":1,"agentId":"coordinator-1","expectedSourceRevision":1,"targetInteractionProfile":"structured_protocol","targetExecutionProfile":out,"sourceStopPolicy":"preserve"})).unwrap();
+        agent_runtime_transition_apply::apply_with_override(
+            &st,
+            "sw-hold",
+            body,
+            Some(LocalPermit {
+                token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(pinned(st.store.agent_recovery_pin(&aid).await.unwrap()));
+        assert_held(&st, &rt, &aid, &out).await;
+        // 2. Disjoint project move -> account_not_allowed before widens -> completes, pins, holds.
+        let (_r2, _d2, st, rt, wk, _t, src) = setup_set(Some("target-only")).await;
+        allow(&st.home, &src, "move-account");
+        allow(&st.home, "destination", "target-only");
+        assert_eq!(
+            preview(&st, "pm-refuse").await.unwrap_err().code,
+            dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+        );
+        perm(&st.home, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", dst.clone());
+        move_with(&st, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "pm-ok").await;
+        assert!(pinned(st.store.agent_recovery_pin(&aid).await.unwrap()));
+        assert_held(&st, &rt, &aid, &wk).await;
+        // 3. Widening project move where current account is allowed -> completes without pin.
+        let (_r3, _d3, st, _rt, _w, _n, src) = setup_set(None).await;
+        allow(&st.home, &src, "move-account");
+        assert_eq!(
+            preview(&st, "w-refuse").await.unwrap_err().code,
+            dure_app::PROJECT_ACCOUNTS_MOVE_WIDENS_CODE_V1
+        );
+        perm(&st.home, "cccccccccccccccccccccccccccccccc", dst);
+        move_with(&st, "cccccccccccccccccccccccccccccccc", "w-ok").await;
+        assert!(!pinned(st.store.agent_recovery_pin(&aid).await.unwrap()));
+    }
+}

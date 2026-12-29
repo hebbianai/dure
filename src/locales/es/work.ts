@@ -106,6 +106,8 @@ export const work: Record<string, string> = {
 	"work.conversation.terminalTooLong": "El mensaje es demasiado largo para el terminal. Acórtalo o envíalo por partes.",
 	"work.conversation.terminalEnded": "La sesión de este agente ha terminado, así que el mensaje no puede llegarle.",
 	"work.conversation.terminalMenu": "El terminal del agente muestra un menú, así que Dure no escribió en él. Ciérralo o respóndelo en el terminal y vuelve a enviar el mensaje.",
+	"work.conversation.digestOne": "1 mensaje espera el próximo resumen, a más tardar a las {time}.",
+	"work.conversation.digest": "{count} mensajes esperan el próximo resumen, a más tardar a las {time}.",
 	"work.conversation.resting": "En reposo desde {time}. Un mensaje lo despierta.",
 	"work.conversation.reading": "Leyendo…",
 	"work.conversation.unreachable": "No se puede conectar con {server}.",

@@ -76,9 +76,11 @@ pub use cloud_use::{
 };
 pub use codex_sandbox::{codex_base_url, codex_sandboxed_by_settings};
 pub use project_accounts::{
+    MANUAL_MOVE_PERMIT_TTL_MS, ManualMovePermitTargetV1, ProjectAccountsManualMovePermitV1,
     ProjectAccountsStorageErrorV1, ProjectAccountsUnreadableFileV1, clear_project_accounts,
     has_any_project_accounts, list_project_accounts, project_accounts_dir, project_accounts_path,
-    read_project_accounts, write_project_accounts,
+    read_project_accounts, verify_manual_move_permit, write_manual_move_permit,
+    write_project_accounts,
 };
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,

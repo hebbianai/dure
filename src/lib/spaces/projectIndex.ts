@@ -10,6 +10,8 @@
 // every consumer shares one build. Zustand replaces the array
 // on any project change, which invalidates the cache entry naturally.
 
+import { pathKey, pathKeyInFolder } from "@/lib/files/paths";
+
 export interface ProjectPathRecord {
 	readonly id: string;
 	readonly path: string;
@@ -19,9 +21,7 @@ export interface ProjectPathRecord {
 
 export interface ProjectIndex<P extends ProjectPathRecord> {
 	readonly byId: ReadonlyMap<string, P>;
-	/** Longest-prefix owner of `cwd` — same predicate and tie-break as the
-	 *  previous inline `filter(...).sort(byPathLengthDesc)[0]` (stable sort:
-	 *  equal-length ties keep registration order). */
+	/** The closest project containing `cwd`. Equal keys keep registration order. */
 	resolveByCwd(cwd: string): P | undefined;
 	/** The registered copies of project `id`'s repository, in registry order:
 	 *  the projects with its repository key, or it alone while it has none. A
@@ -38,16 +38,12 @@ export interface ProjectIndex<P extends ProjectPathRecord> {
 	besideAnotherCopy(id: string): boolean;
 }
 
-function ownsPath(projectPath: string, cwd: string): boolean {
-	return cwd === projectPath || cwd.startsWith(`${projectPath}/`);
-}
-
 function buildProjectIndex<P extends ProjectPathRecord>(
 	projects: readonly P[],
 ): ProjectIndex<P> {
-	const byLongestPath = [...projects].sort(
-		(a, b) => b.path.length - a.path.length,
-	);
+	const byLongestPath = projects
+		.map((project) => ({ project, key: pathKey(project.path) }))
+		.sort((a, b) => b.key.length - a.key.length);
 	const byId = new Map(projects.map((project) => [project.id, project]));
 	const byCwd = new Map<string, P | undefined>();
 	// A key holds a slash and an id none, so the two never meet.
@@ -73,9 +69,10 @@ function buildProjectIndex<P extends ProjectPathRecord>(
 			),
 		resolveByCwd(cwd: string): P | undefined {
 			if (byCwd.has(cwd)) return byCwd.get(cwd);
-			const match = byLongestPath.find((project) =>
-				ownsPath(project.path, cwd),
-			);
+			const key = pathKey(cwd);
+			const match = byLongestPath.find((entry) =>
+				pathKeyInFolder(key, entry.key),
+			)?.project;
 			byCwd.set(cwd, match);
 			return match;
 		},
