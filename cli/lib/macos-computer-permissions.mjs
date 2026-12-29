@@ -40,7 +40,7 @@ export function readMacosControlPermissionPage({
 
 /** Error message when Dure is trusted overall, but macOS refuses control of
  *  the target app (-25211) — e.g. Chosen Apps / Ask First on macOS 27.3+. */
-export function formatAppControlDenied(page) {
+function formatAppControlDenied(page) {
   return (
     "macOS does not let Dure control this app yet (-25211). " +
     "Answer macOS's permission prompt if one is open; otherwise add this app in " +
@@ -50,7 +50,7 @@ export function formatAppControlDenied(page) {
 
 /** Error message when macOS needs the person to answer an Automation prompt
  *  for System Events (-1744) instead of hanging until timeout. */
-export function formatAutomationPromptOpen() {
+function formatAutomationPromptOpen() {
   return (
     "macOS is asking whether Dure may control System Events (Automation). " +
     "Answer macOS's prompt, then retry — or allow Dure in " +
@@ -76,8 +76,14 @@ export function formatControlPermissionRequired(page, purpose, cause) {
 }
 
 /** Error message when an osascript command times out while macOS may be waiting
- *  for a consent dialog. */
-export function formatPermissionPromptTimeout() {
+ *  for a consent dialog. Input commands preserve the non-retry safety warning. */
+export function formatPermissionPromptTimeout({ inputMayHaveBeenSent = false } = {}) {
+  if (inputMayHaveBeenSent) {
+    return (
+      "computer_permission_prompt_open: macOS did not answer in time — a permission prompt may be open. " +
+      "Input status is unknown; answer macOS's prompt if one is shown and inspect the app before retrying."
+    );
+  }
   return (
     "computer_permission_prompt_open: macOS did not answer in time — a permission prompt may be open. " +
     "Answer macOS's prompt if one is shown, then retry."
@@ -86,39 +92,59 @@ export function formatPermissionPromptTimeout() {
 
 /** JXA helper: reads the running macOS's desktop-control Settings page name
  *  from NSProcessInfo.operatingSystemVersion. */
-export function jxaMacosControlPermissionPage() {
+function jxaMacosControlPermissionPage() {
   var info = $.NSProcessInfo && $.NSProcessInfo.processInfo;
   var version = info && info.operatingSystemVersion;
   if (!version || version.majorVersion === undefined) return "Accessibility";
   return macosControlPermissionPage(Number(version.majorVersion), Number(version.minorVersion));
 }
 
+/** JXA helper: extracts the numeric AppleEvent error code from a caught JXA
+ *  error (`error.errorNumber` on real macOS, or `(-NNNN)` in error text). */
+function jxaAppleEventErrorCode(error) {
+  if (error && typeof error.errorNumber === "number" && Number.isFinite(error.errorNumber)) {
+    return error.errorNumber;
+  }
+  var match = /\((-?\d+)\)/.exec(String(error && error.message || error));
+  return match ? Number(match[1]) : null;
+}
+
+/** JXA helper: formats a caught AppleEvent error message with its errorNumber. */
+function jxaErrorDetail(error) {
+  var detail = String(error && error.message || error);
+  var code = error && typeof error.errorNumber === "number" ? error.errorNumber : null;
+  if (code !== null && detail.indexOf("(" + code + ")") < 0) {
+    return detail + " (" + code + ")";
+  }
+  return detail;
+}
+
 /** JXA helper: constructs a permission error with its structured code. */
-export function jxaPermissionError(message, promptOpen) {
+function jxaPermissionError(message, promptOpen, actionNotExecuted) {
   var error = new Error(message);
   // Not a refusal: computer_permission_denied
   error.code = promptOpen ? "computer_permission_prompt_open" : "computer_permission_denied";
+  if (actionNotExecuted) error.actionNotExecuted = true;
   return error;
 }
 
 /** JXA helper: checks Automation permission for System Events without blocking
  *  on a TCC prompt. Throws `computer_permission_denied` (-1743) or
  *  `computer_permission_prompt_open` (-1744) immediately. */
-export function jxaCheckSystemEventsAutomation() {
+function jxaCheckSystemEventsAutomation() {
   ObjC.import("AppKit");
   ObjC.import("CoreServices");
-  ObjC.bindFunction("AECreateDesc", ["int", ["unsigned int", "void *", "long", "void *"]]);
-  ObjC.bindFunction("AEDisposeDesc", ["int", ["void *"]]);
+  // AEDataModel.h: AECreateDesc and AEDisposeDesc return OSErr (SInt16);
+  // AppleEvents.h: AEDeterminePermissionToAutomateTarget returns OSStatus (SInt32).
+  ObjC.bindFunction("AECreateDesc", ["short", ["unsigned int", "void *", "long", "void *"]]);
+  ObjC.bindFunction("AEDisposeDesc", ["short", ["void *"]]);
   ObjC.bindFunction("AEDeterminePermissionToAutomateTarget", ["int", ["void *", "unsigned int", "unsigned int", "bool"]]);
   if (typeof $.AEDeterminePermissionToAutomateTarget !== "function" || typeof $.AECreateDesc !== "function") return;
   function probe() {
-    var ns = $("com.apple.systemevents");
-    var target = ns && typeof ns.dataUsingEncoding === "function"
-      ? ns.dataUsingEncoding($.NSUTF8StringEncoding)
-      : { bytes: "com.apple.systemevents", length: 22 };
+    var target = $("com.apple.systemevents").dataUsingEncoding($.NSUTF8StringEncoding);
     var desc = $.NSMutableData.dataWithLength(16);
     // typeApplicationBundleID = 'bund', typeWildCard = '****'
-    var created = $.AECreateDesc(0x62756e64, target.bytes, target.length, desc.mutableBytes);
+    var created = $.AECreateDesc(0x62756e64, target.bytes, Number(target.length), desc.mutableBytes);
     if (created !== 0) return created;
     var status = $.AEDeterminePermissionToAutomateTarget(desc.mutableBytes, 0x2a2a2a2a, 0x2a2a2a2a, false);
     if (typeof $.AEDisposeDesc === "function") $.AEDisposeDesc(desc.mutableBytes);
@@ -129,7 +155,8 @@ export function jxaCheckSystemEventsAutomation() {
   // without activation or AppleEvents so TCC can report the true Automation
   // status instead of blocking on a dialog during the command.
   if (status === -600 && $.NSWorkspace && $.NSWorkspace.sharedWorkspace &&
-      typeof $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier === "function") {
+      typeof $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier === "function" &&
+      typeof $.NSWorkspace.sharedWorkspace.launchApplicationAtURLOptionsConfigurationError === "function") {
     var url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier($("com.apple.systemevents"));
     if (url && !url.isNil()) {
       // NSWorkspaceLaunchWithoutActivation (0x200) | NSWorkspaceLaunchAsync (0x10000)
@@ -157,6 +184,8 @@ export function jxaPermissionHelpersSource() {
     formatAutomationDenied.toString(),
     formatControlPermissionRequired.toString(),
     jxaMacosControlPermissionPage.toString(),
+    jxaAppleEventErrorCode.toString(),
+    jxaErrorDetail.toString(),
     jxaPermissionError.toString(),
     jxaCheckSystemEventsAutomation.toString(),
   ].join("\n");

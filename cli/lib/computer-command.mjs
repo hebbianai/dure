@@ -18,7 +18,7 @@ import {
   formatPermissionPromptTimeout,
   readMacosControlPermissionPage,
 } from "./macos-computer-permissions.mjs";
-import { captureOptions, describeTree, desktopState } from "./macos-desktop.mjs";
+import { captureOptions, describeTree, desktopState, visibleApps } from "./macos-desktop.mjs";
 import { spawn, spawnSync } from "./program-launch.mjs";
 
 // macOS checks a session's privacy access against the Dure copy that started
@@ -49,6 +49,7 @@ function promptAutomationInBackground() {
       ["-e", 'tell application "System Events" to return 1'],
       { detached: true, stdio: "ignore" },
     );
+    child.on?.("error", () => {});
     child.unref();
   } catch {
     // Missing or unavailable osascript is already reported by the caller's error.
@@ -66,10 +67,12 @@ function enrichPermissionError(error, denied) {
     return denied(message);
   }
   if (/\(-1743\)/.test(message)) {
-    return denied(formatAutomationDenied(message));
+    // Not a refusal: computer_permission_denied
+    return denied(`computer_permission_denied: ${formatAutomationDenied(message)}`);
   }
   if (/\(-25211\)|assistive access/i.test(message)) {
-    return denied(formatControlPermissionRequired(readMacosControlPermissionPage(), "", message));
+    // Not a refusal: computer_permission_denied
+    return denied(`computer_permission_denied: ${formatControlPermissionRequired(readMacosControlPermissionPage(), "", message)}`);
   }
   return error;
 }
@@ -91,8 +94,7 @@ function runSubcommand(options, controlDirectory) {
   };
   switch (sub) {
     case "apps":
-      return osa('tell application "System Events" to get name of (every process whose background only is false)')
-        .split(", ").join("\n");
+      return visibleApps(osa);
     case "state":
       return desktopState(options, osa);
     case "tree":

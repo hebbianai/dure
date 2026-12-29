@@ -48,10 +48,12 @@ running, and use a session started from the installed app for desktop control.
     `computer_permission_denied` (`-25211`): tell the person to answer macOS's
     prompt if one is open, or add that app under **System Settings › Privacy &
     Security › System & App Protection Override**.
-  - When macOS is asking for Automation consent (System Events) or another
-    permission prompt is open, commands fail immediately with
-    `computer_permission_prompt_open` instead of timing out: tell the person to
-    answer macOS's prompt, then retry.
+  - When macOS is asking for Automation consent (System Events), commands fail
+    immediately with `computer_permission_prompt_open` instead of timing out:
+    tell the person to answer macOS's prompt, then retry. If another macOS
+    prompt blocks an `osascript` call until its deadline, the command also
+    reports `computer_permission_prompt_open` (and for input commands notes
+    that input status is unknown, so inspect the app before retrying).
   - When macOS refused a permission, the error names the page to check. A
     denied `state` exits 1 without state output.
 - **Screen Recording** is required by `window` and `screenshot` (`--app` also looks the name

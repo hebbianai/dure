@@ -59,8 +59,9 @@ function readDesktopFacts(request) {
         }
       });
     } catch (error) {
-      var detail = String(error.message || error);
-      if (/\(-25211\)|assistive access/i.test(detail)) {
+      var detail = jxaErrorDetail(error);
+      var code = jxaAppleEventErrorCode(error);
+      if (code === -25211 || /assistive access/i.test(detail)) {
         ObjC.import("ApplicationServices");
         var page = jxaMacosControlPermissionPage();
         if ($.AXIsProcessTrusted()) {
@@ -75,21 +76,58 @@ function readDesktopFacts(request) {
 
   var facts = { displays: displays() };
   if (request.sub === "screenshot" && request.app === undefined) return facts;
+  var needsSystemEvents = request.sub === "state" || request.pid === undefined;
+  if (!needsSystemEvents) {
+    facts.pids = [request.pid];
+    facts.onScreen = windowsOnScreen(facts.pids);
+    return facts;
+  }
   try {
     jxaCheckSystemEventsAutomation();
+    var processes = Application("System Events").applicationProcesses;
+    var front = request.sub === "state" ? processes.whose({ frontmost: true })[0] : undefined;
+    facts.pids = request.pid !== undefined ? [request.pid]
+      : request.app === undefined ? [front.unixId()] : processes.whose({ name: request.app }).unixId();
+    facts.onScreen = windowsOnScreen(facts.pids);
+    if (front) {
+      facts.frontmost = front.name();
+      facts.windows = titledWindows(processes, facts.pids);
+    }
   } catch (error) {
-    throw new Error((error.code ? error.code + ": " : "") + (error.message || error));
-  }
-  var processes = Application("System Events").applicationProcesses;
-  var front = request.sub === "state" ? processes.whose({ frontmost: true })[0] : undefined;
-  facts.pids = request.pid !== undefined ? [request.pid]
-    : request.app === undefined ? [front.unixId()] : processes.whose({ name: request.app }).unixId();
-  facts.onScreen = windowsOnScreen(facts.pids);
-  if (front) {
-    facts.frontmost = front.name();
-    facts.windows = titledWindows(processes, facts.pids);
+    if (error && (error.code === "computer_permission_denied" || error.code === "computer_permission_prompt_open")) {
+      throw new Error(error.code + ": " + (error.message || error));
+    }
+    if (jxaAppleEventErrorCode(error) === -1743) {
+      throw new Error("computer_permission_denied: " + formatAutomationDenied(jxaErrorDetail(error)));
+    }
+    throw error;
   }
   return facts;
+}
+
+function readVisibleApps() {
+  try {
+    jxaCheckSystemEventsAutomation();
+    return Application("System Events").applicationProcesses.whose({ backgroundOnly: false }).name();
+  } catch (error) {
+    if (error && (error.code === "computer_permission_denied" || error.code === "computer_permission_prompt_open")) {
+      throw new Error(error.code + ": " + (error.message || error));
+    }
+    if (jxaAppleEventErrorCode(error) === -1743) {
+      throw new Error("computer_permission_denied: " + formatAutomationDenied(jxaErrorDetail(error)));
+    }
+    throw error;
+  }
+}
+
+/** Visible running apps (`dure computer apps`), using the non-blocking
+ *  System Events Automation check so an open prompt never hangs until timeout. */
+export function visibleApps(osa) {
+  const names = JSON.parse(osa(
+    `${jxaPermissionHelpersSource()}\n${readVisibleApps.toString()}\nJSON.stringify(readVisibleApps());`,
+    ["-l", "JavaScript"],
+  ));
+  return names.join("\n");
 }
 
 /** The desktop as `request` (the parsed state or capture command) needs
@@ -174,8 +212,8 @@ export function captureOptions(request, osa) {
 export function macAccessibility(pid) {
   ObjC.import("ApplicationServices");
   var controlPage = jxaMacosControlPermissionPage();
-  function appControlDenied() {
-    return jxaPermissionError(formatAppControlDenied(controlPage), false);
+  function appControlDenied(actionNotExecuted) {
+    return jxaPermissionError(formatAppControlDenied(controlPage), false, actionNotExecuted);
   }
   if (!$.AXIsProcessTrusted()) {
     throw jxaPermissionError(formatControlPermissionRequired(controlPage, "to inspect controls"), false);

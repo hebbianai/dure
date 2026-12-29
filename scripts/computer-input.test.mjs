@@ -260,14 +260,31 @@ describe("macOS input receipt", () => {
     }) })).toThrow("computer_invalid_receipt");
   });
 
-  it("explains a possible macOS permission prompt instead of raw ETIMEDOUT", () => {
+  it("explains a possible macOS permission prompt instead of raw ETIMEDOUT while keeping input-status warning for writes", () => {
     expect(() => runMacComputerInput(input, { platform: "darwin", run: () => ({
       status: null, error: { code: "ETIMEDOUT" },
-    }) })).toThrow(/computer_permission_prompt_open.*permission prompt may be open/);
+    }) })).toThrow(/computer_permission_prompt_open.*Input status is unknown/);
+    expect(() => runMacComputerInput({ sub: "tree", pid: 42, full: false }, { platform: "darwin", run: () => ({
+      status: null, error: { code: "ETIMEDOUT" },
+    }) })).toThrow(/computer_permission_prompt_open.*then retry\./);
   });
 
-  it("preserves computer_permission_denied even when raised during an action", () => {
-    const adapter = desktop({
+  it("preserves computer_permission_denied only when the action itself was refused, not on post-action reads", () => {
+    const refusedAction = desktop({
+      send: (_request, _target, beforePost) => {
+        beforePost();
+        const error = new Error("macOS does not let Dure control this app yet (-25211).");
+        error.code = "computer_permission_denied";
+        error.actionNotExecuted = true;
+        throw error;
+      },
+    });
+    expect(performComputerInput(input, refusedAction)).toMatchObject({
+      ok: false,
+      error: { code: "computer_permission_denied", inputMayHaveBeenSent: false },
+    });
+
+    const postActionRead = desktop({
       send: (_request, _target, beforePost) => {
         beforePost();
         const error = new Error("macOS does not let Dure control this app yet (-25211).");
@@ -275,9 +292,9 @@ describe("macOS input receipt", () => {
         throw error;
       },
     });
-    expect(performComputerInput(input, adapter)).toMatchObject({
+    expect(performComputerInput(input, postActionRead)).toMatchObject({
       ok: false,
-      error: { code: "computer_permission_denied" },
+      error: { code: "computer_input_unconfirmed", inputMayHaveBeenSent: true },
     });
   });
 });

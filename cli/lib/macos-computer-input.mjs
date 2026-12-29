@@ -207,7 +207,7 @@ export function createMacComputerDesktop(lockRoot) {
     var status = fill
       ? $.AXUIElementSetAttributeValue(element, $("AXValue"), $(request.text))
       : $.AXUIElementPerformAction(element, $("AXPress"));
-    if (status === -25211) throw ax.appControlDenied();
+    if (status === -25211) throw ax.appControlDenied(true);
     // An AX reply can be lost even after the action ran. Repeat only reads.
     for (var attempt = 0; attempt < 3; attempt++) {
       wait([50, 150, 300][attempt]);
@@ -279,9 +279,8 @@ export function createMacComputerDesktop(lockRoot) {
           ? [request.pid]
           : events.applicationProcesses.whose({ name: request.app }).unixId();
       } catch (error) {
-        var detail = String(error.message || error);
-        if (/\(-1743\)/.test(detail)) {
-          throw jxaPermissionError(formatAutomationDenied(detail), false);
+        if (jxaAppleEventErrorCode(error) === -1743) {
+          throw jxaPermissionError(formatAutomationDenied(jxaErrorDetail(error)), false);
         }
         throw error;
       }
@@ -319,7 +318,7 @@ export function createMacComputerDesktop(lockRoot) {
         ObjC.bindFunction("AXUIElementSetAttributeValue", ["int", ["id", "id", "id"]]);
         beforeWrite();
         var status = $.AXUIElementSetAttributeValue(ax.app, $("AXManualAccessibility"), $(true));
-        if (status === -25211) throw ax.appControlDenied();
+        if (status === -25211) throw ax.appControlDenied(true);
         // Electron creates renderer accessibility objects asynchronously.
         wait(2200);
         if (status !== 0 && !ax.get(ax.app, "AXManualAccessibility")) {
@@ -333,24 +332,25 @@ export function createMacComputerDesktop(lockRoot) {
     },
     send: function (request, target, checkTarget) {
       if (request.sub === "menu") {
-        jxaCheckSystemEventsAutomation();
         try {
           var process = events.applicationProcesses.whose({ unixId: target.pid })[0];
           var item = process.menuBars[0].menuBarItems.byName(request.menu).menus[0].menuItems.byName(request.item);
           checkTarget();
           item.click();
         } catch (error) {
-          var detail = String(error.message || error);
-          if (/\(-1743\)/.test(detail)) {
-            throw jxaPermissionError(formatAutomationDenied(detail), false);
+          var detail = jxaErrorDetail(error);
+          var code = jxaAppleEventErrorCode(error);
+          if (code === -1743) {
+            throw jxaPermissionError(formatAutomationDenied(detail), false, true);
           }
-          if (/\(-25211\)|assistive access/i.test(detail)) {
+          if (code === -25211 || /assistive access/i.test(detail)) {
             var page = jxaMacosControlPermissionPage();
             throw jxaPermissionError(
               $.AXIsProcessTrusted()
                 ? formatAppControlDenied(page)
                 : formatControlPermissionRequired(page, "to click menu items", detail),
               false,
+              true,
             );
           }
           throw error;
@@ -397,7 +397,9 @@ export function runMacComputerInput(request, { run = spawnSync, platform = proce
   });
   if (result.status !== 0) {
     if (result.error?.code === "ETIMEDOUT") {
-      throw new Error(formatPermissionPromptTimeout());
+      throw new Error(formatPermissionPromptTimeout({
+        inputMayHaveBeenSent: request.sub !== "tree" || request.full === true,
+      }));
     }
     const cause = result.error?.code || result.stderr?.trim() || "osascript failed";
     throw new Error(`computer_native_error: ${cause}. Input status is unknown; inspect the app before retrying.`);
