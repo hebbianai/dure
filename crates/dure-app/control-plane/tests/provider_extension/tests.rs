@@ -721,7 +721,12 @@ fn channel_contract_drives_both_adapters_and_rejects_outside_references() {
         assert!(codex.arguments.contains(&codex_path));
     } else {
         assert_eq!(codex.arguments[0], "-c");
-        assert!(codex.arguments[1].contains("managed-codex-notify.sh"));
+        assert!(
+            codex
+                .arguments
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1].contains(&codex_path))
+        );
     }
     assert!(
         !codex
