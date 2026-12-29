@@ -86,7 +86,7 @@ fn open_descriptors() -> io::Result<Vec<libc::c_int>> {
                 buffer_bytes,
             )
         };
-        if written < 0 {
+        if written <= 0 {
             return Err(io::Error::last_os_error());
         }
         let written = written as usize;
