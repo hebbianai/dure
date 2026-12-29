@@ -217,7 +217,7 @@ fn load_with(
 }
 
 /// The document as the file holds it.
-fn read_file(path: &Path) -> Result<HubDocument, HubStoreError> {
+pub(crate) fn read_file(path: &Path) -> Result<HubDocument, HubStoreError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HubDocument::default()),

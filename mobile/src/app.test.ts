@@ -208,6 +208,8 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string, args: Record<string, unknown> = {}) => {
     invocations.push({ command, args });
     switch (command) {
+      case "push_view":
+        return Promise.resolve();
       case "push_activations":
         pushActivationChannel = args.channel as typeof pushActivationChannel;
         if (launchTap) pushActivationChannel?.onmessage?.(launchTap);
@@ -5490,6 +5492,56 @@ describe("페어링한 컴퓨터", () => {
     }
   });
 
+  const pushViews = () => invocations.filter(({ command }) => command === "push_view").map(({ args }) => args.view);
+
+  it("reports the visible push target across sheets, visibility changes and Settings in a wide window", async () => {
+    const width = window.innerWidth;
+    window.innerWidth = 840;
+    onTestFinished(() => { window.innerWidth = width; });
+    const root = await openConversation({ presentation: { kind: "agent", agentId: "river", displayState: "waiting" } });
+    const agent = { hub: HUB_ID, session: "hub-live" };
+    expect(window.innerWidth).toBeGreaterThanOrEqual(840);
+    expect(root.querySelector(".workspace--detail .workspace__list")).not.toBeNull();
+    expect(pushViews()).toEqual([agent]);
+    pick(root, ".work-foot__computers").click();
+    expect(pushViews()).toEqual([agent, null]);
+    pick(root, ".sheet--computers").click();
+    expect(pushViews()).toEqual([agent, null, agent]);
+
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(pushViews()).toEqual([agent, null, agent, null]);
+    } finally {
+      visibility.mockRestore();
+    }
+    document.dispatchEvent(new Event("visibilitychange"));
+    pick(root, '.session__view[data-view="terminal"]').click();
+    await settle();
+    expect(pushViews()).toEqual([agent, null, agent, null, agent]);
+    pick(root, ".work-foot__settings").click();
+    await settle();
+    expect(pushViews()).toEqual([agent, null, agent, null, agent, null]);
+  });
+
+  it("clears the push target on the Work list and reports the next Chat by its catalog key", async () => {
+    hubRows = [hubRow()];
+    const first = { ...serverAgentSession(), box_id: "this-laptop", box_label: "Laptop", session_id: "first", session_name: "First", agent_chat: true };
+    hubCatalogSessions = [first, { ...first, session_id: "second", session_name: "Second" }];
+    const root = await launch();
+    const open = (name: string) => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+      .find((row) => row.textContent?.includes(name))!.click();
+    expect(pushViews()).toEqual([]);
+    open("First");
+    await settle();
+    pick(root, ".agent-chat-screen .list-back").click();
+    await settle();
+    open("Second");
+    await settle();
+    expect(pushViews()).toEqual([{ hub: HUB_ID, session: "first" }, null, { hub: HUB_ID, session: "second" }]);
+  });
+
   it.each(["Chat", "terminal"])("follows a %s handover past an empty listing with the draft intact", async (kind) => {
     const { ipc } = await import("./ipc");
     const owned = kind === "Chat";
@@ -5551,6 +5603,7 @@ describe("페어링한 컴퓨터", () => {
       expect(root.textContent).not.toContain(t("chat.status.exited"));
       await vi.waitFor(() => expect(root.querySelector(".chat__messages")?.textContent).toContain("New chat"), { timeout: 4_000 });
       expect(reads).toBeGreaterThanOrEqual(2);
+      expect(pushViews()).toEqual((owned ? ["river"] : ["old", "new"]).map((session) => ({ hub: HUB_ID, session })));
       expect(input().value).toBe("Still typing");
       if (!owned) expect(root.querySelectorAll(".chat__pictures img")).toHaveLength(1);
       expect(root.querySelector(".chat__messages")?.textContent).not.toContain("Old chat");

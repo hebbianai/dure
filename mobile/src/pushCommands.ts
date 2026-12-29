@@ -6,7 +6,11 @@ import type { AlertActions, PushActivation } from "./pushActivation";
 
 type CheckedAnswer = AgentChatTarget & Extract<AgentChatAction, { kind: "answer" }>;
 
+/** The paired detail the person can see, using the same keys as a tap. */
+export type PushView = { hub: string; session: string } | { hub: string; conversation: string };
+
 export const pushCommands = {
+  pushView: (view: PushView | null) => invoke<void>("push_view", { view }),
   /** Register the actions and mirror the owner's settings and copy for background presses. */
   pushAlertActions: (actions: AlertActions) => invoke<void>("push_alert_actions", { actions }),
   /** Read only. A missing permission returns null and an unreadable page rejects. */

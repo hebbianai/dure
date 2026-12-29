@@ -254,6 +254,20 @@ describe("a conversation with an agent, from home to the answer", () => {
 			expect(reads()).toBe(before + 1);
 		});
 
+		it("reports the Work conversation as the push target until its computer is unpaired", async () => {
+			const kept = await opened(session);
+			const views = () => native.invoke.mock.calls.filter(([command]) => command === "push_view").map(([, args]) => args);
+			const talk = { view: { hub: HUB.id, conversation: "cnv-1" } };
+			expect(views()).toEqual([talk]);
+			window.dispatchEvent(new Event("pagehide"));
+			window.dispatchEvent(new Event("pageshow"));
+			expect(views()).toEqual([talk, { view: null }, talk]);
+			kept.failure = "hub_refused";
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(root.querySelector(".talk")).not.toBeNull();
+			expect(views()).toEqual([talk, { view: null }, talk, { view: null }]);
+		});
+
 		it("has no button at rest, then opens the latest terminal when the agent starts and changes sessions", async () => {
 			const kept = await opened(resting);
 			expect(button()).toBeNull();

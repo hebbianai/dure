@@ -1,5 +1,5 @@
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
-import { createPhoneAlerts } from "./phoneAlerts";
+import { createPhoneAlerts, visiblePushView } from "./phoneAlerts";
 import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { syncAlertActions } from "./pushActivation";
@@ -659,6 +659,10 @@ export function startApp(root: HTMLElement): () => void {
   };
   let surface: StructuredTerminalSurface | undefined;
   const alerts = createPhoneAlerts({
+    view: () => {
+      const { screen, hubs } = state;
+      return inFront() ? visiblePushView(hubs, screen.kind === "talk" ? screen.talk : conversationOf(screen)) : null;
+    },
     settings: () => state.settings,
     asked: (settings, permission) => setState({ settings, notificationPermission: permission }),
     changed: (pushSync) => {
@@ -821,13 +825,7 @@ export function startApp(root: HTMLElement): () => void {
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
 
-  /**
-   * State without the redraw — for the one caller that must not redraw.
-   *
-   * A render replaces the whole tree, so it blurs whatever holds focus. That
-   * is fine on every path somebody took deliberately, and wrong on the one
-   * that runs *because* the keyboard came up: see `publishViewport`.
-   */
+  /** Write without redrawing and blurring the focused field (see `publishViewport`). */
   function writeState(next: Partial<State>): void {
     const prior = state.screen;
     const leavingSearch = next.screen && !toList(next.screen) && !(next.screen.kind === "talk" && next.screen.talk.match !== undefined);
@@ -841,8 +839,7 @@ export function startApp(root: HTMLElement): () => void {
       if (prior.kind === "pair" && prior.stage.kind === "scan") stopScan();
     }
     state = { ...state, ...next };
-    // Every write of what home lists or of the screen passes here, with or without a redraw,
-    // so this is where the phone notes which result the person sees.
+    // Screen, sheet and pairing changes all pass here, even without a redraw.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
     if (state.rowInfo && (listed || ("rowInfo" in next && !state.rowInfo.request))) {
@@ -851,9 +848,10 @@ export function startApp(root: HTMLElement): () => void {
       });
     }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
-    if (!("screen" in next)) return;
     // A message keeps its search beside it and on the way back to Work.
-    if (!toList(state.screen)) { state = { ...state, workSearch: leavingSearch ? undefined : state.workSearch, ...(toList(prior) ? { failedStartKey: undefined } : {}) }; if (toList(prior)) workQueue?.closeDetail(); }
+    if (next.screen && !toList(state.screen)) { state = { ...state, workSearch: leavingSearch ? undefined : state.workSearch, ...(toList(prior) ? { failedStartKey: undefined } : {}) }; if (toList(prior)) workQueue?.closeDetail(); }
+    alerts.reportView();
+    if (!("screen" in next)) return;
     if (!state.workSearch) home.messages.stop();
     const open = conversationOf(state.screen);
     if (open && !sameConversation(open, state.lastConversation)) {

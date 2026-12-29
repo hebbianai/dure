@@ -3624,7 +3624,12 @@ pub fn run() {
         .manage(census::CensusMemory::default())
         .manage(census::HubCoverage::default())
         .manage(hub_watch::HubWatches::default())
-        .manage(push::PushActivations::default());
+        .manage(push::PushActivations::default())
+        .on_page_load(|webview, load| {
+            if matches!(load.event(), tauri::webview::PageLoadEvent::Started) {
+                webview.state::<push::PushActivations>().set_view(None);
+            }
+        });
     // Challenge alerts are caught by the iOS alert delegate (`push_ios`).
     #[cfg(target_os = "ios")]
     let builder = builder.manage(push_sync::PushChallenges::default());
@@ -3768,6 +3773,7 @@ pub fn run() {
             hub_key_asks::hub_ssh_key_answer,
             hub_folder_questions::hub_folder_answer,
             push::sync_push_notifications,
+            push::push_view,
             push::push_activations,
             push::push_alert_actions,
             push::prepare_chat_alert,

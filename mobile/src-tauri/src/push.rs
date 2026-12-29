@@ -1033,6 +1033,42 @@ pub fn push_alert_actions(
         .map_err(|failure| error(failure.to_string()))
 }
 
+/// The detail visible in the WebView, never a screen kept underneath it.
+#[derive(Clone, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PushView {
+    Agent { hub: String, session: String },
+    Talk { hub: String, conversation: String },
+}
+
+/// Only a remote alert has a subject here. Like a tap, a kept message
+/// names its conversation and a group summary opens the list, even though
+/// both also carry an agent's catalog key.
+#[cfg(any(target_os = "ios", test))]
+fn quiet(view: Option<&PushView>, in_front: bool, alert: Option<&PushAlertContext>) -> bool {
+    let (Some(view), true, Some(alert)) = (view, in_front, alert) else {
+        return false;
+    };
+    let Some((hub, session, _)) = alert.subject() else {
+        return false;
+    };
+    match view {
+        PushView::Agent {
+            hub: computer,
+            session: open,
+        } => {
+            computer == hub
+                && open == session.as_str()
+                && !alert.opens_work()
+                && alert.message().is_none()
+        }
+        PushView::Talk {
+            hub: computer,
+            conversation,
+        } => computer == hub && alert.message().is_some_and(|(id, _)| id == conversation),
+    }
+}
+
 type ActivationReceiver = Box<dyn Fn(PushActivation) -> bool + Send>;
 
 /// Taps on alerts, between the system and the screen. A tap that launches
@@ -1041,10 +1077,33 @@ type ActivationReceiver = Box<dyn Fn(PushActivation) -> bool + Send>;
 /// not one that has the person's words.
 #[derive(Default)]
 pub struct PushActivations {
+    // Separate from the tap queue: presenting an alert never waits on a receiver.
+    view: Mutex<Option<PushView>>,
     inner: Mutex<(Vec<PushActivation>, Option<ActivationReceiver>)>,
 }
 
 impl PushActivations {
+    pub(crate) fn set_view(&self, view: Option<PushView>) {
+        *self.view.lock().unwrap_or_else(|error| error.into_inner()) = view;
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn quiet_remote(&self, payload: &[u8], in_front: bool, path: &Path) -> bool {
+        let view = self.view.try_lock().ok().and_then(|view| view.clone());
+        let alert = PushAlertContext::from_payload(payload);
+        if !quiet(view.as_ref(), in_front, Some(&alert)) {
+            return false;
+        }
+        // A refusal can revoke this pairing before the page learns of it.
+        // Only the paired IDs matter here; never ask the Keychain for tokens.
+        crate::hub_store::read_file(path).is_ok_and(|document| {
+            alert
+                .hub
+                .as_deref()
+                .is_some_and(|hub| paired(&document.hubs, hub).is_some())
+        })
+    }
+
     /// The system reported a tap.
     pub fn offer(&self, activation: PushActivation) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
@@ -1072,6 +1131,11 @@ impl PushActivations {
         }
         inner.1 = Some(receiver);
     }
+}
+
+#[tauri::command]
+pub fn push_view(activations: tauri::State<'_, PushActivations>, view: Option<PushView>) {
+    activations.set_view(view);
 }
 
 /// The screen's channel for alert taps (`PushActivations`).
@@ -1293,6 +1357,136 @@ pub(super) mod tests {
     /// paired it.
     fn hub() -> String {
         dure_hub_protocol::fingerprint::of_der(b"hub")
+    }
+
+    #[test]
+    fn foreground_view_cannot_outlive_its_pairing_or_page() {
+        let taps = PushActivations::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hubs.json");
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "aps": {}, "dure": {"hub":hub(),"session":"managed_1","kind":"failure"}
+        }))
+        .unwrap();
+        let matches = || taps.quiet_remote(&payload, true, &path);
+        let paired = crate::hub_store::HubDocument {
+            hubs: paired_with(&hub()),
+            ..Default::default()
+        };
+        crate::hub_store::save(&path, &paired).unwrap();
+        assert!(!matches());
+        taps.set_view(Some(agent_view()));
+        assert!(matches());
+        {
+            let _updating = taps.view.lock().unwrap();
+            assert!(!matches());
+        }
+        taps.set_view(None);
+        assert!(!matches());
+        taps.set_view(Some(agent_view()));
+        crate::hub_store::save(&path, &Default::default()).unwrap();
+        assert!(!matches());
+        std::fs::write(&path, b"{").unwrap();
+        assert!(!matches());
+    }
+
+    fn delivered(dure: serde_json::Value) -> PushAlertContext {
+        let payload = serde_json::json!({
+            "aps": {"alert": {"title": "Dure", "body": "Needs you"}, "sound": "default", "mutable-content": 1},
+            "dure": dure
+        });
+        PushAlertContext::from_payload(&serde_json::to_vec(&payload).unwrap())
+    }
+
+    fn agent_view() -> PushView {
+        PushView::Agent {
+            hub: hub(),
+            session: "managed_1".into(),
+        }
+    }
+
+    #[test]
+    fn foreground_agent_alerts_are_quiet_in_chat_and_terminal() {
+        let open = agent_view();
+        for kind in ["approval", "input", "failure", "done", "message"] {
+            let alert =
+                delivered(serde_json::json!({"hub":hub(),"session":"managed_1","kind":kind}));
+            assert!(quiet(Some(&open), true, Some(&alert)), "{kind}");
+        }
+        let chat = PushView::Agent {
+            hub: hub(),
+            session: "agent-1".into(),
+        };
+        assert!(quiet(Some(&chat), true, Some(&chat_alert())));
+    }
+
+    #[test]
+    fn foreground_work_messages_match_the_conversation_and_not_a_group_representative() {
+        let talk = PushView::Talk {
+            hub: hub(),
+            conversation: "cnv-0b".into(),
+        };
+        let message = |notice: &str| {
+            delivered(serde_json::json!({
+                "hub":hub(),"session":"managed_1","kind":"message","notice":notice
+            }))
+        };
+        assert!(quiet(Some(&talk), true, Some(&message("cnv-0b:7"))));
+        assert!(!quiet(Some(&talk), true, Some(&message("cnv-0b2:7"))));
+        assert!(!quiet(Some(&talk), true, Some(&message("cnv-0b:bad"))));
+        assert!(!quiet(Some(&talk), true, Some(&message("n.1"))));
+        assert!(quiet(Some(&agent_view()), true, Some(&message("n.1"))));
+        assert!(!quiet(
+            Some(&agent_view()),
+            true,
+            Some(&message(&format!("w.{}", "b".repeat(32))))
+        ));
+    }
+
+    #[test]
+    fn foreground_requires_the_same_computer_and_session_in_front_and_unlocked() {
+        let alert = delivered(
+            serde_json::json!({"hub":hub(),"session":"managed_1","kind":"approval",
+            "approval":{"attentionId":"attention-3","terminalEpoch":"7"}}),
+        );
+        let open = agent_view();
+        assert!(quiet(Some(&open), true, Some(&alert)));
+        for other in [
+            PushView::Agent {
+                hub: hub(),
+                session: "managed_2".into(),
+            },
+            PushView::Agent {
+                hub: dure_hub_protocol::fingerprint::of_der(b"other"),
+                session: "managed_1".into(),
+            },
+        ] {
+            assert!(!quiet(Some(&other), true, Some(&alert)));
+        }
+        // List, Settings or a sheet. Background or locked, even before the page hides.
+        assert!(!quiet(None, true, Some(&alert)));
+        assert!(!quiet(Some(&open), false, Some(&alert)));
+    }
+
+    #[test]
+    fn foreground_unknown_targets_and_the_phones_own_notices_always_show() {
+        let open = agent_view();
+        let remote =
+            delivered(serde_json::json!({"hub":hub(),"session":"managed_1","kind":"input"}));
+        assert!(quiet(Some(&open), true, Some(&remote)));
+        // A failed answer's local notice may carry the very same identifiers.
+        assert!(!quiet(Some(&open), true, None));
+        for unknown in [
+            PushAlertContext::from_payload(b"{"),
+            PushAlertContext::from_payload(br#"{"aps":{}}"#),
+            delivered(serde_json::json!({"hub":hub(),"kind":"message","notice":"n.2"})),
+            delivered(serde_json::json!({"session":"managed_1","kind":"input"})),
+            delivered(serde_json::json!({"hub":hub(),"session":"managed_1"})),
+            delivered(serde_json::json!({"hub":hub(),"session":"managed_1","kind":"future"})),
+            delivered(serde_json::json!({"hub":hub(),"session":"bad/id","kind":"approval"})),
+        ] {
+            assert!(!quiet(Some(&open), true, Some(&unknown)));
+        }
     }
 
     pub(crate) fn assert_opens_conversation(payload: &[u8], hub: &str, conversation: &str) {

@@ -17,6 +17,7 @@ const native = vi.hoisted(() => ({
 	prepareChatAlert: vi.fn(),
 	attachHubSession: vi.fn(),
 	pushActivations: vi.fn(),
+	pushView: vi.fn().mockResolvedValue(undefined),
 	pushAlertActions: vi.fn(),
 }));
 const biometric = vi.hoisted(() => ({ authenticate: vi.fn() }));

@@ -27,15 +27,16 @@ pub(crate) async fn app_in_front_and_unlocked(app: &tauri::AppHandle) -> bool {
 }
 
 #[cfg(target_os = "ios")]
+pub(crate) fn read_on_main(mtm: objc2::MainThreadMarker) -> bool {
+    let application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
+    application.applicationState() == objc2_ui_kit::UIApplicationState::Active
+        && application.isProtectedDataAvailable()
+}
+
+#[cfg(target_os = "ios")]
 fn ios_in_front_and_unlocked() -> bool {
     use std::ffi::c_void;
     use std::sync::mpsc;
-
-    fn read_on_main(mtm: objc2::MainThreadMarker) -> bool {
-        let application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
-        application.applicationState() == objc2_ui_kit::UIApplicationState::Active
-            && application.isProtectedDataAvailable()
-    }
 
     if let Some(mtm) = objc2::MainThreadMarker::new() {
         return read_on_main(mtm);

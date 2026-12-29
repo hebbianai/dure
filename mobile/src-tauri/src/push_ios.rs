@@ -3,17 +3,16 @@
 //! future owner of these callbacks must be integrated explicitly instead of
 //! being silently overridden.
 //!
-//! Responses to remote alerts are the one notification-center callback this
-//! module owns. The notification plugin's delegate drops every push-triggered
-//! response, so [`install_response_delegate`] stands in front of it: a tap on
+//! The notification plugin's delegate drops push-triggered presentations
+//! and responses, so [`install_response_delegate`] stands in front of it: a tap on
 //! a remote alert goes to `push::open_from_alert`, Allow once and Deny go to
 //! `push::answer_from_alert`, a typed reply to `push::reply_from_alert`, and
 //! every other callback is forwarded to the plugin unchanged. The notice this
 //! module posts when such an answer or reply did not land is its own too,
 //! never the plugin's.
 //!
-//! One remote alert is caught before it shows: the push service's challenge
-//! for this phone's push key (#660). In the foreground it goes to
+//! In the foreground, alerts about the visible detail are quiet. The push
+//! service's challenge for this phone's push key (#660) goes to
 //! [`PushChallenges`] for the sync to sign back, with no banner. Delivered in
 //! the background, it keeps the service's fixed setup text.
 use crate::push::FailureNotice;
@@ -200,19 +199,33 @@ define_class!(
             completion: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
         ) {
             let request = notification.request();
+            let show = UNNotificationPresentationOptions::Banner
+                | UNNotificationPresentationOptions::List
+                | UNNotificationPresentationOptions::Sound;
             if is_notice(&request) {
-                completion.call((UNNotificationPresentationOptions::Banner
-                    | UNNotificationPresentationOptions::List
-                    | UNNotificationPresentationOptions::Sound,));
+                completion.call((show,));
                 return;
             }
-            // This phone's own challenge is for the sync, not for the person.
-            if is_remote(&request)
-                && payload(&request.content()).is_some_and(|payload| {
-                    self.ivars().app.state::<PushChallenges>().capture(&payload)
-                })
-            {
-                completion.call((UNNotificationPresentationOptions::empty(),));
+            // The plugin completes every push trigger with empty options.
+            // Only its own local notifications go through it.
+            if is_remote(&request) {
+                let quiet = payload(&request.content()).is_some_and(|payload| {
+                    let app = &self.ivars().app;
+                    if app.state::<PushChallenges>().capture(&payload) {
+                        return true;
+                    }
+                    let active =
+                        MainThreadMarker::new().is_some_and(crate::foreground::read_on_main);
+                    crate::hub_store_path(app).is_ok_and(|path| {
+                        app.state::<crate::push::PushActivations>()
+                            .quiet_remote(&payload, active, &path)
+                    })
+                });
+                completion.call((if quiet {
+                    UNNotificationPresentationOptions::empty()
+                } else {
+                    show
+                },));
                 return;
             }
             match self.previous(

@@ -15,6 +15,7 @@ const native = vi.hoisted(() => ({
 	hubAgentApprovalAnswer: vi.fn(),
 	hubAgentQuestionAnswer: vi.fn(),
 	pushActivations: vi.fn(),
+	pushView: vi.fn().mockResolvedValue(undefined),
 	pushAlertActions: vi.fn(),
 }));
 const biometric = vi.hoisted(() => ({ authenticate: vi.fn() }));
