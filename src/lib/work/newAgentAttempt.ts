@@ -43,6 +43,8 @@ export interface NewAgentAttempt {
 	prepared: PreparedNewAgent;
 	/** Written before invoking start. A reload cannot prove that call ended. */
 	uncertain: boolean;
+	/** The second key is already in use. Deriving it again would reuse the first. */
+	afterRefusal?: true;
 }
 
 /** A preview may replace only an app-selected account and must explain it.
@@ -101,6 +103,7 @@ export function readNewAgentAttempt(
 		if (
 			value?.schemaVersion !== 1 ||
 			typeof value.uncertain !== "boolean" ||
+			(value.afterRefusal !== undefined && value.afterRefusal !== true) ||
 			!request ||
 			typeof request.requestId !== "string" ||
 			!request.requestId ||

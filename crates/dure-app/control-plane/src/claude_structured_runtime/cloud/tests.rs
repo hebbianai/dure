@@ -42,10 +42,12 @@ async fn claude_cloud_reattach_recovers_an_abandoned_background_steer() {
 }
 
 #[tokio::test]
-async fn refuses_prompts_mismatched_links_and_an_unacknowledged_send() {
+#[cfg_attr(
+    windows,
+    ignore = "Claude's cloud needs a terminal, which Dure can't open on Windows yet (#1954)"
+)]
+async fn refuses_prompts_and_mismatched_links() {
     let dir = tempfile::tempdir().unwrap();
-    let old = fixture(dir.path(), "old", "echo '--remote'");
-    assert_eq!(cli::check(&old).await.unwrap_err().code, "cloud_claude_old");
     let prompt = fixture(
         dir.path(),
         "trust",
@@ -89,6 +91,13 @@ echo 'Resume with: claude --teleport session_sample'
         cli::launch(Command::new(titled), "hello").await.unwrap(),
         "session_sample"
     );
+}
+
+#[tokio::test]
+async fn refuses_an_old_client_and_an_unacknowledged_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = fixture(dir.path(), "old", "echo '--remote'");
+    assert_eq!(cli::check(&old).await.unwrap_err().code, "cloud_claude_old");
     let send = fixture(
         dir.path(),
         "send",
@@ -243,6 +252,10 @@ fn intent(binding: &AgentInteractionBindingV1, id: &str) -> AgentStartTurnIntent
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Claude's cloud needs a terminal, which Dure can't open on Windows yet (#1954)"
+)]
 async fn launch_queue_reattach_and_confirm_only_a_new_github_result() {
     let (dir, service, binding) = conversation_with_reference("claude", None).await;
     let cwd = dir.path().join("repo");
@@ -482,6 +495,10 @@ fi
 /// Claude may have started all the same, so the conversation says what it was
 /// told. Others see this repository, so that is no push by default.
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Claude's cloud needs a terminal, which Dure can't open on Windows yet (#1954)"
+)]
 async fn an_unconfirmed_start_still_says_what_dure_added() {
     let (dir, service, binding) = conversation_with_reference("claude", None).await;
     let cwd = dir.path().join("repo");
@@ -539,6 +556,10 @@ printf '%s\n' "$2" > ../launch
 /// A cloud Agent's next turn on an account the person forgot still runs on
 /// its folder (#3202).
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
 async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
     let (dir, service, mut binding) = conversation_with_reference("claude", None).await;
     let journal = Journal::new(service.clone(), &binding).await.unwrap();
@@ -627,6 +648,10 @@ fn unconfirmed_errors(page: &AgentTimelinePageV1, turn_id: &AgentTurnIdV1) -> us
 /// Cloud turn, the next backend marks delivery unconfirmed, never sends it
 /// again, and follows GitHub from the pre-send baseline (#4541).
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Claude's cloud needs a terminal, which Dure can't open on Windows yet (#1954)"
+)]
 async fn interrupted_followup_start_follows_github_and_marks_unconfirmed() {
     let (dir, service, binding) = conversation_with_reference("claude", None).await;
     let db_path = dir.path().join("domain.sqlite");

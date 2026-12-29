@@ -20,6 +20,7 @@ import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentPromptSend } from "@/components/agents/useNativeAgentPromptSend";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
+import { useDraftAttachmentPictures } from "@/components/files/useDraftAttachmentPictures";
 import { Button } from "@/components/ui/button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
@@ -142,6 +143,7 @@ export function NativeAgentChatComposer({
 		onAttach: () => setAttachmentError(undefined),
 		onReadyToSubmit: () => void submit(),
 	});
+	const pictureOf = useDraftAttachmentPictures(attachments.attachments);
 	// The reason heads the box with its remedy where the remedy can be
 	// asked for here; otherwise it is the control row's one quiet line.
 	const rehostStrip = reason?.remedy === "rehost" && rehost;
@@ -234,6 +236,7 @@ export function NativeAgentChatComposer({
 					<ChatComposerAttachments
 						attachments={attachments.attachments}
 						error={attachmentError}
+						pictureOf={pictureOf}
 						onRemove={(index) => {
 							setAttachmentError(undefined);
 							attachments.remove(index);

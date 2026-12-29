@@ -6,6 +6,8 @@
 
 import { parseStopProcesses, validWorkIds } from "./account-switch-wait.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { formatCommandRows, rowsNamed } from "./command-help.mjs";
+import { RUNS_COMMANDS } from "./runs-commands-help.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
 
 /** The actions of `dure runs` that take one agent, or none for `list`. */
@@ -13,7 +15,7 @@ export const RUNS_ACTIONS = Object.freeze(["list", "show", "open", "resume", "sw
   "keep-awake", "follow-pr", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]);
 /** The actions run-review.mjs reads, with the options each takes besides --backend and --json. */
 const REVIEW_OPTIONS = Object.freeze({ review: ["reader"], answer: [] });
-const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent"]);
+const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent", "queue"]);
 
 /** How long --when-idle waits by default, and at most, in seconds. */
 export const WHEN_IDLE_MAX_SECONDS = 86_400;
@@ -41,9 +43,11 @@ const ELSEWHERE = Object.freeze({
 const PARENT_CHOICES = ["parent", "no-parent", "run-parent"];
 /** Parent takes only its own options, and no other action takes them. */
 export const PARENT_OPTIONS = new Set([...PARENT_CHOICES, "backend", "json"]);
+/** Queue takes only its own options, and no other action takes --first. */
+export const QUEUE_OPTIONS = new Set(["first", "backend", "json"]);
 const CONVERSATION_ONLY = ["provider", "name", "idempotency-key", "worktree"];
 const NOT_WITH_CONVERSATION = ["cwd", "space", "cursor", "move-plan", "when-idle", "without-background-work", "stop-processes",
-  "timeout", "permission-override", "anyway", ...PARENT_CHOICES];
+  "timeout", "permission-override", "anyway", "first", ...PARENT_CHOICES];
 
 const first = (checks) => {
   for (const check of checks) {
@@ -53,18 +57,8 @@ const first = (checks) => {
   return undefined;
 };
 
-/** The usage lines of `action` in the help: its forms, each with the lines
- * it runs on into. */
-function formsOf(help, action) {
-  const named = action === "follow-checks" ? "follow-pr" : action;
-  const forms = [];
-  let taking = false;
-  for (const line of help.slice(0, help.indexOf("\n\n")).split("\n")) {
-    const form = /^  dure runs (\S+)/.exec(line);
-    taking = form ? form[1] === named : taking && /^ {10,}\S/.test(line);
-    if (taking) forms.push(line);
-  }
-  return forms;
+function formsOf(action) {
+  return formatCommandRows(rowsNamed(RUNS_COMMANDS, action === "follow-checks" ? "follow-pr" : action));
 }
 
 /** What is wrong with `dure runs resume --conversation`. */
@@ -101,6 +95,13 @@ function parentProblem(given, values, words) {
   ]);
 }
 
+/** What is wrong with `dure runs queue`: an option of another action, named
+ * from the options as typed, which have no `rest`. */
+function queueProblem(given, values) {
+  const other = values.rest === undefined && Object.keys(values).find((option) => given(option) && !QUEUE_OPTIONS.has(option));
+  return other ? `dure runs queue takes no --${other}: only --first (with up), --backend and --json.` : undefined;
+}
+
 /** What is wrong with `dure runs review` or `answer`: an option of another
  * action, named from the options as typed, which have no `rest`. */
 function reviewProblem(given, values, action) {
@@ -118,6 +119,7 @@ function actionProblem(given, read, words, switchValues) {
   const onlyForConversation = CONVERSATION_ONLY.find(given);
   return first([
     () => PARENT_CHOICES.some(given) && "--parent, --no-parent and --run-parent go with dure runs parent.",
+    () => given("first") && "--first goes with dure runs queue up.",
     () => given("reader") && "--reader goes with dure runs review.",
     () => given("anyway") && action !== "switch-account" && "--anyway goes with dure runs switch-account.",
     () => (given("agent") || given("new-agent")) && "--agent and --new-agent go with dure runs resume --conversation ID --provider ID.",
@@ -185,9 +187,9 @@ const asRead = (name) => (name === "without-background-work" ? "withoutWork" : n
 
 /** The message of a `dure runs` that can't be read. `values` are its options,
  * by the names they are typed with or as the command reads them; `words` the
- * rest, `help` the whole help and `switchValues` the words each action with
+ * rest and `switchValues` the words each action with
  * a value takes. */
-export function runsUsage(values, words, help, switchValues = {}) {
+export function runsUsage(values, words, switchValues = {}) {
   const read = (name) => values[name] ?? values[asRead(name)];
   const given = (name) => read(name) !== undefined && read(name) !== false;
   const [action] = words;
@@ -198,9 +200,10 @@ export function runsUsage(values, words, help, switchValues = {}) {
     () => given("conversation") && (conversationProblem(given, read, words) ?? "This dure runs resume --conversation can't be read."),
     () => !known && `dure runs has no ${action}. ${Object.hasOwn(ELSEWHERE, action) ? ELSEWHERE[action] : `Its actions: ${EVERY_ACTION.join(", ")}.`}`,
     () => action === "parent" && (parentProblem(given, values, words) ?? "The agents or the parent of this dure runs parent can't be read."),
+    () => action === "queue" && (queueProblem(given, values) ?? "This dure runs queue can't be read."),
     () => Object.hasOwn(REVIEW_OPTIONS, action) && (reviewProblem(given, values, action) ?? `This dure runs ${action} can't be read.`),
     () => actionProblem(given, read, words, switchValues),
   ]) ?? `This dure runs ${action} can't be read.`;
-  const forms = known || given("conversation") ? formsOf(help, given("conversation") ? "resume" : action) : [];
-  return [problem, ...(forms.length > 0 ? ["", ...forms] : []), "", "dure runs --help has the rest."].join("\n");
+  const forms = known || given("conversation") ? formsOf(given("conversation") ? "resume" : action) : "";
+  return [problem, ...(forms ? ["", forms] : []), "", RUNS_COMMANDS.footer].join("\n");
 }

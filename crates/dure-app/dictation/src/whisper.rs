@@ -1,10 +1,14 @@
 use std::ffi::c_void;
 
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperSegment,
+    WhisperState, WhisperTokenId,
+};
 
 use crate::{
     DictationError, Engine, ModelDescriptor, PhraseEnd, Reading, Speech, Stop, Transcriber,
     Transcript, WhisperModel,
+    filter::{self, Segment},
 };
 
 /// OpenAI's Whisper run by whisper.cpp: a multilingual model that hears
@@ -23,6 +27,9 @@ impl WhisperEngine {
 /// More threads than this stop helping whisper.cpp and take the machine
 /// from the agents that are running on it.
 const MOST_THREADS: usize = 8;
+
+/// Whisper's encoder window length in 16 kHz mono samples (30 seconds).
+const WHISPER_CHUNK_SAMPLES: usize = 30 * crate::SPEECH_RATE as usize;
 
 impl Engine for WhisperEngine {
     fn id(&self) -> &'static str {
@@ -43,9 +50,8 @@ impl Engine for WhisperEngine {
             && is_x86_feature_detected!("fma")
     }
 
-    /// Cargo.toml builds it for one on macOS only.
     fn on_graphics_chip(&self) -> bool {
-        cfg!(target_os = "macos")
+        WhisperModel::ON_GRAPHICS_CHIP
     }
 
     fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError> {
@@ -81,21 +87,29 @@ impl Transcriber for WhisperTranscriber {
         let threads = std::thread::available_parallelism()
             .map_or(4, usize::from)
             .min(MOST_THREADS);
+        let single_segment = reading == Reading::Preview;
+        let no_timestamps = matches!(
+            reading,
+            Reading::Phrase {
+                end: PhraseEnd::Pause,
+                ..
+            }
+        );
         let mut params = match reading {
             Reading::Preview => {
                 let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
                 params.set_temperature_inc(0.0);
-                params.set_single_segment(true);
+                params.set_single_segment(single_segment);
                 params
             }
-            Reading::Phrase { end, .. } => {
+            Reading::Phrase { .. } => {
                 let mut params = FullParams::new(SamplingStrategy::BeamSearch {
                     beam_size: 5,
                     patience: -1.0,
                 });
                 // The pause detector already found the end of this short
                 // phrase. Keep timing for long speech and unfinished words.
-                params.set_no_timestamps(end == PhraseEnd::Pause);
+                params.set_no_timestamps(no_timestamps);
                 params
             }
         };
@@ -142,14 +156,95 @@ impl Transcriber for WhisperTranscriber {
             }
         }
         state.full(params, speech.samples()).map_err(failed)?;
-        let mut text = String::new();
+        let eot = self.context.token_eot();
+        let mut segments = Vec::new();
         for segment in state.as_iter() {
-            text.push_str(&segment.to_str_lossy().map_err(failed)?);
+            segments.push(Segment {
+                text: segment.to_str_lossy().map_err(failed)?.into_owned(),
+                no_speech_prob: segment.no_speech_probability(),
+                avg_logprob: segment_avg_logprob(&segment, eot),
+            });
         }
-        let language =
-            whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string);
+        let lang_id = state.full_lang_id_from_state();
+        // Only probe the cached encoder window when whisper.cpp ran strictly
+        // one encoder pass (single_segment or no_timestamps within 30 s); multi-
+        // seek timestamped decodes already populate per-window no_speech_prob
+        // without `<|notimestamps|>` and overwrite kv_cross on later windows.
+        let single_window =
+            (single_segment || no_timestamps) && speech.samples().len() <= WHISPER_CHUNK_SAMPLES;
+        if !segments.is_empty() && !stop.stopped() && single_window {
+            let probed = probe_no_speech_probability(
+                &self.context,
+                &mut state,
+                lang_id,
+                no_timestamps,
+                threads,
+            );
+            for segment in &mut segments {
+                segment.no_speech_prob = segment.no_speech_prob.max(probed);
+            }
+        }
+        let text = filter::filter_segments(&segments);
+        let language = if text.is_empty() {
+            None
+        } else {
+            whisper_rs::get_lang_str(lang_id).map(str::to_string)
+        };
         Ok(Transcript { text, language })
     }
+}
+
+fn segment_avg_logprob(segment: &WhisperSegment<'_>, eot: WhisperTokenId) -> Option<f32> {
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for index in 0..segment.n_tokens() {
+        let Some(token) = segment.get_token(index) else {
+            continue;
+        };
+        let data = token.token_data();
+        if data.id < eot && data.plog.is_finite() {
+            sum += f64::from(data.plog);
+            count += 1;
+        }
+    }
+    (count > 0).then_some((sum / count as f64) as f32)
+}
+
+/// Evaluates Whisper's `<|nospeech|>` probability directly on the encoder
+/// features already cached in `state` from `state.full(...)`.
+///
+/// In whisper.cpp, setting `no_timestamps = true` appends `<|notimestamps|>`
+/// to the initial prompt before reading `state->logits`, which suppresses the
+/// `<|nospeech|>` token and leaves `segment.no_speech_probability()` near zero
+/// even on pure silence. Probing `<|sot|>` (OpenAI Whisper's position) and,
+/// when `no_timestamps` was set, `<|sot|><|lang|><|transcribe|>` recovers the
+/// true probability without re-running the encoder.
+fn probe_no_speech_probability(
+    context: &WhisperContext,
+    state: &mut WhisperState,
+    lang_id: i32,
+    no_timestamps: bool,
+    threads: usize,
+) -> f32 {
+    let Ok(nosp) = usize::try_from(context.token_nosp()) else {
+        return 0.0;
+    };
+    let sot = context.token_sot();
+    let mut best = 0.0f32;
+    if state.decode(&[sot], 0, threads).is_ok()
+        && let Ok(logits) = state.get_logits()
+    {
+        best = best.max(filter::softmax_prob(logits, nosp));
+        if no_timestamps && context.is_multilingual() && lang_id >= 0 {
+            let tail = [context.token_lang(lang_id), context.token_transcribe()];
+            if state.decode(&tail, 1, threads).is_ok()
+                && let Ok(logits) = state.get_logits()
+            {
+                best = best.max(filter::softmax_prob(logits, nosp));
+            }
+        }
+    }
+    best
 }
 
 /// Asked by whisper.cpp between its steps, with the `Stop` it was given.

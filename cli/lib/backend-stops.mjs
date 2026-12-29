@@ -4,9 +4,9 @@
 // so that neither takes for nothing what the other sees. A list that can't be
 // read whole is null, never empty.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostText } from "./backend-install-host.mjs";
-import { collectScheduleCommand } from "./schedule-client.mjs";
+import { collectScheduleCommand, collectScheduleUpdate } from "./schedule-client.mjs";
 import { collectFilteredSessionQuery } from "./session-census.mjs";
 
 // As long as the session and schedule listings allow a request to take.
@@ -42,7 +42,7 @@ export const runningAmong = (sessions) =>
   sessions.filter(({ liveness, provider }) => liveness.state !== "exited" && provider.id !== "local-shell");
 
 /** The schedules that would no longer run; null when they can't be read. */
-async function activeSchedules({ profile, request: requestBackend }) {
+export async function activeSchedules({ profile, request: requestBackend }) {
   const report = await collectScheduleCommand({
     action: "list",
     backend: { profile },
@@ -50,7 +50,26 @@ async function activeSchedules({ profile, request: requestBackend }) {
     deadlineMs: REQUEST_DEADLINE_MS,
   });
   if (!Array.isArray(report.schedules) || report.complete !== true) return null;
-  return report.schedules.filter(({ enabled }) => enabled).map(({ scheduleId }) => shown(scheduleId));
+  return report.schedules.filter(({ enabled }) => enabled);
+}
+
+/** Pause the revisions we saw, just as schedule set --disabled does. Keep
+ * confirmed changes even if a later schedule refuses. */
+export async function pauseSchedules({ profile, request }, enabled) {
+  const pausedSchedules = [];
+  for (const { scheduleId, revision } of enabled) {
+    const report = await collectScheduleUpdate({
+      backend: { profile }, requestBackend: request, deadlineMs: REQUEST_DEADLINE_MS,
+      scheduleId, expectedRevision: revision, idempotencyKey: randomUUID(), changes: { enabled: false },
+    });
+    if (report.schedule?.enabled !== false || report.schedule.revision <= revision) {
+      const { message, remoteCode, code } = report.error ?? {};
+      const reason = message ?? code ?? "the backend did not confirm the pause";
+      return { pausedSchedules, stopError: `Couldn't pause ${scheduleId}: ${reason}${remoteCode ? ` (${remoteCode})` : ""}.` };
+    }
+    pausedSchedules.push(scheduleId);
+  }
+  return { pausedSchedules };
 }
 
 /** `key`'s list from the phone hub's `operation`, as `pick` reads each entry:
@@ -91,14 +110,15 @@ async function hubTurnsOff({ profile, request }) {
  * schedules, phones and teams by name. `hubOff` says whether its phone hub can
  * be turned off. */
 export async function whatStops(backend) {
-  const [sessions, schedules, phones, teams, hubOff] = await Promise.all([
+  const [sessions, enabled, phones, teams, hubOff] = await Promise.all([
     sessionsThere(backend),
     activeSchedules(backend),
     hubList(backend, "phone_hub.devices", "devices", (device) => shown(device?.label)),
     hubList(backend, "phone_hub.team_list", "organizations", (team) => shown(team?.name)),
     hubTurnsOff(backend),
   ]);
-  return { sessions, schedules, phones: hubOff === null ? null : phones, teams, hubOff };
+  const schedules = enabled && enabled.map(({ scheduleId }) => scheduleId);
+  return { sessions, enabled, schedules, phones: hubOff === null ? null : phones, teams, hubOff };
 }
 
 /** The schedules, phones and teams a person was shown, in short: the server

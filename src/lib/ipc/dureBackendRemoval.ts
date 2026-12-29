@@ -18,7 +18,15 @@ const BACKEND_REMOVAL_STAGES = [
 ] as const;
 export type BackendRemovalStage = (typeof BACKEND_REMOVAL_STAGES)[number];
 
+type PreparationStage = "schedules" | "agents";
+interface StopAgents {
+	readonly sessionIds: readonly string[];
+	readonly onStage: (stage: PreparationStage) => void;
+}
+
 export interface RemovalAgent {
+	readonly overSsh?: boolean;
+	readonly cannotStop?: boolean;
 	readonly sessionId: string;
 	readonly provider: string;
 	readonly cwd: string | null;
@@ -35,6 +43,12 @@ interface SizedRelease {
 
 /** The parts of the plan's report the app shows. */
 export interface BackendRemovalPlan {
+	/** Absent on a CLI predating --stop-agents. */
+	readonly canStopAgents?: boolean;
+	readonly pausedSchedules?: readonly string[];
+	readonly stoppedAgents?: readonly RemovalAgent[];
+	readonly stopTotal?: number;
+	readonly stopError?: string;
 	/** Stands for exactly this plan; none while it can't be carried out. */
 	readonly token: string | null;
 	readonly refusal: { readonly code: string; readonly message: string } | null;
@@ -181,6 +195,8 @@ function agent(value: unknown): RemovalAgent | null {
 		cwd: text(entry?.cwd),
 		name: text(entry?.name),
 		stateKnown: entry?.stateKnown === true,
+		...(entry?.overSsh === true && { overSsh: true }),
+		...(entry?.cannotStop === true && { cannotStop: true }),
 	};
 }
 
@@ -232,6 +248,11 @@ export function backendRemovalPlanOf(
 	const kept = text(record(keeps.data)?.path);
 	const runtime = record(removes?.chatRuntime);
 	return {
+		...(report.canStopAgents === true && { canStopAgents: true }),
+		pausedSchedules: texts(report.pausedSchedules) ?? undefined,
+		stoppedAgents: listOfAll(report.stoppedAgents, agent) ?? undefined,
+		stopTotal: bytes(report.stopTotal) ?? undefined,
+		stopError: text(report.stopError) ?? undefined,
 		profilesHere: texts(record(report.here)?.profiles) ?? [],
 		token: text(report.token),
 		refusal: refusal
@@ -284,12 +305,24 @@ const PLAN_FAILURES: Readonly<
 };
 
 /** What removing the backend that profile `profileId` reaches would stop,
- * delete and leave. Changes nothing. Full app windows only. */
+ * delete and leave. Only the explicit list asks the CLI to prepare a new
+ * plan by pausing schedules and stopping agents. Full app windows only. */
 export async function readDureBackendRemovalPlan(
 	profileId: string,
+	stop?: StopAgents,
 ): Promise<BackendRemovalPlanRead> {
 	try {
-		const answer = await invoke("dure_backend_removal_plan", { profileId });
+		const onStage = stop && new Channel<unknown>();
+		if (onStage) {
+			onStage.onmessage = (value) => {
+				const stage = record(value)?.stage;
+				if (stage === "schedules" || stage === "agents") stop.onStage(stage);
+			};
+		}
+		const answer = await invoke("dure_backend_removal_plan", {
+			profileId,
+			...(stop && { stopAgents: stop.sessionIds, onStage }),
+		});
 		const plan = backendRemovalPlanOf(answer);
 		return plan ? { kind: "plan", plan } : { kind: "unread", message: "" };
 	} catch (error) {

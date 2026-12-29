@@ -387,9 +387,19 @@ describe("dure skills get", () => {
 describe("the dure guide", () => {
 	const guide = readFileSync(join(skillsRoot, "dure", "GUIDE.md"), "utf8");
 
+	it("is the page the personal reply instructions point to", () => {
+		const replies = readFileSync(join(repoRoot, "crates/dure-app/control-plane/src/phone_hub/personal_replies.rs"), "utf8");
+		expect(replies).toContain("cli/skills/dure/GUIDE.md");
+		expect(guide).toContain("file: sales-by-month.png");
+	});
+
 	it("is at most 12,000 characters, and its installed stub 2,500", () => {
 		expect(guide.length).toBeLessThanOrEqual(12_000);
 		expect(readSkill("dure").length).toBeLessThanOrEqual(2_500);
+	});
+
+	it("keeps the lead guide within 20,000 characters", () => {
+		expect(readSkill("dure-lead").length).toBeLessThanOrEqual(20_000);
 	});
 
 	it.each(["send", "run"])("keeps dure %s --help within 7,000 characters", (command) => {

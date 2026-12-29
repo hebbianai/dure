@@ -70,6 +70,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod agent_start_queue;
 mod asked_folders;
 mod attach_progress;
 mod backend_dispatch_error;
@@ -105,9 +106,11 @@ mod exact_path;
 mod file_access;
 mod first_prompt;
 #[cfg(test)]
-mod fixture_executable;
+pub mod fixture_executable;
 #[cfg(test)]
-mod fixture_files;
+pub mod fixture_files;
+#[cfg(test)]
+mod fixture_programs;
 #[cfg(test)]
 mod fixture_stream;
 mod folder_questions;
@@ -132,13 +135,14 @@ mod json_rpc_socket_client;
 #[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
 mod late_host;
 mod launch_failures;
+mod limit_menu;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
 #[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod managed_create_recovery_test_support;
 #[cfg(windows)]
 mod managed_launch;
@@ -931,6 +935,7 @@ struct ServiceState {
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
+    start_queue: Arc<agent_start_queue::StartQueue>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -2415,8 +2420,13 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
 async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
-    code: String,
+    error: BackendDispatchError,
 ) -> BackendDispatchError {
+    // A structured refusal already has its wire code, guidance and disposition.
+    if error.details.is_some() {
+        return error;
+    }
+    let code = error.message;
     if code == provider_credential_profile::FIRST_SETUP_OPEN {
         let profile = serde_json::from_value(body["executionProfile"].clone())
             .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
@@ -4445,7 +4455,7 @@ fn workflow_response(
     Ok(value)
 }
 
-async fn dispatch_authorized(
+pub(crate) async fn dispatch_authorized(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     request: &BackendRequest,
@@ -4702,6 +4712,9 @@ async fn dispatch_authorized(
         agent_spawn_preview::suggest::OPERATION => {
             boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
         }
+        op if agent_start_queue::takes(op) => {
+            boxed_operation(|| agent_start_queue::invoke(state, &authority, request)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
@@ -4726,7 +4739,7 @@ async fn dispatch_authorized(
         "agent_spawn.preview" => {
             match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
                 Ok(value) => Ok(value),
-                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
+                Err(error) => Err(agent_spawn_preview_failure(state, &request.body, error).await),
             }
         }
         "agent_spawn.apply" => {

@@ -160,7 +160,7 @@ async fn disconnected_measurement_finishes_once_and_foreign_navigation_cannot_su
             "authority":{"lease":control["controller"],"page":control["current_page"],"operation_id":"vitals-lost","command_sequence":control["next_command_sequence"]},
             "action":{"kind":"vitals"}});
         let request = envelope(&endpoint, "browser.resource", body.clone());
-        let mut socket = UnixStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
+        let mut socket = LocalStream::connect(&endpoint.socket_path).await.map_err(|e|e.to_string())?;
         socket.write_all(format!("{request}\n").as_bytes()).await.map_err(|e|e.to_string())?;
         drop(socket);
         let receipt = timeout(Duration::from_secs(20), async {

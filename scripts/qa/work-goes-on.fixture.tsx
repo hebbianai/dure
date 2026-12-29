@@ -7,13 +7,16 @@
 // restarted after its limit while the message to go on didn't reach it (#4621).
 //
 // And a Claude agent at its limit that Codex can go on with (#2857): `limit`;
+// `limit-corner` with a second Claude login and another agent's folder question;
 // `unsent` and `unread` once a press was refused for unsent text in its
-// terminal or a conversation Dure can't read; `untold` on Codex, not told what
+// terminal or a conversation Dure can't read, and `folder` for the folder
+// Codex may not know, with the question that the move waits for; `untold` on Codex, not told what
 // to go on with; `held` while its move by itself waits for unsent text; `moved`
 // on Codex with the line of its move and its offer, `allowed` once that was
 // pressed; `rule-chats`, `rule-terminals` and `rule-both` the settings' row by
 // the kinds it is on for. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
+import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RecoveryRule } from "@/components/settings/AccountRecoverySettings";
 import { useAccountRecoverySettings } from "@/components/settings/useAccountRecoverySettings";
@@ -106,10 +109,12 @@ const shown = scene.replace(/-ko$/, "").replace(/-narrow$/, "").replace(/^(many|
 const REFUSALS: Record<string, { code: string; details: Record<string, unknown> } | undefined> = {
 	unsent: { code: "agent_runtime_source_busy", details: { disposition: "retry_same", reasonCode: "controller_input_pending" } },
 	unread: { code: "agent_runtime_provider_conversation_unavailable", details: { disposition: "terminal" } },
+	folder: { code: "agent_spawn_waiting_for_folder_trust", details: { disposition: "retry_same" } },
 };
 const refusal = REFUSALS[shown];
 const held = shown === "held";
-const limited = shown === "limit" || held || refusal !== undefined;
+const corner = shown === "limit-corner";
+const limited = shown === "limit" || corner || held || refusal !== undefined;
 const unheard = shown === "unheard";
 const moved = shown === "moved" || shown === "allowed";
 const onCodex = shown === "untold" || moved;
@@ -164,7 +169,9 @@ let lists: { goOnWith: unknown; terminalsGoOnWith: unknown } = {
 if (limited || onCodex || rule) bridge.invoke = async (command, args) => {
 	const request = args as { operation?: string; body?: Record<string, unknown> } | undefined;
 	if (command === "usage_recent_snapshot") {
-		const report = { claude: {}, codex: {}, claudeLogins: [read("claude-work", 100)], codexLogins: [read("codex-work", 12)], antigravityLogins: [], codexAccounts: [] };
+		const claudeLogins = [read("claude-work", 100)];
+		if (corner) claudeLogins.push(read("claude-spare", 12));
+		const report = { claude: {}, codex: {}, claudeLogins, codexLogins: [read("codex-work", 12)], antigravityLogins: [], codexAccounts: [] };
 		return { fiveHours: report, twentyFourHours: report, telemetry: {} };
 	}
 	if (command === "dure_backend_profiles")
@@ -199,6 +206,7 @@ if (limited) {
 	useStore.setState((state) => ({
 		accounts: [
 			{ id: "claude-work", provider: "claude", name: "Work", dir: "/accounts/claude-work" },
+			...(corner ? [{ id: "claude-spare", provider: "claude" as const, name: "Spare", dir: "/accounts/claude-spare" }] : []),
 			{ id: "codex-work", provider: "codex", name: "Work", dir: "/accounts/codex-work" },
 		],
 		sessionAgentRuntimeState: {
@@ -214,7 +222,7 @@ if (limited) {
 			},
 		},
 	}));
-	useAgentAttention.setState(held ? { displayStates: { [id]: "error" }, movesHeldForText: { [id]: true } } : {
+	useAgentAttention.setState(corner ? { displayStates: { [id]: "error" } } : held ? { displayStates: { [id]: "error" }, movesHeldForText: { [id]: true } } : {
 		recoveryWaits: { [id]: resetsAtMs },
 		waitedLimits: { [id]: { agentId: id, terminalEpoch: "terminal-1", attentionId: "limit-1", resetsAtMs } },
 	});
@@ -251,6 +259,14 @@ createRoot(document.getElementById("root")!).render(
 			<main className={narrow ? "relative w-80" : "relative min-w-0 flex-1"}>
 				<WorkMain />
 			</main>
+			{shown === "folder" && <FolderQuestionCorner hidden={false} waiting={[{
+				operationId: `move-${agents[0].id}`, folder: "/Users/dev/clients/northwind", provider: "codex", account: "codex-work",
+				agentId: agents[0].id, agentName: agents[0].name, askedBy: null, schedule: null, moves: true, askedAtMs: NOW, accountGone: false,
+			}]} />}
+			{corner && <FolderQuestionCorner hidden={false} waiting={[{
+				operationId: "start-review", agentName: "review", provider: "claude", folder: "/repo/.worktrees/review",
+				account: null, askedBy: null, schedule: null, askedAtMs: NOW, accountGone: false,
+			}]} />}
 		</div>}
 	</TooltipProvider>,
 );

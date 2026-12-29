@@ -39,6 +39,7 @@ mod terminal_core;
 mod terminal_dialog;
 mod terminal_history_transfer;
 mod turn_origin;
+mod turn_rows;
 mod turnless_submit;
 mod unreported_end;
 mod view_projection;
@@ -57,7 +58,7 @@ use crate::local_protocol::{
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
-    ControllerDraftEdit, DraftGuardScope, ProgramStatusRead, SubmitWrite,
+    ControllerDraftEdit, DraftGuardScope, InterruptKey, ProgramStatusRead, SubmitWrite,
 };
 use agent_runtime::{
     ControllerDraft, KeysSinceRaised, PendingControllerInput, ProviderStart, SubmittedInput,
@@ -82,6 +83,7 @@ use reported_prompt::PromptRequest;
 use start_hold::StartHold;
 pub use start_hold::{ExpectedStart, StartEnd, StartObstacle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub use terminal_dialog::LIMIT_MENU_PERSON_QUIET;
 use terminal_dialog::SignInConfirmation;
 
 const DEFAULT_WORKING_TTL_MS: u64 = 30_000;
@@ -798,6 +800,11 @@ pub struct TerminalReplay {
     // projection raises it as a terminal dialog unless a provider attention
     // stands. See `SignInConfirmation`.
     sign_in_confirmation: SignInConfirmation,
+    // When a person's key last reached the PTY while the usage-limit menu was
+    // open, and when a guarded dismiss Escape last reached the PTY. Host-owned
+    // and not on the wire. See `terminal_dialog::dismiss_limit_menu_admitted_at`.
+    last_limit_menu_key_at: Option<Instant>,
+    last_limit_menu_dismiss_at: Option<Instant>,
     // The start the runtime expects its provider to report. Host-owned and
     // not on the wire: once due, the published projection raises it as the
     // person's wait. See `start_hold`.
@@ -1134,6 +1141,8 @@ impl TerminalReplay {
             turn_left_work: false,
             may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
+            last_limit_menu_key_at: None,
+            last_limit_menu_dismiss_at: None,
             start_hold: StartHold::default(),
             limits,
         })
@@ -1284,13 +1293,19 @@ impl TerminalReplay {
         self.follow_startup_editor(received_at);
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
+        let started = self.follow_drawn_work(received_at)?;
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(program_status.dialog_closed, received_at)?
-        } else if dialog_changed || line_changed || self.offered_dialog_appears(received_at) {
+        } else if dialog_changed
+            || line_changed
+            || self.offered_dialog_appears(received_at)
+            || self.limit_menu_changed()
+        {
             self.republish_presentation(received_at)?
         } else {
             None
-        };
+        }
+        .or(started);
         let terminal_records = terminal_events
             .into_iter()
             .map(|event| {
@@ -1435,6 +1450,7 @@ impl TerminalReplay {
         }
         if self.current_agent_provider() != observation.agent {
             self.drawn_dialog = None;
+            self.program_status.forget_drawn_work();
             self.line_view.startup = Default::default();
         }
         self.launch_requires_editor = observation.requires_editor;
@@ -2286,6 +2302,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.refresh_start_obstacle(now);
         self.expire_dialog_repaint(now);
+        self.program_status.expire_drawn_repaint(now);
         // Bound a lost end, without expiring the turn or its working lease.
         self.advance_compaction(now);
         // A held end waits for the program (`queued_turn`), while the rest of
@@ -2331,11 +2348,21 @@ impl TerminalReplay {
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }
-        if let Some(projection) = self.settle_unreported_end(now)? {
+        // Identity can arrive after the program first reports its work.
+        if let Some(started) = self.follow_program_work(now)? {
+            return Ok(Some(started));
+        }
+        let controller_rest = self.controller_rest(now);
+        if let Some(projection) = self.settle_unreported_end(now, controller_rest)? {
             return Ok(Some(projection));
         }
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
+        }
+        // A confirmed turn keeps its lease through silence, retries and
+        // the settling interval, even when rest first arrives after expiry.
+        if controller_rest.is_some() {
+            return Ok(None);
         }
         let Some(deadline) = self.working_deadline.filter(|due| now >= due.expires_at) else {
             return Ok(None);
@@ -2821,6 +2848,7 @@ impl TerminalReplay {
             // Providers never give one; see `terminal_dialog`.
             input_reason: None,
             fresh_prompt: self.fresh_prompt_projection(observation.lifecycle),
+            limit_menu_since_unix_ms: None,
         };
         self.follow_provider_attention(&projection, now);
         self.agent_runtime_state = Some(projection);
@@ -2864,6 +2892,7 @@ impl TerminalReplay {
         }
         let mutation = self.terminal.resize(prepared.rows, prepared.columns)?;
         self.drawn_dialog = None;
+        self.recheck_drawn_rest_after_resize(Instant::now());
         self.terminal_state_revision = prepared.terminal_state_revision;
         self.pending_output_geometry = Some((prepared.rows, prepared.columns));
         Ok(mutation.presentation_degradation)

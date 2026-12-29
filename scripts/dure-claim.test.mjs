@@ -111,9 +111,12 @@ describe("dure claim parsing", () => {
     expect(parseClaimCommand("claims", ["--help"])).toEqual({ action: "help" });
   });
 
+  it("names the value missing from a claim", () => {
+    expect(() => parseClaimCommand("claim", ["--paths"])).toThrow(/^--paths needs at least one pattern\.$/u);
+    expect(() => parseClaimCommand("claim", ["--issue"])).toThrow(/^--issue needs an issue number\.$/u);
+  });
+
   it.each([
-    ["claim", ["--paths"]],
-    ["claim", ["--issue"]],
     ["claim", ["--issue", "1", "--issue", "2"]],
     ["claim", ["a", "b", "--issue", "1"]],
     ["claim", ["", "--issue", "1"]],

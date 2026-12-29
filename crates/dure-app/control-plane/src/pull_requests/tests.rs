@@ -1440,7 +1440,6 @@ async fn requests_take_priority_when_six_reviews_compete_for_five_links() {
     assert!(messages[0].contains("1 more review."));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_local_clock_five_minutes_fast_does_not_hide_new_comments() {
     let root = TempDir::new().unwrap();
@@ -1686,6 +1685,8 @@ async fn a_complete_decision_page_rules_out_a_stale_request_even_in_recent_revie
     assert!(messages[0].contains("#pullrequestreview-2"));
     assert!(!messages[0].contains("#pullrequestreview-1"));
 }
+
+#[cfg(unix)]
 pub(crate) fn review_forge(
     state: &mut ServiceState,
 ) -> impl Fn(&str, dure_source_control::forge::HeadRevision) + use<> {
@@ -1699,6 +1700,7 @@ pub(crate) fn review_forge(
     }
 }
 
+#[cfg(unix)]
 pub(crate) async fn observe_heads(state: &mut ServiceState, pulls: Vec<HeadPullRequest>) {
     observe_at(
         state,
@@ -1709,6 +1711,7 @@ pub(crate) async fn observe_heads(state: &mut ServiceState, pulls: Vec<HeadPullR
     .await;
 }
 
+#[cfg(unix)]
 pub(crate) async fn observe_at(
     state: &mut ServiceState,
     pulls: Vec<HeadPullRequest>,

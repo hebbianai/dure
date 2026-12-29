@@ -1,7 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_delete_resumes_after_backend_replacement_without_installing_engine() {
@@ -13,13 +12,9 @@ async fn catalog_delete_resumes_after_backend_replacement_without_installing_eng
             .ok_or("profile missing")?
             .to_owned();
         let parent = root.join("backend/browser-profiles");
-        fs::create_dir(&parent).map_err(|e| e.to_string())?;
-        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
+        dure_private_files::create_private_directory(&parent).map_err(|e| e.to_string())?;
         let profile = parent.join(format!("{:x}", Sha256::digest(id.as_bytes())));
-        fs::create_dir(&profile).map_err(|e| e.to_string())?;
-        fs::set_permissions(&profile, fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
+        dure_private_files::create_private_directory(&profile).map_err(|e| e.to_string())?;
         let data = profile.join("stored-data");
         fs::write(&data, "중단 후 보존").map_err(|e| e.to_string())?;
         let claim = profile.join("native-claim.json");
@@ -27,9 +22,7 @@ async fn catalog_delete_resumes_after_backend_replacement_without_installing_eng
             &json!({"schemaVersion":1,"profileId":id,"instanceId":"fixture-no-child"}),
         )
         .unwrap();
-        fs::write(&claim, &bytes).map_err(|e| e.to_string())?;
-        fs::set_permissions(&claim, fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
+        crate::fixture_files::write_private(&claim, &bytes);
         let failed = cli(
             &root,
             &[

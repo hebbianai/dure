@@ -233,6 +233,7 @@ function failureFacts() {
 	);
 	check(surface && footer, "The failed turn's box is missing");
 	const sentence = footer.querySelector("[role=status]");
+	const icon = footer.querySelector("[data-slot=wait-bar-icon]");
 	const detail = footer.querySelector("[data-selectable]");
 	const actions = footer.querySelector("[data-turn-failure-actions]");
 	const buttons = Array.from(actions?.querySelectorAll("button") ?? []);
@@ -241,10 +242,12 @@ function failureFacts() {
 		dark: document.documentElement.classList.contains("dark"),
 		tokens: {
 			destructive: tokenColor(footer, "text-status-error"),
+			foreground: tokenColor(footer, "text-foreground"),
 			muted: tokenColor(footer, "text-muted-foreground"),
 		},
 		sentence: sentence?.textContent ?? null,
 		sentenceColor: color(sentence),
+		iconColor: color(icon),
 		detail: detail?.textContent ?? null,
 		detailColor: color(detail),
 		detailSelectable: detail?.hasAttribute("data-selectable") ?? false,

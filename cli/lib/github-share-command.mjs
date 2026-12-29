@@ -1,4 +1,6 @@
-import { execFile, spawn } from "./program-launch.mjs";
+import { missingOptionValue } from "./option-value.mjs";
+import { executeGithubCli } from "./github-cli.mjs";
+import { spawn } from "./program-launch.mjs";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
@@ -49,9 +51,11 @@ export function parseGithubShare(args) {
   let destination, repository, port;
   for (let i = 1; i < args.length; i += 1) {
     const arg = args[i];
+    if (arg === "--repo" && i + 1 === args.length) throw new GithubReadError("--repo needs [HOST/]OWNER/REPO.");
     if (arg === "--repo" && repository === undefined) repository = githubReadRepository(args[++i]);
     else if (arg === "--port" && port === undefined) {
       const value = args[++i];
+      if (value === undefined) throw new GithubReadError(missingOptionValue("--port"));
       if (!/^[1-9][0-9]*$/.test(value) || Number(value) > 65535)
         throw new GithubReadError("Invalid SSH port.");
       port = Number(value);
@@ -115,71 +119,38 @@ function githubShareSshArguments({ destination, repository, port }) {
   ];
 }
 
-export function executeGithubRead(
-  args,
-  { signal, gh = "gh", environment = process.env, timeoutMs = 20_000 } = {},
-) {
-  const env = {
-    ...environment,
-    GH_PROMPT_DISABLED: "1",
-    GH_NO_UPDATE_NOTIFIER: "1",
-    GH_PAGER: "cat",
-    PAGER: "cat",
-    NO_COLOR: "1",
-    CLICOLOR: "0",
-    GIT_TERMINAL_PROMPT: "0",
-  };
-  delete env.GH_DEBUG;
-  delete env.DEBUG;
-  delete env.GH_FORCE_TTY;
-  return new Promise((resolve) => {
-    execFile(
-      gh,
-      args,
-      {
-        env,
-        signal,
-        timeout: timeoutMs,
-        killSignal: "SIGKILL",
-        maxBuffer: 2 * 1024 * 1024,
-        encoding: "utf8",
-        windowsHide: true,
-      },
-      (error, stdout, stderr) => {
-        if (error && !Number.isInteger(error.code)) {
-          const message =
-            error.code === "ENOENT"
-              ? "Install gh on the local computer first."
-              : error.name === "AbortError"
-                ? "GitHub share disconnected."
-                : error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-                  ? "GitHub read exceeded its output limit. Request fewer issues or JSON fields."
-                  : error.killed
-                    ? "GitHub read exceeded its time limit."
-                    : "Local gh could not complete the read.";
-          resolve({
-            version: GITHUB_READ_VERSION,
-            code: 69,
-            stdout: "",
-            stderr: "dure: " + message + "\n",
-          });
-        } else {
-          const result = { version: GITHUB_READ_VERSION, code: error?.code ?? 0, stdout, stderr };
-          // JSON escaping can exceed the transport budget even when both streams fit.
-          resolve(
-            Buffer.byteLength(JSON.stringify(result)) > GITHUB_READ_RESPONSE_BYTES - 128
-              ? {
-                  version: GITHUB_READ_VERSION,
-                  code: 69,
-                  stdout: "",
-                  stderr: "dure: GitHub read exceeded its encoded output limit.\n",
-                }
-              : result,
-          );
+export async function executeGithubRead(args, options) {
+  const { error, stdout, stderr } = await executeGithubCli(args, options);
+  if (error && !Number.isInteger(error.code)) {
+    const message =
+      error.code === "ENOENT"
+        ? "Install gh on the local computer first."
+        : error.name === "AbortError"
+          ? "GitHub share disconnected."
+          : error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+            ? "GitHub read exceeded its output limit. Request fewer issues or JSON fields."
+            : error.killed
+              ? "GitHub read exceeded its time limit."
+              : "Local gh could not complete the read.";
+    return {
+      version: GITHUB_READ_VERSION,
+      code: 69,
+      stdout: "",
+      stderr: "dure: " + message + "\n",
+    };
+  }
+  const result = { version: GITHUB_READ_VERSION, code: error?.code ?? 0, stdout, stderr };
+  // JSON escaping can exceed the transport budget even when both streams fit.
+  return (
+    Buffer.byteLength(JSON.stringify(result)) > GITHUB_READ_RESPONSE_BYTES - 128
+      ? {
+          version: GITHUB_READ_VERSION,
+          code: 69,
+          stdout: "",
+          stderr: "dure: GitHub read exceeded its encoded output limit.\n",
         }
-      },
-    );
-  });
+      : result
+  );
 }
 
 /** The SSH process handle owns cancellation; no process-name lookup or retry. */

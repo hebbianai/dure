@@ -13,6 +13,12 @@ const schedulePauses = {
   about: "Automatic and manual pauses, an active schedule and three runs with different blockers",
 };
 
+const workCorner = {
+  page: "scripts/qa/work-goes-on.fixture.html",
+  scenes: ["limit-corner"],
+  about: "A folder question in the corner above a Work conversation's last message and account switch",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -74,6 +80,12 @@ const paneHealthHover = {
     )),
 };
 
+const projectReaders = {
+  page: "scripts/qa/project-readers.fixture.html",
+  scenes: ["settings-en", "settings-ko", "team-en", "team-ko"],
+  about: "Before merging in Settings and four pull request reviews in the Work Team tab",
+};
+
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
@@ -95,6 +107,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  "shared-project": {
+    page: "scripts/qa/shared-project.fixture.html",
+    viewport: { width: 720, height: 480 },
+    about: "Adding a Windows project folder other accounts can change",
   },
   "accounts-setup": {
     ...accountsSetup,
@@ -207,6 +224,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 780, height: 560 },
     scenes: ["login-denied-en", "login-denied-ko"],
     about: "Settings → Servers with a backend whose server accepted none of this computer's SSH keys",
+  },
+  "backend-remove-dialog": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 720, height: 820 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["agents", "stopping", "partial", "paused"].map((state) => `remove-dialog-${state}-${lang}`)),
+    about: "Remove backend while agents run there: the button that stops them, while it does, partly done, and the plan afterwards",
   },
   "chat-ended": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -329,6 +353,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",
     viewport: { width: 1440, height: 900 },
     about: "An agent pane's toolbar, a form selector and the chat composer",
+  },
+  "project-readers": {
+    ...projectReaders,
+    viewport: { width: 720, height: 740 },
+  },
+  "project-readers-narrow": {
+    ...projectReaders,
+    viewport: { width: 380, height: 1000 },
   },
   "settings-storage": {
     ...settingsStorage,
@@ -453,10 +485,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko", "unheard", "unheard-narrow", "unheard-ko", "unheard-narrow-ko"],
     about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up; and one that restarted and never got the message to go on",
   },
+  "work-corner-1440": { ...workCorner, viewport: { width: 1440, height: 800 } },
+  "work-corner-1000": { ...workCorner, viewport: { width: 1000, height: 800 } },
+  "work-corner-720": { ...workCorner, viewport: { width: 720, height: 800 } },
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["limit", "unsent", "unread", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, and the settings' row for each kind it is on for",
   },
   "work-heavy-turn": {
@@ -503,11 +538,17 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
+  "chat-dictation": {
+    page: "scripts/qa/chat-dictation.fixture.html",
+    viewport: { width: 640, height: 220 },
+    scenes: ["download", "download-ko", "installed", "installed-ko"],
+    about: "Slow CPU dictation in a composer with a faster model to download or already installed",
+  },
   "settings-dictation": {
     page: "scripts/qa/settings-dictation.fixture.html",
     viewport: { width: 760, height: 760 },
-    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko"],
-    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, and fresh install",
+    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko", "cpu", "cpu-ko"],
+    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, fresh install, and a CPU default with Turbo still in use",
   },
   "settings-dictation-narrow": {
     page: "scripts/qa/settings-dictation.fixture.html",

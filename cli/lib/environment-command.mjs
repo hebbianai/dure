@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./option-value.mjs";
 import { randomUUID } from "node:crypto";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
@@ -53,6 +54,9 @@ function parseFlags(flags, rest) {
       options[flag] = true;
       index += 1;
       continue;
+    }
+    if (rest[index + 1] === undefined) {
+      throw new Error(missingOptionValue(flag, flag === "--project" ? "a project path" : undefined));
     }
     if (!rest[index + 1]) throw new Error(ENVIRONMENT_HELP);
     options[flag] = rest[index + 1];

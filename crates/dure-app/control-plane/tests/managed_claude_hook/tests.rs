@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 mod broker;
 mod guidance;
 
+// Python has no clock_gettime on Windows.
+#[cfg(unix)]
 #[test]
 fn source_sequence_shares_the_direct_python_hook_clock() {
     let before = source_sequence().unwrap();

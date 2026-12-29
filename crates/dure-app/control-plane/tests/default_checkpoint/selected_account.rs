@@ -52,13 +52,14 @@ fn planned_account(run: &mut Command) -> Result<Value, String> {
 /// the app last published, on the default login when it selected none, and is
 /// refused by name when that account can no longer be used.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
 fn a_run_uses_the_account_the_closed_app_last_selected() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-selected-account-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-selected-account-");
+
     let root = temporary.path();
     write_provider_runtime_integration_fixture(root);
     let hmux = write_session_query_fixture(root);
@@ -106,8 +107,7 @@ fn a_run_uses_the_account_the_closed_app_last_selected() {
     let accounts = root.join("accounts");
     let directory = accounts.join("codex-work");
     for path in [&accounts, &directory] {
-        fs::create_dir(path).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(path).unwrap();
     }
     let request = |operation: &str, body: Value| {
         let response = backend_request(

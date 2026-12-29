@@ -145,6 +145,27 @@ impl<'a> PreparedInput<'a> {
         // The caller holds the serialized PTY input frame here, so no other
         // keystroke can land between this check and the first written byte.
         if self.written == 0 {
+            if matches!(self.admission, InputAdmission::DismissLimitMenu) {
+                if scanner.is_in_paste() {
+                    return Ok(InputStep::Complete(InputTransaction {
+                        outcome: InputTransactionOutcome::LimitMenuRefused(
+                            DismissLimitMenuRefusal::PasteOpen,
+                        ),
+                        runtime_state: None,
+                        admitted_agent_runtime_revision: None,
+                    }));
+                }
+                if let Err(reason) = host
+                    .dismiss_limit_menu_admitted(fence, read)
+                    .map_err(InputTransactionFailure::before_write)?
+                {
+                    return Ok(InputStep::Complete(InputTransaction {
+                        outcome: InputTransactionOutcome::LimitMenuRefused(reason),
+                        runtime_state: None,
+                        admitted_agent_runtime_revision: None,
+                    }));
+                }
+            }
             if let Some(reason) = self
                 .admission
                 .refusal_before_first_byte(host, fence, read, scanner.is_in_paste())
@@ -255,6 +276,10 @@ impl<'a> PreparedInput<'a> {
             self.admitted_revision = prepared_revision;
         }
         if start == 0 && !prefix.is_empty() {
+            if matches!(self.admission, InputAdmission::DismissLimitMenu) {
+                host.record_limit_menu_dismiss_written(fence)
+                    .map_err(InputTransactionFailure::after_write)?;
+            }
             if let Some(key) = self.admission.fresh_prompt_key() {
                 host.fresh_prompt_reached_terminal(fence, key)
                     .map_err(InputTransactionFailure::after_write)?;
@@ -267,69 +292,70 @@ impl<'a> PreparedInput<'a> {
             host.record_controller_key_input(fence)
                 .map_err(InputTransactionFailure::after_write)?;
         }
-        let runtime_state = if prefix.is_empty() {
-            None
-        } else if body {
-            scanner.observe_reserved_paste(prefix, start > 0);
-            if let Some(paste) = paste {
-                self.submit = SubmitTiming::Deferred(
-                    host.record_deferred_paste(fence, paste)
-                        .map_err(InputTransactionFailure::after_write)?,
-                );
-            }
-            None
-        } else if enter {
-            // Only now has the sender submitted. Preserve its original
-            // admission, authorship and revision for the single receipt.
-            host.record_written_submit(
-                fence,
-                self.admission.submit_write(true),
-                read,
-                self.admission.submit_person_override(self.input_actor),
-                None,
-            )
-            .map_err(InputTransactionFailure::after_write)?
-        } else {
-            match self.effect.draft_fold() {
-                DraftFold::Bytes => fold_written_input_prefix(
-                    host,
-                    fence,
-                    scanner,
-                    WrittenPrefix {
-                        bytes: prefix,
-                        continues_frame: start > 0,
-                        completes_frame: self.written == self.encoded.len(),
-                    },
-                    &self.admission,
-                    self.admission.submit_person_override(self.input_actor),
-                    read,
-                )
-                .map_err(InputTransactionFailure::after_write)?,
-                // One keypress has one effect, however many PTY writes
-                // deliver its bytes.
-                DraftFold::Edit(edit) if start == 0 => host
-                    .record_controller_draft_edit(fence, edit, read)
-                    .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::InterruptRequest if start == 0 => host
-                    .record_controller_interrupt_request(fence)
-                    .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::NonInsertingKey if start == 0 => host
-                    .record_controller_non_inserting_key(fence)
-                    .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::MayAcceptSuggestion if start == 0 => host
-                    .record_controller_suggestion_key(fence, read)
-                    .map_err(InputTransactionFailure::after_write)?,
-                DraftFold::Edit(_)
-                | DraftFold::InterruptRequest
-                | DraftFold::NonInsertingKey
-                | DraftFold::MayAcceptSuggestion
-                | DraftFold::WriteOnly => {
-                    host.record_controller_write(fence)
-                        .map_err(InputTransactionFailure::after_write)?;
-                    None
+        let runtime_state =
+            if prefix.is_empty() || matches!(self.admission, InputAdmission::DismissLimitMenu) {
+                None
+            } else if body {
+                scanner.observe_reserved_paste(prefix, start > 0);
+                if let Some(paste) = paste {
+                    self.submit = SubmitTiming::Deferred(
+                        host.record_deferred_paste(fence, paste)
+                            .map_err(InputTransactionFailure::after_write)?,
+                    );
                 }
-            }
-        };
+                None
+            } else if enter {
+                // Only now has the sender submitted. Preserve its original
+                // admission, authorship and revision for the single receipt.
+                host.record_written_submit(
+                    fence,
+                    self.admission.submit_write(true),
+                    read,
+                    self.admission.submit_person_override(self.input_actor),
+                    None,
+                )
+                .map_err(InputTransactionFailure::after_write)?
+            } else {
+                match self.effect.draft_fold() {
+                    DraftFold::Bytes => fold_written_input_prefix(
+                        host,
+                        fence,
+                        scanner,
+                        WrittenPrefix {
+                            bytes: prefix,
+                            continues_frame: start > 0,
+                            completes_frame: self.written == self.encoded.len(),
+                        },
+                        &self.admission,
+                        self.admission.submit_person_override(self.input_actor),
+                        read,
+                    )
+                    .map_err(InputTransactionFailure::after_write)?,
+                    // One keypress has one effect, however many PTY writes
+                    // deliver its bytes.
+                    DraftFold::Edit(edit) if start == 0 => host
+                        .record_controller_draft_edit(fence, edit, read)
+                        .map_err(InputTransactionFailure::after_write)?,
+                    DraftFold::InterruptRequest(key) if start == 0 => host
+                        .record_controller_interrupt_key(fence, key)
+                        .map_err(InputTransactionFailure::after_write)?,
+                    DraftFold::NonInsertingKey if start == 0 => host
+                        .record_controller_non_inserting_key(fence)
+                        .map_err(InputTransactionFailure::after_write)?,
+                    DraftFold::MayAcceptSuggestion if start == 0 => host
+                        .record_controller_suggestion_key(fence, read)
+                        .map_err(InputTransactionFailure::after_write)?,
+                    DraftFold::Edit(_)
+                    | DraftFold::InterruptRequest(_)
+                    | DraftFold::NonInsertingKey
+                    | DraftFold::MayAcceptSuggestion
+                    | DraftFold::WriteOnly => {
+                        host.record_controller_write(fence)
+                            .map_err(InputTransactionFailure::after_write)?;
+                        None
+                    }
+                }
+            };
         if progress.pending || (body && progress.outcome.is_ok()) {
             return Ok(InputStep::Pending(runtime_state));
         }

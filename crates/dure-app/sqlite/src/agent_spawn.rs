@@ -1258,6 +1258,44 @@ impl SqliteDomainStore {
         finish_transaction(&mut connection, "agent_runs_in_cloud", result).await
     }
 
+    /// A Codex task limit has no reset time. Leave the login out for ten
+    /// minutes from the failure itself, even if its agent has since been
+    /// removed. This says nothing about whether Codex received that task.
+    pub async fn codex_cloud_task_limited(
+        &self,
+        login: &dure_app::AgentExecutionProfileV1,
+        now: i64,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        use dure_app::AgentExecutionProfileV1::*;
+        let generation = match login {
+            ProviderDefault => None,
+            CredentialReference {
+                credential_generation: Some(id),
+                ..
+            } => Some(id),
+            CredentialReference { .. } => return Ok(false),
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                SELECT 1 FROM agent_spawn_receipts r JOIN agent_spawn_events e USING (operation_id)
+                WHERE r.updated_at_ms > ?1 AND e.recorded_at_ms > ?1 AND e.recorded_at_ms <= ?2
+                  AND json_extract(e.body_json, '$.kind') = 'stage_failed'
+                  AND json_extract(e.body_json, '$.stage') = 'structured_prompt_delivery'
+                  AND json_extract(e.body_json, '$.error_code') = 'cloud_task_limit'
+                  AND json_extract(r.receipt_json, '$.plan.request.providerId') = 'codex'
+                  AND json_extract(r.receipt_json, '$.plan.request.worktree.kind') = 'cloud'
+                  AND json_extract(r.receipt_json, '$.plan.request.executionProfile.credential_generation') IS ?3
+                  AND (json_extract(r.receipt_json, '$.plan.request.executionProfile.kind') = 'provider_default') = (?3 IS NULL)
+            )"#,
+        )
+        .bind(now.saturating_sub(10 * 60 * 1000))
+        .bind(now)
+        .bind(generation)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("codex_cloud_task_limited", error))
+    }
+
     /// Why the cloud took nothing of this start; see `refused_cloud_start_v1`.
     /// None once its agent got a message that isn't the start's own, which can
     /// have brought the task there after all.

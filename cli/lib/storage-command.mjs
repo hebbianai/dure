@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./option-value.mjs";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
@@ -101,7 +102,8 @@ export function parseStorageCommand(args) {
     if (["--help", "-h", "help"].includes(argument)) return { action: "help" };
     if (argument === "--project" || argument === "--backend") {
       const value = list[index + 1];
-      if (value === undefined || value.startsWith("--")) {
+      if (value === undefined) throw new Error(missingOptionValue(argument));
+      if (value.startsWith("--")) {
         throw usage(`${argument} needs a value.`);
       }
       const key = argument.slice(2);

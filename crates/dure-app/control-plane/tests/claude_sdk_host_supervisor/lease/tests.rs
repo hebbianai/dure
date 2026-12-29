@@ -23,7 +23,7 @@ const RECORD: &str = "host-0123456789abcdef.json";
 
 #[test]
 fn private_lease_round_trips_one_exact_native_generation() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::fixture_files::private_root();
     let lock = HostLaunchLock::acquire(root.path()).unwrap();
     let original = fixture(root.path());
     lock.publish(RECORD, &original).unwrap();
@@ -37,7 +37,7 @@ fn private_lease_round_trips_one_exact_native_generation() {
 #[cfg(unix)]
 #[test]
 fn unsafe_or_retargeted_lease_never_becomes_an_adopted_handle() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::fixture_files::private_root();
     let lock = HostLaunchLock::acquire(root.path()).unwrap();
     lock.publish(RECORD, &fixture(root.path())).unwrap();
     assert!(
@@ -55,7 +55,7 @@ fn unsafe_or_retargeted_lease_never_becomes_an_adopted_handle() {
 
 #[test]
 fn records_name_each_builds_lease_and_the_legacy_one_only() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::fixture_files::private_root();
     let lock = HostLaunchLock::acquire(root.path()).unwrap();
     lock.publish(RECORD, &fixture(root.path())).unwrap();
     lock.publish(LEGACY_RECORD, &fixture(root.path())).unwrap();

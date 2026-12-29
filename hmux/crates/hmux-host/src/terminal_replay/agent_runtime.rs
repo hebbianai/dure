@@ -513,6 +513,13 @@ impl PendingControllerInput {
     }
 }
 
+/// A key whose effect on a running turn depends on the program.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InterruptKey {
+    Escape,
+    ControlC,
+}
+
 /// One change to the provider's unsubmitted line, derived from accepted
 /// controller input: the Host counts the characters it wrote and the
 /// Backspaces that erase them, keeps the start of that text (`DraftText`),
@@ -672,6 +679,9 @@ impl TerminalReplay {
             observation.source,
             AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
         );
+        // A launch may report work before process inspection names it.
+        // A submit can reach us before the next tick folds that work.
+        let continuing = controller_submit && self.program_work_rest(now).is_some();
         let counts_held_turn = self.exit_counts_held_turn(&observation);
         let projection = self.fold_agent_runtime_observation(
             observation,
@@ -694,6 +704,8 @@ impl TerminalReplay {
         // after the fallible fold so revision exhaustion cannot erase pending
         // input after bytes already crossed the PTY boundary.
         if controller_submit {
+            self.program_status.controller_submitted(continuing);
+            self.rest_beside_turn = None;
             self.pending_controller_input = PendingControllerInput::None;
             // A controller-owned successor is newer than an uncommitted
             // provider completion even when `working` is a projection no-op.
@@ -709,19 +721,28 @@ impl TerminalReplay {
         // deadline; later accepted state supersedes it. Semantic sessions do
         // not enter this path for controller submits.
         self.working_deadline = if working_observation {
-            let expires_at = now
-                .checked_add(Duration::from_millis(DEFAULT_WORKING_TTL_MS))
-                .unwrap_or(now);
-            self.agent_runtime_state
-                .as_ref()
-                .map(|current| WorkingDeadline {
-                    expires_at,
-                    state_revision: current.revision,
-                })
+            self.default_working_deadline(now)
         } else {
             None
         };
+        if observation.source == AgentRuntimeStateSource::ProcessLifecycle
+            && observation.lifecycle == AgentRuntimeLifecycle::Running
+        {
+            return Ok(self.follow_program_work(now)?.or(projection));
+        }
         Ok(projection)
+    }
+
+    pub(super) fn default_working_deadline(&self, now: Instant) -> Option<WorkingDeadline> {
+        let expires_at = now
+            .checked_add(Duration::from_millis(DEFAULT_WORKING_TTL_MS))
+            .unwrap_or(now);
+        self.agent_runtime_state
+            .as_ref()
+            .map(|current| WorkingDeadline {
+                expires_at,
+                state_revision: current.revision,
+            })
     }
 
     /// Records that a controller operation may have reached the PTY. This
@@ -976,6 +997,7 @@ impl TerminalReplay {
             && current.held_prompts == held_prompts
             && current.fresh_prompt == fresh_prompt
             && !self.compaction_changed()
+            && !self.limit_menu_changed()
             && !wait_changes
             && !self.offered_dialog_changes(now)
         {
@@ -1258,14 +1280,30 @@ impl TerminalReplay {
     /// semantic quiescence stays blocked, but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
-    /// the pane look idle. Outside a provider-reported working turn Escape
-    /// is a plain control write. An Escape may also dismiss a dialog the
+    /// the pane look idle. An Escape may also dismiss a dialog the
     /// program reports open, which ends a raised wait for it, or close the
     /// confirmation of a sign-in (see `terminal_dialog`); returns the
     /// projection to publish then.
     pub fn record_controller_interrupt_request(
         &mut self,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.record_controller_interrupt_key_at(InterruptKey::Escape, Instant::now())
+    }
+
+    pub(crate) fn record_controller_interrupt_key_at(
+        &mut self,
+        key: InterruptKey,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let dialog = self.drawn_dialog_kind();
+        if dialog.is_some() || !self.terminal_dialog_open() {
+            self.program_status.drawn_interrupt(key, dialog, now);
+        }
+        // Ctrl+C has no effect on hook-based prompt admission or Escape
+        // handling. Keep the normal non-inserting edit in every program.
+        if key == InterruptKey::ControlC {
+            return self.record_controller_non_inserting_key();
+        }
         self.record_controller_write();
         self.record_unfollowed_draft_key();
         if self.agent_runtime_state.as_ref().is_some_and(|state| {
@@ -1287,7 +1325,6 @@ impl TerminalReplay {
             self.finish_compaction();
         }
         self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
-        let now = Instant::now();
         self.person_answered_dialog(now);
         self.republish_presentation(now)
     }
@@ -1299,6 +1336,11 @@ impl TerminalReplay {
     /// the Host write its own Enter for a sender once any key reached the line
     /// after theirs (`brief_submit`, `left_message`).
     pub fn record_controller_key_input(&mut self) {
+        self.record_controller_key_input_at(Instant::now());
+    }
+
+    pub fn record_controller_key_input_at(&mut self, now: Instant) {
+        self.note_limit_menu_person_key(now);
         self.forget_brief_submit();
         self.leave_sent_message_to_person();
         self.count_key(|keys| keys.pressed = keys.pressed.saturating_add(1));
@@ -1350,7 +1392,7 @@ impl TerminalReplay {
     /// key goes to the dialog the Host sees: the read settled, or the program
     /// wrote nothing for `ANSWER_QUIET`. The one proof for an approval's
     /// answer and for the person's own keys (`read_without_settling`).
-    fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
+    pub(super) fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
         read == ProgramStatusRead::Settled
             || self
                 .last_output_at
@@ -1410,7 +1452,8 @@ impl TerminalReplay {
     /// later provider report or accepted submit has superseded.
     #[must_use]
     pub fn has_interrupt_request(&self) -> bool {
-        self.interrupt_requested
+        // A screen can explain a cancelled answer, never authorize input.
+        self.interrupt_requested && self.provider_reports_turns()
     }
 
     pub(crate) fn is_semantically_quiescent(&self) -> bool {
@@ -1449,6 +1492,9 @@ impl TerminalReplay {
     /// limit's wait. Never idle: semantic idle age and hibernation stay
     /// quiescence-only.
     pub(crate) fn is_stop_boundary(&self) -> bool {
+        if self.program_reports_work() {
+            return false;
+        }
         self.is_semantically_quiescent()
             || (!self.has_pending_controller_input()
                 && !self.interrupt_requested
@@ -1458,6 +1504,7 @@ impl TerminalReplay {
                         || (state.attention == AgentRuntimeAttention::None
                             && self.awaited_fresh_prompts == 0
                             && self.held_fresh_prompt.is_none()
+                            && !self.may_have_left_work
                             && self.program_state() == Some(ProgramStatusState::Idle)
                             && self.rests_before_its_first_report())
                 }))
@@ -1604,7 +1651,10 @@ impl TerminalReplay {
     /// How long the agent has been idle, while it is known to be: a turn that
     /// may have left work running starts no idle time (`unreported_end`).
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {
-        if !self.is_semantically_quiescent() || self.may_have_left_work {
+        if !self.is_semantically_quiescent()
+            || self.may_have_left_work
+            || self.program_reports_work()
+        {
             return None;
         }
         let elapsed = now.checked_duration_since(self.agent_runtime_changed_at?)?;

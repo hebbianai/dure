@@ -182,7 +182,7 @@ export async function runWhoamiCommand(opts, {
 }) {
   const strict = opts.strictSession !== undefined;
   const lookup = requestBackend ?? requestWithin({ deadlineMs: WHOAMI_NAME_DEADLINE_MS });
-  const reg = strict ? loadRegistry() : undefined;
+  const reg = strict && opts.strictSession !== null ? loadRegistry() : undefined;
   let { agent, source } = strict
     ? { agent: resolveStrictSessionIdentity(reg, opts.strictSession, opts.json, fail), source: "strict_session" }
     : await resolveSelf(opts, { loadRegistry, fail, environment, cwd, callerBackend, backendOf, requestBackend });

@@ -1,10 +1,10 @@
 use super::{backend, cli, envelope};
+use dure_backend_client::local_stream::LocalStream;
 use dure_control_plane::ControlPlaneEndpoint;
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::{
     io::AsyncWriteExt,
-    net::UnixStream,
     time::{Duration, timeout},
 };
 
@@ -291,7 +291,7 @@ pub(super) async fn exercise(
         .unwrap()["page"]
         .clone();
     let lost = json!({"kind":"action","caller":"agent-proof","authority":{"lease":control["controller"],"page":current_page,"operation_id":"mouse-lost-client","command_sequence":control["next_command_sequence"]},"action":{"kind":"mouse","action":{"kind":"down"}}});
-    let mut socket = UnixStream::connect(&endpoint.socket_path)
+    let mut socket = LocalStream::connect(&endpoint.socket_path)
         .await
         .map_err(|e| e.to_string())?;
     socket

@@ -1,10 +1,12 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
-use crate::local_protocol::{AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence};
+use crate::local_protocol::{
+    AgentRuntimeStateProjection, DismissLimitMenuRefusal, FreshPromptLetGoReason, SessionFence,
+};
 use crate::terminal_replay::{
     AttentionResponse, ControllerDraftEdit, DeferredPaste, DraftGuardScope, HeldAgentPrompt,
-    ProgramStatusRead, SenderEditor, SubmitWrite,
+    InterruptKey, ProgramStatusRead, SenderEditor, SubmitWrite,
 };
 
 impl SessionHost {
@@ -198,14 +200,11 @@ impl SessionHost {
         Ok(replay.terminal_dialog_open())
     }
 
-    /// Records a bare Escape that reached the PTY. During a provider-reported
-    /// working turn it may be a person interrupting that turn, which the
-    /// provider need not report, so the Host admits agent prompts while the
-    /// pane stays busy for idle replacement, account switches and
-    /// hibernation.
-    pub fn record_controller_interrupt_request(
+    /// Records which interrupt key actually reached the PTY.
+    pub fn record_controller_interrupt_key(
         &mut self,
         expected_fence: &SessionFence,
+        key: InterruptKey,
     ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -214,7 +213,7 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay
-            .record_controller_interrupt_request()
+            .record_controller_interrupt_key_at(key, Instant::now())
             .map_err(SessionHostError::from)
     }
 
@@ -246,6 +245,39 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay.record_controller_key_input();
+        Ok(())
+    }
+
+    /// Rechecks under the serialized PTY writer whether a bare Escape may be
+    /// written to close a running provider's usage-limit menu; see
+    /// `TerminalReplay::dismiss_limit_menu_admitted_at`.
+    pub fn dismiss_limit_menu_admitted(
+        &self,
+        expected_fence: &SessionFence,
+        read: ProgramStatusRead,
+    ) -> Result<Result<(), DismissLimitMenuRefusal>, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.dismiss_limit_menu_admitted_at(read, Instant::now()))
+    }
+
+    /// Records that a guarded dismiss Escape reached the PTY; see
+    /// `TerminalReplay::record_limit_menu_dismiss_written_at`.
+    pub fn record_limit_menu_dismiss_written(
+        &mut self,
+        expected_fence: &SessionFence,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.record_limit_menu_dismiss_written_at(Instant::now());
         Ok(())
     }
 
