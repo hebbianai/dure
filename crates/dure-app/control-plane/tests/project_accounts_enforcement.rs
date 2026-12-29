@@ -83,7 +83,7 @@ const AUDITED_SITES: &[AuditedSite] = &[
     AuditedSite {
         file: "agent_runtime_transition_apply/provider_move.rs",
         role: SiteRole::Enforced,
-        counts: &[(".provider_recovery_policy(", 2)],
+        counts: &[(".provider_recovery_policy(", 2), ("decide_account_move(", 1)],
     },
     // Repair/replacement successor account switches.
     AuditedSite {
@@ -172,8 +172,8 @@ const AUDITED_SITES: &[AuditedSite] = &[
     // Recovery pool observation (used by recovery, New account choice, and moves).
     AuditedSite {
         file: "provider_credential_profile.rs",
-        role: SiteRole::Enforced,
-        counts: &[("observe_recovery_pool(", 1)],
+        role: SiteRole::Delegates("dure_app::decide_account_move("),
+        counts: &[("observe_recovery_pool(", 1), ("decide_account_move(", 1)],
     },
     // Recovery API: enforces `project_accounts::` for waits/holds/switches;
     // the single `.provider_recovery_policy(` is display-only (`provider_recovery.get`).
@@ -191,6 +191,7 @@ const TRACKED_PATTERNS: &[&str] = &[
     "best_provider_for_launch(",
     "observe_pool(",
     "observe_recovery_pool(",
+    "decide_account_move(",
     "cross_provider_move_boundary(",
     "may_move_with(",
     "prepare_agent_recovery(",
@@ -293,7 +294,6 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
         .expect("project_accounts.rs must exist");
     for required in [
         "decide_account_start(",
-        "decide_account_move(",
         "effective_recovery_policy(",
         "project_move_allowed_without_person(",
     ] {

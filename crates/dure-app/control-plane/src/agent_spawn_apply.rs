@@ -87,17 +87,6 @@ pub(crate) struct AgentSpawnExecution<'a> {
 pub(crate) type ProviderStatePreparationFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ProviderStateEnvironment, String>> + Send + 'a>>;
 
-/// A refused launch preparation as a spawn's error: the check a person can do
-/// something about, with what to do, or else the credential error's code.
-pub(super) fn spawn_preparation_error(
-    failure: &crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
-) -> String {
-    failure
-        .public_check()
-        .unwrap_or_else(|| failure.error.code())
-        .to_string()
-}
-
 pub(crate) type WorkspaceTrustFuture<'a> =
     Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>>;
 
@@ -174,7 +163,7 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             self.prepare_for_launch_with_detail(provider_id, execution_profile)
                 .await
                 .map(|prepared| prepared.environment())
-                .map_err(|failure| spawn_preparation_error(&failure))
+                .map_err(|failure| failure.spawn_preparation_error())
         })
     }
 
