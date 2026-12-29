@@ -4,8 +4,8 @@ use crate::{
     SqliteDomainStore, agent_runtime_close::EFFECTIVE_CLOSE, agent_timeline, checkpoint_bindings,
 };
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1, DomainStoreErrorV1,
-    OperationIdV1, WorkClaimRecordV1,
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentRuntimeTransitionRecordV1, DomainStoreErrorV1, OperationIdV1, WorkClaimRecordV1,
 };
 use sqlx::{AssertSqlSafe, Row};
 
@@ -24,6 +24,7 @@ pub enum ClaimRuntime {
         binding: Box<AgentInteractionBindingV1>,
         active: bool,
     },
+    Resting,
     Ended,
     Unknown,
 }
@@ -67,7 +68,9 @@ impl SqliteDomainStore {
                     json_extract(r.receipt_json,'$.plan.request.parent') IS NOT NULL OR
                     json_extract(r.receipt_json,'$.plan.request.parentClient') IS NOT NULL)
                     AND NOT EXISTS ({children}) AS worker,
-                selections.interaction_profile, closes.state AS closing,
+                selections.interaction_profile, selections.revision AS selected_revision,
+                closes.state AS closing, transition.record_json AS transition_json,
+                transition.state AS transition_state,
                 {columns}, chat.*, EXISTS({active}) AS active,
                 (SELECT lifecycle_state FROM agent_timeline_rows
                   WHERE interaction_session_id=chat.interaction_session_id AND timeline_epoch=chat.timeline_epoch
@@ -78,9 +81,12 @@ impl SqliteDomainStore {
                 AND CASE WHEN json_valid(r.receipt_json) THEN {valid} ELSE 0 END
             LEFT JOIN agent_runtime_selections selections ON selections.agent_id=r.planned_agent_id
             LEFT JOIN agent_runtime_closes closes ON {EFFECTIVE_CLOSE}
+            LEFT JOIN (SELECT agent_id, record_json, state FROM agent_runtime_transitions
+                       WHERE {active_transition}) transition ON transition.agent_id=selections.agent_id
             LEFT JOIN ({tables}) ON sb.agent_id=r.planned_agent_id
             LEFT JOIN agent_interaction_sessions chat ON chat.agent_id=r.planned_agent_id
             WHERE e.agent_id IN (SELECT value FROM json_each(?1))"#,
+            active_transition = crate::agent_runtime_transition::ACTIVE_TRANSITION,
             valid = crate::agent_spawn::valid_start_receipt!(),
             columns = checkpoint_bindings::AUTHORITY_COLUMNS,
             tables = checkpoint_bindings::AUTHORITY_TABLES
@@ -105,12 +111,31 @@ impl SqliteDomainStore {
                 let repository = row.get("repository");
                 let runtime = match (
                     row.get::<Option<&str>, _>("closing"),
+                    row.get::<Option<&str>, _>("transition_json"),
                     row.get::<Option<&str>, _>("interaction_profile"),
                 ) {
                     _ if state.is_none() => ClaimRuntime::Unknown,
-                    (Some("stopped"), _) => ClaimRuntime::Ended,
-                    (Some(_), _) => ClaimRuntime::Unknown,
-                    (None, Some("structured_protocol")) => {
+                    (Some("stopped"), _, _) => ClaimRuntime::Ended,
+                    (Some(_), _, _) => ClaimRuntime::Unknown,
+                    (None, Some(json), _) => {
+                        // A resting source has no live binding to probe. During other
+                        // transitions the source alone cannot prove what's running.
+                        match serde_json::from_str::<AgentRuntimeTransitionRecordV1>(json) {
+                            Ok(t)
+                                if t.intent.source.agent_id == agent
+                                    && t.intent.source.revision
+                                        == row.get::<i64, _>("selected_revision")
+                                    && t.state.as_str()
+                                        == row.get::<&str, _>("transition_state")
+                                    && t.validate().is_ok()
+                                    && t.is_resting() =>
+                            {
+                                ClaimRuntime::Resting
+                            }
+                            _ => ClaimRuntime::Unknown,
+                        }
+                    }
+                    (None, None, Some("structured_protocol")) => {
                         let active = row.get("active");
                         if matches!(
                             row.get::<Option<&str>, _>("latest"),

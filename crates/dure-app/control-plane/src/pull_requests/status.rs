@@ -57,6 +57,7 @@ pub(crate) struct PullRequestObservations {
     // Optional host facts alongside the default branch. A restart leaves
     // the durable merge intact until its commit is observed again.
     merges: Mutex<BTreeMap<String, String>>,
+    pub(crate) releases: super::releases::ReleaseCache,
 }
 
 impl PullRequestObservations {

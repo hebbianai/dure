@@ -60,6 +60,7 @@ pub(crate) mod follow;
 /// Where the observer asks the code host: `gh` in production, a script in
 /// tests.
 mod forge;
+pub(crate) mod releases;
 pub(crate) mod review;
 mod status;
 mod store;
