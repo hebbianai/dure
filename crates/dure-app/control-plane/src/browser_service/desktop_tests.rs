@@ -3,7 +3,7 @@ use super::*;
 
 #[tokio::test]
 async fn profile_deletion_preserves_an_unrelated_closed_resource_and_its_close_authority() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::fixture_files::private_root();
     let store = SqliteDomainStore::open(root.path().join("domain.sqlite3"))
         .await
         .unwrap();
@@ -66,7 +66,7 @@ async fn profile_deletion_preserves_an_unrelated_closed_resource_and_its_close_a
 
 #[tokio::test]
 async fn desktop_envelopes_preserve_created_replayed_and_recovered_payloads() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::fixture_files::private_root();
     let store = SqliteDomainStore::open(root.path().join("domain.sqlite3"))
         .await
         .unwrap();
@@ -135,7 +135,7 @@ async fn desktop_envelopes_preserve_created_replayed_and_recovered_payloads() {
 
 #[tokio::test]
 async fn profile_recovery_uses_the_durable_journal_and_survives_service_recreation() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::fixture_files::private_root();
     let store = SqliteDomainStore::open(root.path().join("domain.sqlite3"))
         .await
         .unwrap();

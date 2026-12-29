@@ -1052,7 +1052,8 @@ mod tests {
         );
         assert!(!is_gone(std::process::id(), Some(u64::MAX)));
         assert!(!is_gone(0, Some(1)), "no process ID");
-        assert!(!is_gone(u32::MAX, Some(1)), "no process ID");
+        // Windows says of this number that no process has it.
+        assert_eq!(is_gone(u32::MAX, Some(1)), cfg!(windows), "no process ID");
     }
 
     #[test]

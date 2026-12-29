@@ -644,9 +644,13 @@ async fn registry(home: &Path) -> ProviderCredentialProfileRegistry<SqliteDomain
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
 async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch() {
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(root.path()).unwrap();
     let profiles = registry(&home).await;
     let codex = provider("codex");
 
@@ -703,9 +707,13 @@ async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch()
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
 async fn a_sign_in_without_a_name_takes_the_first_free_numbered_folder() {
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(root.path()).unwrap();
     let profiles = registry(&home).await;
     let codex = provider("codex");
     let next = async || {
@@ -758,9 +766,13 @@ async fn a_sign_in_without_a_name_takes_the_first_free_numbered_folder() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
 async fn a_name_that_a_folder_or_account_there_takes_ignoring_case_is_refused() {
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(root.path()).unwrap();
     let profiles = registry(&home).await;
     let codex = provider("codex");
     profiles
@@ -850,7 +862,7 @@ async fn a_name_that_a_folder_or_account_there_takes_ignoring_case_is_refused() 
 #[tokio::test]
 async fn requests_name_a_provider_this_backend_signs_in_and_an_ascii_folder() {
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(root.path()).unwrap();
     let profiles = registry(&home).await;
     let refused = async |operation: &str, body: serde_json::Value| {
         dispatch(&profiles, operation, &body, NOW_MS)

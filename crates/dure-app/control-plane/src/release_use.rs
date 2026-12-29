@@ -122,7 +122,6 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[cfg(unix)]
     #[test]
     fn the_processes_that_name_a_release_are_answered_by_release() {
         let roots = tempfile::tempdir().unwrap();

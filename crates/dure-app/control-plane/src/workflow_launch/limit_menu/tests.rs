@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,11 +46,10 @@ fn screen(below: &str) -> String {
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_RUNTIME"]
 async fn going_on_after_a_limit_closes_its_menu_uses_real_hmux() {
-    let runtime = PathBuf::from(
+    let runtime = dunce::canonicalize(
         std::env::var_os("DURE_QA_HMUX_RUNTIME")
             .expect("DURE_QA_HMUX_RUNTIME must point to hmux-runtime"),
     )
-    .canonicalize()
     .unwrap();
     for (name, menu, shown, conversation) in [
         ("limit", LIMIT_MENU, OpenMenu::AtLimit, CONVERSATION),
@@ -61,7 +59,7 @@ async fn going_on_after_a_limit_closes_its_menu_uses_real_hmux() {
         let closes = shown == OpenMenu::AtLimit;
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
-        let cwd = state.path().canonicalize().unwrap();
+        let cwd = dunce::canonicalize(state.path()).unwrap();
         let provider = cwd.join("agy");
         write_fixture_executable(&provider, PROGRAM.as_bytes());
         let file = |kind: &str| cwd.join(format!("agent.{kind}"));

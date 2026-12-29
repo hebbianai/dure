@@ -124,7 +124,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let stopper = stopper(root.path(), "exit 75");
 
-        let error = stop_within(Duration::from_millis(200), stopper, request())
+        // On Windows the runtime's stand-in takes longer to start than this.
+        let time = if cfg!(windows) { 10_000 } else { 200 };
+        let error = stop_within(Duration::from_millis(time), stopper, request())
             .await
             .unwrap()
             .unwrap_err();

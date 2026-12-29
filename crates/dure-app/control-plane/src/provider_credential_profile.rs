@@ -3604,7 +3604,7 @@ mod tests {
         std::fs::write(
             selected.join(".claude.json"),
             serde_json::to_vec(&serde_json::json!({
-                "projects": {workspace.to_str().unwrap(): {"hasTrustDialogAccepted": true}}
+                "projects": {workspace.to_str().unwrap().replace('\\', "/"): {"hasTrustDialogAccepted": true}}
             }))
             .unwrap(),
         )
@@ -3663,6 +3663,53 @@ mod tests {
         }
     }
 
+    fn git_in(repository: &Path, arguments: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(arguments)
+            .current_dir(repository)
+            .status();
+        assert!(status.unwrap().success(), "git {arguments:?}");
+    }
+
+    /// A repository in `home` with a worktree inside it and one beside it.
+    fn repository_with_worktrees(home: &Path) -> [PathBuf; 3] {
+        let repository = home.join("project");
+        std::fs::create_dir_all(repository.join("packages/app")).unwrap();
+        git_in(&repository, &["init", "--quiet"]);
+        git_in(
+            &repository,
+            &["commit", "--quiet", "--allow-empty", "-m", "start"],
+        );
+        for (branch, path) in [("inner", ".worktrees/inner"), ("beside", "../beside")] {
+            git_in(
+                &repository,
+                &["worktree", "add", "--quiet", "-b", branch, path],
+            );
+        }
+        let inner = repository.join(".worktrees").join("inner");
+        [repository, inner, home.join("beside")]
+    }
+
+    async fn registry_at_home(home: &Path) -> ProviderCredentialProfileRegistry<SqliteDomainStore> {
+        let store = SqliteDomainStore::open(home.join("application-state.sqlite3"));
+        ProviderCredentialProfileRegistry::with_platform_home(
+            home.join("dure"),
+            Some(home.into()),
+            Arc::new(store.await.unwrap()),
+        )
+    }
+
+    /// agy's record for the person's own account names `folder` alone.
+    fn agy_trusts(home: &Path, folder: &Path) {
+        let settings = home.join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let document = serde_json::json!({ "trustedWorkspaces": [folder] });
+        std::fs::write(settings, document.to_string()).unwrap();
+    }
+
     /// agy's own record decides, by the repository Git names: trust in a
     /// folder of the repository, or in another of its worktrees, is not trust
     /// in the repository.
@@ -3670,36 +3717,10 @@ mod tests {
     async fn a_new_worktree_takes_on_the_trust_agy_has_in_its_repository() {
         let root = tempfile::tempdir().unwrap();
         let home = dunce::canonicalize(root.path()).unwrap();
-        let repository = home.join("project");
-        std::fs::create_dir_all(repository.join("packages/app")).unwrap();
-        let git = |arguments: &[&str]| {
-            let status = std::process::Command::new("git")
-                .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(["-c", "core.hooksPath=/dev/null"])
-                .args(arguments)
-                .current_dir(&repository)
-                .status();
-            assert!(status.unwrap().success(), "git {arguments:?}");
-        };
-        git(&["init", "--quiet"]);
-        git(&["commit", "--quiet", "--allow-empty", "-m", "start"]);
-        for (branch, path) in [("inner", ".worktrees/inner"), ("beside", "../beside")] {
-            git(&["worktree", "add", "--quiet", "-b", branch, path]);
-        }
-        let [inner, beside] = [repository.join(".worktrees/inner"), home.join("beside")];
-        let store = SqliteDomainStore::open(home.join("application-state.sqlite3"));
-        let registry = ProviderCredentialProfileRegistry::with_platform_home(
-            home.join("dure"),
-            Some(home.clone()),
-            Arc::new(store.await.unwrap()),
-        );
+        let [repository, inner, beside] = repository_with_worktrees(&home);
+        let registry = registry_at_home(&home).await;
         let settings = home.join(".gemini/antigravity-cli/settings.json");
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        let trust = |folder: &Path| {
-            let document = serde_json::json!({ "trustedWorkspaces": [folder] });
-            std::fs::write(&settings, document.to_string()).unwrap();
-        };
+        let trust = |folder: &Path| agy_trusts(&home, folder);
         let default = AgentExecutionProfileV1::ProviderDefault;
         let antigravity = ProviderIdV1::new("antigravity").unwrap();
         let carry = |worktree| registry.carry_repository_trust(&antigravity, &default, worktree);
@@ -3716,7 +3737,7 @@ mod tests {
             assert_eq!(read(worktree).await, Ok(true));
         }
         // Removed by something other than Dure.
-        git(&["worktree", "remove", "../beside"]);
+        git_in(&repository, &["worktree", "remove", "../beside"]);
         registry.prune_worktree_trust().await;
         let listed: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
@@ -3730,9 +3751,23 @@ mod tests {
             let carried = registry.carry_repository_trust(&provider, &default, &inner);
             assert_eq!(carried.await, Ok(false));
         }
+    }
 
-        // Another account of the person's has its own record.
+    /// Another account of the person's has its own record.
+    #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
+    async fn a_new_worktree_takes_on_the_repositorys_trust_in_another_account_too() {
+        let root = tempfile::tempdir().unwrap();
+        let home = dunce::canonicalize(root.path()).unwrap();
+        let [repository, inner, _] = repository_with_worktrees(&home);
+        let registry = registry_at_home(&home).await;
+        agy_trusts(&home, &repository);
+        let antigravity = ProviderIdV1::new("antigravity").unwrap();
         let folder = home.join("dure/accounts/antigravity-work");
+        owner_directory_at(&home.join("dure"));
         owner_directory_at(&home.join("dure/accounts"));
         owner_directory_at(&folder);
         let work = registry
@@ -3796,6 +3831,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
     async fn claude_provider_default_launch_converges_shared_state_without_moving_identity() {
         let temporary = tempfile::tempdir().unwrap();
         let platform_home = temporary.path();
@@ -4265,6 +4304,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
     async fn legacy_registration_survives_device_number_drift_without_advancing_generation() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path();
@@ -4747,6 +4790,10 @@ mod tests {
     /// alone; the listing also weighs the stored credential. Both are pinned
     /// for every pair of the two.
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
     async fn recovery_and_the_listing_read_sign_in_by_their_own_rules() {
         const NOW_MS: i64 = 2_000_000_000_000;
         let temporary = tempfile::tempdir().unwrap();
@@ -4867,6 +4914,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+    )]
     async fn each_registered_login_is_observed_once_by_the_rules_recovery_uses() {
         const NOW_S: i64 = 2_000_000_000;
         let temporary = tempfile::tempdir().unwrap();
@@ -5045,8 +5096,8 @@ mod tests {
                 r#"if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ "$ANTHROPIC_CONFIG_DIR" != "$CLAUDE_CONFIG_DIR" ]; then"#,
                 r#"  echo '{"loggedIn":true}'; exit 0"#,
                 "fi",
-                r#"case "$CLAUDE_CONFIG_DIR" in */claude-in) echo '{"loggedIn":true}'; exit 0;; esac"#,
-                r#"case "$CLAUDE_CONFIG_DIR" in */claude-broken) exit 2;; esac"#,
+                r#"case "$CLAUDE_CONFIG_DIR" in *claude-in) echo '{"loggedIn":true}'; exit 0;; esac"#,
+                r#"case "$CLAUDE_CONFIG_DIR" in *claude-broken) exit 2;; esac"#,
                 r#"echo '{"loggedIn":false,"authMethod":"none"}'"#,
                 "exit 1",
                 "",

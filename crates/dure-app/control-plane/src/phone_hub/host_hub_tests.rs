@@ -67,6 +67,10 @@ pub(super) async fn turned_on_long_ago(hub: &PhoneHubService) {
 /// A hub that is dropped without a shutdown leaves nothing running: its relay
 /// link's thread would otherwise hold all that the hub serves for good.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_dropped_hub_ends_its_link_and_lets_go_of_what_it_served() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -102,6 +106,10 @@ fn at_the_laptop() -> KnownAs {
 /// phone is at the computer that drew it. No app is its screen, and its
 /// phones read its rows with no sidebar.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -182,6 +190,10 @@ fn put_key(dure_home: &Path, seed: u8) {
 /// so, signed for this hub. No request puts a key there, and each answer counts
 /// once.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -267,6 +279,10 @@ async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
 
 /// An app's hub takes no such answer: its app writes it.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn an_apps_hub_takes_no_signed_answer() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -283,6 +299,10 @@ async fn an_apps_hub_takes_no_signed_answer() {
 /// a home stays the one it is: an app's never becomes a Host's, nor the
 /// other way round. A request names exactly one owner.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_hosts_own_hub_never_takes_an_apps_place() {
     let relay = relay();
     let host = json!({ "schemaVersion": 1, "relayEndpoint": relay, "host": true });
@@ -337,6 +357,10 @@ async fn a_hosts_own_hub_never_takes_an_apps_place() {
 /// A broken Host's hub begins again as a Host's, and not where an app has
 /// used the Dure home since.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_broken_hosts_own_hub_starts_over_as_the_hosts() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -370,6 +394,10 @@ async fn a_broken_hosts_own_hub_starts_over_as_the_hosts() {
 /// paired. A backend that starts again takes its phones' route by itself,
 /// and an unused hub's it does not.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_hosts_own_hubs_link_runs_only_while_a_phone_may_reach_it() {
     let dure_home = tempfile::tempdir().unwrap();
     let relay = relay();
@@ -439,6 +467,10 @@ async fn a_hosts_own_hubs_link_runs_only_while_a_phone_may_reach_it() {
 /// so another computer that turns it on elsewhere changes nothing for them.
 /// One without phones goes where it is turned on.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_hosts_own_hub_keeps_the_relay_its_phones_reach() {
     let (first, second) = (relay(), relay());
     let dure_home = tempfile::tempdir().unwrap();
@@ -467,6 +499,10 @@ async fn a_hosts_own_hub_keeps_the_relay_its_phones_reach() {
 /// computer does, and they hold across a restart. An app's home takes them from
 /// its screen alone.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_hosts_own_hub_takes_the_persons_rules_from_a_computer() {
     let rules = json!({
         "schemaVersion": 1, "managedAgentDone": true, "agentMessages": true,
@@ -508,6 +544,10 @@ async fn a_hosts_own_hub_takes_the_persons_rules_from_a_computer() {
 /// copied identity never becomes a Host's, with its phones, nor the other
 /// way round. A copy of a Host's own hub keeps its rules meanwhile.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_copied_home_is_turned_on_only_as_the_kind_it_was() {
     let relay = relay();
     let host = json!({ "schemaVersion": 1, "relayEndpoint": relay, "host": true });

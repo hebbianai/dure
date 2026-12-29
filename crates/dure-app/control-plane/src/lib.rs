@@ -109,6 +109,8 @@ pub mod fixture_executable;
 #[cfg(test)]
 pub mod fixture_files;
 #[cfg(test)]
+mod fixture_programs;
+#[cfg(test)]
 mod fixture_stream;
 mod folder_questions;
 mod gateway;
