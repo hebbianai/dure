@@ -351,11 +351,11 @@ describe("suggested replies in Work", () => {
 				<WorkDirectConversation row={directRow(app)} />
 			</TeamChannelsProvider>
 		);
-		const { rerender, unmount } = render(view());
+		const { rerender } = render(view());
 		return {
 			post,
 			leaveAndReturn: () => {
-				unmount();
+				cleanup();
 				render(view());
 			},
 			finish: (result: TeamOutcome) => act(async () => finish(result)),
