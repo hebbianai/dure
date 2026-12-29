@@ -1,5 +1,6 @@
 import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
@@ -318,6 +319,10 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   const { outcome, token } = classifyMessageArgs(args, { options, leadingPositionals, rejectUnknown: true });
   if (token === "--parent") throw misusedOption(PARENT_PLACEMENT);
   if (outcome === "unknown") throw misusedOption(unknownSendFlag(token, Object.keys(options), leadingPositionals > 0));
+  // Backend, workspace and idempotency key have specific delivery refusals below.
+  if (opts.missingValue === "--window-label" || opts.missingValue === "--deadline-ms") {
+    throw invalidSendArguments(missingOptionValue(opts.missingValue));
+  }
   return false;
 }
 

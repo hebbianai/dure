@@ -16,6 +16,8 @@ pub(super) const MAX_RECORDS: usize = 256;
 struct StoredRecord {
     record: ProgramStatusProjection,
     updated: Tick,
+    /// The last working report from this app, lost with its record.
+    working_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -28,10 +30,19 @@ pub(super) struct ProgramStatusRecords {
 impl ProgramStatusRecords {
     /// Returns whether any record changed. A full table evicts its least
     /// recently updated record.
-    pub(super) fn report(&mut self, id: RecordId, record: ProgramStatusProjection) -> bool {
+    pub(super) fn report(
+        &mut self,
+        id: RecordId,
+        record: ProgramStatusProjection,
+        now: Instant,
+    ) -> bool {
         let updated = self.tick();
+        let working_at = (record.state == ProgramStatusState::Working).then_some(now);
         if let Some(stored) = self.records.get_mut(&id) {
             stored.updated = updated;
+            if working_at.is_some() || stored.record.app != record.app {
+                stored.working_at = working_at;
+            }
             let changed = stored.record != record;
             stored.record = record;
             return changed;
@@ -46,7 +57,14 @@ impl ProgramStatusRecords {
                 self.records.remove(&oldest);
             }
         }
-        self.records.insert(id, StoredRecord { record, updated });
+        self.records.insert(
+            id,
+            StoredRecord {
+                record,
+                updated,
+                working_at,
+            },
+        );
         true
     }
 
@@ -105,6 +123,17 @@ impl ProgramStatusRecords {
         changed
     }
 
+    pub(super) fn root_work(&self) -> Option<(&str, Instant)> {
+        let root = self.records.get(&RecordId::root())?;
+        Some((root.record.app.as_deref()?, root.working_at?))
+    }
+
+    pub(super) fn forget_root_work(&mut self) {
+        if let Some(root) = self.records.get_mut(&RecordId::root()) {
+            root.working_at = None;
+        }
+    }
+
     pub(super) fn root_state(&self) -> Option<ProgramStatusState> {
         self.records
             .get(&RecordId::root())
@@ -141,7 +170,9 @@ mod tests {
 
     fn apply(records: &mut ProgramStatusRecords, body: &str) -> bool {
         match parse(body.as_bytes()).expect(body) {
-            ProgramStatusCommand::Report { id, record } => records.report(id, record),
+            ProgramStatusCommand::Report { id, record } => {
+                records.report(id, record, Instant::now())
+            }
             ProgramStatusCommand::Clear { id } => records.clear(&id),
             ProgramStatusCommand::Query => unreachable!("{body}"),
         }

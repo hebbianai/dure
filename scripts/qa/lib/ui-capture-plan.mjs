@@ -74,6 +74,12 @@ const paneHealthHover = {
     )),
 };
 
+const projectReaders = {
+  page: "scripts/qa/project-readers.fixture.html",
+  scenes: ["settings-en", "settings-ko", "team-en", "team-ko"],
+  about: "Before merging in Settings and four pull request reviews in the Work Team tab",
+};
+
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
@@ -329,6 +335,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",
     viewport: { width: 1440, height: 900 },
     about: "An agent pane's toolbar, a form selector and the chat composer",
+  },
+  "project-readers": {
+    ...projectReaders,
+    viewport: { width: 720, height: 740 },
+  },
+  "project-readers-narrow": {
+    ...projectReaders,
+    viewport: { width: 380, height: 1000 },
   },
   "settings-storage": {
     ...settingsStorage,

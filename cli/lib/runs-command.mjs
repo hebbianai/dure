@@ -45,25 +45,29 @@ import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
 import { collectRunsQueueCommand, formatRunsQueueCommand } from "./run-queue.mjs";
-import { RUNS_HELP } from "./runs-help.mjs";
 import { PARENT_OPTIONS, QUEUE_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
+import { formatGroupHelp } from "./command-help.mjs";
+import { RUNS_COMMANDS } from "./runs-commands-help.mjs";
 
-export { RUNS_HELP };
+export const RUNS_HELP = formatGroupHelp(RUNS_COMMANDS);
+
+export const RUNS_OPTIONS = Object.freeze({
+  reader: { type: "string" }, backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
+  project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
+  conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
+  agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
+  "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
+  "run-parent": { type: "boolean" }, first: { type: "boolean" }, "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+  "without-background-work": { type: "string" }, "stop-processes": { type: "string" },
+  "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
+  "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
+  timeout: { type: "string" }, json: { type: "boolean" },
+});
 
 export function parseRunsOptions(args) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true,
-    options: { reader: { type: "string" }, backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
-      project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
-      conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
-      agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
-      "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
-      "run-parent": { type: "boolean" }, first: { type: "boolean" }, "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
-      "without-background-work": { type: "string" }, "stop-processes": { type: "string" },
-      "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
-      "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
-      timeout: { type: "string" }, json: { type: "boolean" } } });
-  const unreadable = () => Object.assign(new Error(runsUsage(values, positionals, RUNS_HELP, SWITCH_VALUES)), { code: "runs_request_invalid" });
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: RUNS_OPTIONS });
+  const unreadable = () => Object.assign(new Error(runsUsage(values, positionals, SWITCH_VALUES)), { code: "runs_request_invalid" });
   if (invalidReviewOptions(positionals[0], values) || values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) throw unreadable();
   let stay;
   if (values["expected-operation-id"] !== undefined || values["expected-revision"] !== undefined) {
@@ -156,7 +160,7 @@ export async function collectRunsCommand({
     if (selectors.length === 0 || !selectors.every((value) => SELECTOR.test(value)) ||
         [opts.parent !== undefined, opts.noParent === true, opts.runParent === true].filter(Boolean).length !== 1 ||
         (opts.parent !== undefined && !SELECTOR.test(opts.parent))) {
-      return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, RUNS_HELP, SWITCH_VALUES) });
+      return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, SWITCH_VALUES) });
     }
     let backend;
     try {
@@ -186,7 +190,7 @@ export async function collectRunsCommand({
       (opts.stopProcesses !== undefined && (!opts.withoutWork || !parseStopProcesses(opts.stopProcesses))) ||
       (action === "move" ? (!SELECTOR.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
-    return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, RUNS_HELP, SWITCH_VALUES) });
+    return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, SWITCH_VALUES) });
   }
   const byAgent = opts.shareConversations ? await refuseSharingByAgent({ environment, loadRegistry }) : null;
   if (byAgent) return failure(byAgent);
@@ -378,7 +382,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||
         (opts.agent !== NO_AGENT && opts.idempotencyKey !== undefined)))) {
-    return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, RUNS_HELP, SWITCH_VALUES) });
+    return failure({ code: "runs_request_invalid", message: runsUsage(opts, opts.rest, SWITCH_VALUES) });
   }
   const byAgent = opts.shareConversations ? await refuseSharingByAgent({ environment, loadRegistry }) : null;
   if (byAgent) return failure(byAgent);

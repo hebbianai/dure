@@ -8,6 +8,7 @@ use crate::{
 use dure_app::{AgentIdV1, DomainStoreErrorV1 as Error, PullRequestEventV1};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+use std::collections::BTreeMap;
 
 pub(crate) const CREATE_READERS: &str = r#"
 CREATE TABLE IF NOT EXISTS project_readers (
@@ -220,6 +221,44 @@ impl SqliteDomainStore {
                 AND m.delivery NOT IN ('cancelled','uncertain') ORDER BY m.id LIMIT 1
             ) WHERE delivery='told'"
         ).bind(reader.as_str()).fetch_optional(&self.pool).await.map_err(failed)
+    }
+
+    /// The latest answer or outstanding question per URL, across all listed Runs.
+    /// An explanation has no revision. Cancelling delivery of a question retires
+    /// it, while an answer stands even before the author has heard it.
+    pub async fn listed_reviews(
+        &self,
+        openings: &[&str],
+    ) -> Result<BTreeMap<String, (Review, String)>, Error> {
+        if openings.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows = sqlx::query(
+            "WITH ranked AS (
+                SELECT q.*, m.delivery, row_number() OVER (
+                    PARTITION BY json_extract(q.review_json,'$.url') ORDER BY q.revision DESC
+                ) AS position
+                FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
+                WHERE q.opening IN (SELECT value FROM json_each(?))
+                AND (q.state<>'waiting' OR m.delivery<>'cancelled')
+            )
+            SELECT q.*, coalesce(a.given_name,p.name,r.planned_agent_name,q.reader) AS reader_name
+            FROM ranked q
+            LEFT JOIN agents a ON a.agent_id=q.reader
+            LEFT JOIN project_readers p ON p.project_id=json_extract(q.review_json,'$.project') AND p.reader=q.reader
+            LEFT JOIN agent_spawn_receipts r ON r.planned_agent_id=q.reader
+            WHERE q.position=1",
+        )
+        .bind(serde_json::to_string(openings).map_err(|e| serialization(WRITE, e))?)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(|row| {
+                let review = Review::read(row)?;
+                Ok((review.details.url.clone(), (review, row.get("reader_name"))))
+            })
+            .collect()
     }
 
     /// Use the saved opening even when a later Run has taken over its branch.

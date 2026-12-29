@@ -272,6 +272,16 @@ describe("dure whoami", () => {
     },
   );
 
+  it("refuses a missing strict session ID before reading the registry", () => {
+    const { agentsPath, environment } = fixture();
+    const args = ["whoami", "--json", "--strict-session"];
+    const invalid = strictFailure(run(args, environment));
+    expect(invalid.code).toBe("dure_whoami_strict_session_invalid");
+    fs.unlinkSync(agentsPath);
+    expect(strictFailure(run(args, environment))).toEqual(invalid);
+    expect(run(["whoami", "--strict-session"], environment).stderr).toContain("--strict-session needs a session ID.");
+  });
+
   it("returns one exact local identity in strict session mode", () => {
     const { environment } = fixture();
     const result = run(

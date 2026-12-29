@@ -1,4 +1,7 @@
+import { commandUsage, formatGroupHelp, hasCommand } from "./command-help.mjs";
+import { WORKFLOW_COMMANDS } from "./workflow-commands-help.mjs";
 import { classifyMessageArgs, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 
 // Each spelling maps to the number of argv values it consumes. Only a new
 // plan takes launch settings. Apply and status address an existing plan.
@@ -73,6 +76,21 @@ export function checkedIdempotencyKey(value, fail = (message) => { throw new Err
   return value;
 }
 
+/** Some options already have a command-specific refusal (including its
+ * status or JSON report). Let those validators handle the missing value. */
+export function checkMissingValue(command, opts, fail) {
+  const flag = opts.missingValue;
+  if (!flag || command === "feedback") return;
+  if (command === "run" || command === "spawn") {
+    if (flag === "--prompt-file" || flag === "--merge-policy" && opts.lead) return;
+    if (flag === "--env") return fail(missingOptionValue(flag), 2);
+  }
+  if (flag === "--idempotency-key" && (command === "schedule" || command === "schedules")) return;
+  if (flag === "--strict-session" && (command === "whoami" || command === "name") && opts.json) return;
+  if (flag === "--projection" && command === "perf") return;
+  fail(missingOptionValue(flag));
+}
+
 /** Shared CLI options preserve all positional arguments after --. */
 export function parseOpts(args, { run = false } = {}) {
   const opts = {
@@ -95,6 +113,9 @@ export function parseOpts(args, { run = false } = {}) {
   const take = (fallback = undefined) => {
     const next = args[i + 1];
     if (next === "-h" || next === "--help") return fallback;
+    // Keep parsing side-effect free. The entry point also reads options to
+    // identify hooks, and each command owns its error stream and status.
+    if (next === undefined) opts.missingValue = args[i];
     i += 1;
     return next ?? fallback;
   };
@@ -259,8 +280,8 @@ export function parseOpts(args, { run = false } = {}) {
     else if (a === "--all-backends") opts.allBackends = true;
     else if (a === "--hide-provider") {
       if (!opts.hideProvider) opts.hideProvider = [];
-      const next = args[i + 1];
-      if (next !== "-h" && next !== "--help") opts.hideProvider.push(args[++i]);
+      const provider = take();
+      if (provider !== undefined) opts.hideProvider.push(provider);
     }
     else if (a === "--global" || a === "-g") opts.global = true;
     else if (a === "--remote") opts.remote = true;
@@ -277,6 +298,37 @@ export function parseOpts(args, { run = false } = {}) {
       opts.backend = take();
     }
     else opts.rest.push(a);
+  }
+  return opts;
+}
+
+const WORKFLOW_FIELDS = new Map([
+  ["--backend", "backend"], ["--task", "task"], ["--dispatch", "dispatch"], ["--generation", "generation"],
+  ["--result", "result"], ["--summary", "summary"], ["--file", "file"], ["--instructions", "instructions"],
+  ["--provider", "provider"], ["--idempotency-key", "idempotencyKey"],
+]);
+
+/** Workflow accepts only its own options. Duplicate values and unknown
+ * options still get the usage of the requested subcommand. */
+export function parseWorkflowOpts(args, fail) {
+  const usage = () => hasCommand(WORKFLOW_COMMANDS, args[0])
+    ? `Usage: ${commandUsage(WORKFLOW_COMMANDS, args[0])}` : formatGroupHelp(WORKFLOW_COMMANDS);
+  const opts = { rest: [], json: false, backendSpecified: false, stdin: false };
+  for (let index = 0; index < args.length; index++) {
+    const argument = args[index];
+    const field = WORKFLOW_FIELDS.get(argument);
+    if (argument === "--json") opts.json = true;
+    else if (argument === "--stdin") {
+      if (opts.stdin) fail(usage());
+      opts.stdin = true;
+    } else if (field) {
+      const value = args[++index];
+      if (value === undefined) fail(missingOptionValue(argument));
+      if (opts[field] !== undefined || value.startsWith("--")) fail(usage());
+      opts[field] = value;
+      if (field === "backend") opts.backendSpecified = true;
+    } else if (argument.startsWith("-")) fail(usage());
+    else opts.rest.push(argument);
   }
   return opts;
 }

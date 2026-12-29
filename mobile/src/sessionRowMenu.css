@@ -62,6 +62,9 @@
   position: absolute;
   box-sizing: border-box;
   width: 262px;
+  max-height: calc(100% - var(--row-menu-safe-top) - var(--row-menu-safe-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--glass-hairline-soft);
   border-radius: 12px;

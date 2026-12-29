@@ -14,7 +14,7 @@ import path from "node:path";
 import { checkChatCompletions } from "./fixtures/chat-completions.mjs";
 
 await checkChatCompletions({
-  providerId: "hermes", version: "v1.1.2", args: ["chat", "--tui"],
+  providerId: "hermes", version: "v1.1.2", args: ["chat", "--tui"], shell: "terminal",
   configure(env, binary) {
     Object.assign(env, {
       HERMES_HOME: path.join(env.HOME, ".hermes"), HERMES_SKIP_UPDATE_CHECK: "1",
