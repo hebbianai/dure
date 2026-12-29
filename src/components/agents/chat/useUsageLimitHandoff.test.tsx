@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
@@ -150,7 +151,7 @@ it("doesn't go on with another provider's login that is signed out", async () =>
 	const props = input();
 	const signedOut = props.pool.map((account) => ({ ...account, reading: { signedIn: false, usage: null } }));
 	const pane = renderHook(() =>
-		useUsageLimitHandoff({ ...props, pool: signedOut, moveTo: { provider: "codex", pool: signedOut, perform: vi.fn() } }),
+		useUsageLimitHandoff({ ...props, pool: signedOut, moveTo: { provider: "codex", pool: signedOut, perform: vi.fn(), skip: vi.fn() } }),
 	);
 	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
 	expect(pane.result.current.providerMove).toBeUndefined();
@@ -440,9 +441,59 @@ function claudeInput(
 				},
 			],
 			perform,
+			skip: vi.fn(),
 		},
 	};
 }
+
+it("names the next login for the person's press once the first one's folder can't take the agent", async () => {
+	const read = await usageRecent(5);
+	vi.mocked(usageRecent).mockResolvedValue({
+		...read,
+		codexLogins: ["account-next", "account-spare"].map((credentialId, at) => ({
+			...read.codexLogins![0]!,
+			credentialId,
+			usage: {
+				capturedAtMs: Date.now(),
+				source: "check",
+				fiveHour: { usedPercent: 10 + at * 40, resetsAtMs: null },
+				weekly: { usedPercent: 20 + at * 40, resetsAtMs: null },
+			},
+		})),
+	} as typeof read);
+	const taken = new AccountSwitchFailure("account_switch_folder_in_use", "Next's folder already has its own plugins.");
+	const perform = vi.fn().mockRejectedValue(taken);
+	const props = claudeInput("usage_limit", perform);
+	const spare = { ...props.moveTo.pool[0]!, id: "account-spare", name: "Spare", dir: "/fixture/spare" };
+	const pane = renderHook(() => {
+		const [skipped, setSkipped] = useState<string[]>([]);
+		return useUsageLimitHandoff({
+			...props,
+			moveTo: {
+				...props.moveTo,
+				pool: [...props.moveTo.pool, spare].filter(({ id }) => !skipped.includes(id)),
+				skip: (id) => setSkipped((before) => [...before, id]),
+			},
+		});
+	});
+	await waitFor(() => expect(pane.result.current.providerMove?.targetCredentialId).toBe("account-next"));
+	expect(pane.result.current.providerMove).not.toHaveProperty("named");
+
+	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
+	await waitFor(() =>
+		expect(pane.result.current.providerMove).toMatchObject({ targetCredentialId: "account-spare", targetName: "Spare", named: true }),
+	);
+	expect(pane.result.current.providerMoveFailure?.error).toContain("its own plugins");
+	// Nothing started by itself.
+	expect(perform).toHaveBeenCalledTimes(1);
+
+	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
+	expect(perform).toHaveBeenLastCalledWith("account-spare");
+	// Neither can take it: the reason stays and no button repeats the move.
+	await waitFor(() => expect(pane.result.current.providerMove).toBeUndefined());
+	expect(pane.result.current.providerMoveFailure?.failed).toBe(true);
+	vi.mocked(usageRecent).mockResolvedValue(read);
+});
 
 it("offers another provider's login once no account of its own has room, and moves only on the press", async () => {
 	const props = claudeInput();

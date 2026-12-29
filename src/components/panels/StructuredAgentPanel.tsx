@@ -522,6 +522,7 @@ export function StructuredAgentPanel({
 					pool: moveLogins.pool,
 					perform: (credentialId: string) =>
 						performAccountSwitch(credentialId, moveTarget),
+					skip: moveLogins.skip,
 				},
 			}),
 	});
@@ -649,6 +650,7 @@ export function StructuredAgentPanel({
 						goOnWith: providerMove
 							? {
 									provider: providerMove.provider,
+									...(providerMove.named && { account: providerMove.targetName }),
 									moving: providerMove.moving === true,
 								}
 							: null,

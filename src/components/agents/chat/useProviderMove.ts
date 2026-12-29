@@ -4,7 +4,7 @@ import {
 	useAgentAccountChoices,
 } from "@/components/agents/useAgentAccountChoices";
 import type { ProviderMoveOffer } from "@/components/agents/chat/useUsageLimitDecision";
-import { isMoveAsking, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
+import { isMoveAsking, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -17,7 +17,8 @@ import type { AccountProfile, Agent, Project, Provider } from "@/types";
 /** The provider `agent` can go on with as the same agent (#2857), and its
  * logins there: none while its own logins or its permission mode are unread,
  * which would read as none with room. A login in a recovery group moves only
- * inside its group (#4643). */
+ * inside its group (#4643). One whose folder is known to hold its own files
+ * where Dure shares the provider's can't take the agent. */
 export function useProviderMoveLogins(
 	agent: Agent,
 	{
@@ -38,7 +39,18 @@ export function useProviderMoveLogins(
 	readonly provider: Provider | undefined;
 	readonly choiceOf: AgentAccountChoices["choiceOf"];
 	readonly pool: readonly AccountChoice[];
+	readonly skip: (credentialId: string) => void;
 } {
+	const [skipped, setSkipped] = useState<{ readonly agentId: string; readonly ids: readonly string[] }>();
+	const skip = useCallback(
+		(id: string) =>
+			setSkipped((before) => ({
+				agentId: agent.id,
+				ids: [...(before?.agentId === agent.id ? before.ids : []), id],
+			})),
+		[agent.id],
+	);
+	const skippedIds = skipped?.agentId === agent.id ? skipped.ids : [];
 	const terminal = agent.runtimeBinding?.runtime === "hmux_managed_v1";
 	const profileId = agentManagerBackendProfileId(agent);
 	const target = permissionMode && providerMoveTarget(agent.provider, permissionMode, terminal);
@@ -67,8 +79,11 @@ export function useProviderMoveLogins(
 		choiceOf,
 		pool:
 			provider && !own.inRecoveryGroup(currentCredentialId)
-				? choices.filter((account) => !inRecoveryGroup(account.id))
+				? choices.filter(
+						(account) => !inRecoveryGroup(account.id) && !account.blocked && !skippedIds.includes(account.id),
+					)
 				: [],
+		skip,
 	};
 }
 
@@ -77,6 +92,9 @@ export interface ProviderMoveTo {
 	readonly provider: Provider;
 	readonly pool: readonly AccountChoice[];
 	readonly perform: (credentialId: string) => Promise<AgentCredentialTransitionResult>;
+	/** Leaves a login out of `pool` that the backend said can't take the
+	 * agent, so that the next one is offered. */
+	readonly skip: (credentialId: string) => void;
 }
 
 /** Answers the latest failure of `agentId` once, by `perform`, which takes the
@@ -104,6 +122,9 @@ interface ProviderMovePress {
 	/** Refused in a way another press can't change, such as the
 	 * organization rule: the offer doesn't come back for this failure. */
 	readonly final?: boolean;
+	/** The login's folder can't take the agent: another login is offered by
+	 * its name, or none. */
+	readonly folderTaken?: boolean;
 	/** False while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
 	readonly failed?: boolean;
@@ -158,7 +179,10 @@ export function useProviderMovePress({
 			clear();
 			setPress(undefined);
 		} catch (error) {
+			const folderTaken = isOccupiedFolderFailure(error);
+			if (folderTaken) other.skip(move.targetCredentialId);
 			setPress({
+				folderTaken,
 				offer: move,
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
@@ -178,7 +202,14 @@ export function useProviderMovePress({
 		moving: pressed && pressed.error === undefined ? { ...pressed.offer, moving: true } : undefined,
 		// Only a failure another press may get past (no answer, a busy backend,
 		// a move Dure couldn't learn of) offers the move again.
-		offer: pressed?.final ? undefined : move,
+		// Another login than the refused one is the person's to choose, by name.
+		offer: pressed?.folderTaken
+			? move && move.targetCredentialId !== pressed.offer.targetCredentialId
+				? { ...move, named: true }
+				: undefined
+			: pressed?.final
+				? undefined
+				: move,
 		// Its line goes once the failure is answered.
 		failed:
 			pressed?.error === undefined || handled

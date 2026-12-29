@@ -372,6 +372,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOn": "Continuer",
 	"agents.chat.recovery.goOnMessage": "Continue là où tu t'es arrêté.",
 	"agents.chat.recovery.goOnWith": "Continuer avec {provider}",
+	"agents.chat.recovery.goOnWithAccount": "Continuer avec {provider} sur «\u00a0{account}\u00a0»",
 	"agents.chat.recovery.goOnWithNote": "{provider} reprend cette conversation.",
 	"agents.chat.recovery.goOnWithMoving": "Passage à {provider}…",
 	"agents.chat.recovery.goOnWithFailed": "Impossible de passer à {provider}. {reason}",

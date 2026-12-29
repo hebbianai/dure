@@ -80,6 +80,9 @@ export interface ProviderMoveOffer {
 	readonly provider: Provider;
 	readonly targetCredentialId: string;
 	readonly targetName: string;
+	/** The login before it couldn't take the agent, so the offer names this
+	 * one. */
+	readonly named?: true;
 	/** The person pressed it and its receipt hasn't come back yet. */
 	readonly moving?: true;
 }
