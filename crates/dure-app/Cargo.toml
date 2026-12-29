@@ -38,9 +38,8 @@ resolver = "2"
 # executable_size_headroom test fails once less than 16 MiB is left. Linux
 # otherwise links the full DWARF of every crate into each executable, which put
 # the debug control plane at about 570 MB there. Keep debug info beside the
-# objects, as macOS already does by default, so both platforms stay inside that
-# bound. This workspace's control plane is Unix-only; Windows MSVC builds the
-# shared crates through src-tauri, whose own profile applies.
+# objects, as macOS already does by default and Windows does in a .pdb file, so
+# every platform stays inside that bound.
 #
 # Line tables, address ranges and symbol names stay in a Linux executable even
 # so. This workspace's members keep line tables only: backtraces and
