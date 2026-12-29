@@ -1,7 +1,9 @@
 import {
 	AgentLoadLine,
 	NativeAgentLoad,
+	useAgentLoad,
 } from "@/components/agents/chat/AgentLoadLine";
+import { WorkDigest } from "@/components/work/WorkDigest";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { sendAgentChatMessage } from "@/lib/agents/chat/agentChatSessionRuntime";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -37,7 +39,7 @@ export function WorkAgentLoad({
 				}
 			/>
 		);
-	if (!target || !runtime) return null;
+	if (!target || !runtime) return <RestingDigest agentId={agent.id} profile={profile} />;
 	return (
 		<NativeAgentLoad
 			indented
@@ -46,4 +48,10 @@ export function WorkAgentLoad({
 			profile={profile}
 		/>
 	);
+}
+
+/** A resting agent still has an inbox even without a live terminal. */
+function RestingDigest(target: { agentId: string; profile: string }) {
+	const { fact } = useAgentLoad(target);
+	return fact?.digest ? <WorkDigest {...fact.digest} indented /> : null;
 }

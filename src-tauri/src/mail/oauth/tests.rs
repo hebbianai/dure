@@ -111,6 +111,7 @@ fn stand_in(
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap(),
+        deadline: None,
         token: &format!("{base}/token"),
         user: &format!("{base}/user"),
         mail: &format!("{base}/mail"),

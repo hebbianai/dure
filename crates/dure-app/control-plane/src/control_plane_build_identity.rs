@@ -43,14 +43,18 @@ static BUILD_IDENTITY: LazyLock<BuildIdentityManifest> = LazyLock::new(|| {
 /// This build's list: the shared one, then its own platform's names.
 static CAPABILITIES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let list = capabilities_for(&BUILD_IDENTITY, std::env::consts::OS);
-    // Only macOS offers the person's answer. Unit tests stand in for the
-    // app's signature, so they reach it on every platform.
+    // Not every platform offers what is kept for the person. Unit tests stand
+    // in for the app there, so they reach it on each.
     #[cfg(test)]
     let list = {
-        let answer = "agent_runtime.pr_review.person_answer.v1";
         let mut list = list;
-        if !list.iter().any(|name| name == answer) {
-            list.push(answer.into());
+        for name in [
+            "agent_runtime.pr_review.person_answer.v1",
+            dure_backend_client::APP_ANSWERS_CAPABILITY,
+        ] {
+            if !list.iter().any(|listed| listed == name) {
+                list.push(name.into());
+            }
         }
         list
     };

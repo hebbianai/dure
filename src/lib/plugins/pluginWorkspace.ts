@@ -1,3 +1,4 @@
+import { pathInFolder, pathKey, withoutTrailingSlash } from "@/lib/files/paths";
 import { fnv1a32Hex } from "@/lib/platform/hash";
 import type { Project } from "@/types";
 
@@ -15,10 +16,6 @@ export interface PluginWorkspaceContext {
 	source: "local" | "ssh";
 }
 
-function normalizePath(path: string): string {
-	return path.replace(/\/+$/, "") || "/";
-}
-
 /** Plugin workspace identity is shared by settings and contributed views.
  * Registered projects execute from their declared root, never a terminal's
  * mutable current directory. */
@@ -27,22 +24,17 @@ export function pluginWorkspaceContext(
 	projects: Project[],
 ): PluginWorkspaceContext | null {
 	if (!focus) return null;
-	const root = normalizePath(focus.cwd);
 	const project = projects
 		.filter((candidate) =>
 			focus.source === "ssh"
 				? candidate.kind === "ssh" && candidate.sshHostId === focus.hostId
 				: candidate.kind === "local",
 		)
-		.filter((candidate) => {
-			const projectRoot = normalizePath(candidate.path);
-			return root === projectRoot || root.startsWith(`${projectRoot}/`);
-		})
+		.filter((candidate) => pathInFolder(focus.cwd, candidate.path))
 		.sort(
-			(left, right) =>
-				normalizePath(right.path).length - normalizePath(left.path).length,
+			(left, right) => pathKey(right.path).length - pathKey(left.path).length,
 		)[0];
-	const workspaceRoot = project ? normalizePath(project.path) : root;
+	const workspaceRoot = withoutTrailingSlash(project?.path ?? focus.cwd) || "/";
 	const scopeKey = project
 		? `${project.kind}:${project.sshHostId ?? "local"}:${project.id}`
 		: null;
@@ -51,10 +43,8 @@ export function pluginWorkspaceContext(
 		projectId: project?.id ?? null,
 		scopeKey,
 		watchKey:
-			(project
-				? `${project.kind}:${project.sshHostId ?? "local"}:${project.id}`
-				: null) ??
-			`${focus.source}:${focus.hostId ?? "local"}:unregistered:${fnv1a32Hex(root)}`,
+			scopeKey ??
+			`${focus.source}:${focus.hostId ?? "local"}:unregistered:${fnv1a32Hex(pathKey(focus.cwd))}`,
 		source: focus.source,
 	};
 }

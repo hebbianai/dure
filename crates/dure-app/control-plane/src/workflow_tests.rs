@@ -54,7 +54,7 @@ use tokio::sync::{Notify, Semaphore};
 
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
-use crate::service_fixture::*;
+use crate::service_fixture::{invoke_fixture_orchestration as invoke_orchestration, *};
 use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
 mod admitted_login_check_tests;
@@ -67,10 +67,10 @@ mod agent_manager_tests;
 mod agent_mute_tests;
 mod agent_name_tests;
 mod agent_read_tests;
-mod agent_recovery_tests;
+pub(crate) mod agent_recovery_tests;
 mod agent_stake_tests;
 mod child_limit_stop_tests;
-mod child_result_delivery_tests;
+pub(crate) mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
 mod client_link_delivery_tests;
@@ -169,10 +169,6 @@ async fn last_start(state: &ServiceState, agent_id: &AgentIdV1) -> (String, i64)
     let start = serde_json::to_value(read().await.unwrap()).unwrap();
     let cause = start["cause"].as_str().unwrap().to_owned();
     (cause, start["atMs"].as_i64().unwrap())
-}
-
-fn receipt(value: &Value) -> DelegateOnceReceiptV1 {
-    serde_json::from_value(value["receipt"].clone()).unwrap()
 }
 
 const LEGACY_EXACT_CONVERSATION: &str = "conversation-legacy-exact";
@@ -5297,129 +5293,6 @@ async fn definitive_prompt_refusal_is_recorded_without_replay() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
-fn orchestration_backend_request(
-    state: &ServiceState,
-    request_id: &str,
-    method: &str,
-    body: Value,
-) -> BackendRequest {
-    BackendRequest {
-        schema_version: 1,
-        api_version: BACKEND_PROTOCOL_API.into(),
-        kind: BACKEND_REQUEST_KIND.into(),
-        request_id: request_id.into(),
-        operation: "orchestration.invoke".into(),
-        expected: ExpectedBackend {
-            scope_id: None,
-            backend_id: BACKEND_ID.into(),
-            generation: state.descriptor.generation.clone(),
-            protocol: ExpectedProtocol {
-                minimum: ProtocolVersion { major: 1, minor: 0 },
-                maximum: ProtocolVersion { major: 1, minor: 0 },
-            },
-            required_capabilities: vec!["orchestration.invoke".into()],
-        },
-        body: json!({
-            "apiVersion": "dure.orchestration/v1",
-            "method": method,
-            "body": body,
-        }),
-        connection: None,
-        input_origin: None,
-    }
-}
-
-async fn invoke_orchestration(
-    state: &ServiceState,
-    request_id: &str,
-    method: &str,
-    body: Value,
-) -> Value {
-    dispatch(
-        state,
-        &orchestration_backend_request(state, request_id, method, body),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("orchestration method {method} failed: {error:?}"))
-}
-
-async fn bind_fixture_worker_context(
-    state: &ServiceState,
-    active: &DelegateOnceReceiptV1,
-) -> Value {
-    let target = json!({
-        "authority": { "workspaceId": "workspace-1" },
-        "runId": active.run_id,
-        "taskId": active.task_id,
-        "dispatchId": active.dispatch_id,
-        "generation": active.generation,
-    });
-    invoke_orchestration(
-        state,
-        "orchestration-context-worker",
-        "dispatch.context",
-        json!({
-            "schemaVersion": 1,
-            "target": target,
-            "session": active.session,
-            "integrationReceipt": {
-                "installRootRef": "install-root-fixture",
-                "version": "fixture-v1",
-                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "channel": "test",
-                "capabilities": [
-                    "event_cursor_v1",
-                    "idempotent_delivery_receipt_v1",
-                    "interaction_message_v1",
-                    "interaction_decision_v1",
-                    "mcp_stdio_v1"
-                ]
-            },
-            "idempotencyKey": "bind-worker-context-1",
-            "resolvedAtMs": 1_100
-        }),
-    )
-    .await
-}
-
-fn existing_session_run_body() -> Value {
-    json!({
-        "schemaVersion": 1,
-        "workflowKindRef": "workflow.existing-session-reporting",
-        "task": {
-            "summary": "Report the current managed session",
-            "instructions": "Publish durable Markdown updates and decisions through the orchestration service."
-        },
-        "session": {
-            "sessionId": "coordinator-session",
-            "workspaceId": "coordinator-workspace",
-            "providerId": "codex",
-            "runnerPrincipal": "coordinator-runner",
-            "runnerInstance": "coordinator-instance",
-            "channelEpoch": "1",
-            "hostInstanceId": "coordinator-host",
-            "terminalEpoch": "coordinator-terminal"
-        },
-        "integrationReceipt": {
-            "installRootRef": "install-codex-fixture",
-            "version": "fixture-v1",
-            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "channel": "test",
-            "capabilities": [
-                "event_cursor_v1",
-                "idempotent_delivery_receipt_v1",
-                "interaction_message_v1",
-                "interaction_decision_v1",
-                "mcp_stdio_v1"
-            ]
-        },
-        "runtimeRef": "runtime.hmux",
-        "targetReference": "orchestration.current-session",
-        "idempotencyKey": "run-create-existing-session-1",
-        "createdAtMs": 1_050
-    })
-}
-
 #[tokio::test]
 async fn existing_exact_session_creates_one_durable_reporting_run_without_pty_delivery() {
     let (root, state, launcher, prompt_deliverer) =
@@ -6730,6 +6603,11 @@ async fn event_read_batch_persists_once_and_rolls_back_observation_and_acknowled
 async fn exact_session_decision_answer_derives_authority_after_validating_opaque_fences() {
     let (_root, state, _launcher, prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
     let (context, session) = prepare_exact_session_run(&state).await;
+    state
+        .store
+        .put_wake_batch(&AgentIdV1::new("coordinator-1").unwrap(), Some(60_000))
+        .await
+        .unwrap();
     let target = context["target"].clone();
     let opened = invoke_orchestration(
         &state,
@@ -6766,6 +6644,13 @@ async fn exact_session_decision_answer_derives_authority_after_validating_opaque
     )
     .await;
     assert_eq!(opened["receipt"]["dispatchState"], "blocked");
+    assert!(
+        opened["receipt"]["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["wake"]["reasonCode"] != "batched_until_digest")
+    );
 
     let answer_body = json!({
         "schemaVersion": 1,

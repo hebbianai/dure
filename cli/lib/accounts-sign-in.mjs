@@ -367,7 +367,7 @@ export async function addAccount(command, context) {
       finished.registeredAs
         ? `Signed ${providerId} in again on backend ${backendId}, in account ${accountId}.`
         : `Signed ${providerId} in on backend ${backendId} and registered it as account ${accountId}.`,
-      ...(listed ? accountRows({ accounts: [listed.account], boundary: listed.listing.boundary, providerId }, now()) : []),
+      ...(listed ? accountRows({ accounts: [listed.account], boundary: listed.listing.boundary, providerId, backendId }, now()) : []),
       `Switch a Run to it: dure runs switch-account RUN --account ${accountId} --backend ${backendId} --confirm-restart`,
     ].join("\n"));
     return true;

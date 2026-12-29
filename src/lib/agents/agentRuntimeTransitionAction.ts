@@ -22,6 +22,7 @@ import {
 } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import type { Provider } from "@/types";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import {
 	type AgentRuntimeLaunchSelectionUpdateV1,
 	resolveAgentRuntimeLaunchSelectionUpdate,
@@ -102,6 +103,9 @@ export interface AgentRuntimeTransitionRequest {
 	targetProviderId?: Provider;
 	/** The person agreed that the accounts share their conversations. */
 	shareConversations?: true;
+	/** Main-window-only proof that the person confirmed moving outside the
+	 * project's allowed account set (#4643). */
+	projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 	/** End the switch that waits by keeping the login the agent still runs
 	 * on, `credentialAction`'s (#3836). Refused, never sent as a switch, once
 	 * that switch is gone or the login is another. */
@@ -213,6 +217,7 @@ async function transitionOnce(
 		credentialAction: askedCredentialAction,
 		targetProviderId,
 		shareConversations,
+		projectAccountsOverride,
 		keepCurrentLogin,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
@@ -559,6 +564,7 @@ async function transitionOnce(
 		targetProviderId,
 		sourceStopPolicy,
 		shareConversations,
+		...(projectAccountsOverride ? { projectAccountsOverride } : {}),
 		routeAuthority: observation.routeAuthority,
 	};
 	try {
@@ -625,6 +631,7 @@ export function switchAgentRuntimeCredential(
 		sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
 		expectedSourceRevision?: number;
 		shareConversations?: true;
+		projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 		targetProviderId?: Provider;
 		keepCurrentLogin?: true;
 		beforeTransition?(): void;

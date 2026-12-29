@@ -15,6 +15,9 @@ export interface DurableWriteRunOptions {
 	readonly clearsFailureDomains?: readonly string[];
 	/** `read` for an operation that stores nothing. */
 	readonly turn?: DurableTurn;
+	/** Checked right before taking the origin lock; when true, this queued
+	 * operation has already been superseded by a newer turn and is skipped. */
+	readonly shouldSkip?: () => boolean;
 }
 
 class BrowserWebLockAuthority implements ExclusiveLockAuthority {
@@ -68,11 +71,17 @@ export class DurableWriteCoordinator {
 					}
 				}
 			: operation;
-		const pending = this.tail.then(() =>
-			this.authority.request(`dure:durable-store:${storageKey}`, turn),
-		);
+		let skipped = false;
+		const pending = this.tail.then(() => {
+			if (options.shouldSkip?.()) {
+				skipped = true;
+				return undefined as T;
+			}
+			return this.authority.request(`dure:durable-store:${storageKey}`, turn);
+		});
 		this.tail = pending.then(
 			() => {
+				if (skipped) return;
 				const failures = this.failuresByScope.get(failureScope);
 				for (const domain of clearsFailureDomains) failures?.delete(domain);
 				if (failures?.size === 0) this.failuresByScope.delete(failureScope);

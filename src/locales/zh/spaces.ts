@@ -74,4 +74,5 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.searchComputerHint": "按名称搜索已编入索引的文件夹，或输入完整路径。最多显示100个结果。",
 	"spaces.locations.searchServerHint": "按 Enter 键连接到“{server}”并在其中查找。",
 	"spaces.locations.searchComputerFailed": "无法搜索此电脑。请输入文件夹路径或使用打开本地文件夹。",
+	"spaces.projectInfo.accountsLink": "此项目的账号…",
 };

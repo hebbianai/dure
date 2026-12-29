@@ -252,7 +252,7 @@ describe("client project backend guidance", () => {
     it("names the backend's remote refusal code and gives project-root advice when registration is refused for folder permissions (#481)", async () => {
       const { BackendTransportError } = await import("../cli/lib/backend-transport-error.mjs");
       for (const [remoteCode, expectedAdvice] of [
-        ["backend_project_root_writable_by_others", process.platform === "win32" ? "add it in Dure’s main window" : "chmod go-w"],
+        ["backend_project_root_writable_by_others", process.platform === "win32" ? "choose it in Dure’s main window" : "chmod go-w"],
         ["backend_project_root_unsafe", "directory you own"],
       ]) {
         const requestBackend = async (_profile, request) => {

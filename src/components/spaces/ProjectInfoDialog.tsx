@@ -1,6 +1,7 @@
 import { Check, Copy } from "lucide-react";
 import { KeyValueList, KeyValueRow } from "@/components/common/KeyValueList";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
+import { Button } from "@/components/ui/button";
 import {
 	Dialog,
 	DialogContent,
@@ -10,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { Project, SshHostConfig } from "@/types";
 
 export function ProjectInfoDialog({
@@ -73,6 +75,23 @@ export function ProjectInfoDialog({
 						)}
 					</KeyValueRow>
 				</KeyValueList>
+				<div>
+					<Button
+						type="button"
+						role="link"
+						variant="link"
+						size="xs"
+						className="h-auto px-0"
+						onClick={() => {
+							onOpenChange(false);
+							openSettingsPage("agents", {
+								projectAccountsProject: project.name,
+							});
+						}}
+					>
+						{t("spaces.projectInfo.accountsLink")}
+					</Button>
+				</div>
 				{status !== "idle" && (
 					<p role="status" className="text-xs text-muted-foreground">
 						{t(

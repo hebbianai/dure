@@ -4,7 +4,14 @@ import {
 	useAgentAccountChoices,
 } from "@/components/agents/useAgentAccountChoices";
 import type { ProviderMoveOffer } from "@/components/agents/chat/useUsageLimitDecision";
-import { isMoveAsking, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
+import {
+	isMoveAsking,
+	isOccupiedFolderFailure,
+	isSwitchNotFailed,
+	isSwitchUnconfirmed,
+	switchMayWorkAgain,
+} from "@/lib/agents/accountSwitchFailure";
+import { isProjectAccountsNotAllowed } from "@/lib/ipc/dureProjectAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -187,6 +194,10 @@ export function useProviderMovePress({
 			clear();
 			setPress(undefined);
 		} catch (error) {
+			if (isProjectAccountsNotAllowed(error)) {
+				setPress(undefined);
+				throw error;
+			}
 			setPress({
 				offer: move,
 				failureAtMs,

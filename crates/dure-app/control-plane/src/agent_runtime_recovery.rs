@@ -180,7 +180,7 @@ pub(crate) async fn record_failed_restart(
 }
 
 fn failed_restart_reason(provider: &str, detail: Option<&str>) -> String {
-    let code = crate::managed_structured_runtime::LAUNCH_FAILED;
+    let code = crate::managed_provider_connection::LAUNCH_FAILED;
     // A later switch may give this conversation another provider. Keep
     // the one that actually spoke alongside its words in the exit reason.
     // Clients quote the detail as the provider's own words, which a code of
@@ -197,7 +197,7 @@ fn failed_restart_reason(provider: &str, detail: Option<&str>) -> String {
 #[cfg(test)]
 #[test]
 fn a_failed_restart_quotes_the_provider_and_never_the_driver() {
-    let launch = crate::managed_structured_runtime::LAUNCH_FAILED;
+    let launch = crate::managed_provider_connection::LAUNCH_FAILED;
     let reason = |detail| failed_restart_reason("codex", detail);
     assert_eq!(
         reason(Some("out of credits")),

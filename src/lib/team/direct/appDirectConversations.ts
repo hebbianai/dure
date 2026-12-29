@@ -21,6 +21,7 @@ import {
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { supportsSecretUntil } from "@/lib/team/teamModel";
 import { secretWorkspaceOpened } from "@/lib/team/direct/secretEnds";
+import { personalSpace } from "@/lib/team/personalSpace";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { onLocalBackendUp } from "@/lib/platform/previousBackend";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -34,7 +35,10 @@ export function directConversations(): DirectConversations {
 	made ??= createDirectConversations({
 		status: async (profile, freshness) => {
 			const status = await backendWorkspace(profile, freshness);
-			if (status.says === "open" && supportsSecretUntil(status.secrets) && isMainWindow()) secretWorkspaceOpened();
+			if (status.says === "open") {
+				if (profile === LOCAL_BACKEND_PROFILE) personalSpace.opened(status.workspace);
+				if (supportsSecretUntil(status.secrets) && isMainWindow()) secretWorkspaceOpened();
+			}
 			return status;
 		},
 		calls: backendCalls,

@@ -99,7 +99,7 @@ async fn legacy_schedule_model_failure_keeps_the_preflight_reason() {
         prepare_project(&root, &state).await;
         state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
             provider,
-            "/bin/true",
+            &crate::fixture_programs::absolute("/bin/true"),
             false,
         ));
         let request: SchedulePutRequestV1 =

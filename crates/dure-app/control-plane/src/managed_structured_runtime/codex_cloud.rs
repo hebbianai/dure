@@ -26,7 +26,7 @@ use crate::provider_turn_boundary::TurnBoundary;
 pub(super) mod catalog;
 mod events;
 mod result;
-use super::cloud;
+use super::cloud::{self, valid_environment};
 use dure_source_control::forge::Forge;
 use events::{Event, Failure};
 
@@ -41,19 +41,6 @@ const RESULT_GRACE: Duration = Duration::from_secs(20);
 
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
 type Acknowledgment = oneshot::Sender<Result<Value, CommandError>>;
-
-pub(super) fn valid_environment(id: &str) -> bool {
-    let valid = |s: &str| {
-        s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    };
-    let (scope, config) = id.split_once('~').map_or((None, id), |(s, c)| (Some(s), c));
-    id.len() <= 256
-        && scope.is_none_or(valid)
-        && config != "asenvcfg_base"
-        && config.strip_prefix("asenvcfg_").is_some_and(valid)
-}
 
 pub(super) fn diagnostic(code: &str) -> Option<&'static str> {
     match code {

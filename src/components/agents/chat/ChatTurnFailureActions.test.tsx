@@ -424,6 +424,62 @@ describe("a failed turn's actions", () => {
 		);
 	});
 
+	it("shows project accounts hold text with and without reset time and links to Settings (#4643)", () => {
+		const continuesAtMs = new Date(2026, 10, 26, 3, 10).getTime();
+		const view = render(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{
+					...recoveryHandlers(false),
+					continuesAtMs,
+					held: {
+						reason: "project_accounts",
+						account: "Work",
+						project: "Client App",
+						projectId: "proj-client",
+						profileId: "local",
+					},
+				}}
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.chat.recovery.heldProjectAccountsAt", {
+					project: "Client App",
+					time: clockTimeLabel(continuesAtMs, currentLang()),
+				}),
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("button", {
+				name: t("settings.projectAccounts.link"),
+			}),
+		).toBeTruthy();
+
+		view.rerender(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{
+					...recoveryHandlers(false),
+					held: {
+						reason: "project_accounts",
+						account: "Work",
+						project: "Client App",
+						projectId: "proj-client",
+						profileId: "local",
+					},
+				}}
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.chat.recovery.heldProjectAccounts", {
+					project: "Client App",
+				}),
+			),
+		).toBeTruthy();
+	});
+
 	it("name each move on the turn it answered, with both organizations", () => {
 		const rows = failedTurns(
 			{ reason: "usage_limit" },

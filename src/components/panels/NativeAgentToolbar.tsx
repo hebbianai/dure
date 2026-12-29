@@ -220,6 +220,11 @@ function NativeAgentToolbarControls({
 						/>,
 					)}
 			</AgentPanelToolbarFrame>
+			{account.confirmation && (
+				<div className="border-b border-border px-2 py-1.5">
+					{account.confirmation}
+				</div>
+			)}
 			{account.dialog}
 		</>
 	);

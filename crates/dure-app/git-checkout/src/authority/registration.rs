@@ -248,17 +248,19 @@ pub(crate) struct ReclaimSnapshot {
     git_common_dir_string: String,
     format: ObjectFormat,
     blobs: std::collections::HashMap<String, Result<Vec<u8>, GitCheckoutUseError>>,
-    retained_dirs: Vec<std::path::PathBuf>,
+    retained_dirs: std::collections::BTreeMap<String, std::path::PathBuf>,
 }
 
 impl ReclaimSnapshot {
     pub(crate) fn load(
         repository: &Path,
         git_common_dir: &Path,
+        scan: crate::GitCheckoutScan<'_>,
     ) -> Result<Self, GitCheckoutInstanceError> {
-        let format = detect_object_format(repository).map_err(use_error_as_instance)?;
-        let blobs = load_all_state_blobs(repository, format).map_err(use_error_as_instance)?;
-        let retained_dirs = directory_use::snapshot_retained_directories()?;
+        let format = detect_object_format_in(repository, scan).map_err(use_error_as_instance)?;
+        let blobs =
+            load_all_state_blobs(repository, format, scan).map_err(use_error_as_instance)?;
+        let retained_dirs = directory_use::snapshot_retained_directories(scan)?;
         let git_common_dir_string = path_string(git_common_dir, "Git common directory")?;
         Ok(Self {
             repository: repository.to_path_buf(),
@@ -272,7 +274,7 @@ impl ReclaimSnapshot {
 
     pub(crate) fn has_working_directory_claim(&self, checkout: &Path) -> bool {
         self.retained_dirs
-            .iter()
+            .values()
             .any(|cwd| cwd.starts_with(checkout))
     }
 
@@ -326,15 +328,31 @@ impl ReclaimSnapshot {
     pub(crate) fn reclaim_membership(
         &self,
         instance: &GitCheckoutInstanceV1,
+        holders: Option<&mut crate::GitCheckoutHolders>,
     ) -> Result<ReclaimMembership, GitCheckoutInstanceError> {
         let Some(state) = self.decoded_state(instance)? else {
             return Ok(ReclaimMembership::NotCreated);
         };
         let checkout = Path::new(&instance.canonical_path);
-        Ok(membership_of_state(
-            &state,
-            self.has_working_directory_claim(checkout),
-        ))
+        let membership = membership_of_state(&state, self.has_working_directory_claim(checkout));
+        if membership == ReclaimMembership::Held
+            && let Some(holders) = holders
+        {
+            let claims = holders.entry(instance.canonical_path.clone()).or_default();
+            claims.extend(
+                active_claims(&state)
+                    .map_err(use_error_as_instance)?
+                    .into_iter()
+                    .map(|claim| claim.claim_id),
+            );
+            claims.extend(
+                self.retained_dirs
+                    .iter()
+                    .filter(|(_, cwd)| cwd.starts_with(checkout))
+                    .filter_map(|(id, _)| OperationIdV1::new(id.clone()).ok()),
+            );
+        }
+        Ok(membership)
     }
 
     /// Whether an adopted or product-created checkout has active claims or is
