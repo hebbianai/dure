@@ -33,6 +33,14 @@
 //! as agy does at a usage limit. The Host raises no wait for that, but reads
 //! the menu from the screen and writes nothing into it for a sender
 //! (`dialog_holds_keys`).
+//!
+//! A provider may also draw a full-screen startup dialog without reporting
+//! OSC 7501 `blocked`, as Codex does for its model migration menu when a
+//! superseded model comes from the user's own config. The Host reads that
+//! dialog from the screen (`StartupDialogState`), raises `input_required`
+//! (`terminal_dialog`) immediately so every view shows the person's wait,
+//! holds senders' writes until it closes (`terminal_dialog_open`), and lets
+//! keys that choose or answer it clear without sticking as a draft.
 use super::TerminalReplay;
 use super::agent_runtime::{InputAcknowledgement, ProgramStatusRead};
 use super::approval_dialog::text_of;
@@ -87,6 +95,22 @@ pub(super) enum SignInConfirmation {
     /// was taken up. Work the program reports first ends it, and that
     /// turn's reports settle the Enter instead.
     Answered(Instant),
+}
+
+/// A full-screen startup dialog drawn on the terminal without OSC 7501
+/// `blocked` (such as Codex's model migration prompt).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum StartupDialogState {
+    #[default]
+    Closed,
+    /// Shown on screen. Always due (`input_required` / `terminal_dialog`)
+    /// until the screen redraws past it, so senders wait and the session
+    /// never reads quiescent while it is visible. `answered` records when a
+    /// key that may answer or dismiss it reached the PTY so typing right
+    /// after an answer is preserved as a draft; if the screen is still drawn
+    /// after `TERMINAL_DIALOG_GRACE`, `answered` clears so another answer key
+    /// does not stick as a draft.
+    Open { answered: Option<Instant> },
 }
 
 /// Whether the dialog whose grace started at `grace_started` is due at `now`.
@@ -316,31 +340,133 @@ impl TerminalReplay {
 
     /// Whether the program reports (OSC 7501 `blocked`) or draws a dialog
     /// that holds the terminal's keys, including the confirmation a
-    /// provider shows after its sign-in until the person's answer settles. A
-    /// sender's write waits (`dialog_holds_keys`), and a bare Enter answers it
+    /// provider shows after its sign-in until the person's answer settles or
+    /// an unreported startup dialog currently shown on screen
+    /// (`startup_dialog_open`). A sender's write waits (`dialog_holds_keys`),
+    /// and a bare Enter answers it
     /// (`submitted_input`).
     #[must_use]
     pub fn terminal_dialog_open(&self) -> bool {
         self.program_reports_blocked()
             || self.sign_in_confirmation_holds_keys()
             || self.drawn_dialog().is_some()
+            || self.startup_dialog_open()
     }
 
-    /// Whether the program itself reports a dialog open and no key that may
-    /// have answered or dismissed it reached the terminal since it reported
-    /// it under the name it gives it now: a submit, Escape, a key that
-    /// answered it, Ctrl+C or the Host's own answer. A key written now, on a
-    /// settled read, is then surely that dialog's, as it is once the program
-    /// named the next dialog that waited behind the one answered. Keys that
-    /// only choose in it, such as an arrow, keep it so.
+    /// Whether a dialog is open and no key that may have answered or
+    /// dismissed it reached the terminal since it opened: a submit, Escape, a
+    /// key that answered it, Ctrl+C or the Host's own answer. A key written
+    /// now, on a settled read, is then surely that dialog's, as it is once
+    /// the program named the next dialog that waited behind the one answered.
+    /// Keys that only choose in it, such as an arrow, keep it so.
     /// A provider's confirmation after its sign-in never awaits one this
     /// way: no program report says it is still drawn, and only the answer
     /// the Host sees closes it (`SignInConfirmation`), so a key that answers
     /// nothing there would close it for the Host alone.
     pub(super) fn dialog_awaits_its_answer(&self) -> bool {
-        self.program_reports_blocked()
-            && self.program_status.dialog_unanswered()
-            && !self.sign_in_confirmation_holds_keys()
+        !self.sign_in_confirmation_holds_keys()
+            && ((self.program_reports_blocked() && self.program_status.dialog_unanswered())
+                || self.startup_dialog_unanswered())
+    }
+
+    fn agent_exited(&self) -> bool {
+        self.agent_runtime_state
+            .as_ref()
+            .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Exited)
+    }
+
+    /// Whether an unreported startup dialog is currently shown on screen.
+    pub(super) fn startup_dialog_open(&self) -> bool {
+        matches!(self.startup_dialog, StartupDialogState::Open { .. }) && !self.agent_exited()
+    }
+
+    /// Whether an unreported startup dialog is open and no key that may have
+    /// answered or dismissed it reached the terminal yet.
+    pub(super) fn startup_dialog_unanswered(&self) -> bool {
+        matches!(
+            self.startup_dialog,
+            StartupDialogState::Open { answered: None }
+        ) && !self.agent_exited()
+    }
+
+    fn startup_dialog_due(&self) -> bool {
+        self.startup_dialog_open()
+    }
+
+    fn shows_startup_dialog(&self) -> bool {
+        if self.output_stopped
+            || self.output_seq == 0
+            || self.recovered_history_boundary.is_some()
+            || self.agent_exited()
+            || self.past_startup_dialog
+            || self.program_status_past_start()
+        {
+            return false;
+        }
+        let Some(matches_screen) = self.startup_dialog_matcher() else {
+            return false;
+        };
+        matches_screen(&self.screen_contents())
+    }
+
+    /// Updates the unreported startup dialog state from the current screen
+    /// once any synchronized update frame is complete. Returns whether the
+    /// dialog opened or closed.
+    pub(super) fn follow_startup_dialog(&mut self, screen_changed: bool) -> bool {
+        if self.program_status_past_start() {
+            self.past_startup_dialog = true;
+        }
+        let shown = if self.output_stopped
+            || self.output_seq == 0
+            || self.recovered_history_boundary.is_some()
+            || self.agent_exited()
+            || self.past_startup_dialog
+        {
+            false
+        } else if self.synchronized_update.is_open() || !screen_changed {
+            return false;
+        } else {
+            self.shows_startup_dialog()
+        };
+        match (self.startup_dialog, shown) {
+            (StartupDialogState::Closed, true) => {
+                self.startup_dialog = StartupDialogState::Open { answered: None };
+                true
+            }
+            (StartupDialogState::Open { .. }, false) => {
+                self.startup_dialog = StartupDialogState::Closed;
+                if !self.program_reports_blocked()
+                    && !self.sign_in_confirmation_holds_keys()
+                    && self.drawn_dialog().is_none()
+                {
+                    self.acknowledge_controller_submit(InputAcknowledgement::DialogClosed);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// If a key marked the startup dialog answered (for example a stray
+    /// character ignored by the menu) and the dialog is still visibly drawn
+    /// after its grace, restore it to unanswered so a real answer key later
+    /// does not stick as an unsubmitted draft.
+    pub(super) fn settle_startup_dialog(&mut self, now: Instant) {
+        if let StartupDialogState::Open { answered } = &mut self.startup_dialog
+            && grace_over(*answered, now)
+        {
+            *answered = None;
+        }
+    }
+
+    pub(super) fn mark_startup_dialog_answered(&mut self, now: Instant) {
+        if let StartupDialogState::Open { answered } = &mut self.startup_dialog {
+            *answered = Some(now);
+        }
+    }
+
+    pub(super) fn close_startup_dialog(&mut self) {
+        self.startup_dialog = StartupDialogState::Closed;
     }
 
     /// Whether the confirmation of a sign-in holds the keys of the running
@@ -355,7 +481,9 @@ impl TerminalReplay {
 
     /// Whether a dialog is due to be raised at `now`.
     pub(super) fn terminal_dialog_due(&self, now: Instant) -> bool {
-        self.sign_in_confirmation_holds_keys() || grace_over(self.dialog_grace_started(), now)
+        self.sign_in_confirmation_holds_keys()
+            || self.startup_dialog_due()
+            || grace_over(self.dialog_grace_started(), now)
     }
 
     /// The program reports itself working. A confirmation the person
@@ -425,6 +553,7 @@ impl TerminalReplay {
             dialog.since = now;
         }
         self.past_start_question = true;
+        self.mark_startup_dialog_answered(now);
         if self.sign_in_confirmation != SignInConfirmation::Closed {
             self.sign_in_confirmation = SignInConfirmation::Answered(now);
         }

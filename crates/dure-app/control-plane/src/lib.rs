@@ -5687,4 +5687,6 @@ pub async fn preflight(
 }
 
 #[cfg(test)]
+mod service_fixture;
+#[cfg(test)]
 mod workflow_tests;
