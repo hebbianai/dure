@@ -8,6 +8,7 @@ use dure_app::{
 use serde::de::DeserializeOwned;
 
 use crate::SqliteDomainStore;
+use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::error::{map_sqlx, serialization};
 
 const COMMITTED_TRANSITIONS: &str = "SELECT record_json FROM agent_runtime_transitions \
@@ -22,15 +23,23 @@ const LAST_PROVIDER_MOVE: &str = "SELECT operation_id FROM agent_runtime_transit
     WHERE agent_id = ?1 AND (state = 'committed' OR operation_id = ?2) \
     AND json_extract(record_json, '$.intent.targetProviderId') IS NOT NULL \
     ORDER BY json_extract(record_json, '$.intent.source.revision') DESC LIMIT 1";
-/// Those of the named Agents whose terminal is in the Default mode; where none
-/// is named, those whose terminal is on a conversation in it.
-const IN_DEFAULT_MODE: &str = "SELECT selections.agent_id \
-    FROM agent_runtime_selections AS selections \
-    LEFT JOIN session_bindings AS bindings USING (agent_id) \
-    WHERE selections.provider_id = ?1 AND selections.interaction_profile = 'native_cli' \
-    AND CASE json_array_length(?3) WHEN 0 THEN bindings.provider_conversation_id = ?2 \
-        ELSE selections.agent_id IN (SELECT value FROM json_each(?3)) END \
-    AND json_extract(selections.selection_json, '$.permissionMode') = 'default'";
+/// Those of the named Agents whose terminal the app starts in the Default mode;
+/// where none is named, the open ones whose terminal is on a conversation so.
+/// The app's own start knows that mode and Bypass alone, so one its person set
+/// to another, such as Plan, would start there in the account's.
+fn started_in_default_mode() -> String {
+    format!(
+        "SELECT selections.agent_id \
+         FROM agent_runtime_selections AS selections \
+         LEFT JOIN session_bindings AS bindings USING (agent_id) \
+         WHERE selections.provider_id = ?1 AND selections.interaction_profile = 'native_cli' \
+         AND CASE json_array_length(?3) \
+             WHEN 0 THEN bindings.provider_conversation_id = ?2 AND NOT EXISTS \
+                 (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
+             ELSE selections.agent_id IN (SELECT value FROM json_each(?3)) END \
+         AND json_extract(selections.selection_json, '$.permissionMode') != 'bypass_approvals'"
+    )
+}
 const SPAWNS: &str = "SELECT receipt_json FROM agent_spawn_receipts \
     WHERE json_extract(receipt_json, '$.plan.request.providerConversationRef') = ?1";
 
@@ -113,9 +122,9 @@ impl SqliteDomainStore {
     }
 
     /// The same of the Agent that ran in `session`, or else of the one whose
-    /// terminal is on `conversation` now, while it is in the Default
-    /// permission mode: one its person picked since names itself. For a start
-    /// that doesn't know its Agent.
+    /// terminal is on `conversation` now, unless its person let it bypass
+    /// approvals since. For a start of the app's own, which doesn't know its
+    /// Agent.
     pub async fn start_names_default_mode(
         &self,
         provider_id: &ProviderIdV1,
@@ -125,13 +134,14 @@ impl SqliteDomainStore {
         let session = session.map(std::slice::from_ref).unwrap_or_default();
         let ran = self.recorded_session_agents(session).await?;
         let ran: Vec<&str> = ran.iter().map(|(_, agent)| agent.as_str()).collect();
-        let agents = sqlx::query_scalar::<_, String>(IN_DEFAULT_MODE)
-            .bind(provider_id.as_str())
-            .bind(conversation)
-            .bind(serde_json::json!(ran).to_string())
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|error| map_sqlx("read_conversation_mode", error))?;
+        let agents =
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(started_in_default_mode()))
+                .bind(provider_id.as_str())
+                .bind(conversation)
+                .bind(serde_json::json!(ran).to_string())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|error| map_sqlx("read_conversation_mode", error))?;
         for agent in agents {
             let agent = AgentIdV1::new(agent).map_err(|error| {
                 crate::error::corrupt_identifier("conversation agent_id", error)
