@@ -826,7 +826,7 @@ it("names the next login once the first one's folder is taken, also after a swit
 	await press(toCodex);
 	await screen.findByRole("button", { name: spare });
 	const { result } = renderHook(() => useWorkAccountSwitch(terminal));
-	await act(async () => result.current.switchCredential("acc-other").catch(() => undefined));
+	await act(async () => result.current.switcher?.onSwitch("acc-other"));
 	expect(calls.move).toHaveBeenCalledTimes(2);
 	expect(screen.getByRole("button", { name: spare })).toBeTruthy();
 	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
