@@ -1970,7 +1970,7 @@ async fn advance_attempt(
 /// The stable native terminal runtime of an Agent and its exact Host
 /// observation, or `None` when the Agent is not one. Each caller decides
 /// what a Host that cannot answer means for it.
-async fn stable_native(
+pub(crate) async fn stable_native(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<

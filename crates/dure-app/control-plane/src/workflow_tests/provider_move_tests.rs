@@ -383,6 +383,20 @@ async fn selected_provider(state: &ServiceState) -> String {
 
 /// What the person asked, in the Claude conversation.
 async fn the_person_asked(state: &ServiceState, text: &str) {
+    let asked = AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::User,
+        markdown: text.into(),
+    };
+    record_in_claude(state, 1, "person-asked", asked).await;
+}
+
+/// The next record of the Claude conversation.
+async fn record_in_claude(
+    state: &ServiceState,
+    sequence: i64,
+    id: &str,
+    body: AgentTimelineItemBodyV1,
+) {
     let binding = state
         .store
         .agent_interaction_for_agent(&agent())
@@ -396,19 +410,16 @@ async fn the_person_asked(state: &ServiceState, text: &str) {
             interaction_session_id: binding.interaction_session_id.clone(),
             event: AgentProviderEventIdentityV1 {
                 runtime: binding.runtime.clone(),
-                sequence: 1,
+                sequence,
             },
-            source_fingerprint: "person-asked".into(),
+            source_fingerprint: id.into(),
             mutations: vec![AgentTimelineMutationV1::Append {
                 item: AgentTimelineItemDraftV1 {
-                    item_id: AgentTimelineItemIdV1::new("claude-item-person").unwrap(),
+                    item_id: AgentTimelineItemIdV1::new(id).unwrap(),
                     turn_id: None,
                     client_message_id: None,
                     provider_message_id: None,
-                    body: AgentTimelineItemBodyV1::Message {
-                        role: AgentTimelineMessageRoleV1::User,
-                        markdown: text.into(),
-                    },
+                    body,
                     created_at_ms: 2,
                 },
             }],
@@ -1426,7 +1437,7 @@ pub(super) async fn folder_questions(state: &ServiceState) -> Vec<Value> {
     listed.unwrap()["questions"].as_array().unwrap().clone()
 }
 
-async fn try_answer(
+pub(super) async fn try_answer(
     state: &ServiceState,
     question: &Value,
     outcome: &str,
@@ -1563,7 +1574,7 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
 /// asked for the move.
 #[tokio::test]
 async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
-    for by_itself in [false, true] {
+    for (by_itself, exits) in [(false, false), (true, false), (false, true)] {
         let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
         make_fixture_mutation_authority(&mut fixture.state);
         fixture.trust.given.store(false, Ordering::SeqCst);
@@ -1582,19 +1593,62 @@ async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
         }
         let asked = folder_questions(&state).await;
         assert_eq!(asked.len(), 1, "{by_itself}");
-        let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
-            schema_version: 1,
-            agent_id: agent(),
-        };
-        agent_runtime_close_apply::apply(&state, "end", stop)
-            .await
-            .unwrap();
+        if exits {
+            let exited = AgentTimelineItemBodyV1::Lifecycle {
+                state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                detail: None,
+            };
+            record_in_claude(&state, 1, "exited", exited).await;
+        } else {
+            let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: 1,
+                agent_id: agent(),
+            };
+            agent_runtime_close_apply::apply(&state, "end", stop)
+                .await
+                .unwrap();
+        }
         fixture.trust.given.store(true, Ordering::SeqCst);
         let late = try_answer(&state, &asked[0], "go_on").await;
         assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
         assert!(folder_questions(&state).await.is_empty(), "{by_itself}");
         assert!(fixture.codex.opens.lock().unwrap().is_empty());
     }
+}
+
+/// The question about an account that is gone goes with it, and no longer keeps
+/// the agent from resting.
+#[tokio::test]
+async fn a_forgotten_account_takes_its_question_with_it() {
+    let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    make_fixture_mutation_authority(&mut fixture.state);
+    fixture.trust.given.store(false, Ordering::SeqCst);
+    let state = &fixture.state;
+    let ask = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", ask)
+        .await
+        .unwrap_err();
+    assert_eq!(folder_questions(state).await.len(), 1);
+    let rests = || async {
+        let rest = agent_runtime_transition_apply::deferred::idle::lock_restable_source;
+        rest(state, &agent()).await.map(|_| ())
+    };
+    let waits = Err("runtime_idle_waits_for_answer".to_owned());
+    assert_eq!(rests().await, waits);
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let folder =
+        dure_app::ProviderCredentialProfileDirectoryNameV1::new(&codex, "codex-work").unwrap();
+    let forgotten =
+        dure_app::ProviderCredentialProfileStore::unregister_provider_credential_profile_directory(
+            state.store.as_ref(),
+            &codex,
+            &folder,
+        )
+        .await;
+    assert_eq!(forgotten.unwrap(), 1);
+    assert_ne!(rests().await, waits);
+    assert!(folder_questions(state).await.is_empty());
+    assert_eq!(selected_provider(state).await, "claude");
 }
 
 /// An agent that was ended when its person asked can be asked about, until it

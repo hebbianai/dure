@@ -7,18 +7,21 @@
 use std::path::{Path, PathBuf};
 
 use dure_app::{
-    AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
-    AgentRuntimeTransitionStore as _, DomainStore as _, HeldAgentStartV1, OperationIdV1,
-    ProviderIdV1, ProviderRecoveryAccountV1,
+    AgentIdV1, AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
+    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionStore as _, DomainStore as _,
+    HeldAgentStartV1, OperationIdV1, ProviderIdV1, ProviderRecoveryAccountV1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Asked, Outcome, WAITING, forget, held, whole_path};
+use crate::agent_conversation_outcome as outcome;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::agent_spawn_support::store_error;
 use crate::asked_folders::{AskedFolder, MadeWorktree};
 use crate::owner_write_access::SystemAccounts;
+use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 const PREFIX: &str = "move-";
@@ -38,8 +41,8 @@ fn row_of(agent_id: &AgentIdV1) -> Result<OperationIdV1, String> {
 struct WaitingMove {
     operation_id: OperationIdV1,
     body: AgentRuntimeTransitionApplyBodyV1,
-    /// Whether the Agent was ended, keeping its conversation, when its person
-    /// asked. One ended since stays ended.
+    /// Whether the Agent had ended, keeping its conversation, when its person
+    /// asked. One that ended since stays ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ended: bool,
     /// Recovery made it, for a stop that it doesn't outlive.
@@ -84,8 +87,18 @@ impl WaitingMove {
             return Ok(false);
         }
         let agent_id = &self.body.agent_id;
-        let observed = crate::agent_runtime_projection::read_locked(state, agent_id).await?;
-        if observed.is_removed() || observed.is_stopped() != self.ended {
+        // Without its account there is no move left to ask about.
+        if let (Some(provider), Some(login)) =
+            (self.provider(), &self.body.target_execution_profile)
+            && let Err(gone) = state.credential_profiles.resolve(provider, login).await
+        {
+            return match gone {
+                ProviderCredentialProfileErrorV1::StoreFailed => Err(gone.code().into()),
+                _ => Ok(false),
+            };
+        }
+        let observed = read_locked(state, agent_id).await?;
+        if observed.is_removed() || ended(state, agent_id, observed).await? != self.ended {
             return Ok(false);
         }
         let Some(Recovery { attempt, target }) = &self.recovery else {
@@ -96,9 +109,32 @@ impl WaitingMove {
     }
 }
 
-async fn ended(state: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
-    let observed = crate::agent_runtime_projection::read_locked(state, agent_id).await?;
-    Ok(observed.is_stopped())
+/// Whether the Agent was ended, or its program exited by itself.
+async fn ended(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    observed: AgentRuntimeObservedV1,
+) -> Result<bool, String> {
+    let authority = match observed {
+        AgentRuntimeObservedV1::Stable { authority, .. } => *authority,
+        observed => return Ok(observed.is_stopped()),
+    };
+    if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = authority {
+        let page = outcome::read_tail(&state.store, &binding, outcome::OUTCOME_TAIL_ROWS);
+        let page = page.await.map_err(store_error)?;
+        return Ok(page.is_some_and(|page| {
+            outcome::ConversationOutcome::from_page(&page)
+                .provider_exit
+                .is_some()
+        }));
+    }
+    // A Host that can't answer says nothing of its program.
+    match Box::pin(crate::agent_recovery::stable_native(state, agent_id)).await? {
+        Some((_, _, inspection)) => inspection
+            .map(|inspection| inspection.is_exited_exact())
+            .map_err(|failure| failure.code().into()),
+        None => Ok(false),
+    }
 }
 
 /// The folder to ask about, when the target provider doesn't trust the Agent's.
@@ -227,7 +263,9 @@ pub(crate) async fn admit(
         let waiting = WaitingMove {
             operation_id: operation_id.clone(),
             body,
-            ended: ended(state, agent_id).await?,
+            ended: ended(state, agent_id, read_locked(state, agent_id).await?)
+                .await
+                .unwrap_or(false),
             recovery,
         };
         keep(state, agent_id, &waiting, place).await?;
@@ -319,7 +357,6 @@ pub(super) async fn question(
     let Some(agent) = state.store.agent(agent_id).await.map_err(store_error)? else {
         return Ok(None);
     };
-    // Without its account there is no move left to ask about.
     let Ok(account) = account(state, &waiting).await else {
         return Ok(None);
     };
