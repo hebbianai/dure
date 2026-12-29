@@ -6,6 +6,7 @@ import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessage
 import { LazyFeedbackDialog } from "@/components/feedback/LazyFeedbackDialog";
 import { AgentProjectMoveDialogHost } from "@/components/agents/AgentProjectMove";
 import { AgentRemovalDialogHost } from "@/components/agents/AgentRemovalDialogHost";
+import { SharedProjectQuestion } from "@/components/spaces/SharedProjectQuestion";
 import { SshRegistrationDialog } from "@/components/ssh/SshRegistrationDialog";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { BriefToasts, Toaster } from "@/components/Toaster";
@@ -22,7 +23,6 @@ import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
-import { installAccountServersLeft } from "@/lib/agents/accountServersLeft";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
@@ -169,6 +169,7 @@ function useDesignModeShortcut() {
 }
 
 export default function App() {
+  const sharedProject = useStore((s) => s.sharedProjectQuestion);
   const spaces = useStore((s) => s.spaces);
   const activeSpaceId = useStore((s) => s.activeSpaceId);
   const activeVisible = visibleActiveDesktopId(spaces, activeSpaceId);
@@ -342,7 +343,6 @@ export default function App() {
   // What each backend's account recovery does without a person feeds the
   // watcher too, so every window reads a sign-out recovery is moving alike.
   useEffect(() => installAgentRecoveryWaitRuntime(), []);
-  useEffect(() => installAccountServersLeft(), []);
   // How far the person has read each agent's results, shared with the phone
   // through each agent's backend (#2056): every window writes what it
   // acknowledges and reads what the others did.
@@ -514,6 +514,7 @@ export default function App() {
       <AgentProjectMoveDialogHost />
       <TeamFlowsDialogsHost />
       <WorkImportSessionDialogHost />
+      {sharedProject && isMainWindow() && <SharedProjectQuestion {...sharedProject} />}
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
       <LazyFeedbackDialog />

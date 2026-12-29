@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  LIFECYCLE_EXTENSION_LOCATIONS,
   providerLifecycleExtensionLines,
   providerLifecycleExtensionsDependency,
 } from "../cli/lib/provider-lifecycle-extensions.mjs";
@@ -12,6 +13,21 @@ import {
 const resources = fileURLToPath(new URL("../crates/dure-app/resources/", import.meta.url));
 
 describe("dure doctor's provider lifecycle extensions", () => {
+  it("includes both Gemini versions in cleanup without offering an installation in doctor", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "dure-gemini-extensions-"));
+    try {
+      for (const name of ["dure-lifecycle-v1", "dure-lifecycle-v2"]) {
+        const location = `.gemini/extensions/${name}`;
+        expect(LIFECYCLE_EXTENSION_LOCATIONS).toContain(location);
+        fs.mkdirSync(path.join(home, location), { recursive: true });
+      }
+      const dependency = providerLifecycleExtensionsDependency({ home, controlDirectory: null });
+      expect(providerLifecycleExtensionLines(dependency)).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("names each version of Dure's agy plugin and the provider's command when no Dure app is here", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "dure-lifecycle-extensions-"));
     const plugin = (name) => path.join(home, `.gemini/config/plugins/${name}`);

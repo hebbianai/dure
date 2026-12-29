@@ -1,4 +1,4 @@
-use hmux_host::terminal_replay::{ControllerDraftEdit, DraftText};
+use hmux_host::terminal_replay::{ControllerDraftEdit, DraftText, InterruptKey, PastePadding};
 
 use crate::controller_input_effect::DraftFold;
 use crate::input_transaction::InputAdmission;
@@ -16,7 +16,7 @@ const BACKSPACE: DraftFold = DraftFold::Edit(ControllerDraftEdit::Erased(1));
 /// longer may carry text.
 const NON_INSERTING_KEY_CHUNKS: &[(&[u8], DraftFold)] = &[
     // Escape, which also asks a working agent turn to stop, and Shift+Tab.
-    (b"\x1b", DraftFold::InterruptRequest),
+    (b"\x1b", DraftFold::InterruptRequest(InterruptKey::Escape)),
     (b"\x1b[Z", DraftFold::NonInsertingKey),
     // Left and Home move the cursor into the line, in normal and application
     // cursor-key mode; Right and End leave a cursor at its end where it is,
@@ -36,7 +36,7 @@ const NON_INSERTING_KEY_CHUNKS: &[(&[u8], DraftFold)] = &[
     (b"\x08", BACKSPACE),
     (b"\x1b[2~", DraftFold::NonInsertingKey),
     (b"\x1b[3~", DraftFold::NonInsertingKey),
-    (b"\x03", DraftFold::NonInsertingKey),
+    (b"\x03", DraftFold::InterruptRequest(InterruptKey::ControlC)),
     // F1-F12.
     (b"\x1bOP", DraftFold::NonInsertingKey),
     (b"\x1bOQ", DraftFold::NonInsertingKey),
@@ -324,15 +324,31 @@ pub(crate) struct WrittenPrefix<'a> {
 }
 
 impl<'a> WrittenPrefix<'a> {
-    /// Only split a single encoded bracketed paste and its plain Enter.
-    pub(crate) fn submitted_paste(bytes: &'a [u8]) -> Option<&'a str> {
+    /// Only a typed text submission may split an unbracketed paste.
+    /// Leave its internal line endings in the encoded body.
+    pub(crate) fn submitted_paste(bytes: &'a [u8], allow_plain: bool) -> Option<&'a str> {
         let frame = Self {
             bytes,
             continues_frame: false,
             completes_frame: true,
         };
         let text = frame.submitted_text()?;
-        (bytes.starts_with(PASTE_START) && !text.contains('\x1b')).then_some(text)
+        ((allow_plain || bytes.starts_with(PASTE_START)) && !text.contains('\x1b')).then_some(text)
+    }
+
+    /// Apply padding to a validated submitted paste, keeping the final
+    /// Enter separate. Return the inserted range for a zero-byte retry.
+    pub(crate) fn pad_paste(bytes: &mut Vec<u8>, padding: PastePadding) -> std::ops::Range<usize> {
+        let submit = bytes.len() - 1;
+        let (at, count) = match padding {
+            PastePadding::Inside(n) if bytes.starts_with(PASTE_START) => {
+                (submit - PASTE_END.len(), n)
+            }
+            PastePadding::Inside(n) => (submit, n),
+            PastePadding::After => (submit, 1),
+        };
+        bytes.splice(at..at, std::iter::repeat_n(b' ', count));
+        at..at + count
     }
 
     /// Only a single complete text-and-Enter write can be compared with a
@@ -382,7 +398,9 @@ pub(crate) fn fold_written_input_prefix(
         if let Some(fold) = scanner.non_inserting_key_fold(bytes) {
             return match fold {
                 DraftFold::Edit(edit) => host.record_controller_draft_edit(fence, edit, read),
-                DraftFold::InterruptRequest => host.record_controller_interrupt_request(fence),
+                DraftFold::InterruptRequest(key) => {
+                    host.record_controller_interrupt_key(fence, key)
+                }
                 DraftFold::NonInsertingKey => host.record_controller_non_inserting_key(fence),
                 DraftFold::MayAcceptSuggestion => {
                     host.record_controller_suggestion_key(fence, read)
@@ -521,7 +539,11 @@ mod tests {
         }
         assert_eq!(
             scanner.non_inserting_key_fold(b"\x1b"),
-            Some(DraftFold::InterruptRequest)
+            Some(DraftFold::InterruptRequest(InterruptKey::Escape))
+        );
+        assert_eq!(
+            scanner.non_inserting_key_fold(b"\x03"),
+            Some(DraftFold::InterruptRequest(InterruptKey::ControlC))
         );
         assert_eq!(
             scanner.non_inserting_key_fold(b"\x1b[D"),

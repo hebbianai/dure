@@ -256,11 +256,25 @@ it.each([
 	// It says so, and offers no second change.
 	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
 	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeNull();
 	expect(useWorkSideStore.getState().byRow.get("row")).toBeUndefined();
 	// The pane answers the same failure no second time.
 	expect(usageLimitHandoffState.read("chatty", failedAtMs)?.result.kind).toBe("pending");
 	await act(async () => finish({ kind: "completed", conversationId: "thread", runtime: { continuesTurnStoppedBy: "usage_limit" } } as never));
 	expect(usageLimitHandoffState.read("chatty", failedAtMs)?.result).toEqual({ kind: "completed", continues: true });
+});
+
+it("offers choosing any other account beside the recommended switch before any retry failure (#5178)", async () => {
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 1_010);
+	await screen.findByRole("button", { name: toSpare });
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+		toSpare,
+		t("agents.chat.recovery.chooseAccount"),
+	]);
+	await press(t("agents.chat.recovery.chooseAccount"));
+	expect(calls.move).not.toHaveBeenCalled();
+	expect(useWorkSideStore.getState().byRow.get("row")).toMatchObject({ open: true, tab: "about" });
 });
 
 it("switches an agent on a server to an account of that server", async () => {
@@ -577,6 +591,7 @@ it.each([
 	expect(await screen.findByText(opusLimit)).toBeTruthy();
 	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
 		toSpare,
+		t("agents.chat.recovery.chooseAccount"),
 		t("agents.chat.recovery.chooseModel"),
 		...(beside ? [] : [t("work.conversation.showWork")]),
 	]);
@@ -754,6 +769,18 @@ it("offers Codex too while the agent waits for the reset, and keeps its line wit
 	await act(async () => {});
 	await act(async () => {});
 	expect(screen.getByText("the line")).toBeTruthy();
+});
+
+it("says that Codex takes over once the unsent text is gone, in place of the button (#2857)", async () => {
+	const waits = t("agents.chat.recovery.goOnWithAfterInput", { provider: "Codex" });
+	codexHasRoom();
+	failedInTerminal("usage_limit", true, 13_107);
+	await screen.findByRole("button", { name: toCodex });
+	act(() => useAgentAttention.setState({ movesHeldForText: { chatty: true } }));
+	expect(screen.getByText(waits)).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
+	act(() => useAgentAttention.setState({ movesHeldForText: {} }));
+	expect(screen.queryByText(waits)).toBeNull();
 });
 
 it("says what keeps the agent on Claude, once, and offers the press again (#2857)", async () => {
@@ -1551,7 +1578,11 @@ it("keeps the sentence about the model beside the reset the provider reported (#
 	backendLists(at + 30 * HOUR_MS);
 	expect(screen.getByText(resetsText(at + 30 * HOUR_MS))).toBeTruthy();
 	expect(screen.getByText(opusLimit)).toBeTruthy();
-	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([toSpare, t("agents.chat.recovery.chooseModel")]);
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+		toSpare,
+		t("agents.chat.recovery.chooseAccount"),
+		t("agents.chat.recovery.chooseModel"),
+	]);
 });
 
 it("says the reset the provider reported where no reading knows one (#4740)", async () => {

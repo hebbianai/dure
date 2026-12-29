@@ -104,13 +104,22 @@ describe("demo backend", () => {
         (session) => session.session_id === "s-pay-retry",
       )?.presentation;
 
-    expect(await row()).toMatchObject({ agentSettings: expect.arrayContaining(["recovery_pinned"]) });
+    expect(await row()).toMatchObject({ agentSettings: expect.arrayContaining(["recovery_pinned", "follow_pull_request"]) });
     await expect(set({ kind: "recovery_pinned", pinned: true })).resolves.toMatchObject({ applied: true });
+    await expect(set({ kind: "follow_pull_request", following: true })).resolves.toMatchObject({ applied: true });
     await expect(set({ kind: "notifications_muted", muted: true })).resolves.toMatchObject({ applied: true });
-    expect(await row()).toMatchObject({ recoveryPinned: true, notificationsMuted: true });
+    expect(await row()).toMatchObject({ recoveryPinned: true, followPullRequest: true, notificationsMuted: true });
     await expect(set({ kind: "recovery_pinned", pinned: false })).resolves.toMatchObject({ applied: true });
+    await expect(set({ kind: "follow_pull_request", following: false })).resolves.toMatchObject({ applied: true });
     expect(await row()).not.toHaveProperty("recoveryPinned");
+    expect(await row()).not.toHaveProperty("followPullRequest");
     await expect(set({ kind: "a_later_kind" })).resolves.toMatchObject({ applied: false });
+  });
+
+  it("has no context for a demo computer without Chat agents", async () => {
+    await expect(demoInvoke("hub_agent_chat_context", { id: STUDIO_HUB_ID })).resolves.toEqual({
+      code: "agent_not_found",
+    });
   });
 
   it("refuses commands it does not know by name", async () => {

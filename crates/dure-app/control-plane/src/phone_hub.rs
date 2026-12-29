@@ -65,6 +65,7 @@ pub(crate) mod answer_files;
 mod chat_watch;
 mod chats;
 pub(crate) mod fault_choices;
+mod follow_pr;
 mod held_pushes;
 mod home;
 mod inbox_wakes;
@@ -1757,8 +1758,9 @@ impl PhoneHubService {
         // This backend keeps its agents' read marks: the hub raises them.
         let reads = Arc::clone(&own_chats);
         let resumes = Arc::clone(&own_chats);
-        // And holds their mutes.
+        // And holds their mutes and pull request following.
         let mutes = Arc::clone(&own_chats);
+        let follows = Arc::clone(&own_chats);
         // And takes a phone's choice for those that go on after a fault.
         let faults = Arc::clone(&own_chats);
         let contexts = Arc::clone(&own_chats);
@@ -1806,6 +1808,7 @@ impl PhoneHubService {
         .marking_reads(reads)
         .resuming_sessions(resumes)
         .holding_mutes(mutes)
+        .following_pull_requests(follows)
         .settling_faults(faults)
         .removing_agents(removals)
         .serving_conversations(Arc::new(NudgedConversations {
@@ -1822,6 +1825,7 @@ impl PhoneHubService {
             // As the app's hub: the backend refuses a zero.
             now_ms: || crate::provider_timeline_journal::now_ms().unwrap_or(0),
             deadline: self.chat_deadline,
+            context_backoff: Default::default(),
         }))
         .observing_terminal_widths(Arc::clone(&screen.widths))
         .asking_screen(

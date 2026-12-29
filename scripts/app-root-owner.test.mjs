@@ -626,6 +626,7 @@ describe.skipIf(!unix)("dure doctor's Dure folder row (Unix modes and uids)", ()
 describe("the commands that read a Dure home", () => {
   it("are all but the few that read nothing there, whatever else is written behind them", () => {
     const none = [[], ["--help"], ["-h", "ls"], ["help"], ["version"], ["--version", "--json"], ["doctor", "--json"],
+      ["lead", "brief", "1"], ["lead", "labels"], ["help", "lead"],
       ["skills", "get", "dure"], ["checkpoint", "done"], ["comment", "--hook-json"]];
     for (const words of none) expect(commandReadsHome(words), words.join(" ")).toBe(false);
     const reading = [["ls"], ["ls", "--help"], ["perf", "report", "--help"], ["goal", "put", "A", "--objective", "--help"],

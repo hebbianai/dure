@@ -162,9 +162,9 @@ fn told_true<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>,
     Ok(progress_flag(input)?.filter(|told| *told))
 }
 
-fn readable_fault<'de, D: serde::Deserializer<'de>>(
+fn readable_note<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     input: D,
-) -> Result<Option<SessionRecoveryFault>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
 }
 
@@ -239,6 +239,55 @@ fn known_model_wait<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ModelChangeWait>, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
+/// An agent waiting for its heavy-command turn (`dure turn`, #4860).
+/// Carries only the sanitized executable base name — never command arguments
+/// or paths, because a command line can hold a secret.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeavyTurnWait {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    pub ahead: u32,
+    pub since_ms: u64,
+}
+
+const MAX_HEAVY_TURN_PROGRAM_BYTES: usize = 64;
+
+fn valid_heavy_turn_program(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.len() > MAX_HEAVY_TURN_PROGRAM_BYTES
+        || trimmed.contains(['=', '/', '\\'])
+        || trimmed.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || crate::notice::is_unseen_character(ch)
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// An unreadable heavy-turn wait counts as absent without costing the catalog.
+fn known_heavy_turn_wait<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<HeavyTurnWait>, D::Error> {
+    let Ok(raw) =
+        serde_json::from_value::<HeavyTurnWait>(serde_json::Value::deserialize(deserializer)?)
+    else {
+        return Ok(None);
+    };
+    if raw.ahead == 0 || !(1..=8_640_000_000_000_000).contains(&raw.since_ms) {
+        return Ok(None);
+    }
+    Ok(Some(HeavyTurnWait {
+        program: raw.program.as_deref().and_then(valid_heavy_turn_program),
+        ahead: raw.ahead,
+        since_ms: raw.since_ms,
+    }))
 }
 
 /// The model an agent that a limit stopped can go on with
@@ -403,6 +452,13 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
+    /// Only for a phone that asks for failure reasons, beside an error.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_note"
+    )]
+    pub turn_failure: Option<SessionTurnFailure>,
     /// Beside a wait to go on by itself after a passing fault (#4529): the
     /// Agent then reads `waiting`, and without `continues_at_ms` it waits for
     /// the provider to answer. Absent otherwise and from older computers; an
@@ -411,7 +467,7 @@ pub struct SessionPresentation {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "readable_fault"
+        deserialize_with = "readable_note"
     )]
     pub recovery_fault: Option<SessionRecoveryFault>,
     /// When the usage limit that stopped the Agent resets, in Unix
@@ -500,6 +556,15 @@ pub struct SessionPresentation {
         deserialize_with = "program_report"
     )]
     pub program_report: Option<String>,
+    /// The agent is waiting in line to run a heavy command (`dure turn`, #4860).
+    /// Carries only the executable's base name, count ahead, and queue start
+    /// time — never command arguments or paths. Older peers omit or ignore it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_heavy_turn_wait"
+    )]
+    pub heavy_turn_wait: Option<HeavyTurnWait>,
     /// Unix milliseconds of the newest direct message for which desktop
     /// Work confirmed a normal last turn with nothing still running. For an
     /// agent without such a conversation, the earlier of its `activityAt` and
@@ -568,6 +633,14 @@ pub struct SessionPresentation {
     /// recovery may move it, and from older desktops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_pinned: Option<bool>,
+    /// Dure follows this agent's pull request for failed checks and review
+    /// feedback (#3272), set here, from the phone or with `dure runs follow-pr`.
+    /// Shown on the switch that `agent_settings` offers as `follow_pull_request`,
+    /// which a computer lists only when the agent has a branch to follow or is
+    /// already following. Absent means not following, and from older computers;
+    /// an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_pull_request: Option<bool>,
     /// The agent's account is signed out: it waits for someone to sign it
     /// in, or for recovery to move it to another account. It rides beside
     /// `display_state: "input"`, the wait an older phone already lists as
@@ -618,6 +691,47 @@ pub struct SessionPresentation {
     /// Absent or false from older computers; an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removable: bool,
+}
+
+/// The desktop activity feed's failure facts. A newer reason is a token the
+/// phone can ignore. There is no field for the provider's message.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTurnFailure {
+    pub reason: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "failure_code"
+    )]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "runtime_version"
+    )]
+    pub required_runtime_version: Option<String>,
+}
+
+// Match the activity feed's token bounds. Discard only the malformed detail.
+fn failure_code<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    Ok(readable_note(input)?.filter(|code: &String| {
+        (1..=128).contains(&code.len())
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    }))
+}
+
+fn runtime_version<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    Ok(readable_note(input)?.filter(|version: &String| {
+        (1..=64).contains(&version.len())
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+    }))
 }
 
 /// The passing fault an Agent goes on after by itself
@@ -1047,6 +1161,38 @@ const DOCUMENT: Document = Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_failure_tokens_drop_prose_but_keep_the_other_facts() {
+        use serde_json::json;
+        let read = |error, version| {
+            let row: SessionPresentation = serde_json::from_value(json!({
+                "turnFailure": {
+                    "reason": "provider_error", "status": 503,
+                    "error": error, "requiredRuntimeVersion": version
+                }
+            }))
+            .unwrap();
+            json!(row.turn_failure)
+        };
+        let basic = json!({"reason": "provider_error", "status": 503});
+        for (error, version) in [
+            (json!("private provider text"), json!("update to 2")),
+            (json!("ServerError"), json!("2_1")),
+            (json!(""), json!("")),
+            (json!("a".repeat(129)), json!("v".repeat(65))),
+            (json!(true), json!(42)),
+        ] {
+            assert_eq!(read(error, version), basic);
+        }
+        let code = "a_01".repeat(32);
+        let version = "v1.2-A+3".repeat(8);
+        assert_eq!(read(json!(code), json!("bad version"))["error"], code);
+        assert_eq!(
+            read(json!("bad code"), json!(version))["requiredRuntimeVersion"],
+            version
+        );
+    }
 
     #[test]
     fn live_presentation_roundtrips_and_old_catalogs_keep_it_absent() {
@@ -1736,6 +1882,61 @@ mod tests {
     }
 
     #[test]
+    fn heavy_turn_wait_round_trips_and_drops_unsafe_values_without_failing_catalog() {
+        let wire = serde_json::json!({
+            "displayState": "working",
+            "heavyTurnWait": {
+                "program": "cargo",
+                "ahead": 2,
+                "sinceMs": 1_700_000_000_000_u64
+            }
+        });
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(serde_json::from_value(wire.clone()).unwrap());
+        let decoded = read(&mut encode(&current).unwrap().as_slice()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&decoded.sessions[0].presentation).unwrap(),
+            wire
+        );
+
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"working"}"#).unwrap();
+        assert_eq!(older.heavy_turn_wait, None);
+
+        // Unsafe program names (arguments, assignments, paths) are stripped, while
+        // malformed counts or timestamps drop only the wait field.
+        let sanitized: SessionPresentation = serde_json::from_value(serde_json::json!({
+            "displayState": "working",
+            "heavyTurnWait": {
+                "program": "SECRET=123",
+                "ahead": 1,
+                "sinceMs": 1_700_000_000_000_u64
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            sanitized.heavy_turn_wait,
+            Some(HeavyTurnWait {
+                program: None,
+                ahead: 1,
+                since_ms: 1_700_000_000_000,
+            })
+        );
+        for bad in [
+            serde_json::json!({"ahead": 0, "sinceMs": 1_700_000_000_000_u64}),
+            serde_json::json!({"ahead": 1, "sinceMs": 0}),
+            serde_json::json!("bad"),
+        ] {
+            let row: SessionPresentation = serde_json::from_value(serde_json::json!({
+                "displayState": "working",
+                "heavyTurnWait": bad
+            }))
+            .unwrap();
+            assert_eq!(row.heavy_turn_wait, None);
+        }
+    }
+
+    #[test]
     fn settled_message_time_is_optional_in_both_directions() {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -1880,6 +2081,29 @@ mod tests {
         let newer: SessionPresentation =
             serde_json::from_str(r#"{"heldReason":"a_later_reason"}"#).unwrap();
         assert_eq!(newer.held_reason.as_deref(), Some("a_later_reason"));
+    }
+
+    #[test]
+    fn follow_pull_request_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            follow_pull_request: Some(true),
+            agent_settings: vec!["follow_pull_request".into()],
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "followPullRequest": true,
+                "agentSettings": ["follow_pull_request"],
+            })
+        );
+
+        let older: SessionPresentation = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(older.follow_pull_request, None);
     }
 
     /// A sign-out travels beside the input wait older phones show, under the

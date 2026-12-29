@@ -26,6 +26,7 @@ mod agent_runtime_close;
 mod agent_runtime_rehost;
 mod agent_runtime_transition;
 mod agent_spawn;
+mod agent_start_queue;
 mod agent_timeline;
 pub mod app_sign_in;
 mod backend_observation;
@@ -152,6 +153,7 @@ pub use agent_spawn::{
     structured_prompt_identity, valid_agent_name, validate_agent_spawn_plan_intent_v1,
     worktree_directory_name,
 };
+pub use agent_start_queue::*;
 pub use agent_timeline::*;
 pub use backend_observation::is_durable_agent_observation;
 pub use browser_profile::{
@@ -239,7 +241,7 @@ pub use issue_tracker_v2::{
 pub use managed_provider_hooks::{
     MANAGED_HOOK_PROVIDERS_V1, ManagedHookFileV1, ManagedHookIntegrationV1,
     managed_hook_integration_required_v1, managed_hook_integration_v1,
-    managed_hook_launcher_required_v1,
+    managed_hook_launcher_required_v1, managed_launch_selections_v1,
 };
 pub use plugin_apply_compensation::{
     PluginApplyCompensationLinkV2, PluginApplyCompensationPlanErrorV2,
@@ -427,6 +429,7 @@ pub use workflow::{
     DispatchIdV1, HeldMessagesSenderV1, HeldMessagesV1, MAX_WORKFLOW_HANDOFF_BYTES_V1, RunIdV1,
     TaskIdV1, WorkflowAgentPromptDeliveryEvidenceV1, WorkflowControllerPromptDeliveryEvidenceV1,
     WorkflowCoordinatorBindingV1, WorkflowDispatchStateV1, WorkflowEffectiveLaunchRepairRequestV1,
+    WorkflowLimitMenuDismissFutureV1, WorkflowLimitMenuDismissOutcomeV1,
     WorkflowPromptActivityFailureV1, WorkflowPromptActivityFutureV1,
     WorkflowPromptActivityObservationRequestV1, WorkflowPromptActivityObserver,
     WorkflowPromptActivityReceiptV1, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,

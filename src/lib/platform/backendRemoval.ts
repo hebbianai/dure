@@ -5,17 +5,21 @@
 // finished, the backend is set up or kept, or the person puts it away.
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import {
+	scheduleDraft,
+	scheduleErrorMessage,
+} from "@/lib/automations/scheduleContract";
 import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
 import {
 	type BackendRemovalOutcome,
 	type BackendRemovalPlan,
-	type BackendRemovalPlanRead,
 	type BackendRemovalStage,
 	type BackendRemovalStays,
 	type RemovalLoss,
 	readDureBackendRemovalPlan,
 	removeDureBackend,
 } from "@/lib/ipc/dureBackendRemoval";
+import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { useBackendActionStore } from "@/lib/platform/backendActions";
 import {
@@ -226,6 +230,9 @@ interface BackendRemovalState {
 	/** What the CLI said when this computer couldn't forget a profile, by its
 	 * ID, until the next try. */
 	readonly notForgotten: Readonly<Record<string, string>>;
+	/** Why schedules that a removal paused couldn't be turned on again when it
+	 * was given up, by profile ID, until the next try. */
+	readonly stillPaused: Readonly<Record<string, string>>;
 }
 
 type HalfwayRun = Extract<BackendRemovalRun, { phase: "stopped" | "kept" }>;
@@ -244,7 +251,12 @@ const halfwayOf = (runs: unknown) =>
 
 export const useBackendRemovalStore = create<BackendRemovalState>()(
 	persist(
-		(): BackendRemovalState => ({ runs: {}, notBegun: {}, notForgotten: {} }),
+		(): BackendRemovalState => ({
+			runs: {},
+			notBegun: {},
+			notForgotten: {},
+			stillPaused: {},
+		}),
 		{
 			name: "dure-backend-removals",
 			version: 1,
@@ -369,6 +381,7 @@ useBackendActionStore.subscribe(({ runs }, previous) => {
  * nothing: another one begins. */
 export function forgetNotBegunRemoval(profileId: string): void {
 	put("notBegun", profileId, null);
+	put("stillPaused", profileId, null);
 }
 
 /** Puts away what the backend of profile `profileId` still lacks after a
@@ -379,16 +392,24 @@ export function dismissKeptBackendNote(profileId: string): void {
 
 /** What Settings → Backends needs to remove a backend. */
 export interface BackendRemoval {
-	readonly readPlan: (profileId: string) => Promise<BackendRemovalPlanRead>;
+	readonly readPlan: typeof readDureBackendRemovalPlan;
 	/** Carries `plan` out on the backend of profile `profileId`, which serves
-	 * the registered Host `hostId`, if any. */
+	 * the registered Host `hostId`, if any. When that changes nothing, the
+	 * schedules `paused` for it are turned on again. */
 	readonly remove: (
 		subject: {
 			readonly profileId: string;
 			readonly hostId: string | undefined;
 		},
 		plan: BackendRemovalPlan,
+		paused?: readonly string[],
 	) => void;
+	/** Turns the schedules `ids`, which a removal paused, on again: the person
+	 * gave it up. */
+	readonly resumeSchedules: (
+		profileId: string,
+		ids: readonly string[],
+	) => Promise<void>;
 	/** Reads the server of a removal that may still finish by itself once more,
 	 * so that its run says whether it finished or stopped. */
 	readonly lookAgain: (profileId: string) => Promise<void>;
@@ -397,9 +418,51 @@ export interface BackendRemoval {
 	readonly forget: (profileId: string) => void;
 }
 
+async function resumeSchedules(
+	profileId: string,
+	ids: readonly string[],
+): Promise<void> {
+	if (ids.length === 0) return;
+	put("stillPaused", profileId, null);
+	let failure: string | null = null;
+	try {
+		const client = createScheduleClient({ profileId });
+		const { authority, schedules, complete } = await client.list();
+		const listed = new Map(schedules.map((each) => [each.scheduleId, each]));
+		for (const id of ids) {
+			const schedule = listed.get(id);
+			if (!schedule) {
+				// One that is gone needs nothing; a cut list can't say so.
+				if (!complete) failure ??= id;
+				continue;
+			}
+			if (schedule.enabled) continue;
+			try {
+				await client.put(
+					{
+						...scheduleDraft(schedule),
+						enabled: true,
+						schemaVersion: 1,
+						scheduleId: id,
+						expectedRevision: schedule.revision,
+						idempotencyKey: `schedule-put-${crypto.randomUUID()}`,
+					},
+					authority,
+				);
+			} catch (error) {
+				failure ??= `${schedule.name}: ${scheduleErrorMessage(error)}`;
+			}
+		}
+	} catch (error) {
+		failure = scheduleErrorMessage(error);
+	}
+	if (failure !== null) put("stillPaused", profileId, failure);
+}
+
 async function remove(
 	{ profileId, hostId }: Parameters<BackendRemoval["remove"]>[0],
 	plan: BackendRemovalPlan,
+	paused: readonly string[] = [],
 ): Promise<void> {
 	const before = runOf(profileId);
 	if (plan.token === null || before?.phase === "running") return;
@@ -462,6 +525,7 @@ async function remove(
 			why: notBegunWhy(outcome.code, outcome.reason),
 			detail: outcome.message,
 		});
+		void resumeSchedules(profileId, paused);
 	}
 	recheckBackends();
 }
@@ -528,7 +592,8 @@ async function forget(profileId: string): Promise<void> {
 
 export const backendRemoval: BackendRemoval = {
 	readPlan: readDureBackendRemovalPlan,
-	remove: (subject, plan) => void remove(subject, plan),
+	remove: (subject, plan, paused) => void remove(subject, plan, paused),
+	resumeSchedules,
 	lookAgain,
 	forget: (profileId) => void forget(profileId),
 };

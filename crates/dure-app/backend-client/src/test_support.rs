@@ -1,5 +1,9 @@
 //! Fixture writers shared by this crate's tests and the desktop app's
 //! transport tests.
+#[cfg(target_os = "linux")]
+#[path = "../tests/support/sshd.rs"]
+pub mod sshd;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -14,6 +18,30 @@ use crate::{
     ProtocolRange, ProtocolVersion, SSH_GATEWAY_CAPABILITY, SelectedProfile, SshReferences, now_ms,
     ssh_references,
 };
+
+/// A private SSH server that runs this build's gateway with the arguments
+/// the client sent. To lose a receipt, let the backend answer one request
+/// and close the stream without forwarding that frame to the client.
+#[cfg(target_os = "linux")]
+pub fn remote_machine(lab: &Path, program: &str, lose_reply: bool) -> sshd::Machine {
+    sshd::keygen(&lab.join("client_key"));
+    std::fs::copy(lab.join("client_key.pub"), lab.join("authorized_keys")).unwrap();
+    let gateway = lab.join("gateway");
+    let command = if lose_reply {
+        format!("head -n 1 | '{program}' \"$@\" | head -n 1 > /dev/null")
+    } else {
+        format!("exec '{program}' \"$@\"")
+    };
+    write_fixture_executable(
+        &gateway,
+        format!("#!/bin/sh\nset -f\nset -- $SSH_ORIGINAL_COMMAND\nshift\n{command}\n"),
+    );
+    sshd::Machine::start(
+        lab,
+        "remote",
+        &format!("ForceCommand {}\n", gateway.display()),
+    )
+}
 
 /// Writes `source` as a new owner-only file, executable when asked. On Windows
 /// a file's name says whether it can run, so none is asked for there.
@@ -290,6 +318,7 @@ pub fn exact_peers() -> bool {
         }
         result == 0
     }
+    // Windows doesn't ask a pipe for its exact process yet (`peer::exact_peer`).
     #[cfg(not(target_os = "linux"))]
-    true
+    !cfg!(windows)
 }

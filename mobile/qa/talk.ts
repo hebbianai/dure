@@ -117,13 +117,14 @@ const places: Record<string, string> = {
 	"choice-server": "build-01",
 	receipts: "Work computer",
 	delivery: "Laptop",
+	"limit-menu": "Laptop",
 	unconfirmed: "Laptop",
 	"secret-long": "design-studio-mac-mini-second-floor",
 	"secret-widest": "design-studio-mac-mini-second-floor-meeting-room-by-the-window",
 };
 const paired = ["secret-open", "secret-refused", "secret-unknown", "secret-held", "secret-sent", "secret-until", "secret-expired", "secret-stopped"].includes(scene);
 const computer = paired ? "Work computer" : places[scene] ?? "MacBook Pro";
-const waiting = scene === "waiting" || scene === "waiting-two";
+const waiting = scene === "waiting" || scene === "waiting-two" || scene === "limit-menu";
 const agentName = scene === "waiting-two" ? "login-session-renewal-integration-tests" : scene === "receipts" ? "phone-layout" : "login-fix";
 const ahead = scene === "working" && query.has("ahead");
 const now = Date.now() - (ahead ? 10 * MINUTE : 0);
@@ -263,6 +264,10 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		agent(12, "A second window can now use the same session."),
 		me(ahead ? 0 : 10, "Please run the tests for both windows."),
 	],
+	"heavy-turn": () => [
+		me(8, "Please run the workspace tests."),
+		agent(6, "Starting the test suite now."),
+	],
 	...ASKED,
 	waiting: () => [held(2, "Can you check why the login test fails on main?")],
 	"waiting-two": () => [
@@ -281,6 +286,12 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		agent(4, "I am checking the build."),
 		said("me", 1, "Please check the phone layout too.", {
 			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
+		}),
+	],
+	"limit-menu": () => [
+		agent(6, "Hit the usage limit while checking the build."),
+		said("me", 1, "Please finish the checks once the limit resets.", {
+			notDelivered: [{ agent: "agent", limit: "delivery.limit_menu", untilMs: now + 90 * MINUTE }],
 		}),
 	],
 	missed: () => [
@@ -633,6 +644,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	...(scene === "asks-options" ? { question_answer: true } : {}),
 	presentation: {
 		displayState: displayState as never,
+		...(failedTurn && { turnFailure: { reason: failedTurn.reason, error: failedTurn.error } }),
 		...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" ? { atLimit: true as const } : {}),
 		activityAt: now - 2 * MINUTE,
 		projectName: "dure",
@@ -722,7 +734,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer || modelWait || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || scene === "asks-failed-signin" || modelOffer || modelWait || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
 				modelOffer: createModelOfferPresses({
 					apply: async () => ({ applied: true, code: null }),
 					hubs: () => listing().hubs,
@@ -782,7 +794,9 @@ if (failedTurn) {
 // `&works` has its agent work now, as home's row for it says.
 view.agentWorks(scene === "working"
 	? { turnClock: turnClock(now), workingSinceMs: ahead ? now : now - 10 * MINUTE, programReport: query.has("report") ? "Running tests" : undefined }
-	: query.has("works"));
+	: scene === "heavy-turn"
+		? { turnClock: turnClock(now), heavyTurnWait: { program: "cargo", ahead: 1, sinceMs: now - 2 * MINUTE } }
+		: query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: agentName, machine: `dure · ${computer}` },

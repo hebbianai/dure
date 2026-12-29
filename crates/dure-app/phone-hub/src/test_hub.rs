@@ -105,7 +105,22 @@ impl TestHub {
             )
             .redeeming(Arc::clone(&codes)),
         );
-        let relay = dure_relay::OnLoopback::serve(dure_relay::Relay::new()).unwrap();
+        // A real relay counts how often one address dials one computer
+        // (`dure_relay::DIAL_RATE`), which the relay's own tests check. A test
+        // here may dial through it more than that burst within a second, as
+        // the permission test does with every request it tries three ways, and
+        // would then pass only where the burst has time to refill. So this one
+        // lets every dial through.
+        let relay = dure_relay::OnLoopback::serve(dure_relay::Relay::with_limits(
+            dure_relay::RelayLimits {
+                dial_rate: dure_relay::DialRate {
+                    every: Duration::ZERO,
+                    ..dure_relay::DIAL_RATE
+                },
+                ..dure_relay::RelayLimits::default()
+            },
+        ))
+        .unwrap();
         let link = Arc::new(RelayLink::default());
         relay_dial::start_with_gateway(
             &link,

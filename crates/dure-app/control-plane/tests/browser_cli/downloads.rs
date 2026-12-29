@@ -1,11 +1,12 @@
 use super::{backend, cli, envelope};
+use dure_backend_client::local_stream::LocalStream;
 use dure_control_plane::ControlPlaneEndpoint;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, UnixStream},
+    net::TcpListener,
     sync::Mutex,
     task::JoinSet,
     time::{Duration, sleep, timeout},
@@ -135,7 +136,7 @@ pub(super) async fn exercise(
         let identity=current["result"]["pages"].as_array().and_then(|pages|pages.iter().find(|entry|entry["page"]["page_id"]==page)).ok_or("download page gone")?["page"].clone();
         let body=json!({"kind":"action","caller":"agent-proof","authority":{"lease":control["controller"],"page":identity,"operation_id":"download-lost-proof","command_sequence":control["next_command_sequence"]},"action":{"kind":"download","target":{"kind":"css","selector":"#slow"},"timeout_ms":5000}});
         let request=envelope(endpoint,"browser.resource",body.clone());
-        let mut socket=UnixStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
+        let mut socket=LocalStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
         socket.write_all(format!("{request}\n").as_bytes()).await.map_err(|error|error.to_string())?;
         drop(socket);
         let receipt=timeout(Duration::from_secs(10),async {

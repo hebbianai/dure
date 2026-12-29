@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./option-value.mjs";
 import { homedir } from "node:os";
 import { hostSignInLines } from "./accounts-by-hand.mjs";
 import { listAccountAgents, readAccountSessions } from "./accounts-list-agents.mjs";
@@ -69,9 +70,12 @@ latest turn when known. --running keeps only agents with a confirmed live
 session. The text counts any agents left out because their state is unknown.
 The list covers the selected backend's Host. Agents in a provider's cloud
 or on another Host remain unknown without a confirmed session.
-In --json, each entry in agents keeps agentId and name and adds running
-(true, false or null if unknown), latestTurnAtMs, latestTurnAgeMs and model.
-Unknown times and models are null.
+In --json, each entry in agents keeps agentId and name, adds running
+(true, false or null if unknown), latestTurnAtMs, latestTurnAgeMs and model,
+and adds supersededBy with the current agent's name and ID when another live
+agent continues an earlier run's conversation (a superseded record is marked
+not running and omits the current holder's latest turn). Unknown times and
+models are null.
 
 usage counts calls and tokens in Claude and Codex logs on this backend for
 the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest
@@ -289,7 +293,7 @@ export function parseAccountsCommand(args) {
     }
     if (!allowed.includes(flag) || Object.hasOwn(options, flag)) throw new Error(ACCOUNTS_HELP);
     options[flag] = flag === "--running" ? true : rest[++index];
-    if (options[flag] === undefined) throw new Error(ACCOUNTS_HELP);
+    if (options[flag] === undefined) throw new Error(missingOptionValue(flag, flag === "--account" ? "an account ID" : undefined));
   }
   return { action, providerId, ...fields(providerId, options), backend: options["--backend"], json };
 }

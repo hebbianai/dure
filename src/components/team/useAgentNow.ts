@@ -142,6 +142,7 @@ export function useAppAgentNow(
 	// (#4529), and lists the wait only while that failure is the latest.
 	const cutOff = error ?? (agent?.interactionProfile && recovery.fault ? {} : undefined);
 	const restsAfterFailure = useAgentAttention((facts) => (id === undefined ? undefined : facts.restingAfterFailure[id]));
+	const heavyTurnWait = useAgentAttention((facts) => (id === undefined ? undefined : facts.heavyTurnWaits[id]));
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
@@ -153,6 +154,7 @@ export function useAppAgentNow(
 		restsAfterFailure,
 		error: cutOff,
 		recovery,
+		heavyTurnWait,
 	});
 }
 

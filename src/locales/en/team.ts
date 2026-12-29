@@ -516,4 +516,6 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notDelivered.unconfirmed": "{agent} may not have received this. You can send it again.",
 	"team.notDelivered.compacting": "{agent} reads it once it has compacted.",
 	"team.notDelivered.waiting": "{agent} hasn't taken this yet.",
+	"team.notDelivered.limitMenu": "Waits until Antigravity's limit menu is closed",
+	"team.notDelivered.limitMenuWithReset": "Waits until Antigravity's limit menu is closed (the limit resets at {time})",
 };

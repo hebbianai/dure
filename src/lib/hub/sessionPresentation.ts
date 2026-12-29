@@ -1,4 +1,6 @@
+import type { TurnFailureRecord } from "@/lib/agents/chat/turnFailureRecord";
 import type { AgentNow } from "@/lib/work/agentNow";
+import type { HeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
@@ -32,6 +34,7 @@ export interface WorkingTurn {
 	readonly compactingSinceMs?: number;
 	readonly progressUnconfirmed?: true;
 	readonly programReport?: string;
+	readonly heavyTurnWait?: HeavyTurnWait;
 }
 
 /** Desktop-owned row presentation carried by the live catalog, never the
@@ -92,6 +95,8 @@ export interface SessionPresentation
 	 * with the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** Only beside a failed turn. An older computer leaves this out. */
+	readonly turnFailure?: TurnFailureRecord;
 	/** Beside a wait to go on by itself after a passing fault (#4529), and why
 	 * the turn was cut off, where that is known. Without `continuesAtMs` it
 	 * waits for the provider to answer. A word on the wire; absent otherwise
@@ -161,6 +166,10 @@ export interface SessionPresentation
 	 * move it. Known only where `agentSettings` lists `recovery_pinned`;
 	 * absent means recovery may move it. */
 	readonly recoveryPinned?: true;
+	/** Dure follows this agent's pull request for failed checks and review
+	 * feedback (#3272). Known only where `agentSettings` lists
+	 * `follow_pull_request`; absent means not following. */
+	readonly followPullRequest?: true;
 	/** The Agent reads connecting because its backend's recovery is moving
 	 * its expired sign-in to another account, as the desktop's attention
 	 * watcher resolved it. The phone's rows say so with the shared row rule.
@@ -243,12 +252,14 @@ type PresentationRow = SpacesFacetSource & {
 	readonly removable?: boolean;
 };
 
-/** Whether the phone may change each kind on the row's Agent: only where
- * this desktop knows its value, since the phone's item shows that value. */
+/** Whether the phone may change each kind on the row's Agent through this
+ * desktop screen. `follow_pull_request` is offered by the agent's backend phone
+ * hub directly (`agent_follow_pr.rs`). */
 const OFFERED_SETTINGS: {
 	readonly [Kind in HubAgentSettingKind]: (row: PresentationRow) => boolean;
 } = {
 	recovery_pinned: (row) => row.recoveryPinned !== undefined,
+	follow_pull_request: () => false,
 	notifications_muted: () => true,
 };
 
@@ -260,15 +271,27 @@ export function sessionPresentation(
 	// Claude's own limit dialog travels as a turn the limit stopped, which a
 	// phone already out reads too, and not as a dialog (#4708). A failed turn
 	// with a reset is at its limit too, whatever its Host said of it (#4724).
+	const stop = row.now?.kind === "waits" && (row.displayState === "error" || row.displayState === "limit")
+		? row.now.stop : undefined;
+	const cause = stop?.cause;
 	const atLimitDialog = row.limitResetsAtMs !== undefined && row.hostWait?.reason === "terminal_dialog";
 	const atLimit = atLimitDialog || (row.limitResetsAtMs !== undefined && row.displayState === "error");
 	return {
 		pinned: row.pinned,
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
+		...(stop?.reason && { turnFailure: {
+			reason: stop.reason,
+			...(cause?.error && { error: cause.error }),
+			...(cause?.status != null && { status: cause.status }),
+			...(cause?.requiredRuntimeVersion && { requiredRuntimeVersion: cause.requiredRuntimeVersion }),
+		} }),
 		...catalogDisplayState(atLimit ? "limit" : row.displayState),
 		...(row.now?.kind === "responding" && row.now.compactingSinceMs !== undefined && {
 			compactingSinceMs: row.now.compactingSinceMs,
+		}),
+		...(row.now?.kind === "responding" && row.now.heavyTurnWait !== undefined && {
+			heavyTurnWait: row.now.heavyTurnWait,
 		}),
 		...(row.displayState === "working" && row.now?.kind === "responding" && {
 			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),

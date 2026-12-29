@@ -1,6 +1,8 @@
 // What the agent of a conversation is doing now, for the one line under its
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
+import { shallow } from "zustand/shallow";
+import type { ReportedTurnFailure } from "@/lib/agents/chat/turnFailureRecord";
 import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentDisplayState,
@@ -26,6 +28,7 @@ import {
 	type StructuredAgentRuntimeTiers,
 } from "@/lib/agents/structuredAgentRuntime";
 import { workedForIn } from "@/lib/ui/compactDuration";
+import type { HeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import type { Agent } from "@/types";
 
 /** The error that an agent's Host, or a Chat's backend, reports of it. */
@@ -61,6 +64,7 @@ export type AgentNow =
 			reported?: string;
 			sinceMs?: number;
 			compactingSinceMs?: number;
+			heavyTurnWait?: HeavyTurnWait;
 			unconfirmed?: true;
 			switchingAccount?: true;
 	  }
@@ -100,6 +104,8 @@ export interface AgentNowFacts {
 	error?: AgentReportedError;
 	/** What its backend's recovery last reported for it. */
 	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "fault" | "limitResetsAtMs" | "switchingAccount">;
+	/** Privacy-safe heavy-command turn wait (`dure turn`, #4860). */
+	heavyTurnWait?: HeavyTurnWait;
 }
 
 /** The error reported by one backend chat activity reading. */
@@ -150,6 +156,24 @@ export function unlistedChatAgentNow(
 	});
 }
 
+/** Only the facts a catalog row can show. Repeated backend snapshots
+ * must not rebuild the entire layout when those facts stayed the same. */
+export function createReportedFailures() {
+	let previous = new Map<string, ReportedTurnFailure>();
+	return (agents: readonly Agent[], state: Parameters<typeof reportedError>[1]) => {
+		const next = new Map<string, ReportedTurnFailure>();
+		for (const agent of agents) {
+			const failure = reportedError(agent, state);
+			if (!failure?.reason) continue;
+			const { reason, cause } = failure;
+			const was = previous.get(agent.id);
+			next.set(agent.id, was?.reason === reason && shallow(was.cause, cause) ? was : { reason, cause });
+		}
+		if (!shallow(previous, next)) previous = next;
+		return previous;
+	};
+}
+
 /** Since when a working agent works: the person's message it has yet to
  * answer, so their wait never starts over; once it wrote back and works on,
  * when this window saw its Host start the turn that runs. Only a turn its
@@ -196,7 +220,7 @@ export function agentNow(
 	display: AgentDisplayState,
 	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
-	const { runtime, observed, error } = facts;
+	const { runtime, observed, error, heavyTurnWait } = facts;
 	const compactingSinceMs = facts.chatCompactingSinceMs ?? hostCompactingSince(runtime, observed);
 	// A manual /compact can run at the prompt without opening a turn.
 	if (display === "waiting" && compactingSinceMs !== undefined) {
@@ -217,9 +241,14 @@ export function agentNow(
 			kind: "responding",
 			display,
 			...(display === "working" && compactingSinceMs !== undefined && { compactingSinceMs }),
+			...(display === "working" &&
+				compactingSinceMs === undefined &&
+				heavyTurnWait !== undefined && { heavyTurnWait }),
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
-			...(unconfirmed && compactingSinceMs === undefined ? { unconfirmed: true } : {}),
+			...(unconfirmed && compactingSinceMs === undefined && heavyTurnWait === undefined
+				? { unconfirmed: true }
+				: {}),
 			...(display === "connecting" && recovery.switchingAccount ? { switchingAccount: true } : {}),
 		};
 	}
@@ -241,6 +270,14 @@ export function agentNow(
 	// since is over.
 	if (display === "waiting" && error && recovery.continuesAtMs !== undefined) {
 		return { kind: "continues", atMs: recovery.continuesAtMs, ...(recovery.fault ? { fault: recovery.fault } : {}) };
+	}
+	if (
+		display === "waiting" &&
+		heavyTurnWait !== undefined &&
+		recovery.continuesAtMs === undefined &&
+		recovery.fault === undefined
+	) {
+		return { kind: "responding", display: "working", heavyTurnWait };
 	}
 	if (display === "exited" || display === "unknown") {
 		const { restingSinceMs, restsAfterFailure } = facts;

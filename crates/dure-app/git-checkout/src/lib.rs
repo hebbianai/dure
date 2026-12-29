@@ -25,10 +25,12 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 
+pub mod auto_remove;
 mod background;
 mod build_output_reclaim;
 #[cfg(all(test, unix))]
 mod checkout_fixture;
+mod codeowners;
 mod disk_usage;
 mod disposable;
 mod review;
@@ -41,6 +43,7 @@ mod ignored_files;
 mod local_exclude;
 mod reclaim;
 mod storage;
+mod subfolder;
 mod worktree_link;
 pub use background::in_background;
 pub use build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaim_build_output};
@@ -58,12 +61,13 @@ pub use reclaim::{
     GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome,
     GitCheckoutReclaimScan, reclaim_checkout, scan_reclaimable_checkouts,
 };
-pub use review::clean_review_merge;
+pub use review::{changes_owned_file, clean_review_merge, review_paths};
 pub use storage::{
     GitCheckoutListing, GitCheckoutReclaimReason, GitCheckoutStorage, GitCheckoutStorageEntry,
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,
     inspect_checkout_storage, list_checkouts,
 };
+pub use subfolder::{same_checkout_directory, same_checkout_subfolder};
 pub use worktree_link::{
     linked_worktree_repository, main_checkout_of_worktree, project_folder_to_trust,
 };

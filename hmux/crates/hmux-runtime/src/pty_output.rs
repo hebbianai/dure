@@ -219,6 +219,7 @@ impl OutputPublication<'_> {
         }
         state.broadcast_ordered(FrameBody::OutputDelta(ingested.delta));
         // A republished agent state observes this delta, so it follows it.
+        let runtime_state_changed = ingested.agent_runtime_state.is_some();
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_ordered(FrameBody::AgentRuntimeState(runtime_state));
         }
@@ -232,7 +233,7 @@ impl OutputPublication<'_> {
                 .mark_output_dirty(output_sequence, observed_at);
         drop(publish_order);
         // A write waiting for the person's terminal looks again.
-        if ingested.program_records_changed {
+        if ingested.program_records_changed || runtime_state_changed {
             state.agent_prompt_admission.notify();
         }
         let viewport = if terminal_publication_failed {

@@ -2,7 +2,7 @@ use super::conformance_support::*;
 use super::*;
 use crate::acp_connection_driver::PROMPT_STATUS_METHOD;
 use crate::json_rpc_socket_client::JsonRpcSocketClient;
-use crate::timeline_bridge_test_support::turn_ends;
+use crate::timeline_bridge_test_support::{told_failure, turn_ends};
 use dure_app::*;
 use serde_json::json;
 use tokio::time::{Duration, timeout};
@@ -163,6 +163,16 @@ async fn after_the_reconnect(
     let page = page(service, &binding).await;
     assert_eq!(turn_ends(&page).last().unwrap(), "TurnCanceled");
     release(root, "three");
+    // agy answers this turn as ended and says the failure in its last message.
+    let refused = end_turn(manager, service, &binding, "DURE_QA_REFUSED", None).await;
+    let end = turn_ends(&refused).pop().unwrap();
+    assert_eq!(end, "TurnFailed provider_error");
+    assert!(told_failure(&refused).is_some());
+    let words = "The fixture model refuses this key.";
+    let shown = refused.rows.iter().any(|row| {
+        matches!(&row.item.body, AgentTimelineItemBodyV1::Error { message, .. } if message.contains(words))
+    });
+    assert!(shown, "agy's words: {:?}", refused.rows);
     manager.stop_binding(&binding, false).await.unwrap();
 }
 

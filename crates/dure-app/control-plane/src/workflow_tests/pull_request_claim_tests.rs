@@ -191,6 +191,7 @@ impl Fixture {
         self.observer
             .wake(
                 &PassIo {
+                    reviews: Some(&self.state),
                     store: self.state.store.as_ref(),
                     forge: &self.forge,
                     observations: self.state.pull_requests.observations(),
@@ -947,5 +948,150 @@ async fn a_claim_takes_over_a_removed_runs_branch_without_losing_the_run_history
             dure_app::PullRequestSourceV1::Claim
         );
         f.observer = PullRequestObserver::default();
+    }
+}
+
+#[tokio::test]
+async fn follow_statuses_offer_active_claimed_branches_and_drop_taken_ones() {
+    let f = Fixture::new().await;
+    f.second_agent("second-session").await;
+    let first = AgentIdV1::new("coordinator-1").unwrap();
+    let now = crate::now_ms().unwrap();
+
+    assert!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    f.put(f.claim("topic"), now).await;
+    assert_eq!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap(),
+        std::collections::HashMap::from([("coordinator-1".into(), false)])
+    );
+    follow::set_follow(&f.state, &first, true).await.unwrap();
+    assert_eq!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap(),
+        std::collections::HashMap::from([("coordinator-1".into(), true)])
+    );
+
+    let mut second_claim = f.claim("topic");
+    second_claim["holder"] = json!("second-session");
+    second_claim["sessionId"] = json!("second-session");
+    f.put(second_claim, now + 1).await;
+    assert_eq!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap(),
+        std::collections::HashMap::from(
+            [("coordinator-1".into(), true), ("second".into(), false),]
+        )
+    );
+
+    follow::set_follow(&f.state, &first, false).await.unwrap();
+    assert_eq!(
+        follow::statuses(&f.state, &["coordinator-1", "second"])
+            .await
+            .unwrap(),
+        std::collections::HashMap::from([("second".into(), false)])
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn pr_review_a_claim_without_a_run_uses_its_workspace_for_manual_and_automatic_review() {
+    use crate::pull_requests::review::REVIEW;
+    use dure_app_sqlite::pr_review::ProjectReader;
+    use dure_source_control::forge::HeadRevision;
+    for automatic in [false, true] {
+        let mut f = Fixture::new().await;
+        sqlx::query("DELETE FROM agent_spawn_receipts WHERE operation_id='run-coordinator-1'")
+            .execute(&f.db)
+            .await
+            .unwrap();
+        let agent = AgentIdV1::new("coordinator-1").unwrap();
+        let workspace = f
+            .state
+            .store
+            .agent(&agent)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        let project = f
+            .state
+            .store
+            .workspace(&workspace)
+            .await
+            .unwrap()
+            .unwrap()
+            .project_id;
+        let reader = super::known_agent(&f.state, "finch", "reader-project").await;
+        f.state.phone_hub.secrets.test().roots.insert(
+            reader.as_str().into(),
+            hmux_client::ProcessDescriptor {
+                process_id: 20,
+                start_marker: "start".into(),
+            },
+        );
+        if automatic {
+            f.state
+                .store
+                .set_project_reader(
+                    project.as_str(),
+                    Some(&ProjectReader {
+                        id: reader.clone(),
+                        name: "finch".into(),
+                        backend: None,
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        let head = "a".repeat(40);
+        let revision = HeadRevision {
+            head_ref_oid: head.clone(),
+            base_ref_name: "main".into(),
+            base_ref_oid: "b".repeat(40),
+            is_draft: false,
+        };
+        let mut pr = checked("SUCCESS", &head);
+        pr.revision = Some(revision.clone());
+        f.put(f.claim("agent/untrusted"), T0 + 70 * MINUTE).await;
+        f.forge.show("agent/untrusted", pr);
+        assert_eq!(f.wake(T0 + 71 * MINUTE).await, ["agent/untrusted"]);
+        let history = f
+            .state
+            .store
+            .pull_request_events_of_agent(&agent)
+            .await
+            .unwrap();
+        let opening = &history[0].event.event_id;
+        assert!(opening.starts_with("claim:"));
+        if !automatic {
+            let show =
+                crate::pull_requests::tests::review_forge(Arc::get_mut(&mut f.state).unwrap());
+            show("OPEN", revision);
+            let mut wire = orchestration_backend_request(&f.state, "manual", "", Value::Null);
+            wire.operation = REVIEW.into();
+            wire.expected.required_capabilities = vec!["agent_runtime.pr_review.v1".into()];
+            wire.body = json!({"schemaVersion":1,"agentId":agent,"readerId":reader,"number":12});
+            let reply = crate::dispatch(&f.state, &wire).await.unwrap();
+            assert_eq!(reply["state"], "waiting", "{reply}");
+        }
+        let q = f
+            .state
+            .store
+            .review_at(opening, &head)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(q.reader, reader);
+        assert_eq!(q.details.project.is_some(), automatic);
     }
 }

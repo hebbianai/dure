@@ -52,7 +52,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { useFindWorkConversation, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { useWorkFirstBox, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -94,7 +94,6 @@ import { conversationKey, conversationOf, type TeamListedConversation, type Team
 import { timelineRows } from "@/lib/team/timelineRows";
 import { directConversationActions } from "@/lib/work/directConversationSource";
 import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
-import { workRowBox } from "@/lib/work/workRowBox";
 import { useWorkSideStore, type WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
@@ -128,14 +127,11 @@ function FindConversation({ row, agent: listed, name }: {
 	agent: NonNullable<WorkRow["agent"]>;
 	name: string;
 }) {
-	const agent = listed.app;
-	const { runtime } = useNativeAgentResponseState(agent);
-	const finding = useFindWorkConversation(listed.profile, listed.id);
+	const { finding, box, terminal } = useWorkFirstBox(listed);
 	if (finding) return <WorkConversationWait profile={listed.profile} onAgain={finding} />;
-	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
-		return <AgentWork row={row} agent={agent} name={name} />;
-	}
-	return <ConversationArea row={row} name={name} />;
+	return box === "agentWork"
+		? <AgentWork row={row} agent={listed.app} name={name} />
+		: <ConversationArea row={row} name={name} writeInTerminal={terminal} />;
 }
 
 /** Mounted per Agent so a continuation noticed after this row opened moves
@@ -146,7 +142,7 @@ function WorkConversationFollow({ agent }: { agent: Agent }) {
 }
 
 /** The agent's conversation or first draft, and its work beside it. */
-function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
+function ConversationArea({ row, name, writeInTerminal }: { row: WorkRow; name: string; writeInTerminal?: boolean }) {
 	const agent = row.agent?.app;
 	const { currentRoute: attentionRoute, routeFor: attentionRouteFor, dialog, ended, now } =
 		useWorkAttentionRouting(agent);
@@ -331,6 +327,8 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 						reviewAction={review.action}
 						name={name}
 						now={now}
+						writeInTerminal={writeInTerminal}
+						onTerminalSent={terminalShown ? undefined : () => requestInSide({ kind: "terminal", quiet: true })}
 						fileContext={fileContext}
 					/>
 				)}
@@ -842,58 +840,59 @@ function DirectTimeline({
 					extra={steps}
 				/>
 			)}
-			{/* What the agent asks, answered here, in place of the line that names its wait. */}
-			<WorkAgentAsks
-				agent={asking} title={name} onOpenTerminal={onOpenTerminal}
-				unlisted={!row.agent?.app && liveRecipient ? { profile, agentId: liveRecipient } : undefined}
-				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} profile={profile} departed={!liveRecipient} />} />}
-			/>
-			{startedHere && (
-				<WorkStartedBanner
-					started={started}
-					name={name}
-					agent={row.agent?.app}
-					notice={notice || undefined}
+			<KeptClear className="flex flex-col">
+				{/* Requests and failures stand below the list, with the composer. */}
+				<WorkAgentAsks
+					agent={asking} title={name} onOpenTerminal={onOpenTerminal}
+					unlisted={!row.agent?.app && liveRecipient ? { profile, agentId: liveRecipient } : undefined}
+					line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} profile={profile} departed={!liveRecipient} />} />}
 				/>
-			)}
-			{startedIt && offerStands(started, messages, snapshot.viewer) && <WorkCloudOffer key={started.requestId} started={started} />}
-			{/* The box comes with the conversation: one that is not read has none,
-			    as one its workspace has yet to list. What was read stays while
-			    its backend is away, and says so over the box. */}
-			{messages !== undefined && (
-				<KeptClear className="flex flex-col">
-					<WorkConversationAway profile={profile} onAgain={readAgain} />
-					{reviewAction}
-					{!failedStart && row.agent && (
-						<div className="px-2 @2xl/chat:px-3">
-							<WorkAgentLoad key={row.key} profile={profile} agent={row.agent.app} />
-						</div>
-					)}
-					{/* Its start ended with the person's answer: no message reaches it. */}
-					{!failedStart?.folderDeclined && (
-						<>
-							<WorkFirstDraftLeftover profile={profile} agentId={recipient} name={name} fileContext={fileContext} />
-							<TeamComposer
-								key={String(key)}
-								conversation={key}
-								granted={granted}
-								extraControl={offer && recipient && (
-									<WorkGiveSecret
-										key={recipient}
-										prepare={() => offer(key, recipient)}
-										kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
-										refresh={() => void actions.refreshMessages?.(key)}
-									/>
-								)}
-								placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
-								focusRequested={focusRequested}
-								onFocusRequestHandled={focusHandled}
-								fileContext={fileContext}
-							/>
-						</>
-					)}
-				</KeptClear>
-			)}
+				{startedHere && (
+					<WorkStartedBanner
+						started={started}
+						name={name}
+						agent={row.agent?.app}
+						notice={notice || undefined}
+					/>
+				)}
+				{startedIt && offerStands(started, messages, snapshot.viewer) && <WorkCloudOffer key={started.requestId} started={started} />}
+				{/* Only a conversation already read has a box. What was read
+				    stays while its backend is away, and says so over the box. */}
+				{messages !== undefined && (
+					<>
+						<WorkConversationAway profile={profile} onAgain={readAgain} />
+						{reviewAction}
+						{!failedStart && row.agent && (
+							<div className="px-2 @2xl/chat:px-3">
+								<WorkAgentLoad key={row.key} profile={profile} agent={row.agent.app} />
+							</div>
+						)}
+						{/* Its start ended with the person's answer: no message reaches it. */}
+						{!failedStart?.folderDeclined && (
+							<>
+								<WorkFirstDraftLeftover profile={profile} agentId={recipient} name={name} fileContext={fileContext} />
+								<TeamComposer
+									key={String(key)}
+									conversation={key}
+									granted={granted}
+									extraControl={offer && recipient && (
+										<WorkGiveSecret
+											key={recipient}
+											prepare={() => offer(key, recipient)}
+											kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
+											refresh={() => void actions.refreshMessages?.(key)}
+										/>
+									)}
+									placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+									focusRequested={focusRequested}
+									onFocusRequestHandled={focusHandled}
+									fileContext={fileContext}
+								/>
+							</>
+						)}
+					</>
+				)}
+			</KeptClear>
 		</FileDropArea>
 	);
 }

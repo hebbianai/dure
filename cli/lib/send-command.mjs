@@ -1,5 +1,6 @@
 import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
@@ -36,7 +37,9 @@ const MESSAGE_OPTIONS = {
   "--ignore-draft": 0, "--track": 0, "--from": 1, "--replaces": 1, "--backend": 1,
   "--json": 0, "--window-label": 1, "--idempotency-key": 1, "--help": 0, "-h": 0,
 };
-const SEND_OPTIONS = { ...MESSAGE_OPTIONS, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1, "--wait-for-room": 1 };
+export const SEND_OPTIONS = { ...MESSAGE_OPTIONS, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1, "--wait-for-room": 1 };
+export const SEND_INPUT_OPTIONS = { ...MESSAGE_OPTIONS, "--deadline-ms": 1 };
+export const CLIENT_STATUS = "--status";
 
 function extractSource(args) {
   const remaining = [];
@@ -154,7 +157,9 @@ const receiptName = (agent) => nameOrShortId(qualifiedAgentName(agent), agent.id
  * input carries no read signal, so its receipt names the tracked path when
  * `opts.trackable` says so. */
 export function formatDelivery(agent, input, opts) {
-  const diagnostic = input?.receipt?.kind === "durable_message" ? deferredWake(input.receipt.deliveries) : input?.diagnostic;
+  const diagnostic = input?.receipt?.kind === "durable_message"
+    ? deferredWake(input.receipt.deliveries, { limitResetsAtMs: input.limitResetsAtMs })
+    : input?.diagnostic;
   if (opts.json) {
     return `${JSON.stringify({
       apiVersion: "dure.send/v1", ok: !input.exitCode || (input.exitCode === 124 && input.firstPrompt?.state === "held"),
@@ -263,7 +268,7 @@ const printSendHelp = () => void process.stdout.write(SEND_HELP);
 export async function runSendCommand(args, dependencies) {
   let missing;
   try {
-    if (args[0] === "--to-client" && args[1] === "--status") return await runMessageStatus(args.slice(2), dependencies);
+    if (args[0] === "--to-client" && args[1] === CLIENT_STATUS) return await runMessageStatus(args.slice(2), dependencies);
     const asked = checkMessageArgs(args, {
       leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1, help: true,
     });
@@ -312,10 +317,14 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   }
   // The shared parser also consumes other commands' flags and their values.
   // Client routing is already removed. Exact Session lookup takes --deadline-ms before --.
-  const options = { ...MESSAGE_OPTIONS, "--deadline-ms": 1 };
+  const options = SEND_INPUT_OPTIONS;
   const { outcome, token } = classifyMessageArgs(args, { options, leadingPositionals, rejectUnknown: true });
   if (token === "--parent") throw misusedOption(PARENT_PLACEMENT);
   if (outcome === "unknown") throw misusedOption(unknownSendFlag(token, Object.keys(options), leadingPositionals > 0));
+  // Backend, workspace and idempotency key have specific delivery refusals below.
+  if (opts.missingValue === "--window-label" || opts.missingValue === "--deadline-ms") {
+    throw invalidSendArguments(missingOptionValue(opts.missingValue));
+  }
   return false;
 }
 

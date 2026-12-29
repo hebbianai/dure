@@ -2615,3 +2615,33 @@ CREATE INDEX IF NOT EXISTS pull_request_questions_pending ON pull_request_review
 -- step 118 -> 119 (oldest reader 53, oldest writer 53)
 ALTER TABLE work_claims ADD COLUMN proven_agent_id TEXT;
 ALTER TABLE work_claims ADD COLUMN proof_updated_at_ms INTEGER;
+
+-- step 119 -> 120 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS project_readers (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    reader TEXT NOT NULL,
+    name TEXT NOT NULL,
+    backend TEXT
+);
+
+-- step 120 -> 121 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_events ADD COLUMN start_folder TEXT;
+ALTER TABLE agent_runtime_transitions ADD COLUMN start_folder TEXT;
+
+-- step 121 -> 122 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_start_queue (
+    queue_id TEXT PRIMARY KEY NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= created_at_ms),
+    request_json TEXT NOT NULL,
+    wait_reason_json TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_start_queue_order_idx
+ON agent_start_queue (position, created_at_ms, queue_id);
+CREATE TABLE IF NOT EXISTS agent_start_queue_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    max_working INTEGER CHECK (max_working IS NULL OR (max_working >= 1 AND max_working <= 32)),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0)
+);

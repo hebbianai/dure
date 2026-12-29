@@ -61,6 +61,13 @@ impl PullRequestObservations {
         self.failures.claims.learned()
     }
 
+    #[cfg(test)]
+    pub(crate) fn learn_default_branch(&self, repository: &str, branch: &str) {
+        self.learned()
+            .default_branches
+            .insert(repository.to_owned(), branch.to_owned());
+    }
+
     /// Replace a repository's notice; `None` clears it. A notice with the
     /// same reason keeps the time it started.
     pub(super) fn set(&self, repository: &str, notice: Option<Notice>, now_ms: i64) {

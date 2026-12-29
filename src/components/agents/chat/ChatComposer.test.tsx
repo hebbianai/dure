@@ -7,6 +7,7 @@ import {
 	fireEvent,
 	render,
 	screen,
+	within,
 } from "@testing-library/react";
 import { type ComponentProps, useSyncExternalStore } from "react";
 import {
@@ -49,6 +50,7 @@ import {
 } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
+import { stubSmallPictureDrawing } from "@/test/smallPictureStub";
 import { pastedFile, pastedPicture, pastedPictureLater, webkitClipboard } from "@/test/webkitPaste";
 import { buttonDisabled } from "@/qa/buttonDisabled";
 
@@ -228,6 +230,40 @@ describe("ChatComposer attachments", () => {
 			screen.getByRole("button", { name: t("agents.chat.attachmentRemove") }),
 		);
 		expect(screen.queryByText("image.png")).toBeNull();
+	});
+
+	it("renders a small thumbnail for a pasted image and keeps non-image files as filename chips", async () => {
+		const stub = stubSmallPictureDrawing();
+		try {
+			const value = session("claude");
+			render(<ChatComposer session={value} disabled={false} />);
+			fireEvent.paste(screen.getByRole("textbox"), pastedPicture());
+			fireEvent.drop(screen.getByRole("textbox"), {
+				dataTransfer: {
+					types: ["Files"],
+					files: [pastedFile("notes.pdf", "application/pdf", [0x25, 0x50, 0x44, 0x46])],
+				},
+			});
+
+			const picture = await screen.findByRole("img", { name: "image.png" });
+			const pictureSlot = picture.closest('[data-slot="attachment-picture"]');
+			expect(pictureSlot).not.toBeNull();
+			expect(picture.getAttribute("title")).toBe("image.png");
+			expect(
+				document.querySelectorAll('[data-slot="attachment-chip"]'),
+			).toHaveLength(1);
+			expect(screen.getByText("notes.pdf")).toBeTruthy();
+
+			fireEvent.click(
+				within(pictureSlot as HTMLElement).getByRole("button", {
+					name: t("agents.chat.attachmentRemove"),
+				}),
+			);
+			expect(screen.queryByRole("img", { name: "image.png" })).toBeNull();
+			expect(screen.getByText("notes.pdf")).toBeTruthy();
+		} finally {
+			stub.restore();
+		}
 	});
 
 	it("refuses files where the conversation takes none", async () => {
