@@ -111,6 +111,45 @@ describe("one row above the composer", () => {
       hand_off: { name: "Sam", work: "Review the tests", workers } });
     expect(row.node.textContent).toContain(`Handed to Sam with ${words}: Review the tests`);
   });
+  const hand_off = { name: "Sam", work: "Review the tests", workers: 3 };
+  const lines = (node: Element) => [...node.querySelectorAll("p")].map((each) => each.textContent);
+  it("keeps the handed work in a paragraph of its own, at most three lines long", () => {
+    const row = make({ ...offer, hand_off });
+    expect(lines(row.node)).toEqual([
+      "Handed to Sam with 3 workers: Review the tests", expect.stringMatching(/^This agent /),
+    ]);
+    const css = readFileSync(join(__dirname, "agentLoadRow.css"), "utf8");
+    expect(css).toMatch(/\.agent-load-handed \{[^}]*-webkit-line-clamp: 3;/);
+  });
+  it.each([
+    ["alone", { can_handover: false, can_compact: false, hand_off }],
+    ["with an offer", { ...offer, hand_off }],
+  ] as const)("hides the handed work %s while the person types or a request is open", async (_, load) => {
+    onTestFinished(() => { delete document.documentElement.dataset.keyboard; });
+    const row = make(load);
+    const shown = lines(row.node);
+    document.documentElement.dataset.keyboard = "on";
+    await flush();
+    expect(row.node.hidden).toBe(true);
+    expect(lines(row.node)).toEqual([]);
+    delete document.documentElement.dataset.keyboard;
+    await flush();
+    expect(row.node.hidden).toBe(false);
+    expect(lines(row.node)).toEqual(shown);
+    row.blocked(true);
+    expect(row.node.hidden).toBe(true);
+    row.blocked(false);
+    expect(row.node.hidden).toBe(false);
+    expect(lines(row.node)).toEqual(shown);
+  });
+  it("leaves the handover's own progress in place while the handed work steps aside", () => {
+    const row = make({ ...status("writing"), hand_off });
+    const progress = lines(row.node)[1];
+    row.blocked(true);
+    expect(lines(row.node)).toEqual([progress]);
+    row.blocked(false);
+    expect(lines(row.node)).toEqual(["Handed to Sam with 3 workers: Review the tests", progress]);
+  });
   const buttons = () => [...document.querySelectorAll("button")];
   const tap = (name: string) => {
     const button = buttons().find((each) => each.textContent === name || each.getAttribute("aria-label") === name);
