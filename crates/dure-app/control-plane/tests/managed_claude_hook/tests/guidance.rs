@@ -23,7 +23,7 @@ fn git(directory: &Path, arguments: &[&str]) {
 /// A repository with one commit, a subdirectory and a linked worktree.
 fn repository() -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
-    let checkout = root.path().canonicalize().unwrap().join("checkout");
+    let checkout = dunce::canonicalize(root.path()).unwrap().join("checkout");
     std::fs::create_dir_all(checkout.join("src")).unwrap();
     git(&checkout, &["init", "-q"]);
     std::fs::write(checkout.join("src/file.txt"), "fixture").unwrap();
@@ -43,6 +43,16 @@ fn session_start(cwd: &Path) -> Vec<u8> {
         "cwd": cwd,
     }))
     .unwrap()
+}
+
+/// The checkout as Git names it, with `/` on Windows too.
+fn named(checkout: &Path) -> String {
+    let name = checkout.to_str().unwrap();
+    if cfg!(windows) {
+        name.replace('\\', "/")
+    } else {
+        name.into()
+    }
 }
 
 fn deadline() -> Instant {
@@ -66,7 +76,7 @@ async fn session_start_in_the_primary_checkout_receives_guidance() {
         .unwrap();
     let context = additional_context(&output);
     assert!(
-        context.contains(&format!("at {} (currently on main)", checkout.display())),
+        context.contains(&format!("at {} (currently on main)", named(&checkout))),
         "{context}"
     );
 }
@@ -81,7 +91,7 @@ async fn a_subdirectory_names_the_checkout_root() {
     )
     .await
     .unwrap();
-    assert!(additional_context(&output).contains(&format!("at {} (", checkout.display())));
+    assert!(additional_context(&output).contains(&format!("at {} (", named(&checkout))));
 }
 
 #[tokio::test]
@@ -129,7 +139,7 @@ async fn a_payload_without_cwd_uses_the_hook_directory() {
     let output = session_start_guidance(&body, &checkout, deadline())
         .await
         .unwrap();
-    assert!(additional_context(&output).contains(&format!("at {} (", checkout.display())));
+    assert!(additional_context(&output).contains(&format!("at {} (", named(&checkout))));
 }
 
 #[tokio::test]

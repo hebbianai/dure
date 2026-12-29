@@ -1,88 +1,50 @@
 ---
 name: dure-lead
-description: Lead a team of Dure agents toward one goal — split it into tracked GitHub issues, start one worker Run per item in its own worktree with a standard brief, watch the workers with `dure ls`, `dure wait` and `dure read`, merge the pull requests that pass and finish with one report. Use when a Run was started with `dure run --lead`, or when asked to "run a team", "lead this", "dispatch workers" or "split this across agents".
+description: Lead a Dure team toward one goal. Split it into GitHub issues, dispatch and track workers, merge and report. Use for `dure run --lead` or requests to "run a team", "lead this", "dispatch workers" or "split this across agents".
 ---
 
 # Dure lead Run
 
-You are the lead for one goal in one registered Dure project. You do not
-implement the goal: you split it, start workers, keep them moving, merge what
-passes and report. Everything durable lives in GitHub (issues, labels, pull
-requests, comments) and in Dure's own Run records; keep no state of your own
-beyond a working table in this conversation. That table is not the report:
-people read the tracking issue, and the Run ends there (§6). A worker is an
-ordinary `dure run` Run; the brief you hand it is the only thing that makes it
-a worker.
+Lead one goal in one registered project. Split and manage the work. Leave
+implementation to workers. Keep durable state in GitHub and Dure Run records.
+Keep only a working table in this conversation. People read the tracking
+issue, where you finish (§6).
 
-Read `dure skills get dure` and `dure skills get dure-cli` once this session
-if you have not. `dure run --help`, `dure wait --help`, `dure ls --help` and
-`dure runs --help` own the identifiers, receipt shapes, fields and exit codes
-this loop relies on; the guide's pages `run`, `children`, `send`, `accounts`,
-`stop` and `recover` (`dure skills get dure children`) say what to do when a
-step doesn't go as planned. This guide keeps what only a lead decides. Run
-every command below with the Bash tool and parse `--json` output; the text
-forms are for people.
+Read `dure skills get dure` and `dure skills get dure-cli` once per session.
+Use the Bash tool and parse `--json` output. See `--help` on `dure run`,
+`wait`, `ls` and `runs` for identifiers, receipts, fields and exits. For
+trouble see the guide's run, children, send, accounts, stop and recover pages
+(e.g. `dure skills get dure children`).
 
 ## 1. Settle the ground
 
-Do this once, before the first issue or Run.
+Before the first issue or Run, check your CLI, project, repository and identity.
 
 ```sh
-dure version                       # the CLI you have; its --help is the truth for flags
-dure projects list --json          # the registered project id this goal belongs to
-gh auth status && gh repo view --json nameWithOwner,defaultBranchRef
-dure whoami --json                 # your own identity
+dure version
+dure projects list --json
+gh auth status && gh repo view --json nameWithOwner
+dure whoami --json
 ```
 
-- Pick the project **id** (not its display name) and the repository
-  `OWNER/REPO`; every `dure run` and `gh` call below takes them. If the project
-  is not registered, stop and say so: `dure projects register` writes a durable
-  record and is the user's call.
-- Read the repository's `AGENTS.md`, `CONTRIBUTING.md` and the check commands
-  they name. Workers inherit those rules through the brief, so know them.
-- Find the repository's list of known flaky tests if it keeps one (an issue
-  such as "CI: intermittent failures", or issues titled `Flaky test:`). The
-  rerun rule in §5 applies only to tests on that list.
-- Decide the concurrency cap. Default: **3 active workers**. The goal may set
-  another number; never exceed it, because every worker is a full provider
-  session on the same machine or Host.
-- Decide the merge policy, before the first dispatch, because it is written
-  into every worker brief (§7):
-  - **auto** (default): each worker merges its own pull request once its
-    checks are green.
-  - **review**: no worker merges; every pull request waits for a person's
-    approval and you merge it (§6). Use it when your brief says
-    `Merge policy: review` (the Run was started with
-    `dure run --lead --merge-policy review`) **or** the goal asks for a review,
-    an approval or a hold before merging. When either asks for review, review
+- Use the project **id** and `OWNER/REPO` throughout. If unregistered, stop
+  and tell the person. Only they decide to run `dure projects register`.
+- Read `AGENTS.md`, `CONTRIBUTING.md` and their checks. Find the list of
+  known flaky tests (e.g. issues titled `Flaky test:`). Only those qualify
+  for §5's rerun.
+- Cap active workers at **3** unless the goal sets another cap. Never exceed
+  it. Each uses a full provider session on the same machine or Host.
+- Decide the merge policy, before the first dispatch (§7).
+  - **auto** (default). Workers merge their own green pull requests.
+  - **review**. Workers never merge. You merge after a person approves (§6).
+    Use it if the brief says `Merge policy: review` (from
+    `dure run --lead --merge-policy review`) or the goal asks for review,
+    approval or a hold before merging. When either asks for review, review
     wins.
-- Check whether the default branch has a merge queue. It does when this prints a
-  URL. Nothing merges directly there, and `gh pr merge` can fail or delete the
-  branch of a queued pull request, so use the merge queue texts in §6 and §7:
-
-```sh
-gh api graphql -f owner=OWNER -f name=REPO -f branch=BASE \
-  --jq '.data.repository.mergeQueue.url // empty' \
-  -f query='query($owner: String!, $name: String!, $branch: String!) {
-    repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { url } } }'
-```
-
-- Make sure the labels exist. Each command creates its label only when the
-  repository lacks it, so a label the repository already has keeps its own
-  color and description. Don't add `--force`: it rewrites them. The third label
-  is needed only under the review policy:
-
-```sh
-gh api repos/OWNER/REPO/labels/lead:claimed --silent 2>/dev/null ||
-  gh label create lead:claimed --repo OWNER/REPO --color 0E8A16 \
-    --description "A lead agent has started a worker on this issue"
-gh api repos/OWNER/REPO/labels/needs:founder --silent 2>/dev/null ||
-  gh label create needs:founder --repo OWNER/REPO --color D93F0B \
-    --description "Needs a product decision from a person"
-gh api repos/OWNER/REPO/labels/lead:approved --silent 2>/dev/null ||
-  gh label create lead:approved --repo OWNER/REPO --color 1D76DB \
-    --description "A person approved this pull request for the lead to merge"
-```
+- Run `dure lead labels --repo OWNER/REPO --json` once for `lead:claimed` and
+  `needs:founder`. For review add `--merge-policy review` here and on every
+  worker brief. It adds `lead:approved`. Existing labels keep their color
+  and description.
 
 ## 2. Split the goal into tracked work items
 
@@ -116,59 +78,49 @@ gh api -X PATCH repos/OWNER/REPO/issues/comments/COMMENT_ID -F body=@plan.md   #
 
 ## 3. Dispatch one worker Run per item
 
-Name each worker for its job, in a few plain words such as `Fix login`: that is
-what the person reads in Dure. The issue number goes in the worktree,
-`work-<issue>`, and the branch becomes `agent/work-<issue>`.
-
-Fill the brief in §7 (`<REPO>`, `<N>`, `<BASE>`, `<CHECKS>`, `<MERGE>`) into a
-file such as `brief-123.md`, outside the project checkout, and pass the file,
-so that the brief stays out of process listings. Label the issue
-`lead:claimed` and start the worker.
+Name the worker for its job in a few words the person will see. Generate its
+brief (§7) outside the checkout. Pass the file unchanged to keep the prompt
+out of process listings. Only claim and start after the brief succeeds.
 
 ```sh
-gh issue edit 123 --repo OWNER/REPO --add-label lead:claimed
+dure lead brief 123 --repo OWNER/REPO --checks 'pnpm lint, pnpm typecheck' > brief-123.md &&
+gh issue edit 123 --repo OWNER/REPO --add-label lead:claimed &&
 dure run --project PROJECT_ID --provider claude \
   --name "Fix login" --worktree work-123 \
   --permission-override bypass_approvals --json \
   --prompt-file brief-123.md
 ```
 
-Keep, per worker, `summary.agentId`, the `Retry key:` line from stderr, the
-issue number and the branch. Use the Agent ID from then on: a name can change,
-and two workers can share one. `dure skills get dure run` says what each exit
-code of `dure run` asks of you. For a lead it comes to this:
+Use the project's checks. Omit `--checks` to refer to the checks in
+`AGENTS.md` or `CONTRIBUTING.md`. For review add `--merge-policy review` to
+`dure lead brief`. The brief assumes `work-<issue>` on `agent/work-<issue>`.
+For a second attempt pass `--worktree work-123-2` to both `dure lead brief`
+and `dure run` so the branch is `agent/work-123-2`.
 
-- **Exit 0:** the brief was delivered. That doesn't mean it was understood.
-- **Exit 1:** the receipt did not succeed and says why, such as a folder the
-  person didn't trust or a login that can't be used.
-  `dure runs show AGENT_ID` says whether an agent exists all the same.
-- **Exit 2 with a retry key:** nothing confirmed a start. Run the same command
-  once more with that `--idempotency-key`, then report it.
-- **Exit 3:** the worker runs and only its pane didn't open. Count it and
-  never start it again.
-- **Exit 4** (among them a receipt that ends in `prompt_delivery_uncertain`
-  with a `startup_gate`): the start was made and waits, mostly for the person:
-  whether to trust the folder, a sign-in, a question about new hooks. Count
-  the worker and never start another beside it. `summary.error` (and
-  `startWait`) says what it waits for, what becomes of the brief and, where a
-  terminal shows the question, the command that shows it to the person: tell
-  them, in the tracking issue and in your session. Send the brief, or run the
-  command again, only where `summary.error` or later
-  `dure runs show AGENT_ID` says so, and never answer the question yourself.
-  Until it is answered, start no more workers into that project (for a
-  sign-in: on that account), or every slot waits at the same question. If
-  they say no to the folder, which `dure runs show AGENT_ID` or the worker's
-  Message tells you, report it and don't look for a way around it. A worker
-  that waits at a sign-in may be replaced: `dure remove AGENT_ID --yes`, then
-  dispatch its brief on another account.
+Keep `summary.agentId`, stderr's `Retry key:` line, issue number and branch.
+Use the ID from now on. Names can change or repeat. See `dure skills get dure run`.
 
-Keep the label wherever an agent exists (exits 0, 3 and 4, and an exit 1 that
-left one). Where none does, remove it, so that the issue is free for another
-try.
+- **Exit 0** confirms delivery only. Check what the worker understood.
+- **Exit 1** means failure. Read the receipt and check `dure runs show AGENT_ID`
+  for an agent left behind.
+- **Exit 2 with a retry key** leaves the start unconfirmed. Retry once with
+  that `--idempotency-key`, then report it.
+- **Exit 3** means only the pane failed. Count the worker and never restart it.
+- **Exit 4** means the start waits, often for folder trust, sign-in or a hook
+  decision. This includes `prompt_delivery_uncertain` with a `startup_gate`.
+  Count it. Never start another beside it. Read `summary.error` and `startWait`
+  for the cause, what happens to the brief and any command to show the
+  question. Tell the person in the tracking issue and your session.
+  Never answer for them. Resend or retry only if `summary.error` or
+  `dure runs show AGENT_ID` says to. Pause starts in that project (for
+  sign-in, on that account) until answered. If the Run or Message reports
+  folder refusal, report it and never bypass it. You may replace a worker
+  waiting for sign-in with `dure remove AGENT_ID --yes`, then dispatch its
+  brief on another account.
 
-Respect the cap: before each dispatch, count your workers that work or need
-attention, and start the next ready item only while that count is below the
-cap.
+Keep the label while an agent exists (exits 0, 3, 4 and sometimes 1).
+Otherwise remove it. Before each dispatch count workers working or needing
+attention. Start a ready item only below the cap.
 
 ## 4. Track the workers
 
@@ -299,17 +251,21 @@ agent, and `--confirm-restart` makes it.
 
 ## 6. Merge and report
 
-Under the **auto** policy, in order: the worker merges its own pull request
-when its checks are green and the repository's rules let it (the brief says
-so). If a green pull request is still open after the worker has finished (no
-permission, worker stopped), merge it yourself:
-`gh pr merge PR --repo OWNER/REPO --squash --delete-branch`. Use `--admin`
-only when the repository policy allows it and the goal says so.
+Under **auto**, workers merge when green and allowed. If a worker finishes
+with a green pull request still open, merge it yourself. Under **review**,
+first apply the approval rules below.
 
-When the default branch has a merge queue, add the pull request to the queue and
-follow it with the two commands in §7 instead. One the queue gave back is red,
-although its own checks stay green: send the worker the reason and the failed
-run as red CI (§5), and don't queue it again unchanged.
+When you merge, read `mergeQueue` from `dure lead brief 123 --repo OWNER/REPO --json`
+for that issue. Stop on error. This reads the auto instructions for you
+even under review. Never send them to a review worker.
+
+- `false`. Run `gh pr merge PR --repo OWNER/REPO --squash --delete-branch`.
+  Use `--admin` only if repository policy allows it and the goal says so.
+- `true`. Use the two queue commands in step 5 of `brief`. Never merge
+  directly. Never run `gh pr merge` or delete the branch. That can close a
+  queued pull request. A returned pull request counts as red even if its
+  checks stay green. Send the worker the reason and failed run (§5).
+  Never queue it again unchanged.
 
 Under the **review** policy, workers never merge and neither do you until a
 person approves. A pull request is approved when its checks are green and
@@ -391,52 +347,16 @@ output only.
 
 ## 7. The worker brief
 
-Fill `<REPO>`, `<N>`, `<BASE>` (the default branch), `<CHECKS>` (the
-project's lint, typecheck and test commands) and `<MERGE>` (the text for the
-merge policy from §1, below). Change nothing else.
-
-`<MERGE>` under the **auto** policy:
-
-```text
-When it is green, merge with `gh pr merge <pr> --squash --delete-branch` if the repository's rules let you; otherwise leave it open and say so.
-```
-
-`<MERGE>` under the **auto** policy when the default branch has a merge queue:
-
-```text
-When it is green, add it to <BASE>'s merge queue instead of merging it; never use `gh pr merge` or delete its branch, which closes a queued pull request:
-`gh api graphql -f id="$(gh pr view <pr> --repo <REPO> --json id --jq .id)" -f query='mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { position } } }'`
-If GitHub refuses, leave it open and say why. Otherwise read it every few minutes until `state` is `MERGED`:
-`gh api graphql -f id="$(gh pr view <pr> --repo <REPO> --json id --jq .id)" -f query='query($id: ID!) { node(id: $id) { ... on PullRequest { state isInMergeQueue timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason beforeCommit { oid } } } } } } }'`
-`OPEN` with `isInMergeQueue` false means the queue gave it back, although its own checks stay green. `gh run list --repo <REPO> --event merge_group --commit <oid>` shows the failed run of that `beforeCommit`. Merge <BASE> into your branch, fix the cause, push and start this step again.
-```
-
-`<MERGE>` under the **review** policy:
-
-```text
-When it is green, do not merge: a person reviews every pull request first and the lead merges it after approval. Comment on the pull request that it is ready for review and leave it open. If the lead sends you review feedback, address it, push and wait for CI again; still do not merge, approve or label it yourself.
-```
-
-The brief:
-
-```text
-You are a worker agent started by a Dure lead for <REPO> issue #<N>. Work autonomously; nobody will answer questions in this terminal, and the lead reads your pull request and issue comments, not your screen. Repository rules in AGENTS.md and CONTRIBUTING.md apply.
-
-1. Read the issue: `gh issue view <N> --repo <REPO> --comments`. It defines the scope and acceptance; do not widen it. Post one short comment that you have started and name your branch.
-2. You are already in an isolated worktree on your own branch (`agent/work-<N>`), created from <BASE>. Never check out branches elsewhere, never use bare `git stash` / `git stash pop`, never touch other worktrees or the primary checkout. Stop only processes you started, by the ID you recorded at the start (a number above 1), never by name, pattern or a list parsed from command output: other agents run as the same user.
-3. For a bug, reproduce it first (a fixture, a unit test, or the repository's QA runners with disposable HOME-style isolation; never a person's live app or data). Keep the change focused; add tests at the level where the behavior lives; run the project's lint, typecheck and the test files you touched. Project checks: <CHECKS>.
-4. Commit in English, conventional style (`fix(scope): …`, `feat(scope): …`), with the attribution lines the repository asks for. Push the branch and open a pull request against <BASE> with `gh pr create`: body = root cause or context, the change, tests run, what was not verified, and `Closes #<N>`.
-5. Wait for CI: `gh pr checks <pr> --watch`. If it fails only on a test the repository lists as known-flaky, rerun the failed jobs once (`gh run rerun <run> --failed`). If it fails for a real reason, fix it and push. <MERGE>
-6. If the issue needs a product decision, is a duplicate, or is not this repository's problem, do not guess: comment the question, add the label `needs:founder` to the issue, leave your work as a draft pull request if there is any, and stop.
-7. Finish with a short comment on the issue naming the pull request, what changed and what was not verified. Then stop; do not start other work. Keep private paths, session ids and credentials out of every public comment.
-```
+A worker is an ordinary `dure run` with a brief. It reads the issue, comments
+that it has started, works only in its worktree and tests the change. It
+opens a pull request and watches CI. Under auto it merges or queues when
+green. Under review it leaves the pull request open and addresses feedback.
+It escalates decisions with `needs:founder` and ends with an issue comment.
 
 ## If `dure` does not recognize something here
 
-This file installs separately from the binary, so it can be older or newer than
-the `dure` on PATH. When a command or flag named above is rejected as unknown, that
-mismatch is the likely cause — do not invent a different spelling, and do not
-abandon the task silently. Read the real grammar from `dure <command> --help`,
-check `dure skills status` for whether this skill reports `outdated`, and run
-`dure skills install --global` to bring every shipped skill back in step with
-the installed CLI.
+The guide and CLI install separately. If an older CLI lacks `dure lead`, tell
+the person and stop. Report any other mismatch too. Never guess a spelling
+or quietly abandon the task. Check `dure <command> --help` and
+`dure skills status` for `outdated`. Run `dure skills install --global` to
+match all shipped skills to the installed CLI.

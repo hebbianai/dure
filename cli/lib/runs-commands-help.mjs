@@ -45,6 +45,11 @@ export const RUNS_COMMANDS = Object.freeze({
     form("response", "<agent> [--backend ID] [--json]"),
     form("parent", "<agent-id|name|session-id>... (--parent AGENT | --no-parent | --run-parent)",
       "                 [--backend ID] [--json]"),
+    form("queue", "[list] [--backend ID] [--json]"),
+    form("queue", "start <queue-id> [--backend ID] [--json]"),
+    form("queue", "up <queue-id> [--first] [--backend ID] [--json]"),
+    form("queue", "remove <queue-id> [--backend ID] [--json]"),
+    form("queue", "limit [auto | N] [--backend ID] [--json]"),
   ],
   notes: [
     { text: `Text names the agent and gives its ID once. --json keeps exact IDs and commands.` },
@@ -297,5 +302,11 @@ manager on another backend is refused, as is one of the agents or one below them
 one backend, so is a manager in another project when the app's Agent list names both.
 Each Run keeps the parent it was started with, which dure wait --children and child
 results follow.` },
+    { about: ["queue"], text: `Queue lists work waiting in line on the selected backend, in order, with one
+line saying why each waits (computer room, login usage limit and reset time, or
+a removed account, model or permission). Start launches an item now when it
+waits only on computer room; up moves it up one spot (or --first to the front);
+remove takes it out; limit inspects or sets how many agents work at once
+(1-32, or auto for the computer's default).` },
   ],
 });

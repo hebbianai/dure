@@ -286,7 +286,7 @@ mod tests {
     /// A workspace and a folder beside it whose name starts the same.
     fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let real = root.path().canonicalize().unwrap();
+        let real = dunce::canonicalize(root.path()).unwrap();
         let (workspace, outside) = (real.join("workspace"), real.join("workspace-notes"));
         for folder in [&workspace, &outside] {
             std::fs::create_dir(folder).unwrap();
@@ -410,11 +410,13 @@ mod tests {
             presented(json!([added("../a.txt")]), &workspace)["files"][0]["outsideWorkspace"],
             true
         );
-        // A file is no folder, so nobody can say where this would be.
+        // A file is no folder, so nobody can say where this would be. Windows
+        // calls it a file that isn't there yet, in the workspace.
         std::fs::write(workspace.join("file"), "").unwrap();
         assert_eq!(
-            presented(json!([added(workspace.join("file/a.txt"))]), &workspace)["files"][0]["outsideWorkspace"],
-            true
+            presented(json!([added(workspace.join("file/a.txt"))]), &workspace)["files"][0]["outsideWorkspace"]
+                == true,
+            cfg!(unix)
         );
         // One that Codex does not name is counted, and as outside.
         let shown = presented(json!([{ "diff": "" }, { "path": "" }]), &workspace);

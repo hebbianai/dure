@@ -62,7 +62,7 @@ export const watchCommands = {
 
   /**
    * Be told when a terminal agent's transcript grows (`ConversationWatchV1`),
-   * while its chat is shown and it works; each notice reads what was
+   * while its chat is shown, even at rest. Each notice reads what was
    * appended. Asked only where the row carries `chat_watch`.
    */
   hubConversationWatch: (hubId: string, session: ConversationSession, onNotice: (notice: WatchNotice) => void, onLoad?: (notice: AgentLoadNotice) => void) =>

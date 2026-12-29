@@ -551,7 +551,7 @@ async fn cloud_launch_falls_back_to_a_trusted_lead_when_the_preferred_login_is_u
     }))
     .unwrap();
     let candidate =
-        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder);
+        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder, false);
     assert_eq!(
         candidate().await,
         Some(policy.accounts[0].execution_profile())

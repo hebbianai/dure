@@ -5,6 +5,7 @@ import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { CLIENT_COMMANDS } from "./client-commands-help.mjs";
 import { commandGroupHelp, formatSubcommandHelp } from "./command-help.mjs";
 import { INTEGRATION_COMMANDS } from "./integration-commands-help.mjs";
+import { LEAD_COMMANDS } from "./lead-commands-help.mjs";
 import { ORCH_COMMANDS } from "./orchestration-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 import { PROJECTS_COMMANDS } from "./projects-commands-help.mjs";
@@ -27,6 +28,7 @@ const HELP_GROUPS = Object.freeze({
   sessions: SESSIONS_COMMANDS,
   runs: RUNS_COMMANDS,
   skills: SKILLS_COMMANDS,
+  lead: LEAD_COMMANDS,
   "provider-defaults": PROVIDER_DEFAULTS_COMMANDS,
   integration: INTEGRATION_COMMANDS,
   workflow: WORKFLOW_COMMANDS,

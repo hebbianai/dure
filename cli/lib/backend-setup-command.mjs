@@ -10,6 +10,7 @@ import {
 } from "./backend-profile-add.mjs";
 import { removeSshProfile } from "./backend-profile-files.mjs";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { missingOptionValue } from "./option-value.mjs";
 import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
@@ -67,6 +68,8 @@ const PROGRESS = Object.freeze({
 
 /** The same for the steps of `dure backend remove`. */
 const REMOVE_PROGRESS = Object.freeze({
+  schedules: "Pausing its schedules…",
+  agents: "Stopping agents…",
   settings: "Taking Dure's entries out of Claude's and Codex's settings there…",
   service: "Taking away its start with the server…",
   phones: "Telling its phones…",
@@ -299,13 +302,21 @@ const removalProgress = (opts) => progressFor(
 
 /** `dure backend remove <ID>`: what removing the backend on the host profile
  * `<ID>` reaches would stop, remove and leave, with the token that carries it
- * out. It changes nothing; `--plan <token>` does. */
+ * out. --stop-agents prepares a new plan but never carries it out. */
 export async function runBackendRemoveCommand(opts, context) {
   const [command, id, flag, token, ...rest] = opts.rest;
+  if (opts.rest.includes("--stop-agents") && opts.rest.includes("--plan")) {
+    context.fail("--stop-agents and --plan cannot be used together. Stop the agents first, then confirm the new plan.");
+  }
+  const stopping = flag === "--stop-agents";
+  const sessions = opts.rest.slice(3);
+  if (stopping && sessions.some((arg) => !arg.startsWith("--session=") || !isDureDomainIdV1(arg.slice(10)))) {
+    context.fail("Use --stop-agents alone or with --session=ID for each session to stop.");
+  }
   if (flag === "--plan" && token === undefined) context.fail("--plan needs the token from the removal preview.");
   const carriesOut = flag === "--plan" && token !== undefined && rest.length === 0;
   const { profileId } = profileIdArguments(
-    carriesOut ? { ...opts, rest: [command, id] } : opts, context, backendUsage("remove"),
+    carriesOut || stopping ? { ...opts, rest: [command, id] } : opts, context, backendUsage("remove"),
   );
   const { backendRemoveErrorReport, formatBackendRemovalPlan, planBackendRemoval } = await import(
     "./backend-remove.mjs"
@@ -315,7 +326,10 @@ export async function runBackendRemoveCommand(opts, context) {
     opts,
     async () => {
       if (carriesOut) return removeBackend({ profileId, token }, { onStep: removalProgress(opts) });
-      const plan = await planBackendRemoval({ profileId });
+      const stopAgents = stopping && (sessions.length === 0 || sessions.map((arg) => arg.slice(10)));
+      const plan = await planBackendRemoval({ profileId, stopAgents }, {
+        loadRegistry: context.loadRegistry, ...(stopping && { onStep: removalProgress(opts) }),
+      });
       return { ...plan, token: removalToken(plan) };
     },
     {

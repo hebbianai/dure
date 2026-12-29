@@ -31,10 +31,12 @@
 // page's width.
 //
 // The scenes that start with `remove-` and belong to Remove backend (#2245) are
-// in backend-removal-scenes.ts. `agents-gone` is the Work list with agents on a
+// in backend-removal-scenes.ts; remove-dialog-{agents,stopping,partial,paused}-{en,ko}
+// opens the dialog itself (#5163). `agents-gone` is the Work list with agents on a
 // backend that is gone and on one that can't be reached.
 import { createRoot } from "react-dom/client";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
+import { BackendRemoveDialog } from "@/components/settings/BackendRemoveDialog";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { SshHostsSection } from "@/components/settings/SshHostsSection";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
@@ -69,9 +71,11 @@ const requested = query.get("scene") ?? "page";
 // commands-{en,ko}-{on,off,shared,shared-off,paired,absent} shows the whole dialog.
 const commands = /^commands-(en|ko)-(on|off|shared|shared-off|paired|absent)$/.exec(requested);
 const loginDenied = /^login-denied-(en|ko)$/.exec(requested);
+const removeDialog = /^remove-dialog-(agents|stopping|partial|paused)-(en|ko)$/.exec(requested);
 const scene = commands
 	? commands[2].startsWith("shared") ? "shared-both" : "shared"
-	: loginDenied ? "shared" : requested;
+	: loginDenied ? "shared"
+		: removeDialog ? `remove-${removeDialog[1]}` : requested;
 const pins = scene.startsWith("pins-");
 const removes = isRemovalScene(scene);
 /** Two Hosts of one backend. */
@@ -82,7 +86,7 @@ const both = [
 	"shared-stopped",
 	"shared-relay",
 ].includes(scene);
-const lang = (commands?.[1] ?? loginDenied?.[1] ?? query.get("lang") ?? "en") as Lang;
+const lang = (commands?.[1] ?? loginDenied?.[1] ?? removeDialog?.[2] ?? query.get("lang") ?? "en") as Lang;
 const WIDTH = Number(query.get("width") ?? 720);
 
 const host = (
@@ -623,6 +627,20 @@ async function render() {
 			<main data-fixture-scene={requested}>
 				<SettingsDialog initialPage="servers" onClose={() => {}} />
 			</main>
+		) : removeDialog ? (
+			<main data-fixture-scene={requested}>
+				<BackendRemoveDialog
+					name="build-box"
+					profileId="build-box"
+					hostId="ssh-build"
+					version={VERSION}
+					removal={removalIn(scene)}
+					agentName={() => undefined}
+					onUpdate={() => {}}
+					onForget={() => {}}
+					onClose={() => {}}
+				/>
+			</main>
 		) : scene === "add-host" ? (
 			<AddSshHostDialog onClose={() => {}} />
 		) : scene === "remove-host" || scene === "remove-shared" ? (
@@ -655,6 +673,15 @@ async function render() {
 			</main>
 		),
 	);
+	if (scene !== "remove-stopping" || !removeDialog) return;
+	// Its progress shows only once Stop is pressed: "Stop these 4 agents…".
+	const press = () => {
+		const stop = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+			.find((button) => button.textContent?.includes("4"));
+		if (stop) stop.click();
+		else requestAnimationFrame(press);
+	};
+	press();
 }
 
 void render();
