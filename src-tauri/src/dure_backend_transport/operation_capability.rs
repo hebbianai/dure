@@ -78,7 +78,7 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
             body.pointer("/body/wakeUrgency").is_some()
                 || body.pointer("/body/restingAgentId").is_some()
         },
-        capability: "orchestration.interaction.wake_urgency_v1",
+        capability: "agent_runtime.inbox_wake_policy.v1",
     },
     // Only the app's native side sends these (#4625).
     BodyCapability {
@@ -503,7 +503,6 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | MOVE_AVAILABILITY
                     | SUGGEST_PROVIDER
                     | "agent_runtime.inbox_wake_policy.v1"
-                    | "orchestration.interaction.wake_urgency_v1"
                     | AGENT_LOAD
                     | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
@@ -843,11 +842,11 @@ mod tests {
                 "orchestration.invoke",
                 &serde_json::json!({ "body": { "wakeUrgency": "quiet" } })
             ),
-            Some("orchestration.interaction.wake_urgency_v1")
+            Some("agent_runtime.inbox_wake_policy.v1")
         );
-        assert!(!super::requestable_capabilities()
-            .any(|c| c == "agent_runtime.inbox_wake_policy.v1"
-                || c == "orchestration.interaction.wake_urgency_v1"));
+        assert!(
+            !super::requestable_capabilities().any(|c| c == "agent_runtime.inbox_wake_policy.v1")
+        );
     }
 
     #[test]

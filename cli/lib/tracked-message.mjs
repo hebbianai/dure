@@ -1,4 +1,4 @@
-import { QUIET_NEEDS_INBOX, WAKE_URGENCY } from "./inbox-wake-policy.mjs";
+import { QUIET_NEEDS_INBOX, WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { ownerOnly } from "./owner-file.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -30,7 +30,7 @@ async function invoke(backend, method, body, { deadlineMs, signal } = {}) {
   if (backend?.error) throw backend.error;
   const response = await performBackendProfileRequest(backend.profile, {
     operation: "orchestration.invoke", body: createOrchestrationRequest({ method, body }),
-    requiredCapabilities: body.wakeUrgency || body.restingAgentId ? [...TRACKED_CAPABILITIES, WAKE_URGENCY] : TRACKED_CAPABILITIES,
+    requiredCapabilities: body.wakeUrgency || body.restingAgentId ? [...TRACKED_CAPABILITIES, WAKE_POLICY] : TRACKED_CAPABILITIES,
   }, { ...backend.transportOptions, deadlineMs, signal });
   if (!isOrchestrationResponse(response.result, method)) throw new Error("Invalid message observation receipt");
   return response.result.receipt;
@@ -176,7 +176,7 @@ async function resolveLimitMenuResetMs(live, deliveries, { backend, readWaits, d
 /** The file retains only the exact read authority, never a second delivery state machine. */
 export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, name, wakeUrgency, restingSession, restingAgentId, notAgent, environment = process.env, querySession = collectSessionQuery, request = invoke, readWaits = readRecoveryWaits } = {}) {
   requireSendBackend(backend);
-  if ((wakeUrgency || restingAgentId) && !advertises(backend, WAKE_URGENCY)) {
+  if ((wakeUrgency || restingAgentId) && !advertises(backend, WAKE_POLICY)) {
     throw sendTargetUnavailable("Update the backend to choose how a message wakes this agent.");
   }
   // A sender that asked to replace must never believe it did: an older

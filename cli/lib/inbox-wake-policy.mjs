@@ -5,7 +5,6 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 export { batchDuration } from "./deferred-wake.mjs";
 
 export const WAKE_POLICY = "agent_runtime.inbox_wake_policy.v1";
-export const WAKE_URGENCY = "orchestration.interaction.wake_urgency_v1";
 
 export const QUIET_NEEDS_INBOX = "--quiet needs a durable inbox because Dure can only type into this terminal.";
 

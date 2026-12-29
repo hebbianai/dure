@@ -606,7 +606,7 @@ test("a wait reports a scheduled digest as intentional", async () => {
 
 test("quiet never falls back to typing when the Session has no inbox", async () => {
   const options = fixture();
-  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["orchestration.interaction.wake_urgency_v1"] } } };
+  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["agent_runtime.inbox_wake_policy.v1"] } } };
   const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", {
     details: { code: "orchestration_generation_conflict", reasonCode: "session_dispatch_unassigned", disposition: "terminal" },
   }); });
@@ -617,7 +617,7 @@ test("quiet never falls back to typing when the Session has no inbox", async () 
 
 test("a quiet send uses the resting generation without a live lookup and preserves its private read authority", async () => {
   const options = fixture();
-  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["orchestration.interaction.wake_urgency_v1"] } } };
+  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["agent_runtime.inbox_wake_policy.v1"] } } };
   const session = { ...generation, sessionId: "old", workspaceId: "desk", providerId: "codex" };
   const wake = { state: "queued_until_next_turn", reasonCode: "quiet_until_next_wake" };
   const request = vi.fn(async (_, method) => method.startsWith("dispatch.") ? context : { deliveries: [{ wake }] });
@@ -656,7 +656,7 @@ test("a waiting sender sees the digest deadline without a stall warning", async 
 
 test("quiet refuses a standalone terminal before requesting a message context", async () => {
   const options = fixture();
-  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["orchestration.interaction.wake_urgency_v1"] } } };
+  options.backend = { profile: { ...backend.profile, expected: { capabilities: ["agent_runtime.inbox_wake_policy.v1"] } } };
   options.querySession.mockResolvedValue({ session: { ...live.session, runtime: { sessionClass: "standalone" } } });
   const request = vi.fn();
   await expect(sendTrackedMessage({ sessionId: "session" }, "report", { ...options, request, wakeUrgency: "quiet" }))

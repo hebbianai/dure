@@ -201,7 +201,6 @@
       "orchestration.invoke",
       "orchestration.interaction.progress_v1",
       "orchestration.interaction.sender_v1",
-      "orchestration.interaction.wake_urgency_v1",
       "orchestration.interaction.replace_key_v1",
       "orchestration.interaction.answer_sender_v1",
       "orchestration.dispatch.deadline_v1",
