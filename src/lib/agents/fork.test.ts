@@ -37,10 +37,8 @@ vi.mock("@/lib/agents/remoteAccountOverlay", () => ({
 }));
 
 import { forkAgent } from "@/lib/agents/fork";
-import { t } from "@/lib/i18n";
 import { DURABLE_APP_STORE_NAME, durableAppStorage, useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
-import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { AccountProfile, Agent } from "@/types";
 
 const crispy: AccountProfile = {
@@ -160,14 +158,6 @@ describe("managed agent fork", () => {
 				current?.state.agents.map((agent) => agent.id),
 			),
 		).toEqual([source.id, fork.id]);
-	});
-
-	it("makes no worktree for a fork this Windows computer can't run (#1954)", async () => {
-		setDesktopPlatform("windows");
-		await expect(forkAgent(source.id, "codex")).rejects.toThrow(
-			t("agents.startFailure.notOnWindows", { label: "Codex" }),
-		);
-		expect(mocks.provisionAgentWorktree).not.toHaveBeenCalled();
 	});
 
 	it.each([

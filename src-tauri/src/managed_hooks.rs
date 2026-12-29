@@ -52,7 +52,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(any(unix, test))]
 use dure_app::CODEX_NOTIFY_SCRIPT_FILE_V1 as CODEX_NOTIFY_SCRIPT_FILE;
+#[cfg(any(unix, test))]
 const CODEX_USER_NOTIFY_WRAPPER_PREFIX: &str = "managed-codex-user-notify-";
 
 /// Publication state for the owner-only Codex lifecycle channel handoff. A
@@ -70,6 +72,7 @@ fn published_codex_notify() -> &'static Mutex<Option<PublishedCodexNotify>> {
     PUBLISHED.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(any(unix, test))]
 fn codex_notify_script_path(control_dir: &Path) -> PathBuf {
     control_dir.join(CODEX_NOTIFY_SCRIPT_FILE)
 }
@@ -117,6 +120,7 @@ pub(crate) fn write_owner_only_file(
     result
 }
 
+#[cfg(unix)]
 pub(crate) fn render_managed_provider_hook_script(
     runtime_executable: &Path,
 ) -> std::io::Result<Vec<u8>> {
@@ -135,6 +139,7 @@ pub(crate) fn render_managed_provider_hook_script(
 /// Hmux runtime selected by this app generation. The script reports directly
 /// to the exact Host, so backend or app-server restarts are outside the state
 /// path while existing provider processes pick up refreshed script bytes.
+#[cfg(unix)]
 pub(crate) fn publish_codex_notify(
     control_dir: &Path,
     runtime_executable: &Path,
@@ -200,6 +205,9 @@ fn validate_owner_only_regular_file(
             return Err(format!("{failure_prefix}: {label} is not owner-only"));
         }
     }
+    #[cfg(windows)]
+    dure_private_files::assert_owner_regular_file(path)
+        .map_err(|error| format!("{failure_prefix}: {label} is not owner-only: {error}"))?;
     Ok(())
 }
 
@@ -218,6 +226,7 @@ pub(crate) fn codex_notify_command() -> Option<String> {
 }
 
 /// The Codex config root a provider-default launch in this process reads.
+#[cfg(unix)]
 fn effective_codex_config_root(
     provider_state_environment: &ProviderStateEnvironment,
 ) -> Result<PathBuf, String> {
@@ -232,11 +241,21 @@ fn effective_codex_config_root(
     )
 }
 
+/// Whether a Codex that starts now reports what it does.
+pub(crate) fn codex_reports() -> bool {
+    #[cfg(unix)]
+    return codex_notify_command().is_some();
+    #[cfg(windows)]
+    crate::app_channel::current()
+        .is_ok_and(|channel| integrations::published_hook_path("codex", &channel).is_ok())
+}
+
 /// User-owned Codex notify argv stays out of the managed launch command and
 /// Host discovery records. The content-addressed owner-only wrapper receives
 /// the original Codex JSON after the managed reporter and executes the exact
 /// user vector. Different credential overlays therefore never race on one
 /// mutable wrapper path.
+#[cfg(any(unix, test))]
 fn publish_codex_user_notify_wrapper(
     control_dir: &Path,
     chain: &[String],
@@ -259,6 +278,25 @@ fn publish_codex_user_notify_wrapper(
     Ok(Some(path))
 }
 
+/// Codex names the terminal after its conversation.
+fn codex_title_arguments() -> [String; 2] {
+    let title = toml::Value::Array(vec![toml::Value::String("thread".to_string())]);
+    ["-c".to_string(), format!("tui.terminal_title={title}")]
+}
+
+/// The Codex `command` with `arguments` before its own.
+fn with_codex_arguments(command: &str, arguments: &[String]) -> Result<String, String> {
+    let own = command
+        .strip_prefix("codex")
+        .filter(|own| own.is_empty() || own.starts_with(' '))
+        .ok_or_else(|| {
+            "managed_hook_command_unsupported: Codex command must use the reviewed executable"
+                .to_string()
+        })?;
+    Ok(format!("codex {}{own}", shell_words::join(arguments)))
+}
+
+#[cfg(any(unix, test))]
 fn inject_provider_settings_from(
     provider_id: &str,
     command: &str,
@@ -268,14 +306,6 @@ fn inject_provider_settings_from(
 ) -> Result<String, String> {
     match provider_id {
         "codex" => {
-            let suffix = if command == "codex" {
-                ""
-            } else {
-                command.strip_prefix("codex ").ok_or_else(|| {
-                    "managed_hook_command_unsupported: Codex command must use the reviewed executable"
-                        .to_string()
-                })?
-            };
             let mut notify = Vec::new();
             if native_launcher.is_none() {
                 notify.push(
@@ -290,19 +320,12 @@ fn inject_provider_settings_from(
             let override_value = toml::Value::Array(
                 notify.into_iter().map(toml::Value::String).collect(),
             );
-            let terminal_title =
-                toml::Value::Array(vec![toml::Value::String("thread".to_string())]);
-            let config_arguments = shell_words::join([
-                "-c".to_string(),
-                format!("tui.terminal_title={terminal_title}"),
-                "-c".to_string(),
-                format!("notify={override_value}"),
-            ]);
-            let separator = if suffix.is_empty() { "" } else { " " };
+            let mut arguments = codex_title_arguments().to_vec();
+            arguments.extend(["-c".to_string(), format!("notify={override_value}")]);
             let prefix = native_launcher
                 .map(|path| format!("{} ", shell_words::quote(path)))
                 .unwrap_or_default();
-            Ok(format!("{prefix}codex {config_arguments}{separator}{suffix}"))
+            Ok(format!("{prefix}{}", with_codex_arguments(command, &arguments)?))
         }
         _ => Ok(command.to_string()),
     }
@@ -311,8 +334,8 @@ fn inject_provider_settings_from(
 /// The executable a terminal launch starts, for providers whose channel
 /// integration is a launcher around it.
 fn managed_hook_executable(provider_id: &str) -> Option<String> {
-    dure_app::MANAGED_HOOK_PROVIDERS_V1
-        .contains(&provider_id)
+    dure_app::published_hook_providers_v1()
+        .any(|published| published == provider_id)
         .then(|| crate::managed_provider_launch::executable(provider_id))
         .flatten()
 }
@@ -441,33 +464,37 @@ pub(crate) fn inject_provider_settings(
         validate_published_claude_settings(&path, &published)?;
         return claude_command(&path, context, dirs::home_dir().as_deref(), command);
     }
-    let expected = codex_notify_script_path(&channel.control_dir);
-    let published = codex_notify_command().ok_or_else(|| {
-        "managed_codex_notify_unavailable: notify files were not published by this app process"
-            .to_string()
-    })?;
-    if Path::new(&published) != expected {
-        return Err(
-            "managed_codex_notify_unavailable: notify script belongs to another app channel"
-                .to_string(),
-        );
-    }
-    let codex_user_notify = dure_app::codex_notify_chain_v1(&effective_codex_config_root(
-        context.provider_state_environment,
-    )?)?;
+    // Codex runs a person's own `notify` itself there, and Dure's driver gets
+    // what it needs from the published file (`managed_launch`).
+    #[cfg(windows)]
+    return with_codex_arguments(command, &codex_title_arguments());
     #[cfg(unix)]
-    let native_launcher = Some(codex_native::launcher_path()?.ok_or_else(|| {
-        "managed_codex_launcher_unavailable: native launcher was not published".to_string()
-    })?);
-    #[cfg(not(unix))]
-    let native_launcher: Option<String> = None;
-    inject_provider_settings_from(
-        provider_id,
-        command,
-        &channel.control_dir,
-        &codex_user_notify,
-        native_launcher.as_deref(),
-    )
+    {
+        let expected = codex_notify_script_path(&channel.control_dir);
+        let published = codex_notify_command().ok_or_else(|| {
+            "managed_codex_notify_unavailable: notify files were not published by this app process"
+                .to_string()
+        })?;
+        if Path::new(&published) != expected {
+            return Err(
+                "managed_codex_notify_unavailable: notify script belongs to another app channel"
+                    .to_string(),
+            );
+        }
+        let codex_user_notify = dure_app::codex_notify_chain_v1(&effective_codex_config_root(
+            context.provider_state_environment,
+        )?)?;
+        let native_launcher = codex_native::launcher_path()?.ok_or_else(|| {
+            "managed_codex_launcher_unavailable: native launcher was not published".to_string()
+        })?;
+        inject_provider_settings_from(
+            provider_id,
+            command,
+            &channel.control_dir,
+            &codex_user_notify,
+            Some(&native_launcher),
+        )
+    }
 }
 
 #[cfg(unix)]
@@ -649,14 +676,7 @@ pub(crate) fn prepare_managed_exec_with_prefix(
         context.path_supplement,
     );
     #[cfg(windows)]
-    let hook = dure_app::managed_hook_step_v1(provider_id)
-        .and_then(|_| managed_hook_executable(provider_id))
-        .filter(|name| command == *name || command.starts_with(&format!("{name} ")))
-        .and_then(|name| {
-            integrations::published_hook_path(provider_id, &channel)
-                .map_err(|error| eprintln!("starting {name} without activity reporting: {error}"))
-                .ok()
-        });
+    let hook = launch_hook(provider_id, &command, &channel)?;
     #[cfg(windows)]
     render_managed_exec_from(
         &command,
@@ -666,6 +686,36 @@ pub(crate) fn prepare_managed_exec_with_prefix(
         hook.as_deref(),
         |name| crate::provider_preflight::launch_program(name, context.cwd),
     )
+}
+
+/// The published step for a launch of `command`. One that only reports may be
+/// missing; a provider that can't run without its step doesn't start.
+#[cfg(windows)]
+fn launch_hook(
+    provider_id: &str,
+    command: &str,
+    channel: &crate::app_channel::AppChannel,
+) -> Result<Option<String>, String> {
+    let Some(step) = dure_app::managed_hook_step_v1(provider_id) else {
+        return Ok(None);
+    };
+    let own = managed_hook_executable(provider_id)
+        .is_some_and(|name| command == name || command.starts_with(&format!("{name} ")));
+    let published = if own {
+        integrations::published_hook_path(provider_id, channel)
+    } else {
+        Err(format!(
+            "managed_hook_command_unsupported: {provider_id} starts only with its own command"
+        ))
+    };
+    match published {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if step.is_required() => Err(error),
+        Err(error) => {
+            eprintln!("starting {provider_id} without activity reporting: {error}");
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -700,6 +750,59 @@ pub(crate) mod windows_tests {
         assert!(opens_for_this_account_only(&path));
         assert_eq!(std::fs::read(&path).unwrap(), b"newer");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn codex_starts_only_with_its_published_driver_and_the_others_without_a_step_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let control = folder.path().join("control");
+        dure_private_files::create_private_directory(&control).unwrap();
+        let channel = crate::app_channel::AppChannel {
+            name: "qa-codex".into(),
+            app_root: folder.path().into(),
+            control_dir: control.clone(),
+        };
+        let start = |provider: &str, command: &str| launch_hook(provider, command, &channel);
+        let refused = |provider: &str, command: &str| {
+            let error = start(provider, command).unwrap_err();
+            assert!(error.starts_with("managed_"), "{error}");
+        };
+        // Nothing is published.
+        refused("codex", "codex resume x");
+        assert_eq!(start("qwen-code", "qwen"), Ok(None));
+        assert_eq!(start("claude", "claude"), Ok(None));
+
+        let publish = |integration| {
+            let codex = ProviderIdV1::new("codex").unwrap();
+            let native = BTreeMap::from([(codex, integration)]);
+            integrations::publish_provider_runtime_integrations("qa-codex", &control, native)
+                .unwrap();
+        };
+        // Another version's entry, which this one has no step for.
+        publish(ProviderRuntimeIntegrationV1::NotificationCommand {
+            command: vec![control.join("notify.exe").to_str().unwrap().into()],
+        });
+        refused("codex", "codex");
+
+        let runtime = folder.path().join("hmux-runtime.exe");
+        publish(integrations::publish_managed_hook(&control, &runtime, "codex").unwrap());
+        let driver = control.join("managed-codex-driver.json");
+        assert_eq!(
+            start("codex", "codex resume x"),
+            Ok(Some(driver.to_str().unwrap().into()))
+        );
+        refused("codex", "another codex");
+
+        // The file fails its check.
+        let opened = std::process::Command::new("icacls")
+            .arg(&driver)
+            .args(["/grant", "*S-1-1-0:(M)"])
+            .output()
+            .unwrap();
+        assert!(opened.status.success(), "{opened:?}");
+        refused("codex", "codex");
+        std::fs::remove_file(&driver).unwrap();
+        refused("codex", "codex");
     }
 }
 

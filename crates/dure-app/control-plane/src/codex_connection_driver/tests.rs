@@ -1,12 +1,9 @@
 use super::driver::*;
+use super::driver_fixture::driver_between;
 use crate::codex_connection_driver_protocol::THREAD_ATTACH_METHOD;
 use crate::fixture_stream::accepted;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::path::PathBuf;
-use std::process::Stdio;
-use std::time::Duration;
-use tokio::process::Command;
 use tokio_tungstenite::accept_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -98,27 +95,7 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
             }
         })
     };
-    let mut child = Command::new(crate::fixture_programs::UNTIL_INPUT_ENDS)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let input = child.stdin.take().unwrap();
-    let options = DriverOptions {
-        endpoint: endpoint.clone(),
-        upstream: upstream_path,
-        executable: PathBuf::from(crate::fixture_programs::UNTIL_INPUT_ENDS),
-        arguments: Vec::new(),
-    };
-    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !endpoint.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let (driver, input) = driver_between(upstream_path, &endpoint).await;
     // As an earlier backend: it starts the thread through the driver.
     let earlier = async |method: &str, params: Value| {
         let (client, incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())

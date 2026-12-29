@@ -1,5 +1,7 @@
 //! A bounded read on the host that holds the login. Shared session
 //! directories carry no account identity: only Dure's bindings can supply it.
+mod combined;
+
 use crate::{BackendDispatchError, ServiceState};
 use dure_app::ProviderCredentialProfileStore;
 use dure_app::ProviderIdV1;
@@ -15,6 +17,7 @@ use tokio::time::Instant;
 
 pub(crate) const OPERATION: &str = "account_usage.by_agent";
 const COMPARE: &str = "account_usage.by_agent.compare.v1";
+const MODELS: &str = "account_usage.by_agent.models.v1";
 const MAX_BINDINGS: usize = 32768;
 // Two windows share one answer, which may have 2 MiB.
 const MAX_ROWS: usize = 2000;
@@ -29,6 +32,8 @@ struct Request {
     account_id: Option<String>,
     hours: u16,
     compare: Option<bool>,
+    #[serde(skip)]
+    models: bool,
 }
 
 impl Request {
@@ -43,6 +48,9 @@ impl Request {
         if extended {
             request.compare.get_or_insert(false);
         }
+        request.models = extended
+            && request.account_id.is_none()
+            && capabilities.iter().any(|cap| cap == MODELS);
         Ok(request)
     }
 }
@@ -74,6 +82,20 @@ struct Totals {
 }
 
 impl Totals {
+    fn empty(call: &Call) -> Self {
+        Self {
+            cache_write: call.cache_write.map(|_| 0),
+            ..Self::default()
+        }
+    }
+
+    fn tokens(&self) -> u64 {
+        self.input
+            .saturating_add(self.cached)
+            .saturating_add(self.cache_write.unwrap_or_default())
+            .saturating_add(self.output)
+    }
+
     fn add(&mut self, call: &Call) {
         self.calls += 1;
         self.input = self.input.saturating_add(call.input);
@@ -90,6 +112,25 @@ struct Breakdown {
     itself: Totals,
     forks: Totals,
     unknown: Totals,
+}
+
+impl Breakdown {
+    fn empty(total: Totals) -> Self {
+        Self {
+            itself: total,
+            forks: total,
+            unknown: total,
+        }
+    }
+
+    fn add(&mut self, call: &Call) {
+        match call.origin {
+            Origin::Itself => &mut self.itself,
+            Origin::Fork => &mut self.forks,
+            Origin::Unknown => &mut self.unknown,
+        }
+        .add(call);
+    }
 }
 
 #[derive(Default)]
@@ -163,6 +204,7 @@ fn report(
     from: i64,
     to: i64,
     compare: Option<bool>,
+    models: bool,
 ) -> Value {
     let limit = if compare == Some(true) {
         MAX_ROWS / 2
@@ -177,6 +219,7 @@ fn report(
             (from, to),
             limit,
             compare.is_some(),
+            models,
         )
     };
     let mut current = window(from, to);
@@ -194,7 +237,9 @@ fn window(
     (from, to): (i64, i64),
     limit: usize,
     split: bool,
+    models: bool,
 ) -> Value {
+    let mut combined = models.then(combined::Combined::default);
     let mut rows = BTreeMap::new();
     let mut unknown_account_calls = 0_u64;
     let mut complete = scan.complete || scan.complete_after_ms.is_some_and(|last| last < from);
@@ -222,26 +267,24 @@ fn window(
             continue;
         }
         let key = (call.provider, login, binding.map(|b| b.agent_id.as_str()));
-        if rows.len() == limit && !rows.contains_key(&key) {
+        let logins = rows.len() + usize::from(!rows.contains_key(&key));
+        if logins > limit
+            || combined
+                .as_mut()
+                .is_some_and(|view| !view.record(call, binding, login, uncertain, limit - logins))
+        {
             complete = false;
             continue;
         }
         let row = rows.entry(key).or_insert_with(|| {
-            let empty = Totals {
-                cache_write: call.cache_write.map(|_| 0),
-                ..Totals::default()
-            };
+            let empty = Totals::empty(call);
             Row {
                 provider_id: call.provider,
                 account_id: login.map(String::from),
                 agent_id: binding.map(|b| b.agent_id.clone()),
                 agent_name: binding.map(|b| agent_name(&b.agent_id, &b.name).to_owned()),
                 total: empty,
-                breakdown: split.then_some(Breakdown {
-                    itself: empty,
-                    forks: empty,
-                    unknown: empty,
-                }),
+                breakdown: split.then(|| Breakdown::empty(empty)),
                 first_at_ms: call.at,
                 last_at_ms: call.at,
                 uncertain: false,
@@ -249,12 +292,7 @@ fn window(
         });
         row.total.add(call);
         if let Some(parts) = &mut row.breakdown {
-            match call.origin {
-                Origin::Itself => &mut parts.itself,
-                Origin::Fork => &mut parts.forks,
-                Origin::Unknown => &mut parts.unknown,
-            }
-            .add(call);
+            parts.add(call);
         }
         row.first_at_ms = row.first_at_ms.min(call.at);
         row.last_at_ms = row.last_at_ms.max(call.at);
@@ -264,6 +302,9 @@ fn window(
         "fromMs":from, "toMs":to, "complete":complete,
         "resumable":resumable, "rows":rows.into_values().collect::<Vec<_>>()
     });
+    if let Some(combined) = combined {
+        answer["agents"] = combined.finish();
+    }
     if account.is_some() {
         answer["unknownAccountCalls"] = json!(unknown_account_calls);
     }
@@ -287,6 +328,7 @@ pub(crate) async fn read(
     let to = crate::now_ms().map_err(|_| FAILED)?;
     let from = to - i64::from(request.hours) * 3_600_000;
     let compare = request.compare;
+    let models = request.models;
     let deadline = Instant::now() + Duration::from_secs(4);
     tokio::time::timeout_at(deadline, collect(state, request, from, to, deadline))
         .await
@@ -301,6 +343,7 @@ pub(crate) async fn read(
                 from,
                 to,
                 compare,
+                models,
             ))
         })
 }
@@ -435,6 +478,7 @@ async fn collect(
             from,
             to,
             request.compare,
+            request.models,
         )
     })
     .await
@@ -555,10 +599,21 @@ mod tests {
                     .map(|p| p[0].at)
             },
         );
-        let answer = report(scan, histories, None, from, from + 2000, Some(true));
+        let answer = report(scan, histories, None, from, from + 2000, Some(true), true);
         assert_eq!(answer["complete"], true);
         let rows = answer["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 4);
+        let agents = answer["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 2);
+        for (agent, calls) in agents.iter().zip([4, 1]) {
+            let models = agent["models"].as_array().unwrap();
+            assert_eq!(models.len(), 2);
+            for bucket in models {
+                assert_eq!(bucket["calls"], calls);
+                assert!(bucket["model"].is_null());
+                assert!(bucket["modelTokens"].is_null());
+            }
+        }
         for row in rows {
             let lead = row["agentId"] == "lead";
             let calls = if lead { 4 } else { 1 };
@@ -594,6 +649,81 @@ mod tests {
     }
 
     #[test]
+    fn four_logins_count_once_per_agent_with_a_separate_denominator_per_model_and_span() {
+        let mut history = History::default();
+        for (id, logins) in [("a", 4), ("b", 1), ("c", 1)] {
+            history.by_conversation.insert(
+                id.into(),
+                (0..logins)
+                    .map(|at| UsageBinding {
+                        agent_id: id.into(),
+                        name: "Same".into(),
+                        account: format!("acc-{at}"),
+                        conversation: id.into(),
+                        at,
+                    })
+                    .collect(),
+            );
+        }
+        let mut scan = Scan {
+            complete: true,
+            ..Scan::default()
+        };
+        let mut add = |id: &str, model: &str, at, n: u64, origin| {
+            scan.calls.push(Call {
+                provider: "claude",
+                account: None,
+                conversation: id.into(),
+                at,
+                origin,
+                model: Some(model.into()),
+                input: n - 3,
+                cached: 1,
+                output: 1,
+                cache_write: Some(1),
+                uncertain: false,
+            });
+        };
+        add("a", "one", -1, 8, Origin::Itself);
+        for at in 0..4 {
+            let helper = at < 2;
+            add(
+                "a",
+                "one",
+                at,
+                if helper { 20 } else { 10 },
+                if helper { Origin::Fork } else { Origin::Itself },
+            );
+            add("b", "two", at, 12, Origin::Itself);
+        }
+        add("c", "one", 4, 40, Origin::Itself);
+        let histories = BTreeMap::from([("claude", history)]);
+        let limited = window(&scan, &histories, None, (0, 10), 3, true, true);
+        assert_eq!(limited["complete"], false);
+        let rows = limited["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(limited["agents"][0]["models"][0]["calls"], 2);
+        let answer = report(scan, histories, None, 0, 10, Some(true), true);
+        let agents = answer["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 3);
+        assert_eq!(agents[0]["agentId"], "a");
+        assert_eq!(agents[0]["loginCount"], 4);
+        let one = &agents[0]["models"][0];
+        assert_eq!(one["model"], "one");
+        assert_eq!(one["modelTokens"], 100);
+        assert_eq!(one["input"], 48);
+        assert_eq!(one["breakdown"]["forks"]["input"], 34);
+        assert_eq!(one["breakdown"]["forks"]["calls"], 2);
+        assert_eq!(one["calls"], agents[1]["models"][0]["calls"]);
+        assert_eq!(agents[1]["models"][0]["modelTokens"], 48);
+        assert_eq!(
+            answer["previous"]["agents"][0]["models"][0]["modelTokens"],
+            8
+        );
+        assert_eq!(answer["rows"].as_array().unwrap().len(), 6);
+    }
+
+    #[test]
     fn an_unreadable_older_log_does_not_make_the_recent_window_partial() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(".claude/projects");
@@ -604,7 +734,7 @@ mod tests {
         file.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(5))
             .unwrap();
         let scan = CallCache::default().scan(home.path(), None, 0, 20);
-        let answer = report(scan, BTreeMap::new(), None, 10, 20, Some(true));
+        let answer = report(scan, BTreeMap::new(), None, 10, 20, Some(true), false);
         assert_eq!(answer["complete"], true);
         assert_eq!(answer["previous"]["complete"], false);
         assert_eq!(answer["previous"]["resumable"], false);
@@ -614,6 +744,9 @@ mod tests {
     fn comparison_is_opt_in_and_requires_the_advertised_capability() {
         let mut body = json!({"schemaVersion":1,"hours":24});
         assert!(Request::parse(&body, &[]).unwrap().compare.is_none());
+        assert!(!Request::parse(&body, &[COMPARE.into()]).unwrap().models);
+        let both = [COMPARE.into(), MODELS.into()];
+        assert!(Request::parse(&body, &both).unwrap().models);
         body["compare"] = json!(true);
         assert!(Request::parse(&body, &[]).is_err());
         assert_eq!(
@@ -659,6 +792,7 @@ mod tests {
         );
         let call = |session: &str, account: &str| Call {
             origin: Origin::Unknown,
+            model: None,
             provider: "claude",
             conversation: session.into(),
             account: Some(account.into()),
@@ -688,9 +822,11 @@ mod tests {
             0,
             10,
             None,
+            false,
         );
         let rows = answer["rows"].as_array().unwrap();
         assert!(answer.get("previous").is_none());
+        assert!(answer.get("agents").is_none());
         assert!(rows.iter().all(|row| row.get("breakdown").is_none()));
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["calls"], 2);

@@ -50,7 +50,7 @@ import {
 	supportsLimitResetContinuation,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
-import { cannotRunHere, keepsToSystemLogin } from "@/lib/agents/windowsLimits";
+import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { registryKeeps, directoryName, loginReferenceIds } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
@@ -230,8 +230,7 @@ export function AccountsPage({
 	function renderProvider(provider: Provider) {
 		const ended = isShutdownProvider(provider);
 		const systemLoginOnly = local && keepsToSystemLogin(provider);
-		const notHere = local ? cannotRunHere(provider, { hostId: null }) : undefined;
-		const manageable = ended || (supportsAccounts(provider) && (!notHere || accounts.some((a) => a.provider === provider)));
+		const manageable = ended || supportsAccounts(provider);
 		const setupFor = (open: boolean | undefined, account?: AccountProfile): AccountLogin["setup"] => {
 			if (!open || !PROVIDERS[provider].accountsThroughDure) return;
 			const status = cli.status(provider).key;
@@ -528,9 +527,8 @@ export function AccountsPage({
 							))}
 						</div>
 					)}
-					{!ended && notHere && <span>{notHere}</span>}
 					{ended && error?.provider === provider && <Alert>{error.message}</Alert>}
-					{local && !manageable && !notHere && (
+					{local && !manageable && (
 						<span>
 							<span>{system}</span>
 							{!keepsToSystemLogin(provider) && <> · {t("settings.accounts.separationUnsupported")}</>}

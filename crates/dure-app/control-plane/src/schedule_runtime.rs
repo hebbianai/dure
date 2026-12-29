@@ -753,7 +753,17 @@ async fn spawn_occurrence(
 ) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
     let preview = preview_agent_spawn(state, &authority, &preview_body)
         .await
-        .map_err(|error| (None, schedule_refusal(&error).unwrap_or(error.code)))?;
+        .map_err(|error| {
+            // Only a structured refusal says its reason in the code (#5136).
+            let reason = schedule_refusal(&error).unwrap_or_else(|| {
+                if crate::agent_spawn_preview::is_structured_refusal(&error) {
+                    error.code.clone()
+                } else {
+                    error.message.clone()
+                }
+            });
+            (None, reason)
+        })?;
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(
         preview
             .get("receipt")
