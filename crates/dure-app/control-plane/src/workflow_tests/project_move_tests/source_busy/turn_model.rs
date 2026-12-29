@@ -87,7 +87,6 @@ async fn an_agent_says_what_its_latest_turn_ran_on_and_whether_it_is_set_to_that
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_terminal_move_without_a_selection_launches_on_the_last_model_used() {
     let (root, _destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
@@ -563,7 +562,6 @@ async fn handover_never_retypes_an_uncertain_terminal_write_or_takes_an_earlier_
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_first_prompt() {
     let (_root, _destination, state, deliverer, id, message) =
         switched_terminal(json!({}), [DeliveryOutcome::Succeed]).await;
@@ -759,7 +757,6 @@ async fn missed_handover(target: Value, uncertain: bool, attempts: usize) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_a_person_typed_first() {
     missed_handover(json!({"agentRuntimeState":{"terminal_epoch":"worker-terminal","revision":"1",
         "observed_through_output_seq":"0","lifecycle":"running","activity":"waiting","attention":"none",
@@ -767,19 +764,16 @@ async fn handover_a_person_typed_first() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_lost_receipt_is_never_retyped() {
     missed_handover(json!({}), true, 1).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_stops_after_three_certain_refusals() {
     missed_handover(json!({}), false, 3).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_early_process_exit_releases_messages() {
     missed_handover(json!({"lifecycle":"exited","health":"exited"}), false, 0).await;
 }
@@ -971,19 +965,16 @@ async fn handover_ready_before_admission_times_out_when_the_selection_cannot_be_
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_admitted_with_exited_source_leaves_recovery_in_charge() {
     admitted_source(Some(source_inspection("claude", "exited", None))).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_admitted_with_unreadable_source_leaves_recovery_in_charge() {
     admitted_source(Some(Value::Null)).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_admitted_with_live_source_retires_only_after_rest() {
     admitted_source(None).await;
 }
@@ -1042,7 +1033,6 @@ async fn admitted_source(source: Option<Value>) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn handover_an_older_backend_resumed_the_same_terminal_conversation() {
     let (_root, _destination, mut state, deliverer, id, _) =
         switched_terminal(json!({}), [DeliveryOutcome::Succeed]).await;

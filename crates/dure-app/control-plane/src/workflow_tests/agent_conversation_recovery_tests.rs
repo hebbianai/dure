@@ -4000,7 +4000,6 @@ async fn hibernated_on_forgotten_account() -> (
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
     use agent_runtime_transition_apply::deferred::{WakeBodyV1, wake};
     let (_root, state, binding, runtime, loops, operation_id, _) =
@@ -4055,7 +4054,6 @@ async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
 /// wake targets the Agent's own login (#3202). A switch there is another
 /// target and takes only a registered account.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
     let (_root, state, binding, runtime, loops, hibernation, login) =
         hibernated_on_forgotten_account().await;

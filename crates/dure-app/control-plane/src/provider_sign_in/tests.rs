@@ -644,10 +644,6 @@ async fn registry(home: &Path) -> ProviderCredentialProfileRegistry<SqliteDomain
 }
 
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
 async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch() {
     let root = tempfile::tempdir().unwrap();
     let home = dunce::canonicalize(root.path()).unwrap();
@@ -707,10 +703,6 @@ async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch()
 }
 
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
 async fn a_sign_in_without_a_name_takes_the_first_free_numbered_folder() {
     let root = tempfile::tempdir().unwrap();
     let home = dunce::canonicalize(root.path()).unwrap();
@@ -766,10 +758,6 @@ async fn a_sign_in_without_a_name_takes_the_first_free_numbered_folder() {
 }
 
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
 async fn a_name_that_a_folder_or_account_there_takes_ignoring_case_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let home = dunce::canonicalize(root.path()).unwrap();

@@ -809,7 +809,8 @@ fn windows_account_refusal_is_terminal() {
 pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
     let refused = BackendDispatchError::from(refusal);
     let message = match refused.code.as_str() {
-        provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED => None,
+        provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED
+        | dure_provider_profile::CHANGEABLE_BY_OTHERS => None,
         "codex_app_server_credential_unavailable" => Some(
             "No one is signed in to Codex on this account, so nothing was started. Sign in to it or \
              choose another account, then try again.",

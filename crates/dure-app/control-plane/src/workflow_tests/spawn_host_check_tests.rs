@@ -75,7 +75,6 @@ async fn the_host_check_answers_for_a_planned_run_over_the_backend_wire() {
 /// its account has not agreed to it (#4452), and whoever orders it hears so. A
 /// person's own Run is asked instead.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_unattended_order_hears_that_its_account_has_not_agreed_to_code_mode() {
     assert!(control_plane_capabilities().contains(&"agent_spawn.unattended.v1".to_string()));
     let (root, mut state, _, _) = fixture(Vec::new()).await;

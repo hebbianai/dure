@@ -325,7 +325,7 @@ fn a_registered_grant_is_refused_before_the_ledger_is_created() {
     };
     assert_eq!(
         grant_folder_trust(&app, home, &grant, || Ok(())),
-        platform::multiple_accounts_of("claude")
+        platform::multiple_accounts_of("claude").map(|()| false)
     );
     assert_eq!(std::fs::read(&settings).unwrap(), b"{}");
     assert_eq!(std::fs::read_dir(&app).unwrap().count(), 1);
@@ -626,13 +626,14 @@ fn what_others_may_have_changed_is_refused_and_stays() {
         prepare_codex_overlay_for_test(&home, &account, None).unwrap();
         let sign_in = account.join("auth.json");
         std::fs::write(&sign_in, "sign-in").unwrap();
-        let open = if open_folder { &account } else { &sign_in };
+        let (open, named) = if open_folder {
+            (&account, "codex-work in accounts: ")
+        } else {
+            (&sign_in, "auth.json in codex-work: ")
+        };
         others(open, Some("M"));
         let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
-        assert!(
-            refused.contains("other accounts on this computer may change it"),
-            "{refused}"
-        );
+        says_which_folder_and_what_to_do(&refused, named);
         assert!(!owner_only(open));
         others(open, None);
         prepare_codex_overlay_for_test(&home, &account, None).unwrap();
@@ -655,7 +656,7 @@ fn a_sign_in_with_a_second_name_is_refused_and_a_missing_one_is_not() {
 /// The backend shows a refusal only as one short line without a path.
 fn says_which_folder_and_what_to_do(refused: &str, folder: &str) {
     let message = refused
-        .strip_prefix("credential_directory_untrusted: ")
+        .strip_prefix("credential_changeable_by_others: ")
         .unwrap_or_else(|| panic!("{refused}"));
     assert!(message.starts_with(folder), "{refused}");
     assert!(

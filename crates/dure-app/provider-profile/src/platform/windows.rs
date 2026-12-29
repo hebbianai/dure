@@ -40,6 +40,13 @@ pub(super) fn restrict_mode(path: &Path, _mode: u32) -> io::Result<()> {
     ))
 }
 
+/// Whether [`restrict_mode`] refused what other accounts may change.
+pub(super) fn changed_by_others(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|reason| reason.to_string() == CHANGED_BY_OTHERS)
+}
+
 /// A sign-in is a real file of this account with one name, closed to others
 /// where they could only read it. No file is no sign-in: the provider can keep
 /// it in Windows' credential store.
@@ -65,9 +72,11 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
         ));
     }
     restrict_mode(credential, 0o600).map_err(|error| {
-        typed_error(
+        not_secured(
             "credential_file_untrusted",
-            format!("secure {label} credential: {error}"),
+            &format!("{label} credential"),
+            credential,
+            &error,
         )
     })
 }
@@ -109,10 +118,10 @@ fn changed_by_nobody_else(
         Ok(entry) if entry.is_this_accounts() && !entry.others_may_write_inside() => Ok(directory),
         entry => {
             let way_out = entry.ok().and_then(|entry| entry.way_out());
-            Err(typed_error(
-                "credential_directory_untrusted",
-                format!("{label}: {}", way_out.unwrap_or(CHANGED_BY_OTHERS)),
-            ))
+            let (code, reason) = way_out.map_or((CHANGEABLE_BY_OTHERS, CHANGED_BY_OTHERS), |why| {
+                ("credential_directory_untrusted", why)
+            });
+            Err(typed_error(code, format!("{label}: {reason}")))
         }
     }
 }

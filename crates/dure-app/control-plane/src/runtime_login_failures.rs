@@ -37,6 +37,7 @@ pub(crate) const PRIVATE_FOLDER_REFUSAL: &str = "credential_directory_untrusted:
 pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
     const CHECKS: &[&str] = &[
         "credential_multiple_accounts_unsupported: ",
+        "credential_changeable_by_others: ",
         "credential_overlay_wrong_type: ",
         "credential_overlay_wrong_target: ",
         "credential_overlay_source_untrusted: ",
@@ -52,14 +53,26 @@ pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-pub(crate) const WINDOWS_ACCOUNT_REFUSAL: &str =
-    "credential_multiple_accounts_unsupported: Several accounts aren't available on Windows yet.";
+pub(crate) const WINDOWS_ACCOUNT_REFUSAL: &str = "credential_multiple_accounts_unsupported: Only Codex can have several accounts on Windows yet.";
 
 #[test]
 fn windows_account_refusal_is_public_without_becoming_a_journal_check() {
     let detail =
-        format!("codex account work could not be prepared for launch: {WINDOWS_ACCOUNT_REFUSAL}");
+        format!("claude account work could not be prepared for launch: {WINDOWS_ACCOUNT_REFUSAL}");
     assert_eq!(public_check_in(&detail), Some(WINDOWS_ACCOUNT_REFUSAL));
+    assert_eq!(preparation_check(Some(&detail)), None);
+}
+
+/// The sentence says which folder it is and what to do. No journal keeps it.
+#[test]
+fn a_folder_that_others_may_change_is_named_to_the_person() {
+    let refusal = format!(
+        "{}: codex-work in accounts: other accounts on this computer may change it; take their \
+         access away under Properties, Security",
+        dure_provider_profile::CHANGEABLE_BY_OTHERS
+    );
+    let detail = format!("codex account work could not be prepared for launch: {refusal}");
+    assert_eq!(public_check_in(&detail), Some(refusal.as_str()));
     assert_eq!(preparation_check(Some(&detail)), None);
 }
 

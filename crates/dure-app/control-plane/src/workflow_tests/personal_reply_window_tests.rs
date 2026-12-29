@@ -75,7 +75,6 @@ fn failures() -> Vec<String> {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_overnight_prompt_gets_its_fresh_answer() {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
     start.transcript_at_ms += DAY;
@@ -96,7 +95,6 @@ async fn an_overnight_prompt_gets_its_fresh_answer() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_expired_answer_is_reported_once_then_rests() {
     let start = terminal_start(DeliveryOutcome::Succeed).await;
     start.turns(&[("Write release notes", Some("Too late"))]);
@@ -126,7 +124,6 @@ async fn native(provider: &str) -> TerminalStart {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_old_notice_closes_discovery_but_a_recent_one_allows_recovery() {
     let start = native("claude").await;
     start.report("working", "none", 0);
@@ -150,7 +147,6 @@ async fn an_old_notice_closes_discovery_but_a_recent_one_allows_recovery() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn two_turns_appended_between_waiting_passes_arrive_once_in_order() {
     for provider in ["claude", "codex"] {
         let mut start = native(provider).await;
@@ -186,7 +182,6 @@ async fn two_turns_appended_between_waiting_passes_arrive_once_in_order() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_notify_deadline_after_storing_cannot_cancel_the_answer_alert() {
     use crate::phone_hub::notices;
     let start = native("claude").await;
@@ -249,28 +244,23 @@ async fn quiet(provider: &str, large: bool) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn claude_working_is_quiet() {
     quiet("claude", false).await;
 }
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn claude_working_after_a_long_history_is_quiet() {
     quiet("claude", true).await;
 }
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn codex_working_is_quiet() {
     quiet("codex", false).await;
 }
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn codex_working_after_a_long_history_is_quiet() {
     quiet("codex", true).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_blocked_turn_read_does_not_block_notify() {
     use crate::phone_hub::notices;
     let start = terminal_start(DeliveryOutcome::Succeed).await;
@@ -383,23 +373,19 @@ async fn delayed_wake(provider: &str, over_limit: bool) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn claude_finish_searches_back_across_blocks() {
     delayed_wake("claude", false).await;
 }
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn codex_finish_searches_back_across_blocks() {
     delayed_wake("codex", false).await;
 }
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_history_limit_keeps_the_newest_proven_answer() {
     delayed_wake("claude", true).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn skips_are_returned_alongside_a_successful_post() {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
     let wake = follow_up(&mut start).await;

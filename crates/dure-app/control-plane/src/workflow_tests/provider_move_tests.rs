@@ -444,7 +444,6 @@ pub(crate) async fn record_in_claude(
 /// conversation of its own, on the login named, in the mode it had, and
 /// told first what the person asked and what was done.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -725,7 +724,6 @@ async fn a_terminal_goes_on_with_no_other_provider() {
 /// conversation, but before the move committed, finishes it on Codex when
 /// it starts again, and never stops the source a second time.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_cut_by_a_backend_restart_finishes_on_the_target_provider() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     fixture
@@ -872,7 +870,6 @@ async fn stopped_at_a_limit_allowing(
 /// sent again, since the handover goes on with it, also when the backend
 /// ended before the handover was given.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
     for cut in [false, true] {
         let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -1174,7 +1171,6 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
 /// says its limit is used up too, the agent stays for its own reset: nothing
 /// sends it to and fro between two providers at their limits.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
     // The last two are readings of an earlier login under the same name: once
     // the person allowed the one it has now, once the earlier one while Claude

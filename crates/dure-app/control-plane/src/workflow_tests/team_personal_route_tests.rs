@@ -598,7 +598,6 @@ async fn a_mention_of_a_stopped_agent_goes_once_it_runs_again() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn phone_resume_delivers_a_waiting_mention_once() {
     use super::phone_resume_tests::{advanced, ended, target};
     use dure_hub_protocol::session_resume::ResumeOutcome;

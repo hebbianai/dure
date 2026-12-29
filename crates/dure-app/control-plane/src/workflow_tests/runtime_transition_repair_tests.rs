@@ -4,7 +4,6 @@ use super::*;
 /// (`agent_runtime.repair`). One that ended before the target answered left the
 /// journal like this.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_journal_an_older_backend_repaired_is_driven_to_its_commit() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     let (agent_id, provider_id, operation_id) =
@@ -85,13 +84,11 @@ async fn a_journal_an_older_backend_repaired_is_driven_to_its_commit() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn explicit_transition_replaces_an_unchanged_failed_target() {
     explicit_transition_replaces_failed_target(false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn explicit_transition_replaces_a_corrected_failed_target() {
     explicit_transition_replaces_failed_target(true).await;
 }
@@ -466,7 +463,6 @@ async fn source_busy_transition_recovery_durably_retains_source_after_one_exact_
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn permanent_target_failure_parks_the_stopped_transition_across_recovery_restarts() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
@@ -625,7 +621,6 @@ async fn permanent_target_failure_parks_the_stopped_transition_across_recovery_r
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn transient_target_failure_remains_recoverable_after_control_plane_restart() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
@@ -703,7 +698,6 @@ async fn transient_target_failure_remains_recoverable_after_control_plane_restar
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn native_failure_after_structured_retirement_moves_the_returned_tombstone_to_the_next_successor()
  {
     let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Reject(
@@ -881,7 +875,6 @@ async fn native_failure_after_structured_retirement_moves_the_returned_tombstone
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn replacement_fences_the_exact_failed_operation_at_an_unchanged_selection_revision() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     state.agent_providers =

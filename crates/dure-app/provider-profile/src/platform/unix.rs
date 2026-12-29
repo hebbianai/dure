@@ -19,6 +19,11 @@ pub(crate) fn multiple_accounts_of(_provider: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Closing what another account may change is refused on Windows only.
+pub(super) fn changed_by_others(_error: &std::io::Error) -> bool {
+    false
+}
+
 /// Reading an account's sign-in to send it to a server.
 pub(super) fn may_send_sign_in() -> Result<(), String> {
     Ok(())

@@ -60,7 +60,12 @@ pub(super) async fn dispatch(
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
         }
         "provider_credential_profile.register" => {
-            register(state, &request.body, cfg!(not(windows))).await
+            register(
+                state,
+                &request.body,
+                dure_provider_profile::can_have_several_accounts,
+            )
+            .await
         }
         provider_account_name::RENAME_OPERATION => {
             provider_account_name::rename(state, &request.body).await
@@ -130,19 +135,19 @@ pub(super) async fn dispatch(
 async fn register(
     state: &ServiceState,
     body: &Value,
-    multiple_accounts_supported: bool,
+    can_have_several_accounts: fn(&str) -> bool,
 ) -> Result<Value, BackendDispatchError> {
-    // Registration publishes a generation in the folder and in the store.
-    // Refuse before either is opened, leaving existing logins available to list and forget.
-    if !multiple_accounts_supported {
-        return Err(BackendDispatchError::terminal(
-            provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED,
-        ));
-    }
     let body: provider_credential_profile::RegisterProviderCredentialProfileBodyV1 =
         serde_json::from_value(body.clone()).map_err(|_| {
             BackendDispatchError::from("provider_credential_profile_request_invalid")
         })?;
+    // Registration publishes a generation in the folder and in the store.
+    // Refuse before either is opened, leaving existing logins available to list and forget.
+    if !can_have_several_accounts(body.provider_id.as_str()) {
+        return Err(BackendDispatchError::terminal(
+            provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED,
+        ));
+    }
     let profile = state.credential_profiles.register(body).await?;
     Ok(json!({ "schemaVersion": 1, "profile": profile }))
 }
@@ -166,10 +171,11 @@ mod provider_credential_profile_tests {
     use super::*;
     use dure_app::ProviderCredentialProfileStore as _;
 
-    fn registration() -> Value {
+    fn registration(provider: &str) -> Value {
+        let account = format!("{provider}-work");
         json!({
-            "schemaVersion": 1, "providerId": "codex",
-            "referenceId": "codex-work", "profileDirectoryName": "codex-work"
+            "schemaVersion": 1, "providerId": provider,
+            "referenceId": account, "profileDirectoryName": account
         })
     }
 
@@ -181,7 +187,9 @@ mod provider_credential_profile_tests {
         dure_private_files::create_private_directory(&accounts).unwrap();
         dure_private_files::create_private_directory(&folder).unwrap();
 
-        let error = register(&state, &registration(), false).await.unwrap_err();
+        let error = register(&state, &registration("codex"), |_| false)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "credential_multiple_accounts_unsupported");
         assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
@@ -198,11 +206,15 @@ mod provider_credential_profile_tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn windows_refuses_registration_before_looking_for_the_folder() {
+    async fn windows_refuses_a_claude_registration_before_looking_for_the_folder() {
         let (_root, state, _, _) = crate::service_fixture::fixture(Vec::new()).await;
         let operation = "provider_credential_profile.register";
-        let request =
-            crate::service_fixture::test_request(&state, operation, &[operation], registration());
+        let request = crate::service_fixture::test_request(
+            &state,
+            operation,
+            &[operation],
+            registration("claude"),
+        );
         let error = super::dispatch(&state, &serde_json::from_value(request).unwrap())
             .await
             .unwrap_err();

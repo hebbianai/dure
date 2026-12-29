@@ -52,10 +52,6 @@ fn planned_account(run: &mut Command) -> Result<Value, String> {
 /// the app last published, on the default login when it selected none, and is
 /// refused by name when that account can no longer be used.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
 fn a_run_uses_the_account_the_closed_app_last_selected() {
     let _fixture = process_fixture_lock();
     let temporary = crate::fixture_files::private_tempdir("dure-selected-account-");

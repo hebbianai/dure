@@ -34,9 +34,11 @@ pub(super) fn prepare_links(
         "account root",
     )?;
     restrict_mode(&account_root, 0o700).map_err(|error| {
-        typed_error(
+        not_secured(
             "credential_overlay_io",
-            format!("secure account root: {error}"),
+            "account root",
+            &account_root,
+            &error,
         )
     })?;
     let account_directory = require_owned_real_directory(account_directory, "profile directory")?;
@@ -53,9 +55,11 @@ pub(super) fn prepare_links(
 
     let entries = overlay_topology::SharedEntries::inspect(home, &account_directory, policy)?;
     restrict_mode(&account_directory, 0o700).map_err(|error| {
-        typed_error(
+        not_secured(
             "credential_overlay_io",
-            format!("secure profile directory: {error}"),
+            "profile directory",
+            &account_directory,
+            &error,
         )
     })?;
     platform::close_sign_in(

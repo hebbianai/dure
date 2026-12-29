@@ -401,7 +401,7 @@ pub fn carry_account_trust(
 /// provider that can have several accounts here.
 fn shared_accounts(dure_home: &Path) -> Result<Vec<PathBuf>, String> {
     let mut accounts = account_folders(&dure_home.join("accounts"))?;
-    accounts.retain(|account| require_multiple_accounts(provider_of(account)).is_ok());
+    accounts.retain(|account| can_have_several_accounts(provider_of(account)));
     Ok(accounts)
 }
 
@@ -721,10 +721,33 @@ pub fn read_profile_credential_with_codex_notify(
     Ok((policy.credential_file_name.to_string(), bytes))
 }
 
+/// Whether `provider` can have further accounts on this system, before a
+/// folder is looked at.
+pub fn can_have_several_accounts(provider: &str) -> bool {
+    require_multiple_accounts(provider).is_ok()
+}
+
 // Only registered profiles need linked folders. The provider's default
 // login and read-only inspection of an existing profile need neither.
 fn require_multiple_accounts(provider: &str) -> Result<(), String> {
     platform::multiple_accounts_of(provider)
+}
+
+/// The refusal of a folder or file that other accounts may change: a person
+/// has to take their access away. Clients show its sentence, which has no path.
+pub const CHANGEABLE_BY_OTHERS: &str = "credential_changeable_by_others";
+
+/// Why `path` couldn't be closed to other accounts.
+fn not_secured(code: &str, label: &str, path: &Path, error: &std::io::Error) -> String {
+    if !platform::changed_by_others(error) {
+        return typed_error(code, format!("secure {label}: {error}"));
+    }
+    let name = |path: Option<&Path>| {
+        let name = path.and_then(Path::file_name).unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    let (own, folder) = (name(Some(path)), name(path.parent()));
+    typed_error(CHANGEABLE_BY_OTHERS, format!("{own} in {folder}: {error}"))
 }
 
 fn typed_error(code: &str, message: impl AsRef<str>) -> String {
@@ -864,9 +887,11 @@ fn owned_directory_with_status(
     }
     let canonical = require_owned_real_directory(path, label)?;
     restrict_mode(&canonical, mode).map_err(|error| {
-        typed_error(
+        not_secured(
             "credential_directory_create_failed",
-            format!("secure {label}: {error}"),
+            label,
+            &canonical,
+            &error,
         )
     })?;
     Ok((canonical, created))
@@ -1329,9 +1354,11 @@ fn open_profile_lock(account_root: &Path, profile_name: &str) -> Result<File, St
         }
     }
     restrict_mode(&lock_directory, 0o700).map_err(|error| {
-        typed_error(
+        not_secured(
             "credential_overlay_io",
-            format!("secure lock root: {error}"),
+            "lock root",
+            &lock_directory,
+            &error,
         )
     })?;
     let lock_path = lock_directory.join(format!("{profile_name}.lock"));

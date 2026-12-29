@@ -3744,9 +3744,9 @@ mod tests {
     fn windows_profile_preparation_reports_a_terminal_account_refusal() {
         let root = crate::fixture_files::private_root();
         let home = root.path().to_path_buf();
-        let folder = home.join("accounts/codex-work");
+        let folder = home.join("accounts/claude-work");
         let preparer = NativeProviderCredentialProfileLaunchPreparer::new(home.clone(), Some(home));
-        let Err(failure) = preparer.prepare(&ProviderIdV1::new("codex").unwrap(), &folder) else {
+        let Err(failure) = preparer.prepare(&ProviderIdV1::new("claude").unwrap(), &folder) else {
             panic!("a second account was prepared");
         };
         let refused =
@@ -3877,10 +3877,6 @@ mod tests {
 
     /// Another account of the person's has its own record.
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
     async fn a_new_worktree_takes_on_the_repositorys_trust_in_another_account_too() {
         let root = tempfile::tempdir().unwrap();
         let home = dunce::canonicalize(root.path()).unwrap();
@@ -3953,10 +3949,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
     async fn claude_provider_default_launch_converges_shared_state_without_moving_identity() {
         let temporary = tempfile::tempdir().unwrap();
         let platform_home = temporary.path();
@@ -4426,10 +4418,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
     async fn legacy_registration_survives_device_number_drift_without_advancing_generation() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path();
@@ -4912,10 +4900,6 @@ mod tests {
     /// alone; the listing also weighs the stored credential. Both are pinned
     /// for every pair of the two.
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
     async fn recovery_and_the_listing_read_sign_in_by_their_own_rules() {
         const NOW_MS: i64 = 2_000_000_000_000;
         let temporary = tempfile::tempdir().unwrap();
@@ -5036,10 +5020,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
     async fn each_registered_login_is_observed_once_by_the_rules_recovery_uses() {
         const NOW_S: i64 = 2_000_000_000;
         let temporary = tempfile::tempdir().unwrap();

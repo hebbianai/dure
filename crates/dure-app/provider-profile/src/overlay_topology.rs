@@ -3,9 +3,9 @@
 use super::codex_session_index::{self, SplitIndex};
 use super::{
     FaultInjection, FileGeneration, OverlayPolicy, OverlayTransaction, PublishedPath,
-    ensure_overlay_parent_directories, inspect_canonical_entry, lock_profile, platform,
-    require_canonical_entry, require_multiple_accounts, require_owned_real_directory,
-    reviewed_overlay_policy, sync_parent_directory, typed_error,
+    create_or_require_owned_directory, ensure_overlay_parent_directories, inspect_canonical_entry,
+    lock_profile, platform, require_canonical_entry, require_multiple_accounts,
+    require_owned_real_directory, reviewed_overlay_policy, sync_parent_directory, typed_error,
 };
 
 /// Publish an account's links to the provider's shared state, for a launch
