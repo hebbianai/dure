@@ -23,8 +23,8 @@
 
 use crate::{
     alert_line::{
-        allows_once, chat_line, chat_permission, first_line, notice_body, request_line,
-        whole_request,
+        alert_title, allows_once, chat_line, chat_permission, first_line, notice_body,
+        request_line, whole_request,
     },
     hub_store,
     limit_alert::wall_time,
@@ -650,26 +650,7 @@ fn alert_saying(
     subtitle: Option<String>,
     body: String,
 ) -> Option<AlertText> {
-    let name = row.session.session_name.as_deref().and_then(first_line);
-    let project = row
-        .presentation
-        .as_ref()
-        .and_then(|presentation| presentation.project_name.as_deref())
-        .or_else(|| {
-            let seat = probe
-                .layout
-                .as_ref()?
-                .placements
-                .get(&row.session.session_id)?;
-            Some(seat.project.as_str())
-        })
-        .and_then(first_line);
-    let title = match (name, project) {
-        (Some(name), Some(project)) if name != project => format!("{name} · {project}"),
-        (Some(name), _) => name,
-        (None, Some(project)) => project,
-        (None, None) => return None,
-    };
+    let title = alert_title(probe, row)?;
     let category = alerted.map(|approval| category(row, approval, &body));
     Some(AlertText {
         title,
