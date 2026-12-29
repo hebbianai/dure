@@ -308,7 +308,13 @@ mod tests {
     fn possible_duplicate_note_respects_serialized_timeline_json_byte_limit() {
         // Near MAX_AGENT_TIMELINE_JSON_BYTES_V1 after JSON escaping (`\x1b` -> `\u001b`),
         // prepending the note would push the serialized Message body over 128 KiB.
-        let near_json_limit = "\x1b".repeat(21_840);
+        let empty_bytes = serde_json::to_vec(&AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown: String::new(),
+        })
+        .unwrap()
+        .len();
+        let near_json_limit = "\x1b".repeat((MAX_AGENT_TIMELINE_JSON_BYTES_V1 - empty_bytes) / 6);
         let original_bytes = serde_json::to_vec(&AgentTimelineItemBodyV1::Message {
             role: AgentTimelineMessageRoleV1::User,
             markdown: near_json_limit.clone(),
