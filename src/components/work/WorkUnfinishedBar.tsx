@@ -3,7 +3,7 @@
 // surface and offers "Go on" (resuming stopped/exited agents through
 // `resumeFromWork` before sending the continuation via `useGoOnTarget`) and
 // "It's fine" (durable backend dismissal synced across windows and devices).
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useGoOnTarget } from "@/components/agents/chat/useGoOn";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useProfiledAgent } from "@/components/team/useAgentNow";
@@ -16,13 +16,17 @@ import {
 } from "@/components/work/useWorkResume";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import {
 	useAgentUnfinished,
 	useAgentUnfinishedItem,
 } from "@/lib/agents/agentUnfinishedStore";
+import { noteUntold } from "@/lib/hub/modelOffers";
 import { t } from "@/lib/i18n";
 import { inspectAgentWorktree } from "@/lib/sessions/managed/agentWorktreeInspection";
 import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
+import { noticeText } from "@/lib/team/teamNotices";
+import { showErrorToast } from "@/lib/toast";
 import { CHAT_QUIET_ACTION, CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
 import { unfinishedKey } from "@/lib/work/unfinishedKey";
 import {
@@ -70,6 +74,7 @@ export function WorkUnfinishedBar({
 		(state) => state.displayStates[agentId],
 	);
 	const continuation = useConversationContinuation(app);
+	const rehostApplying = useNativeRehostApplying(app);
 	const dismissing = useAgentUnfinished(
 		(state) => entry !== undefined && state.dismissing[key] === entry.episode,
 	);
@@ -79,6 +84,15 @@ export function WorkUnfinishedBar({
 			: undefined,
 	);
 	const goOn = useGoOnTarget(profile, agentId, entry?.episode);
+	const shown = useRef(true);
+	useEffect(() => {
+		shown.current = true;
+		return () => {
+			shown.current = false;
+		};
+	}, []);
+	const standing = useRef(entry?.episode);
+	standing.current = entry?.episode;
 	const [resuming, setResuming] = useState(false);
 	const [resumeError, setResumeError] = useState<{
 		readonly episode: string;
@@ -95,15 +109,19 @@ export function WorkUnfinishedBar({
 		if (app && needsResume) void checkConversationWriter(app);
 	}, [app, needsResume]);
 	const handleGoOn = useCallback(() => {
-		if (!entry || !goOn || resuming) return;
+		if (!entry || !goOn || resuming || rehostApplying) return;
+		const episode = entry.episode;
 		if (!needsResume || !app) {
 			setResumeError(undefined);
-			void goOn.run();
+			void goOn.run().then((notice) => {
+				if (notice !== undefined && (!shown.current || standing.current !== episode)) {
+					showErrorToast(noticeText(notice, undefined));
+				}
+			});
 			return;
 		}
 		setResuming(true);
 		setResumeError(undefined);
-		const episode = entry.episode;
 		void (async () => {
 			try {
 				if (
@@ -131,9 +149,23 @@ export function WorkUnfinishedBar({
 			} finally {
 				setResuming(false);
 			}
-			await goOn.run();
+			// After resume, the unfinished bar can unmount before delivery settles.
+			// Surface a refused continuation via toast and noteUntold so the resumed
+			// agent never sits idle silently (#4859).
+			const works = () =>
+				useAgentAttention.getState().displayStates[app.id] === "working";
+			let worked = false;
+			const unwatch = useAgentAttention.subscribe(() => {
+				worked ||= works();
+			});
+			const notice = await goOn.run().finally(unwatch);
+			if (notice === undefined) return;
+			if (!shown.current || standing.current !== episode) {
+				showErrorToast(noticeText(notice, undefined));
+				if (!worked && !works()) noteUntold(app.id);
+			}
 		})();
-	}, [app, entry, goOn, needsResume, resuming]);
+	}, [app, entry, goOn, needsResume, rehostApplying, resuming]);
 	const dismiss = useCallback(() => {
 		if (!entry) return;
 		void useAgentUnfinished
@@ -145,8 +177,8 @@ export function WorkUnfinishedBar({
 	const { headline, detail, lastSentence } = unfinishedBarParts(entry);
 	const activeResumeError =
 		resumeError?.episode === entry.episode ? resumeError.message : undefined;
-	const goOnBlockedByContinuation =
-		needsResume && continuation.state !== "none";
+	const goOnBlocked =
+		rehostApplying || (needsResume && continuation.state !== "none");
 	return (
 		<WaitBar slot="work-unfinished-bar" tone="neutral" stacked>
 			<div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -207,7 +239,7 @@ export function WorkUnfinishedBar({
 								resuming ||
 								goOn.told ||
 								dismissing ||
-								goOnBlockedByContinuation
+								goOnBlocked
 							}
 							aria-busy={resuming || undefined}
 							onClick={handleGoOn}

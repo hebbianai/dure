@@ -64,6 +64,11 @@ const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(300);
 const LIST_WORKTREE_BUDGET: Duration = Duration::from_secs(4);
 /// Minimum remaining budget needed to start a fresh git probe.
 const MIN_WORKTREE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+/// Base exponential backoff after a single Agent's Git probe exceeds `GIT_TIMEOUT`
+/// so a permanently slow worktree is not re-probed every 15 s (#4859).
+const WORKTREE_TIMEOUT_BASE_BACKOFF: Duration = Duration::from_secs(30);
+/// Upper bound on per-Agent Git timeout backoff (5 minutes).
+const WORKTREE_TIMEOUT_MAX_BACKOFF: Duration = Duration::from_secs(300);
 
 /// Live terminal snapshots (from the shared Host pass), last-seen active turn
 /// counts per terminal Agent, scheduled rest-crossing deadlines, short-TTL
@@ -79,15 +84,25 @@ pub(crate) struct AgentUnfinished {
     rest_deadlines: Mutex<BTreeMap<AgentIdV1, i64>>,
     /// Short-TTL dedicated-worktree inspection cache keyed by Agent.
     worktrees: Mutex<BTreeMap<AgentIdV1, CachedWorktree>>,
-    /// Cold Agents whose worktree probe was deferred by `LIST_WORKTREE_BUDGET`
-    /// or timed out; drained and announced on the existing shared `host_pass`.
+    /// Cold Agents whose worktree probe was deferred by `LIST_WORKTREE_BUDGET`;
+    /// drained and announced on the existing shared `host_pass`.
     deferred_worktrees: Mutex<BTreeSet<AgentIdV1>>,
+    /// Per-Agent exponential backoff after a Git probe timeout so a permanently
+    /// slow worktree is not re-probed on every 15 s pass.
+    worktree_timeout_backoffs: Mutex<BTreeMap<AgentIdV1, WorktreeTimeoutBackoff>>,
     /// Last observed active-turn flag for Chat timeline notifications so
     /// mid-turn tool appends don't spam `agent_unfinished.changes`.
     chat_working: Mutex<BTreeMap<AgentIdV1, bool>>,
     /// Rotating start index for `agent_unfinished.list` so repeated calls never
     /// starve tail Agents when a slow batch spends `LIST_WORKTREE_BUDGET`.
     list_cursor: AtomicUsize,
+}
+
+#[derive(Clone, Debug)]
+struct WorktreeTimeoutBackoff {
+    attempts: u32,
+    retry_after: Instant,
+    announced: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +181,7 @@ impl AgentUnfinished {
             rest_deadlines: Mutex::default(),
             worktrees: Mutex::default(),
             deferred_worktrees: Mutex::default(),
+            worktree_timeout_backoffs: Mutex::default(),
             chat_working: Mutex::default(),
             list_cursor: AtomicUsize::new(0),
         })
@@ -181,6 +197,10 @@ impl AgentUnfinished {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(agent_id);
         self.deferred_worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
+        self.worktree_timeout_backoffs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(agent_id);
@@ -207,10 +227,14 @@ impl AgentUnfinished {
     }
 
     /// Announces any quiet Chat or hibernated Agents whose 1 h rest deadline
-    /// has passed, plus any cold Agents whose worktree probe was deferred by
-    /// `LIST_WORKTREE_BUDGET`. Called at the end of the shared 15 s Host pass
-    /// (no extra loop).
+    /// has passed, any cold Agents deferred by `LIST_WORKTREE_BUDGET`, and any
+    /// timed-out worktrees whose exponential backoff has elapsed. Called at
+    /// the end of the shared 15 s Host pass (no extra loop).
     pub(crate) fn sweep_due_rests(&self) {
+        self.sweep_due_rests_at(Instant::now());
+    }
+
+    fn sweep_due_rests_at(&self, now_instant: Instant) {
         let mut announce = BTreeSet::new();
         if let Ok(now) = now_ms() {
             let mut map = self
@@ -233,6 +257,18 @@ impl AgentUnfinished {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             announce.extend(std::mem::take(&mut *deferred));
+        }
+        {
+            let mut backoffs = self
+                .worktree_timeout_backoffs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (id, entry) in backoffs.iter_mut() {
+                if !entry.announced && now_instant >= entry.retry_after {
+                    entry.announced = true;
+                    announce.insert(id.clone());
+                }
+            }
         }
         for id in &announce {
             self.changes.announce(id);
@@ -268,11 +304,56 @@ impl AgentUnfinished {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(agent_id);
+            self.worktree_timeout_backoffs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(agent_id);
             self.chat_working
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(agent_id);
         }
+    }
+
+    fn record_worktree_timeout(&self, agent_id: &AgentIdV1, now: Instant) -> Duration {
+        let mut backoffs = self
+            .worktree_timeout_backoffs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if backoffs.len() >= MAX_CACHED_AGENTS && !backoffs.contains_key(agent_id) {
+            backoffs.pop_first();
+        }
+        let attempts = backoffs
+            .get(agent_id)
+            .map_or(1, |entry| entry.attempts.saturating_add(1));
+        let factor = 1u32 << attempts.saturating_sub(1).min(4);
+        let delay = WORKTREE_TIMEOUT_BASE_BACKOFF
+            .saturating_mul(factor)
+            .min(WORKTREE_TIMEOUT_MAX_BACKOFF);
+        backoffs.insert(
+            agent_id.clone(),
+            WorktreeTimeoutBackoff {
+                attempts,
+                retry_after: now + delay,
+                announced: false,
+            },
+        );
+        delay
+    }
+
+    fn worktree_in_timeout_backoff(&self, agent_id: &AgentIdV1, now: Instant) -> bool {
+        self.worktree_timeout_backoffs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(agent_id)
+            .is_some_and(|entry| now < entry.retry_after)
+    }
+
+    fn clear_worktree_timeout(&self, agent_id: &AgentIdV1) {
+        self.worktree_timeout_backoffs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
     }
 
     fn defer_worktree(&self, agent_id: &AgentIdV1) {
@@ -1600,17 +1681,16 @@ fn apply_worktree_probe(
                 now,
             );
             unfinished.clear_deferred_worktree(agent_id);
+            unfinished.clear_worktree_timeout(agent_id);
             result
         }
         git::WorktreeProbe::TimedOut => {
             *deferred = true;
-            match unfinished.cached_worktree(agent_id, &root, base_commit_sha, now) {
-                Some(hit) => hit,
-                None => {
-                    unfinished.defer_worktree(agent_id);
-                    None
-                }
-            }
+            unfinished.clear_deferred_worktree(agent_id);
+            unfinished.record_worktree_timeout(agent_id, now);
+            unfinished
+                .cached_worktree(agent_id, &root, base_commit_sha, now)
+                .flatten()
         }
     }
 }
@@ -1644,6 +1724,11 @@ async fn inspect_worktree_with_cache(
             )
         }
         WorktreeRead::Bounded { deadline } => {
+            if unfinished.worktree_in_timeout_backoff(agent_id, now) {
+                return unfinished
+                    .cached_worktree(agent_id, &root, base_commit_sha, now)
+                    .flatten();
+            }
             let remaining = deadline.saturating_duration_since(now);
             if remaining < MIN_WORKTREE_PROBE_TIMEOUT {
                 *deferred = true;
@@ -1899,7 +1984,9 @@ mod tests {
         );
         assert!(deferred);
 
-        // A timed-out Git probe never overwrites a cached dirty reading with None.
+        // A timed-out Git probe never overwrites a cached dirty reading with None,
+        // enters exponential backoff instead of immediate 15 s retry, skips Git
+        // while in backoff, and announces once backoff elapses.
         let mut timed_out_deferred = false;
         assert_eq!(
             apply_worktree_probe(
@@ -1918,12 +2005,81 @@ mod tests {
             unfinished.cached_worktree(&agent, &root, &sha, now),
             Some(Some(sample.clone()))
         );
-
-        // While budget remains, a fresh probe runs and updates the cached reading
-        // (an empty tempdir is not a git worktree -> Observed(None)).
+        assert!(unfinished.worktree_in_timeout_backoff(&agent, now));
+        // Sweeping before the 30 s backoff elapses does NOT announce prematurely.
+        unfinished.sweep_due_rests_at(now + Duration::from_secs(15));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), feed.next())
+                .await
+                .is_err()
+        );
+        // Active budget still skips Git during backoff and returns the cached reading.
         let active_budget = WorktreeRead::Bounded {
             deadline: Instant::now() + LIST_WORKTREE_BUDGET,
         };
+        let mut during_backoff_deferred = false;
+        assert_eq!(
+            inspect_worktree_with_cache(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                active_budget,
+                &mut during_backoff_deferred,
+            )
+            .await,
+            Some(sample.clone())
+        );
+        assert!(!during_backoff_deferred);
+        // Consecutive timeouts double backoff up to WORKTREE_TIMEOUT_MAX_BACKOFF (5 min).
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            Duration::from_secs(240)
+        );
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            WORKTREE_TIMEOUT_MAX_BACKOFF
+        );
+        assert_eq!(
+            unfinished.record_worktree_timeout(&agent, now),
+            WORKTREE_TIMEOUT_MAX_BACKOFF
+        );
+        // Once backoff elapses, sweep announces the agent once (and not twice).
+        unfinished.sweep_due_rests_at(now + WORKTREE_TIMEOUT_MAX_BACKOFF);
+        assert_eq!(
+            feed.next().await.unwrap(),
+            agent_change_feed::AgentChangeEvent::Changed(vec![agent.clone()])
+        );
+        unfinished.sweep_due_rests_at(now + WORKTREE_TIMEOUT_MAX_BACKOFF + Duration::from_secs(15));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), feed.next())
+                .await
+                .is_err()
+        );
+
+        // Clearing backoff (via Observed probe) allows a fresh probe within budget.
+        let mut obs_deferred = false;
+        assert_eq!(
+            apply_worktree_probe(
+                &unfinished,
+                &agent,
+                root.clone(),
+                &sha,
+                git::WorktreeProbe::Observed(Some(sample.clone())),
+                now,
+                &mut obs_deferred,
+            ),
+            Some(sample.clone())
+        );
+        assert!(!unfinished.worktree_in_timeout_backoff(&agent, now));
         let mut fresh_deferred = false;
         assert_eq!(
             inspect_worktree_with_cache(

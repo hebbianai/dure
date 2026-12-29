@@ -2,6 +2,8 @@
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { currentLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
@@ -9,6 +11,8 @@ import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { momentLabel } from "@/lib/ui/moment";
 import type { AgentNow } from "@/lib/work/agentNow";
 import type { WriteFirstOutcome } from "@/lib/work/writeFirst";
+import { useStore } from "@/store";
+import { managedAgentFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({
 	list: { subscribe: () => () => {}, getState: () => mocks.state },
@@ -41,6 +45,9 @@ afterEach(() => {
 	mocks.state = { sources: [] };
 	useBackendCompatibilityStore.setState({ backends: [] });
 	useComposerDrafts.setState(useComposerDrafts.getInitialState());
+	useAgentUnfinished.setState({ items: {}, dismissing: {}, dismissError: {} });
+	useAgentAttention.setState({ displayStates: {}, restingAfterFailure: {} });
+	useStore.setState({ agents: [] });
 });
 
 describe("the box of an agent that has not written to the person (#3111)", () => {
@@ -142,5 +149,50 @@ describe("the box of an agent that has not written to the person (#3111)", () =>
 		cleanup();
 		show();
 		expect(box()).toHaveProperty("value", "Half a thought");
+	});
+
+	it("ignores a namesake agent from another backend profile for unfinished notices", () => {
+		const localSameId = managedAgentFixture({ id: "agent-agy", name: "Local Atlas" });
+		useStore.setState({ agents: [localSameId] });
+		useAgentAttention.setState({ displayStates: { "agent-agy": "working" } });
+		useAgentUnfinished.getState().applyBatch(
+			"local",
+			["agent-agy"],
+			new Map([
+				[
+					"agent-agy",
+					{
+						agentId: "agent-agy",
+						episode: "rest:term:local-1:0",
+						trigger: "stopped",
+						worktree: { uncommittedFiles: 3, unpushedCommits: 0 },
+						observedAtMs: 1_700_000_000_000,
+					},
+				],
+			]),
+		);
+		useAgentUnfinished.getState().applyBatch(
+			"server-1",
+			["agent-agy"],
+			new Map([
+				[
+					"agent-agy",
+					{
+						agentId: "agent-agy",
+						episode: "rest:term:remote-1:0",
+						trigger: "ended",
+						cause: "no_completed_turn",
+						observedAtMs: 1_700_000_000_000,
+					},
+				],
+			]),
+		);
+
+		show();
+		// Renders server-1's unfinished bar (not suppressed by local namesake's
+		// "working" displayState and not showing local's "3 changed files").
+		const status = screen.getByRole("status");
+		expect(status.textContent).toContain("Ended without a result");
+		expect(status.textContent).not.toContain("3 changed files");
 	});
 });

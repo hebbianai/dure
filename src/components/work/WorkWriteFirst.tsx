@@ -3,7 +3,7 @@ import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
-import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useProfiledAgent } from "@/components/team/useAgentNow";
 import { WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
 import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
 import { WorkConversationAway, WorkConversationEmpty } from "@/components/work/WorkConversationWait";
@@ -13,10 +13,7 @@ import { MessageComposer } from "@/components/team/TeamComposer";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import {
-	agentBackendProfileId,
-	agentManagerBackendProfileId,
-} from "@/lib/agents/agentBackendProfile";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentNowAllowsUnfinished } from "@/lib/work/unfinishedNotice";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { chatDraftIsEmpty } from "@/lib/agents/chat/workMessageDraft";
@@ -101,7 +98,7 @@ export function WorkWriteFirst({
 }) {
 	const here = writeFirstPlace(profile, agentId);
 	const { fontSize, lineHeight } = useChatContentTypography();
-	const agent = useIndexedAgent(agentId);
+	const agent = useProfiledAgent(agentId, profile);
 	const needed = useWorkNeedsSignIn(agent);
 	const displayState = useAgentAttention((state) =>
 		agent ? state.displayStates[agent.id] : undefined,
@@ -140,7 +137,7 @@ export function WorkWriteFirst({
 			{placement === "standalone" && (writeInTerminal
 				? <PaneEmptyState title={t("work.conversation.inTerminal")} />
 				: <WorkConversationEmpty profile={profile} />)}
-			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
+			{waits && agent && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
 			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
 			{showUnfinished && (
 				<WorkUnfinishedBar profile={unfinishedProfile} agentId={agentId} />

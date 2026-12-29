@@ -192,7 +192,9 @@ export async function readAgentUnfinished(
 	const items = new Map<string, AgentUnfinishedV1>();
 	for (const raw of result.unfinished) {
 		const entry = parseEntry(raw, requested);
-		if (!entry || items.has(entry.agentId)) throw invalidResponse();
+		// Skip entries this client cannot parse (e.g. a newer backend's trigger)
+		// instead of dropping every notice from that backend.
+		if (!entry || items.has(entry.agentId)) continue;
 		items.set(entry.agentId, entry);
 	}
 	return items;

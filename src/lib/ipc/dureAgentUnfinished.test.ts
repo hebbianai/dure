@@ -81,45 +81,51 @@ describe("dureAgentUnfinished", () => {
 		expect(map.has("agent-3")).toBe(false);
 	});
 
-	it("rejects unrequested agents, duplicates, and malformed entries", async () => {
-		const unrequested = vi.fn().mockResolvedValue(
+	it("skips unreadable, future-trigger, unrequested, and duplicate entries while keeping readable ones", async () => {
+		const mixed = vi.fn().mockResolvedValue(
 			okEnvelope({
 				schemaVersion: 1,
 				unfinished: [
+					{
+						agentId: "agent-future",
+						episode: "rest:chat:0",
+						trigger: "future_trigger_v2",
+						observedAtMs: 1,
+					},
 					{
 						agentId: "agent-other",
 						episode: "rest:chat:0",
 						trigger: "rested",
 						observedAtMs: 1,
 					},
-				],
-			}),
-		);
-		await expect(
-			readAgentUnfinished(LOCAL_BACKEND_PROFILE, ["agent-1"], unrequested),
-		).rejects.toBeInstanceOf(DureBackendRequestError);
-
-		const duplicate = vi.fn().mockResolvedValue(
-			okEnvelope({
-				schemaVersion: 1,
-				unfinished: [
 					{
 						agentId: "agent-1",
 						episode: "rest:chat:0",
 						trigger: "rested",
-						observedAtMs: 1,
+						observedAtMs: 10,
 					},
 					{
 						agentId: "agent-1",
 						episode: "rest:chat:1",
 						trigger: "ended",
-						observedAtMs: 2,
+						observedAtMs: 20,
 					},
 				],
 			}),
 		);
+		const map = await readAgentUnfinished(
+			LOCAL_BACKEND_PROFILE,
+			["agent-future", "agent-1"],
+			mixed,
+		);
+		expect([...map.keys()]).toEqual(["agent-1"]);
+		expect(map.get("agent-1")?.episode).toBe("rest:chat:0");
+
+		const badTopLevel = vi
+			.fn()
+			.mockResolvedValue(okEnvelope({ schemaVersion: 2, unfinished: [] }));
 		await expect(
-			readAgentUnfinished(LOCAL_BACKEND_PROFILE, ["agent-1"], duplicate),
+			readAgentUnfinished(LOCAL_BACKEND_PROFILE, ["agent-1"], badTopLevel),
 		).rejects.toBeInstanceOf(DureBackendRequestError);
 	});
 

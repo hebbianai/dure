@@ -13,6 +13,7 @@ import type { WorkRow } from "@/components/work/useWorkConversations";
 import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
+import { useUntoldAgents } from "@/lib/hub/modelOffers";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import type { AgentUnfinishedV1 } from "@/lib/ipc/dureAgentUnfinished";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -39,6 +40,17 @@ const inspectAgentWorktreeMock = vi.fn();
 vi.mock("@/lib/sessions/managed/agentWorktreeInspection", () => ({
 	inspectAgentWorktree: (...args: unknown[]) =>
 		inspectAgentWorktreeMock(...args),
+}));
+
+const showErrorToastMock = vi.fn();
+vi.mock("@/lib/toast", () => ({
+	showErrorToast: (...args: unknown[]) => showErrorToastMock(...args),
+}));
+
+const nativeRehostApplyingMock = vi.fn(() => false);
+vi.mock("@/lib/agents/terminalLaunchPresentation", () => ({
+	useNativeRehostApplying: (...args: unknown[]) =>
+		nativeRehostApplyingMock(...args),
 }));
 
 const dismissIpcMock = vi.fn();
@@ -101,6 +113,10 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 		resumeFromWorkMock.mockReset();
 		inspectAgentWorktreeMock.mockReset();
 		inspectAgentWorktreeMock.mockResolvedValue("present");
+		showErrorToastMock.mockReset();
+		nativeRehostApplyingMock.mockReset();
+		nativeRehostApplyingMock.mockReturnValue(false);
+		useUntoldAgents.setState({});
 		useStore.setState({ agents: [], projects: [] });
 		useAgentAttention.setState({
 			displayStates: {},
@@ -204,6 +220,91 @@ describe("WorkUnfinishedBar and WorkConversationRow unfinished states", () => {
 			expect(writeFirstMock).toHaveBeenCalledTimes(1);
 			expect(goOnBtn.disabled).toBe(true);
 		});
+	});
+
+	it("surfaces toast and noteUntold if Go on resumes, the bar disappears, and the message is refused", async () => {
+		const app = managedAgentFixture({ id: "agent-untold", name: "auth-fix" });
+		useStore.setState({ agents: [app] });
+		useAgentAttention.setState({
+			displayStates: { "agent-untold": "exited" },
+		});
+		useAgentUnfinished.getState().applyBatch(
+			LOCAL_BACKEND_PROFILE,
+			["agent-untold"],
+			new Map([
+				[
+					"agent-untold",
+					sampleUnfinished({
+						agentId: "agent-untold",
+						episode: "rest:term:untold-1:0",
+						trigger: "stopped",
+					}),
+				],
+			]),
+		);
+
+		resumeFromWorkMock.mockImplementationOnce(async () => {
+			// Resuming clears the unfinished notice and unmounts the bar before
+			// the follow-up message settles.
+			useAgentUnfinished
+				.getState()
+				.applyBatch(LOCAL_BACKEND_PROFILE, ["agent-untold"], new Map());
+			useAgentAttention.setState({
+				displayStates: { "agent-untold": "waiting" },
+			});
+		});
+		writeFirstMock.mockResolvedValueOnce({
+			taken: false,
+			notice: { reason: "frozen" },
+		});
+
+		render(
+			<WorkUnfinishedBar
+				profile={LOCAL_BACKEND_PROFILE}
+				agentId="agent-untold"
+			/>,
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Go on" }));
+		await waitFor(() => {
+			expect(showErrorToastMock).toHaveBeenCalledTimes(1);
+			expect(useUntoldAgents.getState()["agent-untold"]).toBe(true);
+		});
+	});
+
+	it("disables Go on while an account or settings change is being applied", () => {
+		const app = managedAgentFixture({ id: "agent-rehost", name: "auth-fix" });
+		useStore.setState({ agents: [app] });
+		nativeRehostApplyingMock.mockReturnValue(true);
+		useAgentUnfinished.getState().applyBatch(
+			LOCAL_BACKEND_PROFILE,
+			["agent-rehost"],
+			new Map([
+				[
+					"agent-rehost",
+					sampleUnfinished({
+						agentId: "agent-rehost",
+						episode: "rest:term:rehost-1:0",
+						trigger: "stopped",
+					}),
+				],
+			]),
+		);
+
+		render(
+			<WorkUnfinishedBar
+				profile={LOCAL_BACKEND_PROFILE}
+				agentId="agent-rehost"
+			/>,
+		);
+
+		const goOnBtn = screen.getByRole<HTMLButtonElement>("button", {
+			name: "Go on",
+		});
+		expect(goOnBtn.disabled).toBe(true);
+		fireEvent.click(goOnBtn);
+		expect(resumeFromWorkMock).not.toHaveBeenCalled();
+		expect(writeFirstMock).not.toHaveBeenCalled();
 	});
 
 	it("keeps the bar visible and announces localized error if dismissal fails", async () => {
