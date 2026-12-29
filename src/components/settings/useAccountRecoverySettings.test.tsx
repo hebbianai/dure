@@ -245,6 +245,27 @@ it("shows going on with another provider once it is allowed, and takes it back o
 	await waitFor(() => expect(screen.queryByRole("switch", { name: "Go on with Claude Code" })).toBeNull());
 });
 
+it.each([
+	{ kinds: "terminal agents alone", chats: 0, says: /a terminal agent moves to Claude Code and continues/ },
+	{ kinds: "both kinds", chats: 1, says: /chat and terminal agents move to Claude Code and continue/ },
+])("names $kinds in the one row, and takes both back (#2857)", async ({ chats, says }) => {
+	const home = {
+		profile: { schemaVersion: 1 as const, providerId: "claude", referenceId: "home", credentialGeneration: "generation-home" },
+		name: "Home",
+	};
+	mocks.get.mockImplementation(async (backend, provider) => ({
+		...snapshot(backend, provider), goOnWith: Array(chats).fill(home), terminalsGoOnWith: [home],
+	}));
+	render(<TestRule />);
+	const row = await screen.findByRole("switch", { name: "Go on with Claude Code" });
+	expect(screen.getByText(says)).toBeTruthy();
+	fireEvent.click(row);
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
+	expect(mocks.put.mock.calls[0][0]).toMatchObject({ goOnWith: [], terminalsGoOnWith: [] });
+	await waitFor(() => expect(screen.queryByRole("switch", { name: "Go on with Claude Code" })).toBeNull());
+});
+
 it("only offers personal accounts after explicit selection and save on the local server", async () => {
 	const view = renderHook(useAccountRecoverySettings);
 	await waitFor(() => expect(view.result.current.ready).toBe(true));

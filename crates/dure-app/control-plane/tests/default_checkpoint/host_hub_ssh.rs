@@ -73,7 +73,8 @@ pub(super) fn over_ssh(
                 .write_request(&request)
                 .await
                 .map_err(|error| error.code().to_owned())?;
-            while !cut_now() {
+            // Checking delivery makes a synchronous request on the local transport.
+            while !tokio::task::block_in_place(cut_now) {
                 assert!(
                     tokio::time::Instant::now() < deadline,
                     "{operation} never arrived"

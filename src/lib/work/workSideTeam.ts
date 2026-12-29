@@ -2,6 +2,7 @@
 // one row per claimed job (or per unclaimed managed agent so nobody
 // disappears), grouped into Waits for you, In progress, and Finished.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { PullRequestReview } from "@/lib/ipc/dureRunLaunch";
 import type { WorkClaimRecordV1, WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import {
@@ -52,6 +53,7 @@ interface TeamJobPullRequest {
 	readonly number: number;
 	readonly state: "open" | "closed" | "merged";
 	readonly checksFailed?: true;
+	readonly review?: PullRequestReview;
 	readonly url?: string;
 }
 
@@ -304,12 +306,14 @@ export function buildWorkTeamJobs({
 	claims,
 	github,
 	failedChecks,
+	reviews,
 	nowMs,
 }: {
 	agents: readonly TeamAgentFact[];
 	claims: readonly WorkClaimRecordV1[];
 	github: TeamGithubLookup;
 	failedChecks?: ReadonlySet<string>;
+	reviews?: ReadonlyMap<string, PullRequestReview>;
 	nowMs: number;
 }): TeamJobsView {
 	const claimsByAgent = matchClaimsByAgent(claims, agents);
@@ -374,11 +378,13 @@ export function buildWorkTeamJobs({
 				const { url } = pr;
 				// Without a forge summary we cannot distinguish a push that started no checks.
 				const failed = pr.state === "open" && pr.checks?.failed !== 0 && url && failedChecks?.has(url);
+				const review = pr.state === "open" && url && reviews?.get(url);
 				pullRequests.push({
 					number: pr.number,
 					state: pr.state,
 					...(url ? { url } : {}),
 					...(failed ? { checksFailed: true } : {}),
+					...(review ? { review } : {}),
 				});
 			}
 		}

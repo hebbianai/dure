@@ -21,9 +21,10 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { checkedIdempotencyKey, checkMissingValue, parseLaunchArgs, parseOpts, parseWorkflowOpts } from "./lib/cli-options.mjs";
+import { missingOptionValue } from "./lib/option-value.mjs";
 import { writeCliActionError } from "./lib/cli-action-error.mjs";
-import { misplacedMessageOption } from "./lib/message-arguments.mjs";
+import { misplacedMessageOption, unknownMessageFlag } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
@@ -97,7 +98,8 @@ import { BACKEND_COMMANDS } from "./lib/backend-commands-help.mjs";
 import { CLIENT_COMMANDS_HELP } from "./lib/client-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
 import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/server-help-sections.mjs";
-import { commandGroupHelp, commandUsage, formatGroupHelp, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
+import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
+import { RUNS_COMMANDS } from "./lib/runs-commands-help.mjs";
 import { helpForCommandGroup } from "./lib/command-help-registry.mjs";
 import { INTEGRATION_COMMANDS } from "./lib/integration-commands-help.mjs";
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
@@ -123,6 +125,7 @@ import {
   refreshSkills,
   providerTargets,
   removeSkill,
+  unbundledSkills,
 } from "./lib/skill-install.mjs";
 
 const CLI_COMMAND = "dure";
@@ -1459,6 +1462,8 @@ async function emitSessionQuery(action, opts) {
 }
 
 async function cmdLs(opts) {
+  const host = opts.rest.slice(0, opts.literalStart).find(arg => arg === "--host" || arg.startsWith("--host="));
+  if (host) fail(unknownMessageFlag(host, ["--backend"], null));
   if (
     opts.rest.length !== 0 ||
     opts.workspace !== undefined ||
@@ -1840,7 +1845,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentRunExitCode,
     collectAgentRun,
     runDestination,
-    formatAgentRun,
+    formatAgentRun, worksInCallerCheckout,
     interactionFallbackNotice,
     resolveAgentRunInterface,
     resolveAgentRunAccount,
@@ -1917,7 +1922,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     json: opts.json === true, verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
-  if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);
+  if (report.place?.path && (opts.json || !worksInCallerCheckout(report))) process.stderr.write(`Folder: ${report.place.path}\n`);
   const runExitCode = agentRunExitCode(report);
   if (runExitCode !== 0 && !hasPresentableAgentRuntime(report)) {
     // A receipt that did not succeed still gets the compact head when there
@@ -2549,6 +2554,7 @@ async function cmdOrch(args) {
     process.exitCode = await runEventCanaryCommand(args.filter((_, index) => index !== at), CLI_SCRIPT_PATH);
     return;
   }
+  if (opts.missingValue) fail(missingOptionValue(opts.missingValue));
   if (subcommand === "invoke") return await cmdOrchestrationInvoke(opts);
   if (subcommand === "tool") return await cmdOrchestrationTool(opts);
   return cmdOrchestrationStatus(subcommand, opts);
@@ -2983,6 +2989,15 @@ function cmdSkills(opts) {
           process.stderr.write(`  ${provider}: install '${name}' failed — ${skillErrorMessage(error)}\n`);
         }
       }
+      if (!explicitName) {
+        try {
+          for (const name of unbundledSkills(targets.get(provider), names)) {
+            process.stdout.write(`  ${provider}: kept '${name}', which this Dure no longer ships. To remove it: dure skills remove ${name}\n`);
+          }
+        } catch (error) {
+          process.stderr.write(`  ${provider}: could not check for older skills. ${skillErrorMessage(error)}\n`);
+        }
+      }
     }
     if (failed) process.exitCode = 1;
     return;
@@ -3126,66 +3141,6 @@ async function cmdInstall(opts) {
     }
     process.exitCode = 2;
   }
-}
-
-function parseWorkflowOpts(args) {
-  const workflowUsage = () =>
-    hasCommand(WORKFLOW_COMMANDS, args[0]) ? `Usage: ${commandUsage(WORKFLOW_COMMANDS, args[0])}` : formatGroupHelp(WORKFLOW_COMMANDS);
-  const opts = { rest: [], json: false, backendSpecified: false, stdin: false };
-  for (let index = 0; index < args.length; index++) {
-    const argument = args[index];
-    if (argument === "--json") {
-      opts.json = true;
-      continue;
-    }
-    if (argument === "--stdin") {
-      if (opts.stdin) fail(workflowUsage());
-      opts.stdin = true;
-      continue;
-    }
-    if (argument === "--backend") {
-      const value = args[index + 1];
-      if (opts.backendSpecified || value === undefined || value.startsWith("--")) {
-        fail(workflowUsage());
-      }
-      opts.backendSpecified = true;
-      opts.backend = value;
-      index += 1;
-      continue;
-    }
-    const field =
-      argument === "--task"
-        ? "task"
-        : argument === "--dispatch"
-          ? "dispatch"
-          : argument === "--generation"
-            ? "generation"
-            : argument === "--result"
-              ? "result"
-              : argument === "--summary"
-                ? "summary"
-                : argument === "--file"
-                  ? "file"
-                  : argument === "--instructions"
-                    ? "instructions"
-                    : argument === "--provider"
-                      ? "provider"
-                      : argument === "--idempotency-key"
-                        ? "idempotencyKey"
-                        : null;
-    if (field) {
-      const value = args[index + 1];
-      if (opts[field] !== undefined || value === undefined || value.startsWith("--")) {
-        fail(workflowUsage());
-      }
-      opts[field] = value;
-      index += 1;
-      continue;
-    }
-    if (argument.startsWith("-")) fail(workflowUsage());
-    opts.rest.push(argument);
-  }
-  return opts;
 }
 
 const HELP = `dure — command-line control for Dure agents
@@ -3602,12 +3557,13 @@ async function main() {
     const { runProviderCapabilitiesCommand } = await import("./lib/provider-capabilities.mjs");
     return runProviderCapabilitiesCommand(cmd === "help" ? ["--help"] : rest, CLI_SCRIPT_PATH);
   }
-  if (cmd === "runs" || (cmd === "help" && rest[0] === "runs")) {
-    const { RUNS_HELP, parseRunsOptions, collectRunsCommand, formatRunsCommand, runsCommandExitCode } = await import("./lib/runs-command.mjs");
-    if (cmd === "help" || rest.length === 0 || rest.some((arg) => arg === "--help" || arg === "-h")) {
-      process.stdout.write(`${RUNS_HELP}\n`);
+  if (cmd === "runs") {
+    const help = commandGroupHelp(RUNS_COMMANDS, rest);
+    if (help !== undefined) {
+      process.stdout.write(`${help}\n`);
       return;
     }
+    const { parseRunsOptions, collectRunsCommand, formatRunsCommand, runsCommandExitCode } = await import("./lib/runs-command.mjs");
     let opts;
     try { opts = parseRunsOptions(rest); } catch (error) {
       writeCliActionError(error, { json: rest.includes("--json") }, "dure.runs/v1", "dure.runs.error", "runs_request_invalid");
@@ -3660,6 +3616,7 @@ async function main() {
     const opts = parseOpts(rest);
     try {
       checkedIdempotencyKey(opts.idempotencyKey);
+      if (opts.missingValue) throw new Error(missingOptionValue(opts.missingValue));
       assertNoConversationProjectOptions(opts);
     } catch (error) {
       writeCliActionError(error, opts, "dure.agent-runtime/v1", "dure.agent_runtime.error");
@@ -3800,8 +3757,9 @@ async function main() {
       loadServer, loadRegistry: loadClientProjection, fail,
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
-  let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
+  let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest, fail) : parseOpts(rest));
   if (runOptions || cmd === "workflow" || cmd === "provider-defaults") checkedIdempotencyKey(opts.idempotencyKey, fail);
+  checkMissingValue(cmd, opts, fail);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
   if (cmd === "sessions") return await cmdSessions(opts);
   if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
@@ -3886,6 +3844,12 @@ async function main() {
         : classified.token !== undefined
           ? `Unrecognized flag "${classified.token}" for dure feedback: options must come before the text and must be one of --kind, --contact, --json, --yes, --help. If this is meant to be feedback text, put your text after a literal "--", or pipe it via stdin.`
           : "dure feedback's argument scan and the shared parser disagree about the feedback text — refusing to send a possibly corrupted report. This is an internal inconsistency; please report it.";
+      process.stderr.write(formatFeedbackError(message, opts.json));
+      process.exitCode = 2;
+      return;
+    }
+    if (opts.missingValue) {
+      const message = missingOptionValue(opts.missingValue);
       process.stderr.write(formatFeedbackError(message, opts.json));
       process.exitCode = 2;
       return;

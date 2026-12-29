@@ -2,9 +2,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
+use dure_backend_client::local_stream::{LocalListener, UncheckedStream};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Mutex;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
@@ -76,7 +76,14 @@ fn response(method: &str, params: &Value, thread_id: &str, active_turn: Option<&
     }
 }
 
-async fn serve_connection(stream: UnixStream, thread_id: Arc<String>, state: Arc<FixtureState>) {
+async fn serve_connection(
+    stream: UncheckedStream,
+    thread_id: Arc<String>,
+    state: Arc<FixtureState>,
+) {
+    let Ok(stream) = stream.check().await else {
+        return;
+    };
     let Ok(mut socket) = accept_async(stream).await else {
         return;
     };
@@ -172,11 +179,11 @@ async fn main() {
     let Some(path) = socket_path(&arguments) else {
         std::process::exit(2);
     };
-    let listener = UnixListener::bind(path).expect("bind fixture app-server socket");
+    let listener = LocalListener::bind(path).expect("bind fixture app-server socket");
     let thread_id = Arc::new(format!("fixture-thread-{}", std::process::id()));
     let state = Arc::new(FixtureState::default());
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
+        let Ok(stream) = listener.accept().await else {
             break;
         };
         drop(tokio::spawn(serve_connection(

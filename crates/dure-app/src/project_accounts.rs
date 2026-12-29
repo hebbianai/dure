@@ -467,11 +467,53 @@ pub struct GoOnProviderInputsV1<'a> {
 ///   - Every registered account matching `set` counts as on the recovery list
 ///     for this project (preserving global policy order first, deduplicated by
 ///     `credential_generation`).
+fn filter_go_on_with(
+    set: &EffectiveAccountSetV1,
+    own_provider: &ProviderIdV1,
+    list: &[ProviderRecoveryAccountV1],
+    go_on_providers: &[GoOnProviderInputsV1<'_>],
+) -> Vec<ProviderRecoveryAccountV1> {
+    let enabled_other_providers: BTreeSet<&ProviderIdV1> = list
+        .iter()
+        .map(|account| &account.profile.provider_id)
+        .filter(|provider| *provider != own_provider)
+        .collect();
+    let mut filtered = Vec::new();
+    for other in go_on_providers {
+        if !enabled_other_providers.contains(other.provider_id) {
+            continue;
+        }
+        let global_for_other: Vec<ProviderRecoveryAccountV1> = list
+            .iter()
+            .filter(|account| &account.profile.provider_id == other.provider_id)
+            .cloned()
+            .collect();
+        filtered.extend(allowed_recovery_accounts(
+            set,
+            other.provider_id,
+            &global_for_other,
+            other.registered,
+            other.names,
+            other.identities,
+        ));
+    }
+    filtered
+}
+
+/// Computes the effective [`ProviderRecoveryPolicyV1`] for an agent under `set`.
+///
+/// - When `set` is [`EffectiveAccountSetV1::Unrestricted`], returns
+///   `global_policy` unchanged.
+/// - When `set` is restricted:
+///   - Replaces `accounts` with every registered account of
+///     `global_policy.provider_id` that matches `set`, preserving order and
+///     names from `global_policy.accounts` first (so unlisted accounts in `set`
+///     count as on the recovery list for this project).
 ///   - Clears `groups` because `set` replaces recovery groups and
 ///     same-organization boundaries.
-///   - Keeps cross-provider `go_on_with` ONLY for providers the person enabled
-///     in `global_policy.go_on_with`, populated with every registered account
-///     of those providers that matches `set`.
+///   - Keeps cross-provider `go_on_with` and `terminals_go_on_with` ONLY for
+///     providers the person enabled in each respective global list, populated
+///     with every registered account of those providers that matches `set`.
 #[must_use]
 pub fn effective_recovery_policy(
     set: &EffectiveAccountSetV1,
@@ -492,32 +534,18 @@ pub fn effective_recovery_policy(
         names,
         identities,
     );
-    let enabled_other_providers: BTreeSet<&ProviderIdV1> = global_policy
-        .go_on_with
-        .iter()
-        .map(|account| &account.profile.provider_id)
-        .filter(|provider| *provider != &global_policy.provider_id)
-        .collect();
-    let mut go_on_with = Vec::new();
-    for other in go_on_providers {
-        if !enabled_other_providers.contains(other.provider_id) {
-            continue;
-        }
-        let global_for_other: Vec<ProviderRecoveryAccountV1> = global_policy
-            .go_on_with
-            .iter()
-            .filter(|account| &account.profile.provider_id == other.provider_id)
-            .cloned()
-            .collect();
-        go_on_with.extend(allowed_recovery_accounts(
-            set,
-            other.provider_id,
-            &global_for_other,
-            other.registered,
-            other.names,
-            other.identities,
-        ));
-    }
+    let go_on_with = filter_go_on_with(
+        set,
+        &global_policy.provider_id,
+        &global_policy.go_on_with,
+        go_on_providers,
+    );
+    let terminals_go_on_with = filter_go_on_with(
+        set,
+        &global_policy.provider_id,
+        &global_policy.terminals_go_on_with,
+        go_on_providers,
+    );
     ProviderRecoveryPolicyV1 {
         schema_version: global_policy.schema_version,
         provider_id: global_policy.provider_id.clone(),
@@ -527,6 +555,8 @@ pub fn effective_recovery_policy(
         continue_after_reset: global_policy.continue_after_reset,
         groups: Vec::new(),
         go_on_with,
+        terminals_go_on_with,
+        terminals_go_on_since_ms: global_policy.terminals_go_on_since_ms,
         activated_at_ms: global_policy.activated_at_ms,
         updated_at_ms: global_policy.updated_at_ms,
     }
@@ -1043,6 +1073,11 @@ mod tests {
                 profile: codex_p.clone(),
                 name: "Codex Personal".to_owned(),
             }],
+            terminals_go_on_with: vec![ProviderRecoveryAccountV1 {
+                profile: codex_p.clone(),
+                name: "Codex Personal".to_owned(),
+            }],
+            terminals_go_on_since_ms: Some(1),
             activated_at_ms: Some(1),
             updated_at_ms: 2,
         };

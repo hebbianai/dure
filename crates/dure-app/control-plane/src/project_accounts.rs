@@ -418,7 +418,7 @@ pub(crate) fn attempt_permitted_by(
         && target.profile.provider_id != policy.provider_id
     {
         return policy
-            .go_on_with
+            .goes_on_with(attempt.source_interaction_profile())
             .iter()
             .any(|a| a.profile == target.profile);
     }
@@ -456,7 +456,9 @@ pub(crate) async fn recovery_hold_for_attempt(
     let policy = effective_policy.filter(|p| p.enabled)?;
     let source = attempt.source_login();
     let has_other = policy.accounts.iter().any(|a| !a.profile.is_login(&source))
-        || !policy.go_on_with.is_empty();
+        || !policy
+            .goes_on_with(attempt.source_interaction_profile())
+            .is_empty();
     if !has_other || !attempt.other_organization_targets().is_empty() {
         Some(dure_app::AgentRecoveryHoldV1::ProjectAccounts)
     } else {
@@ -616,6 +618,7 @@ async fn build_effective_policy_in(
     let other_providers: BTreeSet<ProviderIdV1> = global_policy
         .go_on_with
         .iter()
+        .chain(&global_policy.terminals_go_on_with)
         .filter(|a| a.profile.provider_id != *provider_id)
         .map(|a| a.profile.provider_id.clone())
         .collect();

@@ -387,9 +387,35 @@ describe("dure skills get", () => {
 describe("the dure guide", () => {
 	const guide = readFileSync(join(skillsRoot, "dure", "GUIDE.md"), "utf8");
 
+	it("is the page the personal reply instructions point to", () => {
+		const replies = readFileSync(join(repoRoot, "crates/dure-app/control-plane/src/phone_hub/personal_replies.rs"), "utf8");
+		expect(replies).toContain("cli/skills/dure/GUIDE.md");
+		expect(guide).toContain("file: sales-by-month.png");
+	});
+
 	it("is at most 12,000 characters, and its installed stub 2,500", () => {
 		expect(guide.length).toBeLessThanOrEqual(12_000);
 		expect(readSkill("dure").length).toBeLessThanOrEqual(2_500);
+	});
+
+	it.each(["send", "run"])("keeps dure %s --help within 7,000 characters", (command) => {
+		expect(runCli([command, "--help"], isolated()).length).toBeLessThanOrEqual(7_000);
+	});
+
+	it.each(["send", "run", "schedule", "notify"])("links only to available topics in dure %s --help", (command) => {
+		const help = runCli([command, "--help"], isolated());
+		const topics = [...help.matchAll(/dure skills get dure ([\w-]+)/g)].map((match) => match[1]);
+		expect(topics.length).toBeGreaterThan(0);
+		for (const topic of topics) expect(topicNames("dure")).toContain(topic);
+	});
+
+	// A topic page is read whole by the agent that needs it, so it stays a page
+	// too. What doesn't fit there is said by the command: in its --help, or
+	// where it refuses.
+	it("has topic pages of at most 6,000 characters, as every skill", () => {
+		const pages = skills.flatMap((name) => topicNames(name).map((topic) => [`${name} ${topic}`, readTopic(name, topic).length]));
+		expect(pages.length).toBeGreaterThan(0);
+		expect(pages.filter(([, length]) => length > 6_000)).toEqual([]);
 	});
 
 	it("names every topic page, and no page that isn't there", () => {

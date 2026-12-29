@@ -17,7 +17,6 @@ import { useStore } from "@/store";
 
 const reads = vi.hoisted(()=>({
   get:vi.fn(),
-  servers:vi.fn(),
   trust:vi.fn(),
   home:vi.fn(async()=>({appRoot:"/demo"})),
   plugins:vi.fn(async()=>({schema_version:2 as const,outcomes:[]})),
@@ -32,13 +31,11 @@ vi.mock("@/lib/ipc/dureAccountRecovery",async original=>({
   ...await original<typeof import("@/lib/ipc/dureAccountRecovery")>(),
   createAccountRecoveryClient:(profile:string)=>({get:(provider:string,...args:unknown[])=>reads.get(profile,provider,...args)}),
 }));
-vi.mock("@/lib/ipc/dureAccountServers",()=>({listAccountServers:reads.servers}));
 vi.mock("./useTrustedFolders",()=>({useTrustedFolders:()=>{reads.trust();return {places:[]}}}));
 beforeEach(()=>{
   reads.get.mockReset().mockImplementation(async (profileId,providerId)=>({
     providerId,profiles:[],policy:null,routeAuthority:{profileId},agentRan:null,
   }));
-  reads.servers.mockReset().mockResolvedValue([]);
   reads.trust.mockReset();
   reads.home.mockClear();
   reads.plugins.mockReset().mockResolvedValue({ schema_version: 2, outcomes: [] });
@@ -485,11 +482,10 @@ it.each(["accounts","providers","agentTooling","plugins","usage"] as const)("ope
   }
 });
 
-it("keeps the linked provider when another section opens and loads account tools only on demand", async () => {
+it("keeps the linked provider when another section opens and loads trusted folders only on demand", async () => {
   useStore.setState({ accounts: [{ id: "desk", provider: "claude", name: "Desk", dir: "/tmp/desk" }] });
   render(<SettingsDialog initialPage="accounts" initialProvider="claude" onClose={vi.fn()} />);
   await waitFor(() => expect(rule()).toBeTruthy());
-  expect(reads.servers).not.toHaveBeenCalled();
   expect(reads.trust).not.toHaveBeenCalled();
   expect(reads.home).toHaveBeenCalledOnce();
   const linked = "claude";
@@ -499,8 +495,6 @@ it("keeps the linked provider when another section opens and loads account tools
   fireEvent.click(screen.getByText(t("settings.stats.title")));
   await waitFor(() => expect(document.querySelector("[data-section=usage]")?.hasAttribute("open")).toBe(true));
   expect(providerRow("claude").open).toBe(true);
-  fireEvent.click(screen.getByText(t("settings.accounts.toolServers")));
-  await waitFor(() => expect(reads.servers).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByText(t("settings.trustedFolders.title")));
   await waitFor(() => expect(reads.trust).toHaveBeenCalled());
   expect(observed()).toHaveLength(1);

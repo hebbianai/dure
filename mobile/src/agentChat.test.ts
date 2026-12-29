@@ -1,12 +1,15 @@
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { describe, expect, it } from "vitest";
 import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
   actionError,
   actionNotice,
   agentChatActive,
+  agentChatProviderExited,
   agentChatResponding,
   applyTimelineAnswer,
   choose,
+  deletedMessages,
   finalAnswer,
   lastTurnFailure,
   mergeNewest,
@@ -77,6 +80,61 @@ describe("the last turn's answer", () => {
     expect(finalAnswer(timeline([...first, person(3), message(4, "Half"), ended(5, "turn_canceled")]))).toBeUndefined();
     expect(finalAnswer({ ...timeline(first), turn: { turn_id: "turn-2" } })).toBeUndefined();
     expect(finalAnswer(timeline([]))).toBeUndefined();
+  });
+
+  it("is never the answer before a turn that a deleted message opened (#5097)", () => {
+    // Its computer sends the message without its words, and where the delete
+    // happened a row that names it.
+    const gone: AgentChatItem = { kind: "message", sequence: 3, role: "user", text: "", client_message_id: "m-3" };
+    const deleted: AgentChatItem = { kind: "message_deleted", sequence: 5, client_message_id: "m-3" };
+    const first = [person(1), message(2, "First answer")];
+    expect(finalAnswer(timeline([...first, gone, tool(4), deleted]))).toBeUndefined();
+    // The row that says so hides no answer.
+    expect(finalAnswer(timeline([...first, { ...deleted, client_message_id: "m-1" }]))).toBe("First answer");
+  });
+});
+
+describe("a message its sender deleted (#5097)", () => {
+  const person = (sequence: number, id: string, text = "Fix it"): AgentChatItem => ({
+    kind: "message",
+    sequence,
+    role: "user",
+    text,
+    client_message_id: id,
+  });
+  const deleted = (sequence: number, id: string): AgentChatItem => ({ kind: "message_deleted", sequence, client_message_id: id });
+
+  it("is named by the rows that say so, on every page the chat holds", () => {
+    const older = timeline([person(1, "m-1"), message(2)], null);
+    const newest = timeline([message(8), deleted(9, "m-1")], 8);
+    const held = mergeNewest(older, newest);
+    expect(sequences(held.items)).toEqual([1, 2, 8, 9]);
+    expect([...deletedMessages(held.items)]).toEqual(["m-1"]);
+    expect(deletedMessages(older.items).size).toBe(0);
+  });
+
+  it("leaves an agent that exited reading so when a message is deleted afterwards", () => {
+    const exited: AgentChatItem = { kind: "status", sequence: 8, state: "session_exited" };
+    const at = (items: AgentChatItem[], latest: number): AgentChatTimeline => ({ ...timeline(items), latest });
+    expect(agentChatProviderExited(at([message(7), exited], 8))).toBe(true);
+    expect(agentChatProviderExited(at([message(7), exited, deleted(9, "m-1")], 9))).toBe(true);
+    // Not behind another row, and not where the page's end is not the conversation's.
+    expect(agentChatProviderExited(at([exited, deleted(9, "m-1"), message(10)], 10))).toBe(false);
+    expect(agentChatProviderExited(at([exited, deleted(9, "m-1")], 10))).toBe(false);
+    expect(agentChatProviderExited(at([exited], 9))).toBe(false);
+  });
+
+  it("is no row of its own, and takes with it the row that said its delivery could not be confirmed", () => {
+    const unconfirmed = (id: string): AgentChatItem => ({
+      kind: "error",
+      sequence: 4,
+      code: "agent_conversation_turn_unconfirmed",
+      message: "Message delivery could not be confirmed. Check the conversation before sending again.",
+      client_message_id: id,
+    });
+    // The message is on an earlier page, so that row would stand alone.
+    expect(sequences(shownItems([unconfirmed("m-1"), message(5), deleted(6, "m-1")]))).toEqual([5]);
+    expect(sequences(shownItems([unconfirmed("m-2"), message(5), deleted(6, "m-1")]))).toEqual([4, 5]);
   });
 });
 
@@ -372,9 +430,9 @@ describe("a failed turn in the chat", () => {
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 9 } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { turn: { turn_id: "turn-2" } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { latest_failure: undefined }))).toEqual([]);
-    // Signing in and choosing a model are the computer's to do.
+    // Signing in needs the computer, but the phone can change accounts.
     const signedOut = failedTurn("prompt-a", 1, { reason: "authentication_failed", cause: { status: 401 } });
-    expect(retry(failedTimeline(signedOut))).toEqual([]);
+    expect(retry(failedTimeline(signedOut))).toEqual([{ kind: "switch_account" }]);
     // The message comes from the computer, whole, or not at all.
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4 } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4, user_input: " " } }))).toEqual([]);
@@ -400,8 +458,12 @@ describe("a failed turn in the chat", () => {
     // A message waits: what holds it stopped the agent, not that turn.
     expect(lastTurnFailure(failedTimeline(lost, { queued: [{ preview: "And now?" }] }))).toBeUndefined();
     // Its row is on a page the phone did not read.
-    expect(lastTurnFailure(failedTimeline([], { latest_failure: { sequence: 9, user_input: "Fix the build" } }))).toEqual({
-      sequence: 9, copy: "agents.chat.turnFailure.providerError", detail: null, recoveries: [],
+    const outside = failedTimeline([], { latest_failure: { sequence: 9, user_input: "Fix the build" } });
+    expect(lastTurnFailure(outside)).toEqual({
+      sequence: 9, copy: "agentChat.status.turnFailed", detail: null, recoveries: [],
+    });
+    expect(lastTurnFailure(outside, presentTurnFailure("authentication_failed"))).toEqual({
+      sequence: 9, copy: "agents.chat.turnFailure.authenticationFailed", detail: null, recoveries: [{ kind: "switch_account" }],
     });
   });
 

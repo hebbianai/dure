@@ -227,6 +227,8 @@ struct Backend {
     /// The connection ends after the request went out.
     fails: bool,
     ends: bool,
+    /// Nothing answers `endKept`.
+    away: bool,
 }
 
 impl Backend {
@@ -238,6 +240,7 @@ impl Backend {
             refuses: false,
             fails: false,
             ends: true,
+            away: false,
         }
     }
 
@@ -271,6 +274,7 @@ impl Desk for Backend {
         }
         Ok(match kind {
             "preview" => json!({ "ready": true, "agentName": "release-fix", "project": SITE }),
+            "endKept" if self.away => return Err(TeamError::unreachable()),
             "endKept" => json!({ "ended": self.ends }),
             _ if self.fails => return Err(TeamError::unreachable()),
             _ if self.refuses || earlier > 0 => json!({ "refused": { "refused": "settled" } }),
@@ -482,6 +486,22 @@ async fn a_removed_project_tells_what_is_left() {
     std::fs::write(kept.root.join(LIST), b"[{").unwrap();
     let unmarked = manage(&desk, removes(Vec::new())).await;
     assert_eq!(unmarked.err().unwrap().because, Some("kept_store"));
+}
+
+/// An entry whose grants nobody could end stays, to be tried again. The
+/// Windows app can't give its backend a value yet, so there none can be open.
+#[tokio::test]
+async fn without_an_answer_an_entry_goes_only_where_none_was_ever_given() {
+    let (_root, kept) = kept();
+    let id = kept.keep(SITE, "npm token", VALUE).unwrap();
+    let mut desk = Backend::new(&kept);
+    desk.away = true;
+    let answer = manage(&desk, KeptRequest::Forget { id: id.clone() }).await;
+    let gone = usize::from(cfg!(windows));
+    let expected = json!({ "removed": gone, "left": 1 - gone });
+    assert_eq!(answer.ok().unwrap(), expected);
+    assert_eq!(kept.list().unwrap().len(), 1 - gone);
+    assert!(kept.value(&id, SITE).is_err());
 }
 
 /// A list that can't be read is not written over: it is all that names what

@@ -13,6 +13,12 @@ const schedulePauses = {
   about: "Automatic and manual pauses, an active schedule and three runs with different blockers",
 };
 
+const workCorner = {
+  page: "scripts/qa/work-goes-on.fixture.html",
+  scenes: ["limit-corner"],
+  about: "A folder question in the corner above a Work conversation's last message and account switch",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -74,6 +80,12 @@ const paneHealthHover = {
     )),
 };
 
+const projectReaders = {
+  page: "scripts/qa/project-readers.fixture.html",
+  scenes: ["settings-en", "settings-ko", "team-en", "team-ko"],
+  about: "Before merging in Settings and four pull request reviews in the Work Team tab",
+};
+
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
@@ -95,6 +107,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  "shared-project": {
+    page: "scripts/qa/shared-project.fixture.html",
+    viewport: { width: 720, height: 480 },
+    about: "Adding a Windows project folder other accounts can change",
   },
   "accounts-setup": {
     ...accountsSetup,
@@ -247,8 +264,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped", "withdrawn", "withdrawn-narrow"],
-    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, a Chat whose person had pressed Stop in that turn, and a Chat whose notice of the cut Dure withdrew, also in a narrow pane",
+    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped", "withdrawn", "withdrawn-narrow", "deleted", "deleted-ko", "deletedNotice"],
+    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, a Chat whose person had pressed Stop in that turn, a Chat whose notice of the cut Dure withdrew, also in a narrow pane, and a message its sender deleted while a turn held it: in a turn that ran, also in Korean, and in a cut turn whose notice went on without it",
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
@@ -329,6 +346,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",
     viewport: { width: 1440, height: 900 },
     about: "An agent pane's toolbar, a form selector and the chat composer",
+  },
+  "project-readers": {
+    ...projectReaders,
+    viewport: { width: 720, height: 740 },
+  },
+  "project-readers-narrow": {
+    ...projectReaders,
+    viewport: { width: 380, height: 1000 },
   },
   "settings-storage": {
     ...settingsStorage,
@@ -453,11 +478,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko", "unheard", "unheard-narrow", "unheard-ko", "unheard-narrow-ko"],
     about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up; and one that restarted and never got the message to go on",
   },
+  "work-corner-1440": { ...workCorner, viewport: { width: 1440, height: 800 } },
+  "work-corner-1000": { ...workCorner, viewport: { width: 1000, height: 800 } },
+  "work-corner-720": { ...workCorner, viewport: { width: 720, height: 800 } },
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
-    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
+    scenes: ["limit", "unsent", "unread", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, and the settings' row for each kind it is on for",
   },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",

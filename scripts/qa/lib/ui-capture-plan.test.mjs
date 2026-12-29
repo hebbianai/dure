@@ -76,6 +76,16 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows the Work limit warning beside a folder question at three window widths", () => {
+    for (const width of [1440, 1000, 720]) {
+      const fixture = UI_CAPTURE_FIXTURES[`work-corner-${width}`];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["light", "dark"].map((theme) => ({ scene: "limit-corner", theme })),
+      );
+    }
+  });
+
   it("shows setup and its terminal in both themes, including narrow French accounts", () => {
     for (const width of [720, 320]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];
@@ -198,4 +208,14 @@ describe("ui:capture fixtures", () => {
       expect(new Set(files).size, name).toBe(files.length);
     }
   });
+});
+
+it("shows project readers and Team reviews at both widths", () => {
+  for (const [name, width] of [["project-readers", 720], ["project-readers-narrow", 380]]) {
+    const fixture = UI_CAPTURE_FIXTURES[name];
+    expect(fixture.viewport.width).toBe(width);
+    for (const scene of ["settings-en", "team-en", "settings-ko", "team-ko"]) {
+      expect(fixture.scenes).toContain(scene);
+    }
+  }
 });

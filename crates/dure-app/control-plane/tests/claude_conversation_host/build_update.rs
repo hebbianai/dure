@@ -3,16 +3,17 @@
 //! on the updated build's own host, while the Queries an earlier build's host
 //! runs are still reached there until that host runs nothing and exits.
 
+use dure_backend_client::local_stream::LocalStream;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
 use std::ffi::CStr;
 use std::fs;
-use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use dure_app_sqlite::SqliteDomainStore;
 use dure_control_plane::agent_conversation::AgentConversationService;
@@ -25,10 +26,7 @@ use dure_control_plane::claude_conversation_host::{
 };
 use dure_control_plane::claude_sdk_host_client::ClaudeDch1ProviderRetirementPhase;
 use dure_control_plane::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
-use hmux_client::{
-    LocalProcessGenerationStatus, ProcessDescriptor, exact_local_process_generation,
-    probe_local_process_generation,
-};
+use hmux_client::{ProcessDescriptor, exact_local_process_generation};
 
 use super::{binding, seed, start_turn_intent, wait_for_assistant};
 
@@ -56,16 +54,12 @@ struct Controller {
 
 impl BuildUpdate {
     async fn new(node: PathBuf) -> Self {
-        let temporary = tempfile::Builder::new()
-            .prefix("dure-claude-update-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let temporary = crate::fixture_files::private_tempdir("dure-claude-update-");
+
         let state_root = temporary.path().join("host-state");
         let runtime_root = temporary.path().join("runtime");
         for directory in [&state_root, &runtime_root] {
-            fs::create_dir(directory).unwrap();
-            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+            dure_private_files::create_private_directory(directory).unwrap();
         }
         let store = Arc::new(
             SqliteDomainStore::open(temporary.path().join("timeline.sqlite3"))
@@ -86,22 +80,27 @@ impl BuildUpdate {
     }
 
     async fn with_pinned_node() -> Self {
-        let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").expect("DURE_NODE_BIN"))
-            .canonicalize()
-            .unwrap();
+        let node = dunce::canonicalize(PathBuf::from(
+            std::env::var_os("DURE_NODE_BIN").expect("DURE_NODE_BIN"),
+        ))
+        .unwrap();
         Self::new(node).await
     }
 
     /// A build whose host entrypoint lives at its own path, as each installed
     /// build's does, serving the fixture host.
     fn build(&self, name: &str) -> PathBuf {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/claude-conversation-host-fixture.mjs")
-            .canonicalize()
-            .unwrap();
+        let fixture = dunce::canonicalize(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/claude-conversation-host-fixture.mjs"),
+        )
+        .unwrap();
         self.entrypoint(
             name,
-            &format!("await import(\"file://{}\");\n", fixture.display()),
+            &format!(
+                "import {{ pathToFileURL }} from 'node:url';\nawait import(pathToFileURL({}));\n",
+                serde_json::to_string(&fixture).unwrap()
+            ),
         )
     }
 
@@ -114,8 +113,7 @@ impl BuildUpdate {
         let directory = self.temporary.path().join(name);
         fs::create_dir(&directory).unwrap();
         let entrypoint = directory.join("shared-sdk-host-entrypoint.mjs");
-        fs::write(&entrypoint, source).unwrap();
-        fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o600)).unwrap();
+        crate::fixture_files::write_private(&entrypoint, source);
         entrypoint
     }
 
@@ -276,9 +274,14 @@ impl Drop for BuildUpdate {
         let hosts = std::mem::take(&mut *self.hosts.lock().unwrap_or_else(|e| e.into_inner()));
         for process in hosts {
             if is_live(&process) {
+                #[cfg(windows)]
+                crate::fixture_process::end(&process);
+                #[cfg(unix)]
                 // SAFETY: the exact generation was live a moment ago; SIGTERM
                 // lets the host close its server and state directory.
-                unsafe { libc::kill(process.process_id as libc::pid_t, libc::SIGTERM) };
+                unsafe {
+                    libc::kill(process.process_id as libc::pid_t, libc::SIGTERM)
+                };
             }
         }
     }
@@ -289,7 +292,7 @@ impl Drop for BuildUpdate {
 /// time, so the updated control plane cannot reach it meanwhile.
 struct HostHold {
     /// Open while held: the host serves only this client.
-    _client: UnixStream,
+    _client: LocalStream,
 }
 
 impl HostHold {
@@ -307,16 +310,20 @@ impl HostHold {
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let mut stream = UnixStream::connect(lease["endpoint"].as_str().unwrap()).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+            let mut stream = LocalStream::connect(lease["endpoint"].as_str().unwrap())
+                .await
                 .unwrap();
             let body = serde_json::to_vec(&attach).unwrap();
             let mut frame = b"DCH1".to_vec();
             frame.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
             frame.extend_from_slice(&body);
-            stream.write_all(&frame).unwrap();
-            if read_frame(&mut stream).is_some_and(|response| response["ok"] == true) {
+            stream.write_all(&frame).await.unwrap();
+            if tokio::time::timeout(Duration::from_secs(5), read_frame(&mut stream))
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|response| response["ok"] == true)
+            {
                 return Self { _client: stream };
             }
             assert!(
@@ -328,12 +335,12 @@ impl HostHold {
     }
 }
 
-fn read_frame(stream: &mut UnixStream) -> Option<serde_json::Value> {
+async fn read_frame(stream: &mut LocalStream) -> Option<serde_json::Value> {
     let mut header = [0_u8; 8];
-    stream.read_exact(&mut header).ok()?;
+    stream.read_exact(&mut header).await.ok()?;
     let length = u32::from_be_bytes(header[4..].try_into().unwrap());
     let mut body = vec![0_u8; usize::try_from(length).unwrap()];
-    stream.read_exact(&mut body).ok()?;
+    stream.read_exact(&mut body).await.ok()?;
     serde_json::from_slice(&body).ok()
 }
 
@@ -354,12 +361,11 @@ where
     }
 }
 
-fn is_live(process: &ProcessDescriptor) -> bool {
-    probe_local_process_generation(process).unwrap() == LocalProcessGenerationStatus::Live
-}
+use crate::fixture_process::live as is_live;
 
 /// Shuts this process's own connections to the host listening at `endpoint`,
 /// as a dropped socket would, while that host process lives on.
+#[cfg(unix)]
 fn drop_connections_to(endpoint: &Path) -> usize {
     let mut dropped = 0;
     for descriptor in 0..4096 {
@@ -550,6 +556,7 @@ async fn an_earlier_host_serves_its_queries_while_this_builds_host_cannot_start(
 /// The connection to an earlier build's host drops while its process lives.
 /// Its Query is attached again over a new connection, never bound a second
 /// time on this build's host.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the channel-pinned Node executable and Claude driver dependencies"]
 async fn a_dropped_connection_to_an_earlier_host_is_reconnected_not_released() {
@@ -612,12 +619,12 @@ async fn a_new_query_starts_on_this_builds_host_while_an_earlier_host_cannot_be_
 /// A lease this build cannot read may name a live host that runs any Query a
 /// host already took. Those wait for it; a new Query still starts on this
 /// build's host, which here fails to start for its own reason.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_lease_holds_back_only_queries_a_host_may_run() {
-    let update = BuildUpdate::new(PathBuf::from("/bin/sh").canonicalize().unwrap()).await;
+    let update = BuildUpdate::new(dunce::canonicalize(PathBuf::from("/bin/sh")).unwrap()).await;
     let lease = update.state_root.join("host-00000000000000ff.json");
-    fs::write(&lease, b"{\"schemaVersion\":2}\n").unwrap();
-    fs::set_permissions(&lease, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&lease, b"{\"schemaVersion\":2}\n");
     let updated = update.controller(&update.broken_build("updated"), "updated-build");
 
     let error = update.attach(&updated, 2).await.unwrap_err();

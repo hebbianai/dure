@@ -39,7 +39,9 @@ import {
   agentChatProviderExited,
   agentChatResponding,
   applyTimelineAnswer,
+  canSwitchAccount,
   choose,
+  deletedMessages,
   lastTurnFailure,
   standingFailure,
   mergeOlder,
@@ -52,7 +54,8 @@ import {
   turnFailures,
   unconfirmedMessages,
 } from "./agentChat";
-import { failureLook } from "./agentChatFailureRow";
+import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
+import { failedTurnRow, failureLook } from "./agentChatFailureRow";
 import { itemRow, personRow } from "./agentChatRow";
 import type { GoesOn } from "./goesOn";
 import { openedDiffs } from "./agentChatFiles";
@@ -102,6 +105,8 @@ export interface AgentChatViewOptions {
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
   readonly openLink: (url: string) => void;
+  /** The current catalog observation, for a timeline missing the cause. */
+  readonly turnFailure?: () => TurnFailurePresentation | undefined;
   /** When the usage limit that stopped the agent resets, as its computer's
    * listing says it now (#4588). */
   readonly limitResetsAtMs?: () => number | undefined;
@@ -109,6 +114,8 @@ export interface AgentChatViewOptions {
    * passes, as its computer's listing says it now (#4529): `goesOn` once it
    * listed the wait. */
   readonly repairs?: () => { readonly goesOn?: GoesOn } | undefined;
+  /** Resolve the account action against the current routes, including at press time. */
+  readonly switchAccount?: () => (() => void) | undefined;
   /** Optional destructive removal action offered beside recovery actions on failed turns. */
   readonly onRemove?: () => void;
   /** What stands where the composer stands, for an agent that ended: the
@@ -237,18 +244,21 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const goesOnPresses = createRequestPresses();
   // The rows the person opened (a summary, a run of tools), by key.
   const openedRows = new Set<string>();
-  /** Whether the agent stands on a turn a usage limit stopped. */
-  const stoppedAtLimit = () => !!timeline && lastTurnFailure(timeline)?.atLimit === true;
   const paintRows = (queuedHint: string, compacting?: string) => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
     // Only the failure the agent stands on: an earlier one's limit is not known.
-    const resets = stoppedAtLimit() ? limitResetsText(options.limitResetsAtMs?.()) : undefined;
     const standing = timeline && standingFailure(timeline);
+    const listed = standing === undefined ? undefined : options.turnFailure?.();
+    const current = timeline && lastTurnFailure(timeline, listed);
+    const canSwitch = !options.closed && canSwitchAccount(current) && !!options.switchAccount?.();
+    const resets = current?.atLimit ? limitResetsText(options.limitResetsAtMs?.()) : undefined;
     const repairs = standing === undefined || options.closed ? undefined : options.repairs?.();
     const waiting = timeline && !options.closed && sending === undefined ? waitingChanges(timeline) : undefined;
     const asks = waiting && !options.cloudAnswers.has(waiting) ? waiting : undefined;
     const drawn = JSON.stringify([
+      listed,
+      canSwitch,
       timeline?.items,
       timeline?.live_text,
       timeline?.turn,
@@ -268,8 +278,19 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
-    const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
+    const failures = timeline ? turnFailures(timeline, listed) : new Map<number, AgentChatTurnFailure>();
     const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
+    const deleted = deletedMessages(timeline?.items ?? []);
+    const look = (failed: AgentChatTurnFailure, sequence: number | undefined, quiet: boolean) =>
+      failureLook(failed, {
+        stands: sequence === standing,
+        missingCause: !listed && sequence !== undefined && !failures.has(sequence),
+        quiet,
+        closed: options.closed !== undefined,
+        canSwitch,
+        repairs,
+        resets: sequence === timeline?.latest_failure?.sequence ? resets : undefined,
+      });
     const offers = timeline && !options.closed && !fallback && (sending === undefined || resending !== undefined)
       ? phoneResends(timeline, refusals) : undefined;
     frame.keepPlace(() =>
@@ -290,15 +311,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             compacting,
             copyText: options.copyText,
             opened: openedRows,
-            failure: failed && failureLook(failed, {
-              stands: sequence === standing,
-              quiet,
-              closed: options.closed !== undefined,
-              repairs,
-              resets: sequence === timeline?.latest_failure?.sequence ? resets : undefined,
-            }),
+            failure: failed && look(failed, sequence, quiet),
             presses: goesOnPresses,
             unconfirmed: line,
+            deleted: item.kind === "message" && deleted.has(item.client_message_id ?? ""),
             again: id && (line || failed?.unconfirmed) && offers?.has(id)
               ? { disabled: sending !== undefined, why: problems.get(id), send: () => void sendAgain(id) }
               : undefined,
@@ -318,6 +334,15 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       ),
     );
     outgoing.replaceChildren();
+    // The current failure can precede this page. Once its own row arrives,
+    // that row alone carries the reason and any retry the timeline supports.
+    if (current && !failures.has(current.sequence) && !options.closed && sending === undefined) {
+      const quiet = current.sequence === retried;
+      outgoing.append(failedTurnRow(
+        look(current, current.sequence, quiet), goesOnPresses,
+        (choice) => recover(current.sequence, choice), quiet ? undefined : options.onRemove,
+      ));
+    }
     const live = timeline?.turn ? timeline.live_text?.trim() : undefined;
     if (live) {
       const row = messageRow("agent", live, false, options.copyText);
@@ -372,8 +397,13 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
-    } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
-      // Hooks that don't run are no conversation yet.
+    } else if (
+      !timeline.latest_failure &&
+      timeline.items.every((item) => item.kind === "skipped_hooks" || item.kind === "message_deleted") &&
+      sending === undefined
+    ) {
+      // Hooks that don't run are no conversation yet, and neither is a row
+      // that says a message was deleted without that message.
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);
@@ -787,7 +817,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   /** Do what the failure at `sequence` offers. */
   function recover(sequence: number, recovery: AgentChatRecovery): void {
-    if (recovery.kind === "retry" && canSend(recovery.text)) {
+    if (recovery.kind === "switch_account") {
+      const change = options.switchAccount?.();
+      change?.();
+    } else if (canSend(recovery.text)) {
       retried = sequence;
       void sendWords(recovery.text);
     }

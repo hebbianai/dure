@@ -189,6 +189,23 @@ pub struct AgentNativeTurnFailureV1 {
     /// it. Kept here because the process is gone once a target failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_credential_generation: Option<String>,
+    /// When the Agent may go on with another provider by itself. Read only
+    /// where its person allowed that, so other observations keep their stored
+    /// shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go_on_window: Option<AgentGoOnWindowV1>,
+}
+
+/// From when until when a terminal Agent at its limit may go on with another
+/// provider (#2857).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentGoOnWindowV1 {
+    /// When the turn stopped, as its Host says, which is before it was
+    /// observed when no backend ran.
+    pub stopped_at_ms: i64,
+    /// When the limit is over, after which the Agent's own provider goes on.
+    pub limit_ends_at_ms: i64,
 }
 
 /// A native terminal's failure with what decides whether it starts a new wait.
@@ -287,11 +304,20 @@ pub struct AgentNativeRecoveryRecordV1 {
     /// before completing another turn never waits again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_at_ms: Option<i64>,
+    /// How often a move to another provider was given up because its person
+    /// typed in the terminal just before the stop. Each starts a new runtime
+    /// transition once the text is gone.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kept_for_text: u32,
     /// Always present, so queries written before native recoveries (which
     /// select `$.continuation IS NULL`) never take a native row for theirs.
     pub continuation: AgentNativeRecoveryContinuationV1,
     pub stopped: Option<AgentRecoveryStopV1>,
     pub created_at_ms: i64,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// One retained recovery attempt, of a conversation or a native terminal.
@@ -407,12 +433,22 @@ impl AgentRecoveryAttemptV1 {
         }
     }
 
+    /// How many runtime transitions this attempt has left behind: one for
+    /// each login set aside and each move kept for unsent text.
+    fn runtime_attempts_left(&self) -> usize {
+        let kept_for_text = match self {
+            Self::Conversation(_) => 0,
+            Self::Native(record) => record.kept_for_text as usize,
+        };
+        self.unusable_targets().len() + kept_for_text
+    }
+
     /// The runtime transition that applies the current target. Each login
     /// set aside starts a new one, so a failed target's journal is replaced
     /// rather than replayed; the first target keeps the attempt's own key.
     #[must_use]
     pub fn runtime_attempt_id(&self) -> String {
-        runtime_attempt_at(self.attempt_id(), self.unusable_targets().len())
+        runtime_attempt_at(self.attempt_id(), self.runtime_attempts_left())
     }
 
     pub fn runtime_operation_id(&self) -> Result<OperationIdV1, DomainIdErrorV1> {
@@ -424,7 +460,7 @@ impl AgentRecoveryAttemptV1 {
     pub fn runtime_operation_ids(
         &self,
     ) -> impl Iterator<Item = Result<OperationIdV1, DomainIdErrorV1>> + '_ {
-        (0..=self.unusable_targets().len()).map(|index| {
+        (0..=self.runtime_attempts_left()).map(|index| {
             agent_runtime_transition_identity(&runtime_attempt_at(self.attempt_id(), index))
                 .map(|(id, _)| id)
         })
@@ -504,11 +540,40 @@ impl AgentRecoveryAttemptV1 {
         }
     }
 
+    /// Whether `policy` lets the Agent go on with another provider by itself:
+    /// only from a limit it stopped at since its person allowed that, and in
+    /// a terminal only until the limit's reset, after which its own provider
+    /// goes on.
+    #[must_use]
+    pub fn goes_on_elsewhere(&self, policy: &ProviderRecoveryPolicyV1, now_ms: i64) -> bool {
+        let stopped_at_ms = match self {
+            Self::Conversation(record) => Some(record.failure.created_at_ms),
+            Self::Native(record) => record
+                .native_failure
+                .go_on_window
+                .filter(|window| now_ms < window.limit_ends_at_ms)
+                .map(|window| window.stopped_at_ms),
+        };
+        self.cause() == Some(crate::AccountRecoveryCauseV1::Limit)
+            && stopped_at_ms
+                .is_some_and(|at| policy.goes_on_at(self.source_interaction_profile(), at))
+    }
+
     /// Whether `policy` still permits this attempt's plan.
     #[must_use]
     pub fn permitted_by(&self, policy: &ProviderRecoveryPolicyV1) -> bool {
+        let failed_at_ms = match self {
+            Self::Native(record) if self.other_provider().is_some() => {
+                match record.native_failure.go_on_window {
+                    Some(window) => window.stopped_at_ms,
+                    None => return false,
+                }
+            }
+            _ => self.failure_created_at_ms(),
+        };
         policy.permits(
-            self.failure_created_at_ms(),
+            self.source_interaction_profile(),
+            failed_at_ms,
             self.target(),
             self.resume_at_ms().is_some(),
         )
@@ -707,6 +772,12 @@ pub struct AgentSignedOutSwitchV1 {
 pub struct AgentRecoverySetAsideV1 {
     pub unusable: Vec<ProviderCredentialProfileV1>,
     pub other_organization: Vec<ProviderCredentialProfileV1>,
+    /// The move kept the source for text typed just before the stop: no login
+    /// is at fault, and the next try needs a runtime transition of its own.
+    pub kept_for_text: bool,
+    /// The limit a terminal Agent stopped at is over: it goes on with no other
+    /// provider for it.
+    pub limit_over: bool,
 }
 
 pub trait AgentRecoveryStore: Send + Sync {

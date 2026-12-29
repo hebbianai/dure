@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { clearOfComposers } from "@/lib/ui/composerClearance";
+import { placeCornerNotice } from "@/lib/ui/composerClearance";
 import { cn } from "@/lib/utils";
 
 /** The app's notice corner: bottom-right of the window, above a composer that
@@ -16,7 +16,7 @@ export function CornerNotice({
 }) {
 	return (
 		<div
-			ref={clearOfComposers}
+			ref={placeCornerNotice}
 			aria-live={live}
 			className={cn("fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]", className)}
 		>

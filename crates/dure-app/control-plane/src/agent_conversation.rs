@@ -512,6 +512,16 @@ where
         Ok(self.store.read_agent_timeline(request).await?)
     }
 
+    /// [`Self::read`] for a client, which shows the conversation to a
+    /// person: a message its sender deleted reads as that, without its
+    /// words (#5097).
+    pub async fn read_shown(
+        &self,
+        request: &AgentTimelineReadRequestV1,
+    ) -> Result<AgentTimelineReadV1, AgentConversationErrorV1> {
+        Ok(self.store.read_agent_timeline_shown(request).await?)
+    }
+
     pub async fn provider_cursor(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
@@ -873,9 +883,10 @@ where
         Ok(receipt)
     }
 
-    /// Tells the conversation's readers that what its queue shows changed
-    /// without a row: Dure's notice that waits says something new. A reader
-    /// that misses it reads the queue when anything else changes.
+    /// Tells the conversation's readers of a change that no write of the
+    /// conversation's own announced: Dure's notice that waits says something
+    /// new, without a row, or a row says that a message was deleted. A reader
+    /// that misses it reads both when anything else changes.
     pub(crate) async fn announce_queue_change(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,

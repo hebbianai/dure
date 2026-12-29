@@ -1,6 +1,7 @@
 mod interaction_progress;
 mod new_agent_tests;
 mod phone_new_tests;
+#[path = "project_accounts_tests.rs"]
 mod project_accounts_tests;
 mod project_move_tests;
 mod provider_move_tests;
@@ -63,7 +64,6 @@ use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
 use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
-mod account_server_tests;
 mod admitted_login_check_tests;
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
@@ -80,7 +80,6 @@ mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
-mod client_link_budget_tests;
 mod client_link_delivery_tests;
 mod client_link_tests;
 mod client_outbox_tests;

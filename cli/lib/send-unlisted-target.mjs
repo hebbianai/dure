@@ -183,15 +183,6 @@ export function restingTerminal(agent, observation) {
   return dormant && runtimeRoute(observation) === "terminal" ? { ...agent, dormant } : null;
 }
 
-export const RESTING_AGENT_HELP = `An agent that hibernated, in a terminal or in a chat, is woken by its backend for the
-message, with or without --track. An account at its usage limit
-wakes no terminal agent: the error says until when. Neither does an older backend, a
-Cursor terminal, a provider command such as /compact, or a message with
---no-enter, --window-label or --idempotency-key. If the agent is not woken, nothing is
-sent and the error names why and what to do next. A stopped Agent is refused. A repeated
-send with the same --idempotency-key is not delivered twice.
-For a held first message, follow the printed dure wait command (diagnostic.follow in JSON).`;
-
 /** The refusal of a send that can't wake the resting `agent`: one in a form
  * only a running terminal takes, or one whose backend or provider doesn't wake
  * for a message. */

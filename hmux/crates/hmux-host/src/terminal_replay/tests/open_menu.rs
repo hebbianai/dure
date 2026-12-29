@@ -65,6 +65,7 @@ fn after_a_turn(attention: AgentRuntimeAttention) -> TerminalReplay {
     replay.read_program_status_with(ProgramStatusAdapter {
         is_open_review: |_| false,
         ends_turn: |_| false,
+        controller_turn: |_, _| None,
         silenced: false,
         menu_row: |provider| (provider == PROVIDER).then_some("Keyboard: "),
     });

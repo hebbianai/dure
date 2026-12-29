@@ -26,15 +26,19 @@ import { errorMessage } from "@/lib/payloadGuards";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
+/** Settings owned by this desktop screen. Pull request following is answered
+ * directly by the agent's backend phone hub (`agent_follow_pr.rs`). */
+type ScreenAgentSetting = Exclude<HubAgentSetting, { kind: "follow_pull_request" }>;
+
 /** Applies one kind; settles, or throws, once the setting holds. */
-type AgentSettingOwner<Setting extends HubAgentSetting> = (
+type AgentSettingOwner<Setting extends ScreenAgentSetting> = (
 	agent: Agent,
 	setting: Setting,
 ) => unknown;
 
 const AGENT_SETTING_OWNERS: {
-	readonly [Kind in HubAgentSetting["kind"]]: AgentSettingOwner<
-		Extract<HubAgentSetting, { kind: Kind }>
+	readonly [Kind in ScreenAgentSetting["kind"]]: AgentSettingOwner<
+		Extract<ScreenAgentSetting, { kind: Kind }>
 	>;
 } = {
 	recovery_pinned: (agent, { pinned }) => {
@@ -56,6 +60,13 @@ async function applied({
 	agent_id: agentId,
 	setting,
 }: HubAgentSettingDispatch): Promise<HubAgentSettingReply> {
+	if (setting.kind === "follow_pull_request") {
+		return {
+			applied: false,
+			code: "apply_failed",
+			detail: "Pull request following is handled by the agent's backend",
+		};
+	}
 	const agent = useStore.getState().agents.find(({ id }) => id === agentId);
 	if (!agent) {
 		return {

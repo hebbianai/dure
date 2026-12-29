@@ -446,6 +446,9 @@ pub use turn_failure_cause::{
     AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1, AgentPassingFaultCauseV1, AgentTurnFailureCauseV1,
 };
 
+mod deleted_message;
+pub use deleted_message::{AgentDeletedMessageV1, AgentDeletedMessageWasV1};
+
 mod turn_stop_asked;
 pub use turn_stop_asked::{
     AGENT_DURE_EVIDENCE_NAMESPACE_V1, AGENT_TURN_STOP_ASKED_EVIDENCE_KIND_V1,
@@ -2050,6 +2053,14 @@ pub trait AgentTimelineStore: Send + Sync {
     ) -> DomainStoreFuture<'a, AgentPendingAnswerReceiptV1>;
 
     fn read_agent_timeline<'a>(
+        &'a self,
+        request: &'a AgentTimelineReadRequestV1,
+    ) -> DomainStoreFuture<'a, AgentTimelineReadV1>;
+
+    /// [`Self::read_agent_timeline`] as a client shows it: the row of a
+    /// message its sender deleted says so in the message's place, without
+    /// its words (#5097). What acts on the conversation reads the other.
+    fn read_agent_timeline_shown<'a>(
         &'a self,
         request: &'a AgentTimelineReadRequestV1,
     ) -> DomainStoreFuture<'a, AgentTimelineReadV1>;

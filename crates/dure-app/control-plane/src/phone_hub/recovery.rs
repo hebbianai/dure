@@ -414,6 +414,7 @@ mod tests {
                         accounts: vec!["account-a".into(), "account-b".into()],
                     }],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )
@@ -480,6 +481,7 @@ mod tests {
                 turn_completed_count: None,
                 limit_resets_at_ms: Some(1_000_000),
                 source_credential_generation: None,
+                go_on_window: None,
             };
             store
                 .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))
@@ -582,6 +584,7 @@ mod tests {
                         accounts: vec!["account-a".into(), "account-b".into()],
                     }],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )

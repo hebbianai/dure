@@ -720,7 +720,7 @@ where
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         let notifications = self.service.subscribe();
-        let initial = self.service.read(&request).await?;
+        let initial = self.service.read_shown(&request).await?;
         Ok(AgentConversationSubscriptionV1 {
             interaction_session_id: request.interaction_session_id,
             initial,
@@ -854,7 +854,7 @@ where
         request
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let read = form.shape(self.service.read(&request).await?);
+        let read = form.shape(self.service.read_shown(&request).await?);
         Ok(json!({ "schemaVersion": 1, "read": read }))
     }
 

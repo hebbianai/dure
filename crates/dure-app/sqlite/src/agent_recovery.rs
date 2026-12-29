@@ -394,9 +394,13 @@ async fn applied_on(
     for operation_id in attempt.runtime_operation_ids() {
         let operation_id = operation_id
             .map_err(|error| corrupt_identifier("recovery operation identity", error))?;
+        // A move to another provider that kept its source stopped nothing.
         if crate::agent_runtime_transition::transition_on(connection, &operation_id)
             .await?
-            .is_some()
+            .is_some_and(|transition| {
+                !transition.intent.moves_provider()
+                    || transition.state != dure_app::AgentRuntimeTransitionStateV1::SourceRetained
+            })
         {
             return Ok(true);
         }
@@ -461,9 +465,14 @@ async fn settle_without_target_on(
     last_turn_finished_at_ms: Option<i64>,
     quota_reset: Option<i64>,
 ) -> Result<(), DomainStoreErrorV1> {
-    let waits = policy
-        .is_some_and(|policy| policy.permits(attempt.failure_created_at_ms(), None, true))
-        && !applied_on(connection, attempt).await?;
+    let waits = policy.is_some_and(|policy| {
+        policy.permits(
+            attempt.source_interaction_profile(),
+            attempt.failure_created_at_ms(),
+            None,
+            true,
+        )
+    }) && !applied_on(connection, attempt).await?;
     let resume = if waits {
         let digest = Sha256::digest(attempt.attempt_id().as_bytes());
         unwaited_reset_on(connection, attempt, last_turn_finished_at_ms, quota_reset)
@@ -569,7 +578,10 @@ impl RecoveryPools {
         }
         let policy = crate::provider_recovery::read_on(connection, provider_id)
             .await?
-            .filter(|policy| policy.active_at(self.at_ms))
+            .filter(|policy| {
+                policy.active_at(self.at_ms)
+                    || policy.goes_on_at(AgentInteractionProfileV1::NativeCli, self.at_ms)
+            })
             .map(Arc::new);
         self.policies.insert(provider_id.clone(), policy.clone());
         Ok(policy)
@@ -674,9 +686,10 @@ async fn first_targets_on<'a>(
     Ok((targets, kept))
 }
 
-/// The account of another provider a Chat Agent goes on with, once it stopped
+/// The account of another provider an Agent goes on with, once it stopped
 /// at a limit and no account of its own provider is open (#2857): the best of
-/// the first provider with one open. `None` where its person allowed none.
+/// the first provider with one open. `None` where its person allowed none for
+/// the view it has.
 async fn go_on_target_on(
     connection: &mut SqliteConnection,
     policy: &ProviderRecoveryPolicyV1,
@@ -686,15 +699,13 @@ async fn go_on_target_on(
     observed_at_ms: i64,
     project_restricted: bool,
 ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
-    if !matches!(attempt, AgentRecoveryAttemptV1::Conversation(_))
-        || attempt.cause() != Some(AccountRecoveryCauseV1::Limit)
-        || !policy.goes_on_at(attempt.failure_created_at_ms())
-    {
+    if !attempt.goes_on_elsewhere(policy, observed_at_ms) {
         return Ok(None);
     }
+    let view = attempt.source_interaction_profile();
     let groups: Vec<Vec<ProviderRecoveryAccountV1>> = if project_restricted {
         let mut by_provider: Vec<(ProviderIdV1, Vec<ProviderRecoveryAccountV1>)> = Vec::new();
-        for account in &policy.go_on_with {
+        for account in policy.goes_on_with(view) {
             if let Some((_, list)) = by_provider
                 .iter_mut()
                 .find(|(provider, _)| *provider == account.profile.provider_id)
@@ -706,7 +717,7 @@ async fn go_on_target_on(
         }
         by_provider.into_iter().map(|(_, list)| list).collect()
     } else {
-        crate::provider_recovery::go_on_accounts_on(connection, policy).await?
+        crate::provider_recovery::go_on_accounts_on(connection, policy, view).await?
     };
     for accounts in groups {
         let target =
@@ -768,10 +779,12 @@ impl SqliteDomainStore {
     }
 }
 
-/// The provider's policy `policies` switches accounts or continues after a
-/// reset. Recovery reads no Agent of any other provider.
+/// The provider's policy `policies` switches accounts, continues after a
+/// reset or lets terminal Agents go on with another provider. Recovery reads
+/// no Agent of any other provider.
 const RECOVERS: &str = "(json_extract(policies.record_json, '$.enabled') = 1 \
-    OR json_extract(policies.record_json, '$.continueAfterReset') = 1)";
+    OR json_extract(policies.record_json, '$.continueAfterReset') = 1 \
+    OR COALESCE(json_array_length(policies.record_json, '$.terminalsGoOnWith'), 0) > 0)";
 
 /// What native recovery acts on for an Agent at `at_ms`: its native terminal
 /// selection, its provider's active policy and the Host generation its
@@ -892,7 +905,16 @@ async fn prepare_native_on(
     else {
         return Ok(None);
     };
-    if terminal_epoch != native.terminal_epoch {
+    // With both switches off only a limit may move the Agent, to another
+    // provider, and only one it stopped at since that was allowed.
+    let goes_on = cause == AccountRecoveryCauseV1::Limit
+        && native.go_on_window.is_some_and(|window| {
+            observed_at_ms < window.limit_ends_at_ms
+                && policy.goes_on_at(AgentInteractionProfileV1::NativeCli, window.stopped_at_ms)
+        });
+    if terminal_epoch != native.terminal_epoch
+        || !(goes_on || policy.active_at(native.observed_at_ms))
+    {
         return Ok(None);
     }
     crate::provider_recovery_usage::report_on(
@@ -933,9 +955,15 @@ async fn prepare_native_on(
         pinned: kept == Some(AgentRecoveryHoldV1::Pinned),
         unlisted: kept == Some(AgentRecoveryHoldV1::Unlisted),
         resume_at_ms: None,
+        kept_for_text: 0,
         continuation: AgentNativeRecoveryContinuationV1::NotStarted,
         created_at_ms: observed_at_ms,
     }));
+    if record.target().is_none() && kept.is_none() {
+        let target =
+            go_on_target_on(connection, &policy, &record, &login, &[], observed_at_ms).await?;
+        *record.target_mut() = target;
+    }
     if record.target().is_none() {
         settle_without_target_on(
             connection,
@@ -1000,6 +1028,7 @@ async fn prepare_passing_fault_on(
             .is_none()
             .then_some(AgentRecoveryStopV1::Exhausted),
         resume_at_ms,
+        kept_for_text: 0,
         continuation: AgentNativeRecoveryContinuationV1::NotStarted,
         created_at_ms: observed_at_ms,
     }));
@@ -1084,7 +1113,10 @@ async fn prepare_conversation_on(
         Some(_) => match policy_override {
             Some(override_policy)
                 if override_policy.active_at(failure.created_at_ms)
-                    || override_policy.goes_on_at(failure.created_at_ms) =>
+                    || override_policy.goes_on_at(
+                        AgentInteractionProfileV1::StructuredProtocol,
+                        failure.created_at_ms,
+                    ) =>
             {
                 Some(override_policy.clone())
             }
@@ -1093,7 +1125,10 @@ async fn prepare_conversation_on(
                 .await?
                 .filter(|policy| {
                     policy.active_at(failure.created_at_ms)
-                        || policy.goes_on_at(failure.created_at_ms)
+                        || policy.goes_on_at(
+                            AgentInteractionProfileV1::StructuredProtocol,
+                            failure.created_at_ms,
+                        )
                 }),
         },
         None => None,
@@ -1332,6 +1367,7 @@ async fn prepare_turn_on(
         && (repairs_fault
             || policy.as_ref().is_some_and(|policy| {
                 policy.permits(
+                    AgentInteractionProfileV1::StructuredProtocol,
                     record.failure.created_at_ms,
                     record.target.as_ref(),
                     record.resume_at_ms.is_some(),
@@ -1479,6 +1515,7 @@ async fn reselect_on(
         .ok_or_else(|| not_found(attempt_id))?;
     let provider_id = attempt.provider_id().clone();
     let agent_id = attempt.agent_id().clone();
+    let view = attempt.source_interaction_profile();
     let login =
         RegisteredLogin::read_on(connection, &provider_id, attempt.source_execution_profile())
             .await?;
@@ -1541,7 +1578,7 @@ async fn reselect_on(
                     .is_some_and(|target| target.profile == *profile)
                 || policy.as_ref().is_some_and(|policy| {
                     policy
-                        .go_on_with
+                        .goes_on_with(view)
                         .iter()
                         .any(|account| account.profile.provider_id == profile.provider_id)
                 });
@@ -1570,6 +1607,18 @@ async fn reselect_on(
         }
         _ => None,
     };
+    if let AgentRecoveryAttemptV1::Native(record) = &mut attempt {
+        record.kept_for_text += u32::from(set_aside.kept_for_text);
+        if set_aside.limit_over
+            && let Some(window) = &mut record.native_failure.go_on_window
+        {
+            window.limit_ends_at_ms = window.limit_ends_at_ms.min(observed_at_ms);
+            // Its own provider goes on from now, not from a later reset.
+            if let Some(resets_at_ms) = &mut record.native_failure.limit_resets_at_ms {
+                *resets_at_ms = (*resets_at_ms).min(observed_at_ms);
+            }
+        }
+    }
     if attempt.target().is_none()
         && !stays
         && let Some(policy) = &policy

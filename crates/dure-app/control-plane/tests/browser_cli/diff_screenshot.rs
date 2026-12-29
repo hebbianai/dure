@@ -48,7 +48,7 @@ async fn real_screenshot_diff_preserves_authority_files_and_recovers_lost_respon
         let baseline_id = uploaded["result"]["result"]["id"].as_str().ok_or_else(|| format!("upload: {uploaded}"))?;
         let foreign = backend(&endpoint, "browser.resource", json!({"kind":"capture_diff","page":peer_before["result"]["control"]["current_page"],"baseline":baseline_id,"threshold":0.1,"options":{},"operation_id":"image-diff-foreign-upload"})).await;
         let body = json!({"kind":"capture_diff","page":page,"baseline":baseline_id,"threshold":0.0,"options":{"target":{"kind":"css","selector":"#sample"}},"operation_id":"image-diff-lost-response"});
-        let mut socket = UnixStream::connect(&endpoint.socket_path).await.map_err(|e| e.to_string())?;
+        let mut socket = LocalStream::connect(&endpoint.socket_path).await.map_err(|e| e.to_string())?;
         socket.write_all(format!("{}\n", envelope(&endpoint, "browser.resource", body.clone())).as_bytes()).await.map_err(|e| e.to_string())?;
         drop(socket);
         let recovered = timeout(Duration::from_secs(20), async {

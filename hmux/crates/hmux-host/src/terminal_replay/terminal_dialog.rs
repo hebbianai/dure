@@ -1,4 +1,8 @@
-//! A dialog the running program reports open that nothing else reports.
+//! A dialog the running program reports or draws that nothing else reports.
+//!
+//! A launched CLI can take its first brief on the command line. Its live
+//! controls can stand in for absent reports and status. These raise the
+//! same terminal wait and reserve the keys. They never authorize an answer.
 //!
 //! A program that speaks the Program Status Protocol reports `blocked` while
 //! a dialog of its own waits on the person, including dialogs its provider
@@ -32,7 +36,8 @@
 use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
 use super::approval_dialog::text_of;
-use super::line_reading::drawn_rule;
+use super::cli_editors::CliEditor;
+use super::line_reading::{LINE_SETTLE, drawn_rule};
 use crate::local_protocol::{
     AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusState,
 };
@@ -44,6 +49,12 @@ use std::time::{Duration, Instant};
 /// such an approval does not first read as a plain input wait. A provider
 /// slower than the grace still replaces the wait once it reports.
 pub(super) const TERMINAL_DIALOG_GRACE: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DrawnDialog {
+    since: Instant,
+    repaint: Option<Instant>,
+}
 
 /// The confirmation a provider shows once it signed in (Claude Code's
 /// "Login successful. Press Enter to continue"), which its program status
@@ -103,14 +114,65 @@ impl TerminalReplay {
             .any(|cells| text_of(&cells).starts_with(menu_row))
     }
 
-    /// Whether a dialog holds the terminal's keys that a report tells of: one
-    /// the program reports open (OSC 7501 `blocked`), or the confirmation a
+    // Do not publish a transient gap during a synchronized repaint.
+    pub(super) fn follow_drawn_dialog(&mut self, now: Instant) -> bool {
+        let was_open = self.drawn_dialog.is_some();
+        if self.synchronized_update.is_open() {
+            return false;
+        }
+        let editor = self
+            .current_agent_provider()
+            .filter(|&agent| Some(agent) == self.launch_provider)
+            .and_then(CliEditor::for_provider);
+        let editor = editor.filter(|_| self.reads_drawn_dialog());
+        self.expire_dialog_repaint(now);
+        if editor.is_some_and(|editor| editor.shows_dialog(self)) {
+            self.drawn_dialog
+                .get_or_insert(DrawnDialog {
+                    since: now,
+                    repaint: None,
+                })
+                .repaint = None;
+        } else if editor.is_some_and(|editor| editor.repainting_dialog(self))
+            && let Some(dialog) = &mut self.drawn_dialog
+        {
+            // Ink clears and redraws the entire box on each spinner tick.
+            // A partial repaint cannot start a wait or reset its grace.
+            dialog.repaint.get_or_insert(now);
+        } else {
+            self.drawn_dialog = None;
+        }
+        was_open != self.drawn_dialog.is_some()
+    }
+
+    pub(super) fn expire_dialog_repaint(&mut self, now: Instant) {
+        if let Some(start) = self.drawn_dialog.and_then(|d| d.repaint)
+            && now.saturating_duration_since(start) >= LINE_SETTLE
+        {
+            self.drawn_dialog = None;
+        }
+    }
+
+    fn reads_drawn_dialog(&self) -> bool {
+        self.running_agent().is_some()
+            && !self.provider_reports_turns()
+            && self.program_state().is_none()
+    }
+
+    fn drawn_dialog(&self) -> Option<DrawnDialog> {
+        self.drawn_dialog.filter(|_| self.reads_drawn_dialog())
+    }
+
+    /// Whether the program reports (OSC 7501 `blocked`) or draws a dialog
+    /// that holds the terminal's keys, including the confirmation a
     /// provider shows after its sign-in until the person's answer settles. A
     /// sender's write waits (`dialog_holds_keys`), and a bare Enter answers it
     /// (`submitted_input`).
     #[must_use]
     pub fn terminal_dialog_open(&self) -> bool {
-        self.program_reports_blocked() || self.sign_in_confirmation_holds_keys()
+        self.program_reports_blocked()
+            || self.sign_in_confirmation_holds_keys()
+            || self.drawn_dialog().is_some()
     }
 
     /// Whether the program itself reports a dialog open and no key that may
@@ -178,7 +240,16 @@ impl TerminalReplay {
     /// When the open dialog's grace started: when the program reported it,
     /// or when a provider attention cleared after that.
     fn dialog_grace_started(&self) -> Option<Instant> {
-        let reported = self.program_status.blocked_since()?;
+        let reported = self.program_status.blocked_since().or_else(|| {
+            let dialog = self.drawn_dialog()?;
+            // Never first raise a wait on an incomplete repaint.
+            if let Some(start) = dialog.repaint
+                && !grace_over(Some(dialog.since), start)
+            {
+                return None;
+            }
+            Some(dialog.since)
+        })?;
         Some(
             self.provider_attention_cleared_at
                 .map_or(reported, |cleared| reported.max(cleared)),
@@ -199,6 +270,9 @@ impl TerminalReplay {
     /// it starts.
     pub(super) fn person_answered_dialog(&mut self, now: Instant) {
         self.program_status.restart_dialog(now);
+        if let Some(dialog) = &mut self.drawn_dialog {
+            dialog.since = now;
+        }
         self.past_start_question = true;
         if self.sign_in_confirmation != SignInConfirmation::Closed {
             self.sign_in_confirmation = SignInConfirmation::Answered(now);
