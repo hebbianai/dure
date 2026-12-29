@@ -203,14 +203,14 @@ fn see_to_node(
 /// The published folder and step of `entry`, whose files only this account can
 /// have written.
 fn checked_step(entry: &Path) -> io::Result<(&Path, ManagedHookStepV1)> {
-    use dure_private_files::{assert_owner_directory, assert_owner_regular_file};
+    use dure_private_files::{assert_only_owner_writes, assert_owner_regular_file};
 
     let directory = entry
         .parent()
         .filter(|p| p.is_absolute())
         .ok_or_else(|| io::Error::other("expected an absolute hook path"))?;
     let step = step_of(entry).ok_or_else(|| io::Error::other("unknown hook file"))?;
-    assert_owner_directory(directory).map_err(io::Error::other)?;
+    assert_only_owner_writes(directory).map_err(io::Error::other)?;
     for file in step.files() {
         assert_owner_regular_file(&directory.join(file)).map_err(io::Error::other)?;
     }
@@ -326,7 +326,7 @@ mod tests {
         ];
         assert_eq!(words(&command(&launch).unwrap()), expected);
 
-        crate::fixture_files::share_directory(&folder);
+        crate::fixture_files::open_too_far(&folder);
         let refused = command(&launch).err().unwrap().to_string();
         assert!(refused.contains("managed-codex-driver.json"), "{refused}");
     }
@@ -430,7 +430,7 @@ mod tests {
             &input,
             b"import fs from 'node:fs'; fs.writeFileSync(process.argv[1] + '.ran', '')",
         );
-        crate::fixture_files::share_directory(&folder);
+        crate::fixture_files::open_too_far(&folder);
         assert!(prepare(&input).1.is_err());
         assert!(!folder.join("managed-qwen-extension.mjs.ran").exists());
     }
