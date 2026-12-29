@@ -82,6 +82,7 @@ pub struct Scan {
 
 #[derive(Default)]
 pub struct CallCache {
+    models: ModelNames,
     files: HashMap<PathBuf, Log>,
     discovery: Option<Discovery>,
     count_time: Duration,
@@ -97,7 +98,7 @@ struct Log {
     has_writer: bool,
     account: Option<String>,
     origin: Origin,
-    turn_model: Option<Arc<str>>,
+    turn_model: Option<u8>,
     spawn_parent: Option<String>,
     parent: Option<String>,
     fork_at: Option<i64>,
@@ -115,7 +116,7 @@ struct Log {
 type Counts = (u64, u64, u64);
 struct Event {
     at: i64,
-    model: Option<Arc<str>>,
+    model: Option<u8>,
     counts: Counts,
     last: Option<Box<Counts>>,
     message: Option<Box<str>>,
@@ -125,9 +126,33 @@ struct Event {
     origin: Origin,
 }
 
-fn observed_model(value: &Value) -> Option<Arc<str>> {
-    let model = AgentSpawnModelSelectionV1::parse(value.as_str()?).ok()?;
-    Some(Arc::from(model.as_str()))
+// All files in this cache share the same names. An event uses two
+// otherwise unused bytes, so the record budget is independent of model
+// length. At most 256 validated names live until the cache expires.
+// Additional names count as unknown without dropping calls.
+#[derive(Default)]
+struct ModelNames {
+    slots: HashMap<Arc<str>, u8>,
+    names: Vec<Arc<str>>,
+}
+
+impl ModelNames {
+    fn observe(&mut self, value: &Value) -> Option<u8> {
+        let text = value.as_str()?;
+        if let Some(&index) = self.slots.get(text) {
+            return Some(index);
+        }
+        let index = u8::try_from(self.names.len()).ok()?;
+        let name = AgentSpawnModelSelectionV1::parse(text).ok()?;
+        let name: Arc<str> = Arc::from(name.as_str());
+        self.slots.insert(name.clone(), index);
+        self.names.push(name);
+        Some(index)
+    }
+
+    fn get(&self, index: u8) -> Arc<str> {
+        self.names[usize::from(index)].clone()
+    }
 }
 
 fn id(value: Option<&str>) -> Option<String> {
@@ -236,7 +261,7 @@ impl Log {
         line: &str,
         from: i64,
         messages: &mut MessageIndex,
-        cap: usize,
+        mut observe_model: impl FnMut(&Value) -> Option<u8>,
     ) {
         let claude = provider == "claude";
         if !line.contains(if claude { "\"usage\"" } else { "token_count" })
@@ -260,7 +285,7 @@ impl Log {
         };
         if !claude {
             if v["type"] == "turn_context" {
-                self.turn_model = observed_model(&v["payload"]["model"]);
+                self.turn_model = observe_model(&v["payload"]["model"]);
                 return;
             }
             if v["type"] == "event_msg"
@@ -336,7 +361,7 @@ impl Log {
             }
             let mut event = Event {
                 at,
-                model: observed_model(&v["message"]["model"]),
+                model: observe_model(&v["message"]["model"]),
                 counts: (r.input, r.output, r.cache_read),
                 last: None,
                 message: id(r.id.as_deref().or_else(|| v["uuid"].as_str()))
@@ -362,16 +387,7 @@ impl Log {
                     if prefer_claude(&event, old).unwrap_or(event.at >= old.at) {
                         // A streamed update can omit the model. The key is
                         // the same message and session, never another call.
-                        self.retained -= old.retained_bytes();
-                        if event.model.is_none() {
-                            event.model = old.model.take();
-                        }
-                        // The counts replace an existing slot. If there is
-                        // no space for new metadata keep those counts intact.
-                        if self.retained + event.retained_bytes() > cap {
-                            event.model = None;
-                        }
-                        self.retained += event.retained_bytes();
+                        event.model = event.model.or(old.model);
                         *old = event;
                     }
                     return;
@@ -403,8 +419,8 @@ impl Log {
                     if !event.cumulative || before != Some(counts) {
                         event.model = match info.get("model").or_else(|| v["payload"].get("model"))
                         {
-                            Some(value) => observed_model(value),
-                            None => self.turn_model.clone(),
+                            Some(value) => observe_model(value),
+                            None => self.turn_model,
                         };
                         self.push(event);
                     }
@@ -433,10 +449,6 @@ impl Event {
     fn retained_bytes(&self) -> usize {
         let allocation = |n: usize| n.next_multiple_of(16);
         size_of::<Self>()
-            + self
-                .model
-                .as_ref()
-                .map_or(0, |s| allocation(s.len() + 2 * size_of::<usize>()))
             + self.message.as_ref().map_or(0, |s| allocation(s.len()))
             + self.session.as_ref().map_or(0, |s| allocation(s.len()))
             + self
@@ -693,7 +705,9 @@ impl CallCache {
                     }
                     let before = log.events.len();
                     if let Some(line) = line {
-                        log.read(name, line, from, &mut messages, cap - retained);
+                        log.read(name, line, from, &mut messages, |value| {
+                            self.models.observe(value)
+                        });
                     } else {
                         log.turn_model = None;
                         log.broken = true;
@@ -813,7 +827,7 @@ impl CallCache {
                             .or_insert((log, e, false));
                     } else if anonymous.insert((e.owner(log), e.at, e.counts, e.writes)) {
                         scan.add(
-                            provider,
+                            (provider, &self.models),
                             (log, e),
                             (e.owner(log), e.origin),
                             e.counts,
@@ -856,7 +870,7 @@ impl CallCache {
         scan.calls.reserve(messages.len());
         for (log, e, uncertain) in messages.into_values() {
             scan.add(
-                "claude",
+                ("claude", &self.models),
                 (log, e),
                 (e.owner(log), e.origin),
                 e.counts,
@@ -928,7 +942,7 @@ impl CallCache {
                 }
                 if counts != (0, 0, 0) {
                     scan.add(
-                        "codex",
+                        ("codex", &self.models),
                         (log, e),
                         log.codex_owner(&|id| first_binding("codex", id).is_some(), &mut ancestry),
                         counts,
@@ -1077,7 +1091,7 @@ fn copied_prefix(
 impl Scan {
     fn add(
         &mut self,
-        provider: &'static str,
+        (provider, models): (&'static str, &ModelNames),
         (log, e): Candidate<'_>,
         (conversation, origin): (&str, Origin),
         (input, output, cached): Counts,
@@ -1088,7 +1102,7 @@ impl Scan {
             self.calls.push(Call {
                 provider,
                 conversation: conversation.to_owned(),
-                model: e.model.clone(),
+                model: e.model.map(|index| models.get(index)),
                 origin,
                 account: log.account.clone(),
                 at: e.at,
@@ -1283,7 +1297,7 @@ mod tests {
     #[test]
     fn a_shared_session_id_is_not_a_registered_writer() {
         let mut log = Log::default();
-        log.read("codex", r#"{"type":"session_meta","payload":{"session_id":"root","thread_source":"subagent","parent_thread_id":"root"}}"#, FROM, &mut MessageIndex::new(), MAX_RETAINED_BYTES);
+        log.read("codex", r#"{"type":"session_meta","payload":{"session_id":"root","thread_source":"subagent","parent_thread_id":"root"}}"#, FROM, &mut MessageIndex::new(), |_| None);
         assert_eq!(
             log.codex_owner(&|id| id == "root", &mut Ancestry::default()),
             ("root", Origin::Fork)
@@ -1577,6 +1591,53 @@ mod tests {
             assert!(broken, "{marker}");
             assert!(carry.is_none());
         }
+    }
+
+    #[test]
+    fn the_same_record_budget_fits_calls_with_and_without_a_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".claude/projects");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.jsonl");
+        let plain = (0..100).map(claude).collect::<String>();
+        fs::write(&file, &plain).unwrap();
+        let mut before = CallCache::default();
+        assert_eq!(before.scan(temp.path(), None, FROM, TO).calls.len(), 100);
+        let cap = before.files[&file].retained;
+        let name = "a".repeat(256);
+        let with_model = plain.replace("\"usage\":", &format!("\"model\":\"{name}\",\"usage\":"));
+        fs::write(file, with_model).unwrap();
+        let mut cache = CallCache::default();
+        cache.limits.retained_bytes = cap;
+        let scan = cache.scan(temp.path(), None, FROM, TO);
+        assert!(scan.complete);
+        assert_eq!(scan.calls.len(), 100);
+        assert_eq!(cache.models.names.len(), 1);
+        assert!(
+            scan.calls
+                .iter()
+                .all(|call| call.model.as_deref() == Some(name.as_str()))
+        );
+    }
+
+    #[test]
+    fn a_full_name_table_keeps_counting_without_reassigning_existing_models() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".claude/projects");
+        fs::create_dir_all(&dir).unwrap();
+        let records = (0..258)
+            .map(|i| {
+                let n = if i == 257 { 0 } else { i };
+                claude(i).replace(r#""usage":"#, &format!(r#""model":"model-{n}","usage":"#))
+            })
+            .collect::<String>();
+        fs::write(dir.join("session.jsonl"), records).unwrap();
+        let scan = CallCache::default().scan(temp.path(), None, FROM, TO);
+        assert!(scan.complete);
+        assert_eq!(scan.calls.len(), 258);
+        let models = scan.calls.iter().map(|call| call.model.as_deref());
+        assert_eq!(models.clone().filter(|m| m.is_none()).count(), 1);
+        assert_eq!(models.filter(|m| *m == Some("model-0")).count(), 2);
     }
 
     #[test]
