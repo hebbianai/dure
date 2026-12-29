@@ -263,35 +263,43 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("drain-plan.sqlite")).await;
     let binding = interaction_binding();
-    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN QUERY PLAN {}",
-        crate::agent_queued_steer::Waiting::Any.next()
-    )))
-    .bind(binding.interaction_session_id.as_str())
-    .bind(&binding.runtime.runtime_generation)
-    .bind(&binding.runtime.provider_epoch)
-    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-    .fetch_all(&store.pool)
-    .await
-    .unwrap();
-    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
-    assert!(
-        details
-            .iter()
-            .any(|line| line.contains("SEARCH queued USING INDEX agent_queued_turns_pending")),
-        "{details:?}"
-    );
-    assert!(
-        details
-            .iter()
-            .any(|line| line.contains("SEARCH failed USING INDEX")
-                && line.contains("interaction_session_id=? AND client_message_id=?")),
-        "{details:?}"
-    );
-    assert!(
-        !details.iter().any(|line| line.starts_with("SCAN ")),
-        "{details:?}"
-    );
+    for waiting in [
+        crate::agent_queued_steer::Waiting::Any,
+        crate::agent_queued_steer::Waiting::Person,
+        crate::agent_queued_steer::Waiting::NonPerson,
+        crate::agent_queued_steer::Waiting::Sent,
+    ] {
+        for sql in [waiting.next(), waiting.next_batch()] {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                .bind(binding.interaction_session_id.as_str())
+                .bind(&binding.runtime.runtime_generation)
+                .bind(&binding.runtime.provider_epoch)
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE);
+            if sql.contains("?6") {
+                query = query.bind(crate::agent_queued_steer::MAX_QUEUED_BATCH_SCAN);
+            }
+            let plan = query.fetch_all(&store.pool).await.unwrap();
+            let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+            assert!(
+                details.iter().any(|line| {
+                    line.contains("SEARCH queued USING INDEX agent_queued_turns_pending")
+                }),
+                "{waiting:?} {details:?}"
+            );
+            assert!(
+                details.iter().any(|line| {
+                    line.contains("SEARCH failed USING INDEX")
+                        && line.contains("interaction_session_id=? AND client_message_id=?")
+                }),
+                "{waiting:?} {details:?}"
+            );
+            assert!(
+                !details.iter().any(|line| line.starts_with("SCAN ")),
+                "{waiting:?} {details:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -689,7 +697,7 @@ async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_dele
 }
 
 fn runtime_turn_start(
-    generation: u64,
+    generation: u32,
     turn: &str,
     msg: &str,
     at_ms: i64,
@@ -707,7 +715,7 @@ fn runtime_turn_start(
 
 fn sent_report(
     index: usize,
-    generation: u64,
+    generation: u32,
     requested_at_ms: i64,
     padding: &str,
 ) -> AgentStartTurnIntentV1 {
@@ -722,12 +730,12 @@ fn sent_report(
     }
 }
 
-async fn replace_runtime(store: &SqliteDomainStore, from: u64, to: u64, at_ms: i64) {
+async fn replace_runtime(store: &SqliteDomainStore, from: u32, to: u32, at_ms: i64) {
     store
         .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
             schema_version: 1,
             interaction_session_id: interaction_binding().interaction_session_id,
-            expected_binding_revision: from,
+            expected_binding_revision: i64::from(from),
             source: runtime(from),
             source_execution_profile: interaction_binding().execution_profile,
             target: runtime(to),
@@ -1012,9 +1020,30 @@ async fn a_new_process_that_refuses_a_batched_retry_does_not_loop() {
             1
         );
     }
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: runtime(3),
+            client_message_id: recovered.effect.intent.client_message_id,
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({"accepted": true})),
+            updated_at_ms: base_ms + 20_003,
+        })
+        .await
+        .unwrap();
+    let agent = interaction_binding().agent_id;
+    for i in 1..=5 {
+        let orig = AgentClientMessageIdV1::new(format!("send-msg-{i}")).unwrap();
+        assert_eq!(
+            store.agent_input_taken(&agent, &orig).await.unwrap(),
+            Some(true),
+            "2nd-refusal member send-msg-{i} accepted on process 3 must be tracked as taken"
+        );
+    }
     assert!(
         store
-            .claim_queued_agent_steer(&session, &runtime(3), base_ms + 20_003)
+            .claim_queued_agent_steer(&session, &runtime(3), base_ms + 20_004)
             .await
             .unwrap()
             .is_none()
@@ -1185,7 +1214,7 @@ async fn a_deleted_message_in_a_refused_batch_stays_out_on_requeue() {
         .record_agent_turn_intent(&start_turn(), None)
         .await
         .unwrap();
-    for i in 1..=3 {
+    for i in 1..=4 {
         let msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, "");
         store
             .queue_agent_input(&msg, None, dure_app::AgentQueuedInputRouteV1::Sent)
@@ -1227,7 +1256,14 @@ async fn a_deleted_message_in_a_refused_batch_stays_out_on_requeue() {
         .into_iter()
         .map(|item| item.client_message_id.to_string())
         .collect();
-    assert_eq!(waiting, vec!["send-msg-1-queued", "send-msg-3-queued"]);
+    assert_eq!(
+        waiting,
+        vec![
+            "send-msg-1-queued",
+            "send-msg-3-queued",
+            "send-msg-4-queued"
+        ]
+    );
 }
 
 /// Piled-up messages in an idle conversation start one turn together instead
@@ -1310,4 +1346,160 @@ async fn piled_up_messages_arrive_together_in_one_turn_when_idle() {
         );
     }
     assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+}
+
+/// A mixed batch starting with an unprotected backend message followed by a
+/// protected `Sent` message must be marked unconfirmed (never requeued) on
+/// crash recovery, and late provider acceptance settles all members (#5208).
+#[tokio::test]
+async fn mixed_batch_recovery_protects_sent_member_and_late_accept_settles_all() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("mixed-batch-recovery.sqlite")).await;
+    let binding = interaction_binding();
+    let session = binding.interaction_session_id.clone();
+    let agent = binding.agent_id.clone();
+    let base_ms = 1_798_521_000_000_i64;
+
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    // Queue 4 messages: #1 is an unprotected Backend delivery, #2..#4 are Sent.
+    for i in 1..=4 {
+        let msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, "");
+        let route = if i == 1 {
+            dure_app::AgentQueuedInputRouteV1::Backend(None)
+        } else {
+            dure_app::AgentQueuedInputRouteV1::Sent
+        };
+        store.queue_agent_input(&msg, None, route).await.unwrap();
+    }
+
+    let claimed = store
+        .claim_queued_agent_steer(&session, &runtime(1), base_ms + 10_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claimed.sent);
+    assert_eq!(
+        claimed.effect.intent.client_message_id.as_str(),
+        "send-msg-1"
+    );
+
+    // Simulate another backend process having crashed while the batch was
+    // prepared, then attach recovery runs with `queues_steers = false`
+    // (`continues = true`). Even though primary (#1) is an unprotected Backend
+    // delivery, secondary members (#2..#4) are Sent, so the batch must settle
+    // as unconfirmed and NEVER requeue.
+    sqlx::query(
+        "UPDATE agent_turn_effects \
+         SET provider_receipt_json = json_set(provider_receipt_json, '$.owner', 'crashed-backend') \
+         WHERE interaction_session_id = ?1 AND client_message_id = 'send-msg-1'",
+    )
+    .bind(session.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store
+        .recover_agent_turn_effects(&binding, base_ms + 15_000, false)
+        .await
+        .unwrap();
+
+    // None of the members may be requeued because the batch included Sent input.
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+    for i in 1..=4 {
+        let id = AgentClientMessageIdV1::new(format!("send-msg-{i}")).unwrap();
+        let eff = store
+            .agent_input_effect(&session, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(eff.state, AgentTurnEffectStateV1::Uncertain, "member {i}");
+        assert!(
+            dure_app::agent_input_is_unconfirmed(eff.provider_receipt.as_ref()),
+            "member {i} receipt {:?}",
+            eff.provider_receipt
+        );
+    }
+
+    // Late provider evidence confirms the primary: every batch member becomes accepted.
+    store
+        .apply_agent_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: runtime(1),
+                sequence: 1,
+            },
+            source_fingerprint: "late-accept-mixed-batch".into(),
+            mutations: vec![AgentTimelineMutationV1::AcceptInput {
+                client_message_id: AgentClientMessageIdV1::new("send-msg-1").unwrap(),
+                accepted_at_ms: base_ms + 30_000,
+            }],
+            recorded_at_ms: base_ms + 30_000,
+        })
+        .await
+        .unwrap();
+    for i in 1..=4 {
+        let id = AgentClientMessageIdV1::new(format!("send-msg-{i}")).unwrap();
+        assert_eq!(
+            store.agent_input_taken(&agent, &id).await.unwrap(),
+            Some(true),
+            "late accept must settle batch member {i}"
+        );
+    }
+}
+
+/// Queue wait position on a non-person turn counts waiting person messages
+/// once, never twice (#5208).
+#[tokio::test]
+async fn non_person_turn_wait_position_counts_person_messages_once() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("position-disjoint.sqlite")).await;
+    let binding = interaction_binding();
+    let session = binding.interaction_session_id.clone();
+
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let p1 = queued_input(1);
+    let p2 = queued_input(2);
+    let bg = queued_input(3);
+    store
+        .enqueue_agent_turn(&p1, Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    store
+        .enqueue_agent_turn(&p2, Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    store.enqueue_agent_turn(&bg, None).await.unwrap();
+
+    let mut tx = store.pool.begin().await.unwrap();
+    let candidate = crate::agent_queued_steer::candidate_on(&mut tx, &binding)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        candidate
+            .position_on(&mut tx, &p1.client_message_id)
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        candidate
+            .position_on(&mut tx, &p2.client_message_id)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        candidate
+            .position_on(&mut tx, &bg.client_message_id)
+            .await
+            .unwrap(),
+        Some(2)
+    );
 }

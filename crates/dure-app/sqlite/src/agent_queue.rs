@@ -111,7 +111,8 @@ impl SqliteDomainStore {
             SELECT EXISTS (
                 SELECT 1 FROM agent_interaction_sessions AS session
                 JOIN agent_queued_turns AS queued USING (interaction_session_id)
-                WHERE session.agent_id = ?1 AND queued.client_message_id IN (?2, ?3)
+                WHERE session.agent_id = ?1
+                  AND (queued.client_message_id = ?2 OR queued.client_message_id GLOB ?3)
                   AND queued.state = 'canceled'
                   AND NOT EXISTS (
                       SELECT 1 FROM agent_queued_turns AS edit
@@ -129,7 +130,10 @@ impl SqliteDomainStore {
         )
         .bind(agent.as_str())
         .bind(original.as_str())
-        .bind(dure_app::refused_steer_queue_id(original.as_str()))
+        .bind(format!(
+            "{}*",
+            dure_app::refused_steer_queue_id(original.as_str())
+        ))
         .bind(format!("{}*", dure_app::edited_input_prefix(original.as_str())))
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .fetch_one(&self.pool)
@@ -155,18 +159,25 @@ impl SqliteDomainStore {
                 FROM agent_interaction_sessions AS session
                 JOIN agent_turn_effects AS effect USING (interaction_session_id)
                 WHERE session.agent_id = ?1
-                  AND (effect.client_message_id IN (?2, ?3) OR effect.client_message_id GLOB ?4)
+                  AND (effect.client_message_id = ?2
+                    OR effect.client_message_id GLOB ?3
+                    OR effect.client_message_id GLOB ?4)
                 UNION ALL
                 SELECT 0, queued.state = 'queued' FROM agent_interaction_sessions AS session
                 JOIN agent_queued_turns AS queued USING (interaction_session_id)
                 WHERE session.agent_id = ?1
-                  AND (queued.client_message_id IN (?2, ?3) OR queued.client_message_id GLOB ?4)
+                  AND (queued.client_message_id = ?2
+                    OR queued.client_message_id GLOB ?3
+                    OR queued.client_message_id GLOB ?4)
             )
             "#,
         )
         .bind(agent.as_str())
         .bind(original.as_str())
-        .bind(dure_app::refused_steer_queue_id(original.as_str()))
+        .bind(format!(
+            "{}*",
+            dure_app::refused_steer_queue_id(original.as_str())
+        ))
         .bind(format!("{}*", dure_app::edited_input_prefix(original.as_str())))
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .fetch_one(&self.pool)
@@ -197,7 +208,9 @@ impl SqliteDomainStore {
         let pending: Option<String> = sqlx::query_scalar(
             "SELECT intent_json FROM agent_turn_effects AS effect \
              WHERE interaction_session_id = ?1 AND runtime_generation = ?2 AND provider_epoch = ?3 \
-               AND state = 'prepared' AND NOT EXISTS (SELECT 1 FROM agent_timeline_rows AS row \
+               AND state = 'prepared' \
+               AND json_extract(effect.provider_receipt_json, '$.batchPrimary') IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM agent_timeline_rows AS row \
                  WHERE row.interaction_session_id = ?1 AND row.timeline_epoch = ?4 \
                    AND row.sequence >= effect.timeline_sequence AND row.client_message_id = effect.client_message_id \
                    AND row.body_type IN ('message', 'notice', 'goal_continuation')) LIMIT 1",
@@ -1277,7 +1290,8 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 return Ok(None);
             };
             // On a non-deferred start, the person's messages go first unless
-            // the head is Dure's LostAnswer question (#4436, #5208).
+            // the head is Dure's LostAnswer question (#4436), an active
+            // context-action fence, or an unread cut-turn message (#5208).
             if !defer {
                 let head_is_lost_answer = crate::remote_message_notices::notice_on(
                     &mut tx,
@@ -1286,7 +1300,23 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 )
                 .await?
                 .is_some_and(|n| n.kind == AgentNoticeKindV1::LostAnswer);
-                if !head_is_lost_answer {
+                let head_is_context_fence =
+                    crate::agent_queued_steer::active_context_input_id_on(&mut tx, session)
+                        .await?
+                        .is_some();
+                let head_is_cut_copy =
+                    crate::agent_queued_steer::given_again_on(&mut tx, &queued).await?;
+                let mut selected_person = crate::agent_queued_steer::is_person_input_on(
+                    &mut tx,
+                    session,
+                    &queued.client_message_id,
+                )
+                .await?;
+                if !selected_person
+                    && !head_is_lost_answer
+                    && !head_is_context_fence
+                    && !head_is_cut_copy
+                {
                     let person_sql = format!(
                         "SELECT queued.record_json {} \
                          AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
@@ -1307,31 +1337,35 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                             .map_err(|error| map_sqlx("claim_queued_turn", error))?
                     {
                         queued = decode(&source)?.intent;
+                        selected_person = true;
                     }
                 }
-                let batch_sql = format!(
-                    "SELECT queued.record_json {} \
-                     AND queued.queued_sequence >= ( \
-                         SELECT queued_sequence FROM agent_queued_turns \
-                         WHERE interaction_session_id = ?1 AND client_message_id = ?3) \
-                     ORDER BY queued.queued_sequence LIMIT ?4",
-                    turn_inputs_sql()
-                );
-                let raw = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(batch_sql))
-                    .bind(session.as_str())
-                    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                    .bind(queued.client_message_id.as_str())
-                    .bind(crate::agent_queued_steer::MAX_QUEUED_BATCH_SCAN)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(|error| map_sqlx("claim_queued_turn", error))?;
-                let records = raw
-                    .into_iter()
-                    .map(|source| decode(&source))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let batch =
+                let batch = if selected_person {
+                    Vec::new()
+                } else {
+                    let batch_sql = format!(
+                        "SELECT queued.record_json {} \
+                         AND queued.queued_sequence >= ( \
+                             SELECT queued_sequence FROM agent_queued_turns \
+                             WHERE interaction_session_id = ?1 AND client_message_id = ?3) \
+                         ORDER BY queued.queued_sequence LIMIT ?4",
+                        turn_inputs_sql()
+                    );
+                    let raw = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(batch_sql))
+                        .bind(session.as_str())
+                        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                        .bind(queued.client_message_id.as_str())
+                        .bind(crate::agent_queued_steer::MAX_QUEUED_BATCH_SCAN)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(|error| map_sqlx("claim_queued_turn", error))?;
+                    let records = raw
+                        .into_iter()
+                        .map(|source| decode(&source))
+                        .collect::<Result<Vec<_>, _>>()?;
                     crate::agent_queued_steer::select_batch_on(&mut tx, session, records, false)
-                        .await?;
+                        .await?
+                };
                 if batch.len() >= 2 {
                     let combined_input = crate::agent_queued_steer::render_batch_input(&batch);
                     for member in &batch {

@@ -4,7 +4,10 @@
 
 use std::fmt::Write as _;
 
-use super::MAX_AGENT_TIMELINE_TEXT_BYTES_V1;
+use super::{
+    AgentTimelineItemBodyV1, AgentTimelineRoleV1, MAX_AGENT_TIMELINE_JSON_BYTES_V1,
+    MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
+};
 
 /// Maximum byte size of a combined queued-message batch. Kept well below
 /// [`MAX_AGENT_TIMELINE_TEXT_BYTES_V1`] so a backlog drains in a few steps
@@ -89,7 +92,8 @@ fn append_batch_entry(out: &mut String, index: usize, message: &QueuedBatchMessa
 }
 
 /// Returns how many leading messages of `messages` fit within `max_bytes`
-/// (always bounded by [`MAX_AGENT_TIMELINE_TEXT_BYTES_V1`]). Returns `0` only
+/// (always bounded by [`MAX_AGENT_TIMELINE_TEXT_BYTES_V1`] and the serialized
+/// timeline item limit [`MAX_AGENT_TIMELINE_JSON_BYTES_V1`]). Returns `0` only
 /// when `messages` is empty, and at least `1` otherwise.
 #[must_use]
 pub fn queued_batch_prefix_count(messages: &[QueuedBatchMessage<'_>], max_bytes: usize) -> usize {
@@ -105,8 +109,21 @@ pub fn queued_batch_prefix_count(messages: &[QueuedBatchMessage<'_>], max_bytes:
         if index == 0 {
             continue;
         }
-        let total = batch_intro(index + 1).len() + entries.len();
+        let intro = batch_intro(index + 1);
+        let total = intro.len() + entries.len();
         if total > limit {
+            entries.truncate(before);
+            break;
+        }
+        let mut candidate = String::with_capacity(total);
+        candidate.push_str(&intro);
+        candidate.push_str(&entries);
+        let json_fits = serde_json::to_vec(&AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineRoleV1::User,
+            markdown: candidate,
+        })
+        .is_ok_and(|bytes| bytes.len() <= MAX_AGENT_TIMELINE_JSON_BYTES_V1);
+        if !json_fits {
             entries.truncate(before);
             break;
         }
@@ -219,5 +236,29 @@ mod tests {
 
         // Even when two messages exceed the cap, the head alone is still admitted.
         assert_eq!(queued_batch_prefix_count(&items, 500), 1);
+    }
+
+    #[test]
+    fn prefix_count_respects_serialized_timeline_json_byte_limit() {
+        // Control characters expand 6x in JSON (`\u001b`), so 12 KiB of ESC
+        // serializes to >72 KiB; two such messages stay under 64 KiB raw UTF-8
+        // yet exceed MAX_AGENT_TIMELINE_JSON_BYTES_V1 (128 KiB).
+        let heavy = "\x1b".repeat(12 * 1024);
+        let messages = [
+            QueuedBatchMessage {
+                sender: Some("worker-1"),
+                requested_at_ms: 1_700_000_000_000,
+                text: &heavy,
+            },
+            QueuedBatchMessage {
+                sender: Some("worker-2"),
+                requested_at_ms: 1_700_000_001_000,
+                text: &heavy,
+            },
+        ];
+        assert_eq!(
+            queued_batch_prefix_count(&messages, MAX_QUEUED_BATCH_BYTES_V1),
+            1
+        );
     }
 }

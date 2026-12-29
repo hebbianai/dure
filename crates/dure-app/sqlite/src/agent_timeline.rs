@@ -642,7 +642,19 @@ async fn settle_prepared_on(
         // The queue knows who sent a drain, even if an older backend
         // marked every non-person drain as background. Only a direct
         // steer needs the private bit to distinguish Dure from a CLI.
-        let sent = crate::agent_queued_steer::drain_sender_on(connection, &effect.intent).await?;
+        let mut sent =
+            crate::agent_queued_steer::drain_sender_on(connection, &effect.intent).await?;
+        if sent != Some(true)
+            && let Some(batch) = read_prepared_batch_meta_on(connection, session, &id).await?
+            && crate::agent_queued_steer::any_member_protected_on(
+                connection,
+                session,
+                &batch.members,
+            )
+            .await?
+        {
+            sent = Some(true);
+        }
         let own = sent.map_or(background == Some(true), |sent| !sent);
         effect.state = if own && continues && !queues_steers {
             AgentTurnEffectStateV1::Failed
@@ -1487,7 +1499,14 @@ async fn accept_input_on(
     if effect.state == AgentTurnEffectStateV1::Accepted || !known_here {
         return Ok(false);
     }
-    let batch_meta = read_prepared_batch_meta_on(connection, session, client_message_id).await?;
+    let batch_members = if effect.state == AgentTurnEffectStateV1::Prepared {
+        read_prepared_batch_meta_on(connection, session, client_message_id)
+            .await?
+            .map(|batch| batch.members)
+            .unwrap_or_default()
+    } else {
+        read_settled_batch_members_on(connection, binding, &effect).await?
+    };
     let receipt = serde_json::json!({
         "acceptedEventSequence": provider_sequence,
         "clientMessageId": client_message_id.as_str(),
@@ -1510,27 +1529,34 @@ async fn accept_input_on(
     .await
     .map_err(|error| map_sqlx("accept_agent_turn_effect", error))?;
     crate::agent_sent_inputs::drop_on(connection, &effect.intent).await?;
-    if let Some(batch) = batch_meta {
-        for member_id in &batch.members {
-            sqlx::query(
-                r#"
-                UPDATE agent_turn_effects
-                SET state = 'accepted',
-                    provider_receipt_json = ?3,
-                    updated_at_ms = MAX(updated_at_ms, ?4)
-                WHERE interaction_session_id = ?1 AND client_message_id = ?2
-                "#,
+    for member_id in &batch_members {
+        sqlx::query(
+            r#"
+            UPDATE agent_turn_effects
+            SET state = 'accepted',
+                provider_receipt_json = ?3,
+                updated_at_ms = MAX(updated_at_ms, ?4)
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2
+            "#,
+        )
+        .bind(session.as_str())
+        .bind(member_id.as_str())
+        .bind(&receipt_json)
+        .bind(accepted_at_ms)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("accept_agent_turn_effect", error))?;
+        if let Some(member_effect) = turn_effect_on(connection, session, member_id).await? {
+            crate::agent_sent_inputs::drop_on(connection, &member_effect.intent).await?;
+        }
+        if effect.state != AgentTurnEffectStateV1::Prepared {
+            let _ = crate::agent_queued_steer::take_back_fallback_on(
+                connection,
+                session,
+                member_id,
+                accepted_at_ms,
             )
-            .bind(session.as_str())
-            .bind(member_id.as_str())
-            .bind(&receipt_json)
-            .bind(accepted_at_ms)
-            .execute(&mut *connection)
-            .await
-            .map_err(|error| map_sqlx("accept_agent_turn_effect", error))?;
-            if let Some(member_effect) = turn_effect_on(connection, session, member_id).await? {
-                crate::agent_sent_inputs::drop_on(connection, &member_effect.intent).await?;
-            }
+            .await?;
         }
     }
     // A `prepared` effect has neither an unconfirmed line nor a `<id>-queued`
@@ -4224,6 +4250,53 @@ async fn read_prepared_batch_meta_on(
     }))
 }
 
+/// Finds secondary batch members of an already-settled primary effect (e.g.
+/// when late provider evidence confirms an unconfirmed batch via
+/// [`accept_input_on`]). Only a batch writes sibling `agent_turn_effects` rows
+/// at the primary's timeline row sequence.
+async fn read_settled_batch_members_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    primary: &AgentTurnEffectReceiptV1,
+) -> Result<Vec<AgentClientMessageIdV1>, DomainStoreErrorV1> {
+    let raw: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT sibling.client_message_id
+        FROM agent_turn_effects AS sibling
+        WHERE sibling.interaction_session_id = ?1
+          AND sibling.timeline_sequence = ?2
+          AND sibling.turn_id = ?3
+          AND sibling.runtime_generation = ?4
+          AND sibling.provider_epoch = ?5
+          AND sibling.client_message_id != ?6
+          AND sibling.state != 'accepted'
+          AND EXISTS (
+              SELECT 1 FROM agent_timeline_rows AS row
+              WHERE row.interaction_session_id = ?1
+                AND row.timeline_epoch = ?7
+                AND row.sequence = ?2
+                AND row.client_message_id = ?6
+          )
+        "#,
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(primary.timeline_cursor.sequence)
+    .bind(primary.intent.turn_id.as_str())
+    .bind(&primary.intent.runtime.runtime_generation)
+    .bind(&primary.intent.runtime.provider_epoch)
+    .bind(primary.intent.client_message_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_settled_batch_members", error))?;
+    raw.into_iter()
+        .map(|id| {
+            AgentClientMessageIdV1::new(id)
+                .map_err(|error| corrupt_identifier("batch member client_message_id", error))
+        })
+        .collect()
+}
+
 /// A live reply and recovery settle the effect, its queue entry, the
 /// sender's diagnostic and the client mark in the same transaction.
 async fn write_turn_outcome_on(
@@ -4242,10 +4315,25 @@ async fn write_turn_outcome_on(
         && batch_meta.is_some()
         && crate::agent_queued_steer::is_drained_on(connection, &receipt.intent).await?;
     let unconfirmed = dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref());
-    let tell_sender = !reserved
+    let primary_sent = !reserved
         && unconfirmed
         && crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
             == Some(true);
+    let any_member_sent = !reserved
+        && unconfirmed
+        && !primary_sent
+        && match &batch_meta {
+            Some(batch) => {
+                crate::agent_queued_steer::any_member_protected_on(
+                    connection,
+                    session,
+                    &batch.members,
+                )
+                .await?
+            }
+            None => false,
+        };
+    let tell_sender = primary_sent || any_member_sent;
     let provider_receipt_json = optional_json(
         "agent_turn_provider_receipt",
         receipt.provider_receipt.as_ref(),
@@ -4284,6 +4372,7 @@ async fn write_turn_outcome_on(
                 batch_meta
                     .as_ref()
                     .and_then(|meta| meta.primary_notice.as_ref()),
+                batch_meta.is_some(),
             )
             .await?;
         }
@@ -4340,6 +4429,7 @@ async fn write_turn_outcome_on(
                         receipt.updated_at_ms,
                         None,
                         member_notice.as_ref(),
+                        true,
                     )
                     .await?;
                 }
