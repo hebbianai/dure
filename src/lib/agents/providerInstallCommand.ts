@@ -2,7 +2,6 @@
 
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
-import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
 import {
@@ -209,19 +208,9 @@ export function missingProviderInstallCommands(
 ): ProviderInstallCommand[] {
 	return INSTALLABLE_PROVIDER_IDS.flatMap((provider) => {
 		if (!visible.includes(provider) || installed.includes(provider)) return [];
-		const command = offeredProviderInstallCommand(provider, platform);
+		const command = providerInstallCommand(provider, platform);
 		return command ? [{ provider, command }] : [];
 	});
-}
-
-/** The installer Dure offers for agents on this computer. Codex can't run on
- * Windows; its cloud needs the program there, which a failed start offers. */
-export function offeredProviderInstallCommand(
-	provider: Provider,
-	platform: DesktopPlatform = detectDesktopPlatform(),
-): string | undefined {
-	if (cannotRunHere(provider, { hostId: null }, platform)) return;
-	return providerInstallCommand(provider, platform);
 }
 
 export function providerInstallUsesNpm(provider: Provider): boolean {

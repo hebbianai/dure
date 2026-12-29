@@ -71,6 +71,7 @@ mod plugin_settings;
 mod plugin_views;
 mod plugin_workflows;
 mod primary_checkout_guidance;
+mod project_accounts;
 mod provider_account_invocation;
 mod provider_account_name;
 mod provider_credential_profile;
@@ -241,7 +242,7 @@ pub use issue_tracker_v2::{
     IssueTrackerTaskSummaryV2,
 };
 pub use managed_provider_hooks::{
-    MANAGED_HOOK_PROVIDERS_V1, ManagedHookActivationV1, ManagedHookFileV1,
+    CodexDriverV1, MANAGED_HOOK_PROVIDERS_V1, ManagedHookActivationV1, ManagedHookFileV1,
     ManagedHookIntegrationV1, ManagedHookStepV1, managed_hook_integration_required_v1,
     managed_hook_integration_v1, managed_hook_launcher_required_v1,
     managed_hook_reports_activity_v1, managed_hook_step_v1, managed_launch_selections_v1,
@@ -370,6 +371,7 @@ pub use primary_checkout_guidance::{
     PRIMARY_CHECKOUT_REV_PARSE_ARGUMENTS_V1, PRIMARY_CHECKOUT_SESSION_CONTEXT_TEMPLATE_V1,
     primary_checkout_session_context_v1, session_start_additional_context_output_v1,
 };
+pub use project_accounts::*;
 pub use provider_account_invocation::{
     ANTIGRAVITY_ACCOUNT_INVOCATION_V1, ProviderAccountInvocationV1, ProviderAccountLoginRefusalV1,
     provider_account_invocation_v1, quota_group_providers_v1,

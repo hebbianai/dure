@@ -1506,6 +1506,9 @@ export function createClaudeAgentSdkQueryFactory({
 				// Claude takes prompts up in order, and only its own turns run
 				// ahead of them: any other result comes after the turn's prompt.
 				turn.prompts.settle(turn.sdkUserMessageId, "started");
+				// A result can name a steer before its command_lifecycle arrives.
+				// That answer releases its own hold, never a later prompt's.
+				turn.prompts.settle(message.user_message_uuid, "started");
 				const summary = resultSummary(
 					message,
 					turn.sdkUserMessageId,

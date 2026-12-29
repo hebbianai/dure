@@ -28,8 +28,9 @@ dure transcript NAME    # a chat agent's conversation
 ```
 
 Before you edit files others may touch, `dure claim --issue 245 --paths 'src/lib/**'`
-says what you took and lists who overlaps; `dure claims` lists all, and
-`dure claim --release` ends yours. → who, claim
+adds or updates that issue and lists who overlaps. `dure claims` lists all.
+`dure claim --release --issue 245` ends just that claim. `dure claim --release`
+ends all of yours in this repository. → who, claim
 
 ## Start another agent
 

@@ -25,7 +25,7 @@ COMMANDS.claims = COMMANDS.claim;
 /** What `dure help` says of these commands, one block in its list. */
 export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch NAME] [--paths PATTERN...] [--check] [--json]
                                       Declare advisory work and report overlapping claims (Beta)
-                                      --release drops a claim; see dure claim --help
+                                      --release --issue N drops one issue. --release drops all for the holder.
   dure claims [--repo PATH | --all] [--json]
                                       List who claimed which issue, branch and paths
   dure storage [--project PROJECT] [--all] [--json]

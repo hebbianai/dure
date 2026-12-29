@@ -117,10 +117,11 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
     /// Another provider the Agent goes on with, on `target_execution_profile`,
     /// one of that provider's logins (#2857). A backend that takes it
-    /// declares `agent_runtime.transition.provider_move.v1`, and
-    /// `…provider_move.terminal.v1` when it takes a terminal's too, and
-    /// `….terminal.to_claude.v1` when also back to Claude's; one that predates
-    /// it refuses the request.
+    /// declares `agent_runtime.transition.provider_move.v1` for a Chat's move
+    /// to Codex and `…provider_move.terminal.v1` for a terminal's; for a move
+    /// to Claude `…provider_move.to_claude.v1` and
+    /// `…provider_move.terminal.to_claude.v1`. One that predates it refuses
+    /// the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_provider_id: Option<ProviderIdV1>,
     /// Complete target launch selection; absent inherits the source values.

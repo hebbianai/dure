@@ -1180,10 +1180,17 @@ where
             .await
             .map_err(|error| error.of_target_login().retaining_source())?;
         }
-        let mut target_binding = binding.clone();
-        target_binding.runtime = transition_runtime(transition);
-        let target_files = runtime_files(&self.configuration, &target_binding)?;
-        make_launch_folder(&target_files)?;
+        // Another provider's Chat (#2857) runs in a folder of its own runtime's
+        // and takes over nothing here.
+        let target_files = if transition.intent.moves_provider() {
+            None
+        } else {
+            let mut target_binding = binding.clone();
+            target_binding.runtime = transition_runtime(transition);
+            let files = runtime_files(&self.configuration, &target_binding)?;
+            make_launch_folder(&files)?;
+            Some(files)
+        };
         let stopped = self
             .stop_binding_preserving_files(
                 binding,
@@ -1191,13 +1198,11 @@ where
                 Some(&transition.intent.target_execution_profile),
             )
             .await?;
-        if resolve_presentation_predecessor(&target_files)?.is_none() {
-            if let Some(descriptor) = stopped.descriptor.as_ref() {
-                persist_presentation_predecessor(
-                    &target_files,
-                    &presentation_predecessor(descriptor)?,
-                )?;
-            }
+        if let Some(target_files) = &target_files
+            && let Some(descriptor) = stopped.descriptor.as_ref()
+            && resolve_presentation_predecessor(target_files)?.is_none()
+        {
+            persist_presentation_predecessor(target_files, &presentation_predecessor(descriptor)?)?;
         }
         cleanup_runtime_files(&stopped.files);
         Ok(())
