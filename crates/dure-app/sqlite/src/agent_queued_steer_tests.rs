@@ -2850,3 +2850,216 @@ async fn refused_batch_start_requeues_individually_once_and_terminates_on_repeat
         "repeated refusals must terminate with an empty queue rather than looping"
     );
 }
+
+/// When an unanswered batch start begins with an inbox message or child result,
+/// the closing `TurnFailed` still follows the unconfirmed row so a late
+/// `AcceptInput` drops all queued retry copies, reopens the running turn, and
+/// lets the next waiting message join it as a steer instead of starting a
+/// second turn (#5208, #4817).
+#[tokio::test]
+async fn unanswered_batch_start_with_inbox_primary_reopens_turn_on_late_acceptance() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("batch-start-inbox-late-accept.sqlite")).await;
+    let binding = interaction_binding();
+    let session = &binding.interaction_session_id;
+    let runtime = binding.runtime.clone();
+    let remote_notice = AgentNoticeV1::remote_message(dure_app::AgentNoticeSenderV1 {
+        label: "lead-inbox".into(),
+        remote: None,
+    });
+
+    for (id, text, ts, route) in [
+        (
+            "late-acc-1",
+            "inbox primary message",
+            1_798_521_201_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(Some(&remote_notice)),
+        ),
+        (
+            "late-acc-2",
+            "[dure send · from worker-2] second inbox",
+            1_798_521_202_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        ),
+        (
+            "late-acc-3",
+            "[dure send · from worker-3] third inbox",
+            1_798_521_203_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        ),
+        (
+            "late-acc-4",
+            "[dure send · from cli-4] trailing sent",
+            1_798_521_204_000,
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        ),
+    ] {
+        let intent = AgentStartTurnIntentV1 {
+            interaction_session_id: session.clone(),
+            runtime: runtime.clone(),
+            turn_id: AgentTurnIdV1::new(format!("turn-{id}")).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(id).unwrap(),
+            input: text.into(),
+            requested_at_ms: ts,
+            schema_version: 1,
+        };
+        store.queue_agent_input(&intent, None, route).await.unwrap();
+    }
+
+    let prepared = store
+        .prepare_queued_agent_turn(session, &runtime, 200)
+        .await
+        .unwrap()
+        .expect("4 waiting messages should start as one combined batch");
+    assert_eq!(prepared.intent.client_message_id.as_str(), "late-acc-1");
+
+    // Start attempt receives no answer before closing.
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: runtime.clone(),
+            client_message_id: prepared.intent.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            })),
+            updated_at_ms: 210,
+        })
+        .await
+        .unwrap();
+
+    // Primary's unconfirmed row sits immediately before TurnFailed, while the
+    // 3 Backend members wait for their once-more retry.
+    let before = tail(&store).await;
+    let unconfirmed_seq = before
+        .rows
+        .iter()
+        .find_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+                    && row
+                        .item
+                        .client_message_id
+                        .as_ref()
+                        .map(AgentClientMessageIdV1::as_str)
+                        == Some("late-acc-1") =>
+            {
+                Some(row.cursor.sequence)
+            }
+            _ => None,
+        })
+        .expect("unconfirmed error row for inbox primary late-acc-1");
+    let turn_failed_seq = before
+        .rows
+        .iter()
+        .find_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                ..
+            } if row
+                .item
+                .client_message_id
+                .as_ref()
+                .map(AgentClientMessageIdV1::as_str)
+                == Some("late-acc-1") =>
+            {
+                Some(row.cursor.sequence)
+            }
+            _ => None,
+        })
+        .expect("TurnFailed row for late-acc-1");
+    assert_eq!(unconfirmed_seq + 1, turn_failed_seq);
+    assert_eq!(
+        before
+            .queued_inputs
+            .inputs
+            .iter()
+            .map(|item| item.client_message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "late-acc-1-queued",
+            "late-acc-2-queued",
+            "late-acc-3-queued"
+        ]
+    );
+
+    // Late acceptance arrives: queued retry copies are withdrawn and the turn
+    // reopens so Claude's running turn is tracked again.
+    store
+        .apply_agent_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: runtime.clone(),
+                sequence: 1,
+            },
+            source_fingerprint: "late-accept-inbox-batch-start".into(),
+            mutations: vec![AgentTimelineMutationV1::AcceptInput {
+                client_message_id: prepared.intent.client_message_id.clone(),
+                accepted_at_ms: 220,
+            }],
+            recorded_at_ms: 220,
+        })
+        .await
+        .unwrap();
+
+    let after = tail(&store).await;
+    assert!(
+        after.queued_inputs.inputs.is_empty(),
+        "late acceptance must withdraw every queued retry copy"
+    );
+    assert!(
+        after.rows.iter().any(|row| {
+            row.cursor.sequence > turn_failed_seq
+                && row
+                    .item
+                    .client_message_id
+                    .as_ref()
+                    .map(AgentClientMessageIdV1::as_str)
+                    == Some("late-acc-1")
+                && matches!(
+                    &row.item.body,
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnStarted,
+                        ..
+                    }
+                )
+        }),
+        "late acceptance must reopen the closed unconfirmed batch start turn"
+    );
+
+    // A new message must join the reopened running turn as a steer rather than
+    // attempting to start a second turn.
+    let next_id = AgentClientMessageIdV1::new("late-acc-5").unwrap();
+    store
+        .queue_agent_input(
+            &AgentStartTurnIntentV1 {
+                interaction_session_id: session.clone(),
+                runtime: runtime.clone(),
+                turn_id: AgentTurnIdV1::new("turn-late-acc-5").unwrap(),
+                client_message_id: next_id.clone(),
+                input: "[dure send · from worker-5] follow-up".into(),
+                requested_at_ms: 1_798_521_205_000,
+                schema_version: 1,
+            },
+            None,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_turn(session, &runtime, 230)
+            .await
+            .unwrap()
+            .is_none(),
+        "reopened turn must prevent starting a second concurrent turn"
+    );
+    let steer = store
+        .prepare_queued_agent_steer(session, &runtime, 230)
+        .await
+        .unwrap()
+        .expect("follow-up message should join the reopened turn as a steer");
+    assert_eq!(steer.intent.client_message_id, next_id);
+}

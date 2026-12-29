@@ -5001,19 +5001,9 @@ async fn close_rejected_start_turn_on(
         return Ok(None);
     };
     let failed_at_ms = completion.updated_at_ms;
-    let batch_meta = read_prepared_batch_meta_on(
-        connection,
-        &binding.interaction_session_id,
-        &receipt.intent.client_message_id,
-    )
-    .await?;
     let unconfirmed = dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
         && !crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
-    if unconfirmed
-        && batch_meta
-            .as_ref()
-            .is_none_or(|batch| batch.primary_protected)
-    {
+    if unconfirmed {
         say_unconfirmed_on(connection, binding, &receipt.intent, failed_at_ms).await?;
     }
     let turn_id = active_turn.turn_id;
