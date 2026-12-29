@@ -324,7 +324,7 @@ fn existing_structured_source() -> (
     let workspace = WorkspaceRecordV1 {
         workspace_id,
         project_id: dure_app::ProjectIdV1::new("dure").unwrap(),
-        root_path: "/fixture/project/.worktrees/source".into(),
+        root_path: crate::fixture_programs::absolute("/fixture/project/.worktrees/source"),
         base_commit_sha: Some("a".repeat(40)),
         created_at_ms: 1,
         updated_at_ms: 2,
@@ -415,7 +415,7 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
         unattended: false,
-        project_root: PathBuf::from("/fixture/project"),
+        project_root: PathBuf::from(crate::fixture_programs::absolute("/fixture/project")),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
         hold_untrusted_folder: FolderHold::Nowhere,
@@ -505,7 +505,7 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
         unattended: false,
-        project_root: PathBuf::from("/fixture/project"),
+        project_root: PathBuf::from(crate::fixture_programs::absolute("/fixture/project")),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
         hold_untrusted_folder: FolderHold::Nowhere,
@@ -543,7 +543,10 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(persisted_project.root_path, "/fixture/project");
+    assert_eq!(
+        persisted_project.root_path,
+        crate::fixture_programs::absolute("/fixture/project")
+    );
     assert_eq!(persisted_project.display_name, "Dure");
     let selection = store
         .agent_runtime_selection(&succeeded.plan.agent_id)
@@ -936,7 +939,7 @@ pub(crate) async fn apply_chat(
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
         unattended: false,
-        project_root: PathBuf::from("/fixture/project"),
+        project_root: PathBuf::from(crate::fixture_programs::absolute("/fixture/project")),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
         hold_untrusted_folder: FolderHold::Nowhere,
@@ -1360,7 +1363,7 @@ async fn register_project(store: &SqliteDomainStore) {
     store
         .upsert_project(&dure_app::ProjectRecordV1 {
             project_id: dure_app::ProjectIdV1::new("dure").unwrap(),
-            root_path: "/fixture/project".into(),
+            root_path: crate::fixture_programs::absolute("/fixture/project"),
             display_name: "Dure".into(),
             created_at_ms: 0,
             updated_at_ms: 0,
@@ -1527,13 +1530,13 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
         unattended: false,
-        project_root: PathBuf::from("/fixture/project"),
+        project_root: PathBuf::from(crate::fixture_programs::absolute("/fixture/project")),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
         hold_untrusted_folder: FolderHold::Nowhere,
         keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::NativeCli {
-            provider_executable: "/fixture/codex".into(),
+            provider_executable: crate::fixture_programs::absolute("/fixture/codex"),
             provider_arguments: Vec::new(),
             provider_resume_arguments: None,
             start_folder: None,
@@ -1562,7 +1565,13 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         *launcher.working_directories.lock().unwrap(),
-        vec!["/fixture/project/.worktrees/feature-x"]
+        vec![
+            PathBuf::from(crate::fixture_programs::absolute("/fixture/project"))
+                .join(".worktrees")
+                .join("feature-x")
+                .to_str()
+                .unwrap()
+        ]
     );
     assert_eq!(
         *launcher.setup_commands.lock().unwrap(),
@@ -1728,13 +1737,13 @@ fn execution_with_prompt_target<'a>(
     AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
         unattended: false,
-        project_root: PathBuf::from("/fixture/project"),
+        project_root: PathBuf::from(crate::fixture_programs::absolute("/fixture/project")),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
         hold_untrusted_folder: FolderHold::Nowhere,
         keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::NativeCli {
-            provider_executable: "/fixture/codex".into(),
+            provider_executable: crate::fixture_programs::absolute("/fixture/codex"),
             provider_arguments: Vec::new(),
             provider_resume_arguments: None,
             start_folder: None,
@@ -1872,7 +1881,9 @@ async fn brief_waits_for_sign_in() {
     .await
     .unwrap();
     let body = apply_body(&planned, prompt);
-    let executable = root.path().join("amp");
+    let executable = root
+        .path()
+        .join(format!("amp{}", std::env::consts::EXE_SUFFIX));
     write_fixture_executable(
         &executable,
         r#"#!/bin/sh
@@ -1903,8 +1914,11 @@ exit 1
     else {
         unreachable!()
     };
-    let mut command =
-        dure_provider_adapter::managed_environment::unix_managed_launch_prefix("stable", None);
+    let mut command = if cfg!(windows) {
+        Vec::new()
+    } else {
+        dure_provider_adapter::managed_environment::unix_managed_launch_prefix("stable", None)
+    };
     command.push(executable.to_str().unwrap().into());
     *provider_executable = command.remove(0);
     *provider_arguments = command;

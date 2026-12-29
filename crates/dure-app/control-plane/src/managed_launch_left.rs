@@ -71,8 +71,8 @@ mod tests {
 
     #[test]
     fn a_launch_that_failed_before_it_was_ready_left_nothing_once_hmux_settles_it() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
+        let root = crate::fixture_files::private_root();
+        let root = dunce::canonicalize(root.path()).unwrap();
         let launch = ManagedCreateReconcileRequest::new("key", "session", "workspace").unwrap();
         assert_eq!(read(&root, &launch, |_| ()), LaunchLeft::Nothing);
 
