@@ -23,6 +23,14 @@ use crate::{SqliteDomainStore, now_ms};
 
 pub type ConversationService = AgentConversationService<SqliteDomainStore>;
 
+/// Supply the replacement thread's history before the first incoming message.
+pub async fn reconcile_before_attach(
+    bridge: &CodexTimelineBridge<SqliteDomainStore>,
+    response: Value,
+) {
+    bridge.reconcile_history(response, 0).await.unwrap();
+}
+
 /// Attach a bridge to one end of a fixture stream, leaving the test in
 /// control of what the host reads and answers on the other end.
 pub fn host_client(

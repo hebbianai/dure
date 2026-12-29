@@ -645,18 +645,16 @@ async fn codex_unanswered_inbox_start_waits_for_replacement_runtime_through_queu
         } else {
             vec![]
         };
-        bridge2
-            .reconcile_history(
-                json!({
-                    "thread": {
-                        "id": binding.provider_conversation_ref,
-                        "turns": turns,
-                    }
-                }),
-                0,
-            )
-            .await
-            .unwrap();
+        crate::timeline_bridge_test_support::reconcile_before_attach(
+            &bridge2,
+            json!({
+                "thread": {
+                    "id": binding.provider_conversation_ref,
+                    "turns": turns,
+                }
+            }),
+        )
+        .await;
         state
             .agent_conversation_runtimes
             .register_attached(state.agent_conversations.service(), &binding, bridge2)
