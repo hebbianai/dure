@@ -369,13 +369,16 @@ async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
     };
     assert_goes_on(&failed, codex);
 
+    // Parked for repair, and then taken up again.
     let mut retry = transition.clone();
+    retry.journal_revision += 2;
     retry.last_repair_operation_id = Some(OperationIdV1::new("move-to-claude-again").unwrap());
     retry.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
         AgentRuntimeBindingAuthorityV1::StructuredProtocol {
             binding: (*failed).clone(),
         },
     ));
+    retry.validate().unwrap();
     let opened = manager
         .open_replacement(request, &retry, ProviderStateEnvironment::default())
         .await

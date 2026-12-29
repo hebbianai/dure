@@ -199,6 +199,12 @@ async fn a_switch_from_a_signed_out_login_to_a_good_one_stops_the_source() {
 async fn a_move_to_another_provider_asks_codex_nothing_and_prepares_no_folder() {
     let (fixture, mut transition) = switch_to(None, Target::SignedOut).await;
     transition.intent.target_provider_id = Some(ProviderIdV1::new("claude").unwrap());
+    transition.intent.target_launch_selection = Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+        model: None,
+        effort: None,
+        permission_mode: Some(ProviderPermissionModeV1::Default),
+    });
+    transition.validate().unwrap();
     let mut target = fixture.binding.clone();
     target.runtime = transition_runtime(&transition);
     let target = runtime_files(&fixture.manager.configuration, &target).unwrap();
