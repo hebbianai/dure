@@ -339,6 +339,7 @@ async fn a_held_launch_returns_its_receipt_when_hosting_stops_during_delivery() 
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_held_answer_arrives_once_with_unread_and_alert_before_any_read() {
     let start = TerminalStart::held().await;
     let notices = &start.state.phone_hub.notices;
@@ -367,6 +368,7 @@ async fn a_held_answer_arrives_once_with_unread_and_alert_before_any_read() {
 mod recovery;
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_terminal_wait_preserves_the_refused_first_message_on_the_same_page() {
     use team_personal_tests::{command, post};
     let start = TerminalStart::held().await;
@@ -440,6 +442,7 @@ async fn follow_up(start: &mut TerminalStart) -> String {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn two_turns_finish_between_checks_and_answer_in_order() {
     let mut start = TerminalStart::held().await;
     let wake = follow_up(&mut start).await;
@@ -497,6 +500,7 @@ async fn a_missing_first_completion_never_borrows_a_later_answer() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn replacement_recovers_a_held_answer_before_or_after_completion_and_settlement() {
     for boundary in 0..3 {
         let mut start = TerminalStart::held().await;
@@ -529,6 +533,7 @@ async fn replacement_recovers_a_held_answer_before_or_after_completion_and_settl
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_page_and_feed_hide_a_taken_prompt_without_settling_it() {
     let start = TerminalStart::held().await;
     start.report("working", "none", 0);
@@ -550,6 +555,7 @@ async fn a_page_and_feed_hide_a_taken_prompt_without_settling_it() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_held_turn_finished_just_before_stop_answers_from_the_closed_runtime() {
     let start = TerminalStart::held().await;
     let run = recorded(&start.state, "terminal-start").await;
@@ -586,6 +592,7 @@ async fn a_held_turn_finished_just_before_stop_answers_from_the_closed_runtime()
 /// A message that waits for a stopped agent doesn't end the search for the
 /// answer it gave before it stopped, when one read of that answer fails.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     let start = TerminalStart::held().await;
     let run = recorded(&start.state, "terminal-start").await;
@@ -655,6 +662,7 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
     for chat in [false, true] {
         let start = TerminalStart::held().await;
@@ -680,6 +688,7 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_new_process_on_the_same_conversation_can_finish_the_held_note() {
     use crate::agent_change_feed::AgentChangeEvent;
     use crate::phone_hub::personal_route::{AgentTurns, TurnReader};
@@ -752,6 +761,7 @@ async fn a_new_process_on_the_same_conversation_can_finish_the_held_note() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn the_person_spent_the_held_attempt_by_typing_a_different_prompt() {
     let start = TerminalStart::held().await;
     start.report("waiting", "none", 2);
@@ -768,6 +778,7 @@ async fn the_person_spent_the_held_attempt_by_typing_a_different_prompt() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_taken_note_survives_reopening_without_the_original_terminal() {
     let start = TerminalStart::held().await;
     start.report("waiting", "none", 1);
@@ -805,6 +816,7 @@ async fn a_taken_note_survives_reopening_without_the_original_terminal() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_startup_question_only_settles_a_prompt_the_provider_submitted() {
     let login = LaunchPromptObservation::InputRequired(Some(hmux_client::AgentStartupGate::Login));
     let ready = LaunchPromptObservation::TakenUp;
@@ -858,6 +870,7 @@ async fn a_startup_question_only_settles_a_prompt_the_provider_submitted() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
     let start = start_with(
         "claude",
@@ -905,6 +918,7 @@ async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_unreadable_start_receipt_does_not_lose_the_page_or_watch() {
     let start = TerminalStart::held().await;
     start.report("waiting", "input_required", 0);
@@ -981,6 +995,7 @@ impl TerminalStart {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_held_note_says_what_its_host_says_became_of_it() {
     let start = TerminalStart::held().await;
     for (said, line) in [
@@ -1016,6 +1031,7 @@ async fn a_held_note_says_what_its_host_says_became_of_it() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_note_whose_host_stopped_may_not_have_been_received() {
     use crate::first_prompt::{FirstPrompt, settle_all};
     use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
@@ -1058,6 +1074,7 @@ async fn a_note_whose_host_stopped_may_not_have_been_received() {
 
 /// Nothing of the note is in the conversation of an agent that was stopped.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_note_whose_agent_was_stopped_may_not_have_been_received() {
     let start = TerminalStart::held().await;
     let run = recorded(&start.state, "terminal-start").await;
@@ -1071,6 +1088,7 @@ async fn a_note_whose_agent_was_stopped_may_not_have_been_received() {
 /// The Work list asks no Host. It says of a held note what this backend heard
 /// its Host say for good, as the conversation does under the note.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn the_work_list_says_what_this_backend_heard_of_a_held_note() {
     use crate::first_prompt::{FirstPrompt, settle_all};
     use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
@@ -1105,6 +1123,7 @@ async fn the_work_list_says_what_this_backend_heard_of_a_held_note() {
 /// While the start's own terminal runs, only its Host can tell the rest, and
 /// the list asks none: the row waits.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn the_work_list_asks_no_host_of_a_held_note() {
     use crate::first_prompt::{FirstPrompt, settle_all};
 
@@ -1127,6 +1146,7 @@ async fn the_work_list_asks_no_host_of_a_held_note() {
 /// account or a Resume: the start's Host is gone, and nobody knows more of a
 /// note it held than that it was typed. A stop changes nothing of that.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn the_work_list_says_that_nobody_knows_of_a_held_note_whose_agent_moved() {
     use crate::first_prompt::{FirstPrompt, settle_all};
     use hmux_session_protocol::FreshPromptLetGoReason::PersonPrompt;
@@ -1164,6 +1184,7 @@ async fn the_work_list_says_that_nobody_knows_of_a_held_note_whose_agent_moved()
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_held_note_waits_without_a_host() {
     let start = TerminalStart::held().await;
     assert_eq!(
@@ -1177,6 +1198,7 @@ async fn a_held_note_waits_without_a_host() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_held_terminal_note_stops_waiting_when_the_agent_takes_it() {
     let start = TerminalStart::held().await;
     let sent = &start.sent;
@@ -1220,6 +1242,7 @@ async fn a_held_terminal_note_stops_waiting_when_the_agent_takes_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_held_terminal_note_agrees_on_the_page_in_the_feed_and_on_the_phone() {
     use dure_hub_protocol::personal::{PersonalOutcome, PersonalQuery, PersonalRange};
     use dure_phone_hub::personal::answer_query;
@@ -1266,6 +1289,7 @@ async fn a_held_terminal_note_agrees_on_the_page_in_the_feed_and_on_the_phone() 
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn only_the_agents_own_history_confirms_an_uncertain_prompt_write() {
     let start = terminal_start(DeliveryOutcome::Fail("write_uncertain", true)).await;
     let sent = &start.sent;
@@ -1302,16 +1326,19 @@ async fn first_answer_after(inputs: &[&str]) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_local_command_during_the_first_turn_keeps_its_answer() {
     first_answer_after(&[MODEL]).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn continuing_an_interrupted_first_turn_keeps_its_answer() {
     first_answer_after(&["[Request interrupted by user]", "continue"]).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_command_that_starts_no_turn_is_not_the_first_prompt() {
     let start = TerminalStart::held().await;
     start.report("waiting", "none", 1);
@@ -1328,6 +1355,7 @@ async fn a_command_that_starts_no_turn_is_not_the_first_prompt() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_committed_terminal_prompt_clears_only_its_own_note() {
     use crate::workflow_tests::team_personal_tests::{command, post};
     let start = terminal_start(DeliveryOutcome::Succeed).await;
@@ -2910,6 +2938,7 @@ async fn late_work_start_lost() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn revising_a_launched_first_prompt_uses_the_route_and_rejects_its_old_answer() {
     use dure_team::host::Command;
     for delete in [false, true] {
@@ -2987,6 +3016,7 @@ async fn revising_a_launched_first_prompt_uses_the_route_and_rejects_its_old_ans
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_refused_first_prompt_edit_does_not_settle_the_launch() {
     let start = TerminalStart::held().await;
     let conversation =

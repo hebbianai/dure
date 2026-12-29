@@ -312,6 +312,7 @@ async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
 /// still reads cut-off workflows even after the old generation is stale (#4645).
 /// An unchanged-login edit on the same signed-out generation does not continue.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
     let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
     let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Fail(
@@ -440,6 +441,7 @@ async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
 /// fix, and a source that did not stop continue nothing, and their new
 /// session is sent nothing.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
     for (case, runtime, attempt) in [
         ("same account", settled_on("rate_limit"), "model-change"),
@@ -479,6 +481,7 @@ async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
 /// with a move to another account, the person's move tells its new session,
 /// with the wakeup the first move dropped.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_session() {
     for (case, attempt_stops, tells) in [
         ("recovery still runs", false, 0),

@@ -330,6 +330,7 @@ async fn a_hibernation_that_wakes_after_its_stop_goes_ahead_over_scheduled_promp
 /// wait for work beside it, which runs without the provider, and for unsent
 /// input. Busy anywhere else, each keeps its rule (the tests above).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn at_the_limit_a_switch_goes_at_once_and_a_restart_waits_only_for_work_beside_it() {
     let at_limit = |failure: &str, background_work: bool| {
         json!({"attention": "error", "attention_id": "attention-3", "turn_failure": failure,
@@ -868,6 +869,7 @@ async fn a_switch_counts_the_model_dure_relaunched_the_agent_with() {
 /// A move after Dure relaunched the Agent with a model of its own launches
 /// with that model, not with the one its turns before ran (#2662).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_move_after_a_relaunch_launches_with_its_model() {
     let (root, _destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
@@ -1026,6 +1028,7 @@ async fn relaunched_with(state: &ServiceState, relaunch: Relaunch, at_ms: i64) {
 /// waits at the dialog whatever the reading says. A change to another
 /// account goes at once, as a person's switch does (#2662).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_change_that_waits_for_rest_goes_over_a_used_up_reading_only_to_another_account() {
     use dure_app::AgentRuntimeAtRestStore;
 
@@ -1231,6 +1234,7 @@ fn record_wakeup_pending_only_as_of(root: &std::path::Path, asked_at_ms: i64) {
 /// such an error. Without the field, each answers as before, and a limit
 /// alone no longer holds it (#2662).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_them() {
     let provider_error = json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error"});
     let usage_limit =
@@ -1319,6 +1323,7 @@ async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_t
 /// hibernation, which nobody asked for, then takes no agent whose records
 /// name work still pending; one a person asks for goes ahead.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
     use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
     type Record = fn(&std::path::Path);
@@ -1369,6 +1374,7 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
 /// Its idle time is counted from when this backend saw the failure: a Host
 /// counts none after one, so nothing it says about that is used.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_idle_hibernation_after_a_failed_turn_keeps_the_failure() {
     use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
     use std::time::Duration;
@@ -1410,6 +1416,7 @@ async fn an_idle_hibernation_after_a_failed_turn_keeps_the_failure() {
 /// An agent somebody keeps awake (#3928) is not even asked to rest, however
 /// long its Host has seen it idle.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_idle_hibernation_takes_no_agent_kept_awake() {
     use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
     let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
@@ -1436,6 +1443,7 @@ async fn an_idle_hibernation_takes_no_agent_kept_awake() {
 /// Only the records name a wake that a Claude agent scheduled for itself
 /// (#3928): while they can't be read, no idle rule takes it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
     use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
     let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
@@ -1462,6 +1470,7 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
 /// No message can wake a Cursor terminal, so one that a person started stays
 /// awake (#3928). An Antigravity terminal rests.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
     use agent_runtime_transition_apply::deferred::idle::{IdleRule, Look, look_at_terminal};
     for provider in ["cursor", "antigravity"] {
@@ -1588,6 +1597,7 @@ async fn an_idle_hibernation_takes_no_agent_that_would_miss_its_childs_result() 
 /// that way records no scheduled prompts, so its stop ends none. Only a
 /// restart may wait for them.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_asked_both_ways_under_one_attempt_is_a_conflict() {
     for first in [false, true] {
         let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
@@ -1646,6 +1656,7 @@ fn stop_background_update_request(state: &ServiceState, attempt: &str) -> Backen
 /// remains, while still refusing an active foreground turn, open attention,
 /// unsent typed text, or starting state.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_stopping_background_work_admits_only_when_foreground_turn_settled() {
     let background_running = json!({
         "activity": "working",
@@ -1757,6 +1768,7 @@ async fn a_restart_stopping_background_work_admits_only_when_foreground_turn_set
 /// `stopBackgroundWork` is part of the request's identity and is valid only
 /// with `wakeAfterStop: true` and without `scheduledWorkHolds: true`.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_stopping_background_work_rejects_invalid_and_conflicting_attempts() {
     let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
     make_fixture_mutation_authority(&mut state);
@@ -1947,6 +1959,7 @@ async fn a_start_of_an_ended_session_rejects_other_options_and_a_missing_answer(
 /// starts before the stop runs, `admit_stop` retains the source rather than
 /// stopping an active turn.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_stopping_background_work_retains_source_if_turn_starts_before_stop() {
     let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
     make_fixture_mutation_authority(&mut state);
@@ -2025,6 +2038,7 @@ fn scheduled_prompt() -> dure_app::AgentRuntimeScheduledPromptV1 {
 /// it. A target that did not start was told nothing, and the Resume that
 /// restarts the Agent as it was carries the same notice the same way.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_line() {
     for provider in ["claude", "codex"] {
         let (root, _destination, mut state, launcher) = setup_provider(
@@ -2207,6 +2221,7 @@ async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransit
 /// Claude deletes old transcripts by itself. A session started again after
 /// that begins empty, and hears that instead of what carried over (#4047).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_that_finds_no_transcript_is_told_that_its_messages_are_gone() {
     let (root, _destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
@@ -2229,6 +2244,7 @@ async fn a_restart_that_finds_no_transcript_is_told_that_its_messages_are_gone()
 /// says: nothing where its Host wrote the exit and had heard of no
 /// conversation, for then nothing was said in it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_ended_session_is_told_of_gone_messages_unless_nothing_was_said() {
     for (case, named, exit, told) in [
         ("never written", false, "provider_exit", false),
@@ -2327,6 +2343,7 @@ async fn schedule_notice(state: &ServiceState, admitted: &AgentRuntimeTransition
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn only_a_missed_schedule_notice_can_be_sent_again_once_to_its_own_terminal() {
     for (outcome, expected) in [
         (DeliveryOutcome::Succeed, None),
@@ -2705,6 +2722,7 @@ async fn a_held_notice_the_new_session_never_got_is_left_in_its_inbox() {
 /// carried over, once, and handed the call that sets the wakeup again, with
 /// the time left; one whose time came during the restart is due now.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
     for (due_in_ms, when) in [
         (1_680_000, "It is due in 28 minutes, at "),

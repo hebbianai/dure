@@ -2817,6 +2817,7 @@ async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
 /// another model gets it first, though the other account is fresher: the rest
 /// of its week is lost sooner, and work that needs Fable can't use it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
     let now = now_ms().unwrap() / 1000;
     let pool = |state: &mut ServiceState, home: &Path| {
@@ -2900,6 +2901,7 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
 /// The chat's own suggestion needs a reading of the window the agent stopped
 /// at: an account read for all models only can be full for this one.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
     let now = now_ms().unwrap() / 1000;
     for (read, expected) in [(false, "working"), (true, "first")] {
@@ -3932,6 +3934,7 @@ const BOUNDARY_CASES: &[BoundaryCase] = &[
 /// two personal plans, or within a group the policy names. A refused move
 /// leaves the agent on its account, says why, and launches nothing.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
     for case in BOUNDARY_CASES {
         let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
@@ -4100,6 +4103,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
 /// two-personal-plans rules. A refused group move reports `held:
 /// "outside_group"` and `"{C} isn't in a group with {A}."`.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn recovery_group_boundary_table_for_limit_and_signed_out() {
     #[derive(Clone, Copy)]
     enum GroupSetup {
@@ -4372,6 +4376,7 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
 /// and what B and D each need; and `agent_spawn_preview::candidate` respects
 /// the group boundary in both directions.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_warns() {
     let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
         "claude",
@@ -4535,6 +4540,7 @@ async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_wa
 /// `agent_spawn_preview::candidate` paths, and moves to `acc-b` once the
 /// accounts can be read again (#4643).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_attempt() {
     let (root, mut state, runtime, agent_id) = recovery_pool_fixture_on(
         "claude",
@@ -5778,6 +5784,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_it() {
     let now = now_ms().unwrap();
     let (_root, state, _, _) = recovery_pool_fixture_on(
@@ -5834,6 +5841,7 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
 /// with any used-up window is passed over for the next one, not taken or
 /// answered with "no room".
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
     let now = now_ms().unwrap();
     let accounts = ["used", "roomy"];
@@ -6555,6 +6563,7 @@ async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
         "antigravity",
@@ -6648,6 +6657,7 @@ async fn first_setup_on_the_default_login_allows_chat_resume() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn first_setup_excludes_even_the_login_with_the_most_room() {
     let now = now_ms().unwrap();
     let (_root, state, _, _) = recovery_pool_fixture_on("antigravity", None, &["new", "ready"], &[], |state, home| {

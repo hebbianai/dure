@@ -1171,6 +1171,7 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
 /// says its limit is used up too, the agent stays for its own reset: nothing
 /// sends it to and fro between two providers at their limits.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
     // The last two are readings of an earlier login under the same name: once
     // the person allowed the one it has now, once the earlier one while Claude
@@ -1274,7 +1275,7 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
 /// while it is still used up nothing is stopped. With room, or where it can't be
 /// read, it moves.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_press_moves_no_agent_to_a_login_still_at_its_limit() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -1310,7 +1311,7 @@ async fn a_press_moves_no_agent_to_a_login_still_at_its_limit() {
 /// Still full, or not read in time, it goes on at its own reset, which such a
 /// wait doesn't use up.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_agent_at_both_limits_goes_on_where_the_first_one_resets() {
     use crate::agent_recovery::AgentRecoveryHoldV1::{Released, WaitsUntil};
     const HOUR_MS: i64 = 3_600_000;
@@ -1415,7 +1416,7 @@ async fn an_agent_at_both_limits_goes_on_where_the_first_one_resets() {
 /// to go there only while it may: not once the permission is taken back or its
 /// person keeps it on its account.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_wait_for_the_other_provider_is_for_one_login_and_only_while_allowed() {
     use crate::agent_recovery::AgentRecoveryHoldV1::{Released, WaitsUntil};
     const HOUR_MS: i64 = 3_600_000;

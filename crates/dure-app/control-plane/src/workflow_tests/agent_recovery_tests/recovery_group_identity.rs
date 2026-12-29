@@ -44,6 +44,7 @@ fn write_claude_account(
 /// counts as that member — both the provider's own login (`default`) and a
 /// separate registered profile folder with its own generation (#4643).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn same_provider_account_counts_as_group_member_for_default_and_separate_folder() {
     let provider = ProviderIdV1::new("claude").unwrap();
 
@@ -514,6 +515,7 @@ pub(crate) fn write_codex_account(
 /// `work-2` stays on `work-2` with `held: "outside_group"` instead of moving
 /// onto `personal-1` (#4643).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn claude_same_account_different_organization_stays_outside_group() {
     let provider = ProviderIdV1::new("claude").unwrap();
     let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(

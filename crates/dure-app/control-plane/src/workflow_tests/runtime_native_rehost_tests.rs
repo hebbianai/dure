@@ -3397,6 +3397,7 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_replacement_chain()
 {
     let agent_id = AgentIdV1::new("writer-conflict-self-heal-agent").unwrap();
@@ -4213,6 +4214,7 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn converged_account_switch_apply_replays_idempotently_with_pre_convergence_fences() {
     use hmux_client::{
         MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
@@ -4934,6 +4936,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not_already_selected()
 {
     let agent_id = AgentIdV1::new("rotated-cred-after-replace-agent").unwrap();
