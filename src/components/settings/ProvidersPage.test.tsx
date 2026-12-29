@@ -65,7 +65,7 @@ describe("ProvidersPage 열거", () => {
 	it("설치가 감지된 CLI를 계정 지원 여부와 무관하게 싣는다", async () => {
 		setInstalled(["goose", "amp"]);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
+		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label, { selector: "section span" })).toBeTruthy());
 		expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy();
 		// core 셋은 감지와 무관하게 항상 실린다.
 		for (const provider of accountProviders().filter((id) => PROVIDERS[id].core)) {
@@ -80,8 +80,8 @@ describe("ProvidersPage 열거", () => {
 	it("계정 분리를 지원하지 않는 provider에는 활성 계정 행을 그리지 않는다", async () => {
 		setInstalled(["goose"]);
 		render(<AccountsPage embedded />);
-		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
-		const section = screen.getByText(PROVIDERS.goose.label).closest("section") as HTMLElement;
+		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label, { selector: "section span" })).toBeTruthy());
+		const section = screen.getByText(PROVIDERS.goose.label, { selector: "section span" }).closest("section") as HTMLElement;
 		expect(within(section).queryByText(t("settings.agents.next"))).toBeNull();
 		const claude = screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement;
 		expect(within(claude).getByText(t("settings.agents.next"))).toBeTruthy();
