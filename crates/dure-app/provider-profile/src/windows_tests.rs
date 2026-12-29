@@ -480,6 +480,17 @@ fn an_account_shows_the_shared_folders_and_goes_without_them() {
     );
 }
 
+/// Windows finds the folder by either name, and a link is compared as text.
+#[test]
+fn a_provider_s_folder_in_another_case_keeps_its_links() {
+    let (_root, home, account) = codex_account();
+    std::fs::rename(home.join(".codex"), home.join(".Codex")).unwrap();
+    for _ in 0..2 {
+        prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+        overlay_topology::check_links("codex", &home, &account).unwrap();
+    }
+}
+
 #[test]
 fn a_start_that_stops_at_any_step_leaves_the_account_as_it_was() {
     let (_root, home, account) = codex_account();

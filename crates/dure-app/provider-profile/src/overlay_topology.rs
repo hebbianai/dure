@@ -153,16 +153,22 @@ pub(crate) fn link_shared_state(provider: &str, home: &Path, account: &Path) -> 
     transaction.commit()
 }
 
+/// The provider's own folder by its real path, as the links are made with it:
+/// where names have no fixed case, it can be spelled another way on disk.
 fn canonical_home(home: &Path, policy: &OverlayPolicy) -> Result<PathBuf, String> {
-    let home = std::fs::canonicalize(home).map_err(|_| {
-        typed_error(
-            "credential_directory_untrusted",
-            "provider home is unavailable",
-        )
-    })?;
-    let canonical = home.join(policy.canonical_directory_name);
-    inspect_canonical_entry(&canonical, true)?;
-    Ok(canonical)
+    let real = |path: &Path| {
+        dunce::canonicalize(path).map_err(|_| {
+            typed_error(
+                "credential_directory_untrusted",
+                "provider home is unavailable",
+            )
+        })
+    };
+    let canonical = real(home)?.join(policy.canonical_directory_name);
+    match inspect_canonical_entry(&canonical, true)? {
+        Some(_) => real(&canonical),
+        None => Ok(canonical),
+    }
 }
 
 fn existing_canonical_directory(canonical: &Path, relative_path: &Path) -> Result<bool, String> {
