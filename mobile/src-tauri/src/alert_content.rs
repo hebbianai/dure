@@ -23,8 +23,8 @@
 
 use crate::{
     alert_line::{
-        allows_once, chat_line, chat_permission, first_line, notice_body, request_line,
-        whole_request,
+        alert_title, allows_once, chat_line, chat_permission, first_line, notice_body,
+        request_line, whole_request,
     },
     hub_store,
     limit_alert::wall_time,
@@ -639,29 +639,6 @@ fn compose(
         None => (None, generic),
     };
     alert_saying(probe, row, alerted, subtitle, body)
-}
-
-/// The title of an alert about this agent: its name and project. None for an
-/// agent with neither.
-pub(crate) fn alert_title(probe: &HubProbe, row: &HubProbeSession) -> Option<String> {
-    let name = row.session.session_name.as_deref().and_then(first_line);
-    let project = row
-        .presentation
-        .as_ref()
-        .and_then(|presentation| presentation.project_name.as_deref())
-        .or_else(|| {
-            let seat = probe
-                .layout
-                .as_ref()?
-                .placements
-                .get(&row.session.session_id)?;
-            Some(seat.project.as_str())
-        })
-        .and_then(first_line);
-    match (name, project) {
-        (Some(name), Some(project)) if name != project => Some(format!("{name} · {project}")),
-        (name, project) => name.or(project),
-    }
 }
 
 /// The alert under the agent's name and project, saying `body` under

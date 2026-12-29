@@ -3,7 +3,7 @@
 //! with it (`alert_content.rs`), and an Allow once pressed on one is checked
 //! against it (`push.rs`).
 
-use crate::{push::alerted_request, HubProbeSession};
+use crate::{push::alerted_request, HubProbe, HubProbeSession};
 use dure_hub_protocol::{
     agent_chat::{AgentChatPendingKind, AgentChatTimeline},
     allow::ALLOW_ONCE,
@@ -15,6 +15,29 @@ use dure_hub_protocol::{
 /// Longer details are cut here. It is the home card's bound for an answer's
 /// first line (`finalResponses.ts`); an alert shows a few lines anyway.
 const MAX_DETAIL_CHARS: usize = 280;
+
+/// The title of an alert about this agent: its name and project. None for an
+/// agent with neither.
+pub(crate) fn alert_title(probe: &HubProbe, row: &HubProbeSession) -> Option<String> {
+    let name = row.session.session_name.as_deref().and_then(first_line);
+    let project = row
+        .presentation
+        .as_ref()
+        .and_then(|presentation| presentation.project_name.as_deref())
+        .or_else(|| {
+            let seat = probe
+                .layout
+                .as_ref()?
+                .placements
+                .get(&row.session.session_id)?;
+            Some(seat.project.as_str())
+        })
+        .and_then(first_line);
+    match (name, project) {
+        (Some(name), Some(project)) if name != project => Some(format!("{name} · {project}")),
+        (name, project) => name.or(project),
+    }
+}
 
 /// The whole request of the approval `alerted`, as the one line an alert says
 /// it in. None when one line cannot hold all of it, or it is not pending.

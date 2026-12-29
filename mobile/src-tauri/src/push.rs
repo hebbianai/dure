@@ -1,6 +1,5 @@
 use crate::{
-    alert_content::alert_title,
-    alert_line::{allows_once, chat_line, chat_permission, whole_request},
+    alert_line::{alert_title, allows_once, chat_line, chat_permission, whole_request},
     hub_conversation::{
         self, AgentChatActionInput, AgentChatTarget, AgentChatTimelineInput, ApprovalAnswerInput,
         PromptInput,
