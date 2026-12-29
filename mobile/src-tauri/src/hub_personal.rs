@@ -434,6 +434,24 @@ mod tests {
             std::future::pending(),
         );
         assert_eq!(tauri::async_runtime::block_on(late), Answered::Unconfirmed);
+        // The sending gets only the time the lookup left.
+        let shared = within(
+            Duration::from_secs(2),
+            "cnv-1",
+            async {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                Some("agent-1".to_string())
+            },
+            |_| std::future::ready(opened("cnv-1")),
+            async {
+                tokio::time::sleep(Duration::from_millis(1600)).await;
+                Answered::Kept
+            },
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(shared),
+            Answered::Unconfirmed
+        );
     }
 
     /// The computer took nothing: the answer stays in the box.

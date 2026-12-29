@@ -1078,11 +1078,13 @@ pub fn reply_from_alert(
         return;
     }
     let Some((hub, session, reply)) = reply_to(&context, &hubs) else {
-        return done(actions.and_then(|words| FailureNotice::about(&context, words.reply_failed)));
+        return done(
+            actions.and_then(|words| typed_back(&context, words, &ChatNotice::Failed, text)),
+        );
     };
     let (app, hub, session, reply) = (app.clone(), hub.to_string(), session.clone(), reply.clone());
     tauri::async_runtime::spawn(async move {
-        let sent = reply_here(&app, hub, &session, &reply, &title, &text).await;
+        let sent = reply_here(&app, hub, &session, &reply, &title, &text, deadline).await;
         done(
             sent.err()
                 .and_then(|why| typed_back(&context, actions?, &why, text)),
@@ -1103,21 +1105,29 @@ fn message_to<'a>(
 
 /// The agent whose message this alert showed under `title`, by the id its
 /// computer opens a conversation with. A Chat is listed under that id itself,
-/// also while an agent that was a Chat runs in a terminal.
+/// also while an agent that was a Chat runs in a terminal. One that runs in
+/// another session by now is found as the only agent under `title`; the
+/// caller sends only into the conversation of the alert.
 fn message_agent(probe: &HubProbe, session: &PushId, title: &str) -> Option<String> {
     let agent_id = |row: &HubProbeSession| {
         let named = row.presentation.as_ref().and_then(|p| p.agent_id.clone());
         named.or_else(|| row.agent_chat.then(|| row.session.session_id.clone()))
     };
-    probe
+    let titled: Vec<_> = probe
         .sessions
         .iter()
         .filter(|row| row.box_id == hub_personal::OWN_BOX)
-        .find(|row| {
-            row.session.session_id == session.as_str()
-                || agent_id(row).as_deref() == Some(session.as_str())
-        })
         .filter(|row| alert_title(probe, row).as_deref() == Some(title))
+        .collect();
+    let named = titled.iter().copied().find(|row| {
+        row.session.session_id == session.as_str()
+            || agent_id(row).as_deref() == Some(session.as_str())
+    });
+    named
+        .or(match titled[..] {
+            [only] => Some(only),
+            _ => None,
+        })
         .and_then(agent_id)
 }
 
@@ -1201,10 +1211,34 @@ async fn reply_here(
     reply: &PushReply,
     title: &str,
     text: &str,
+    deadline: Instant,
 ) -> Result<(), ChatNotice> {
-    let probe = catalog_of(app, &hub).await.ok_or(ChatNotice::Failed)?;
-    let input = reply_target(&probe, session, reply, title, text).ok_or(ChatNotice::Failed)?;
-    prompt_outcome(crate::hub_conversation::send_prompt(app, &hub, input).await)
+    let target = async {
+        let probe = catalog_of(app, &hub).await?;
+        reply_target(&probe, session, reply, title, text)
+    };
+    let send = |input| async {
+        prompt_outcome(crate::hub_conversation::send_prompt(app, &hub, input).await)
+    };
+    found_then_sent(deadline, target, send).await
+}
+
+/// Find what a reply goes to and send it, both by `deadline`. Time that runs
+/// out before the sending means nothing was sent; after it, that is unknown.
+async fn found_then_sent<T, F>(
+    deadline: Instant,
+    target: impl std::future::Future<Output = Option<T>>,
+    send: impl FnOnce(T) -> F,
+) -> Result<(), ChatNotice>
+where
+    F: std::future::Future<Output = Result<(), ChatNotice>>,
+{
+    use tokio::time::timeout_at;
+    let found = timeout_at(deadline.into(), target).await;
+    let input = found.ok().flatten().ok_or(ChatNotice::Failed)?;
+    timeout_at(deadline.into(), send(input))
+        .await
+        .unwrap_or(Err(ChatNotice::Unconfirmed))
 }
 
 /// What became of a prompt. An error comes before anything was written.
@@ -2661,13 +2695,60 @@ pub(super) mod tests {
             agent(&probe, "agent-2", &second).as_deref(),
             Some("agent-2")
         );
-        for title in [second.as_str(), "Dure"] {
+        // Never the session's own agent under another name. The conversation
+        // decides whether the one with that name gets the words.
+        assert_eq!(
+            agent(&probe, "managed_1", &second).as_deref(),
+            Some("agent-2")
+        );
+        for title in ["Dure", ""] {
             assert_eq!(agent(&probe, "managed_1", title), None);
         }
+        // Since the alert the agent runs in another session.
+        assert_eq!(
+            agent(&probe, "managed_9", &first).as_deref(),
+            Some("agent-1")
+        );
+        // Two agents under that name: the session has to tell them apart.
+        let mut twin = probe.sessions[0].clone();
+        twin.session.session_id = "managed_3".into();
+        twin.presentation.as_mut().unwrap().agent_id = Some("agent-3".into());
+        probe.sessions.push(twin);
         assert_eq!(agent(&probe, "managed_9", &first), None);
+        assert_eq!(
+            agent(&probe, "managed_3", &first).as_deref(),
+            Some("agent-3")
+        );
+        probe.sessions.pop();
         // An agent of a server that this computer lists is not its own.
         probe.sessions[0].box_id = "server".into();
         assert_eq!(agent(&probe, "managed_1", &first), None);
+    }
+
+    #[test]
+    fn a_reply_has_one_time_limit_and_says_whether_it_may_have_arrived() {
+        let run = |target: Option<Option<&'static str>>, sent: Option<Result<(), ChatNotice>>| {
+            let target = async move {
+                match target {
+                    Some(found) => found,
+                    None => std::future::pending().await,
+                }
+            };
+            let send = |_| async move {
+                match sent {
+                    Some(result) => result,
+                    None => std::future::pending().await,
+                }
+            };
+            tauri::async_runtime::block_on(async {
+                let deadline = Instant::now() + Duration::from_millis(50);
+                found_then_sent(deadline, target, send).await
+            })
+        };
+        assert_eq!(run(Some(Some("agent")), Some(Ok(()))), Ok(()));
+        assert_eq!(run(None, Some(Ok(()))), Err(ChatNotice::Failed));
+        assert_eq!(run(Some(None), Some(Ok(()))), Err(ChatNotice::Failed));
+        assert_eq!(run(Some(Some("agent")), None), Err(ChatNotice::Unconfirmed));
     }
 
     #[test]
