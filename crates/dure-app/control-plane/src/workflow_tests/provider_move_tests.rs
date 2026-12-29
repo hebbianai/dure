@@ -36,7 +36,7 @@ pub(crate) struct ChatRuntime {
     pub(crate) stops: AtomicUsize,
     pub(crate) opens: StdMutex<Vec<StructuredProviderOpenRequestV1>>,
     /// Fails its next start once the conversation is its own.
-    fail_once_published: AtomicBool,
+    pub(crate) fail_once_published: AtomicBool,
     /// This host has no program of the provider.
     missing: AtomicBool,
 }
