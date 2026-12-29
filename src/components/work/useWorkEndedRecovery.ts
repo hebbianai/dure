@@ -5,6 +5,7 @@ import { resumeFromWork } from "@/components/work/useWorkResume";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { openConversationInWorkImporter } from "@/lib/sessions/sessionsPaneTarget";
 import { agentKey } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -29,8 +30,19 @@ export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
 			void openConversationInWorkImporter(target),
 		close: () => closeSide(agentKey(profile, agent.id)),
 	});
+	if (!writesToWorkTerminal(agent)) return { recovery, signInRequired };
+	const resume = () => resumeFromWork(agent, paneId);
 	return {
-		recovery: writesToWorkTerminal(agent) ? { ...recovery, resume: () => resumeFromWork(agent, paneId) } : recovery,
+		recovery: {
+			...recovery,
+			resume,
+			...(recovery.startSession && agent.started && managedConversationId(agent)
+				? { startSession: async () => {
+					await resume();
+					return true;
+				} }
+				: {}),
+		},
 		signInRequired,
 	};
 }

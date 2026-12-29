@@ -2,10 +2,11 @@ import { agentBackendProfileId, agentManagerBackendProfileId } from "@/lib/agent
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { buildQuickDispatchPrompt, quickDispatchPromptByteLength } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperationalIdentity";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
 import { hmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { safeOpaqueId } from "@/lib/payloadGuards";
-import { appKeepsRemoteSession } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { appKeepsRemoteSession, remoteAgentStartsFreshHere } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { sameManagedCreateSource } from "@/lib/sessions/managed/managedCreateSourceCas";
 import { resumeEndedAgent } from "@/lib/sessions/managed/resumeEndedAgent";
@@ -13,9 +14,12 @@ import {
 	agentInputNotWritten,
 	MAX_MANAGED_AGENT_INPUT_BYTES,
 	sendHmuxAgentCommandInput,
+	sendHmuxInitialAgentPrompt,
 } from "@/lib/sessions/managed/managedAgentInput";
+import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
 import type { TeamDraftFile, TeamNotice } from "@/lib/team/teamModel";
 import { sameRemoteManagedBinding } from "@/lib/terminal/managedBindingEquality";
+import { terminalRecoveryFailure } from "@/lib/terminal/terminalRecoveryFailure";
 import { isRemoteHmuxPaneBinding, type RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import type { WriteFirstOutcome } from "@/lib/work/writeFirst";
 import { useStore } from "@/store";
@@ -55,28 +59,44 @@ function needsResume(agent: TerminalAgent) {
 		(!agent.runtimeBinding.stopFence && agent.started && !!managedConversationId(agent));
 }
 
-function resumeFailure(cause: unknown): TeamNotice {
-	const message = hmuxStructuredTerminalAttachError(cause)?.code ??
-		(cause instanceof Error ? cause.message : String(cause));
+/** Only an explicit Start fresh can replace an empty terminal from Spaces.
+ * Never replace an accepted first prompt whose identity was not observed. */
+export function workStartsFresh(agent: Agent | undefined) {
+	return writesToWorkTerminal(agent) && !!agent.runtimeBinding.stopFence &&
+		!agent.runtimeBinding.initialPromptDigest && remoteAgentStartsFreshHere(agent);
+}
+
+function routeNotice(message: string): TeamNotice | undefined {
+	if (message === "remote_hmux_host_not_registered") return { reason: "terminal.host" };
 	if (message === "managed_exited_conversation_recovery_required" || message === "remote_hmux_session_not_found")
 		return { reason: "terminal.end_unconfirmed" };
 	if (message === "client_agent_runtime_transition_conflict") return { reason: "terminal.changed" };
-	if (cause && typeof cause === "object" && "reason" in cause && cause.reason === "cwd_unavailable")
-		return { reason: "terminal.folder" };
 	if (/^(?:hmux_ssh_(?:unreachable|timed_out|route_unavailable|route_unclear|jump_host_failed)\b|ssh:)/i.test(message))
 		return { reason: "terminal.unreachable" };
-	return { reason: "terminal.resume_failed" };
+}
+
+function resumeFailure(cause: unknown): TeamNotice {
+	const failure = terminalRecoveryFailure("resume", cause);
+	if (failure.busy) return { reason: "terminal.busy" };
+	if (failure.heldElsewhere) return { reason: "terminal.held" };
+	if (cause && typeof cause === "object" && "reason" in cause) {
+		if (cause.reason === "cwd_unavailable") return { reason: "terminal.folder" };
+		if (cause.reason === "executable_not_found") return { reason: "terminal.resume_failed", startDetail: failure.detail };
+	}
+	return routeNotice(hmuxStructuredTerminalAttachError(cause)?.code ?? failure.detail) ??
+		{ reason: "terminal.resume_failed", startDetail: serverSignInNeeded(cause) };
 }
 
 /** Only the Host can confirm the exit and commit the next generation.
  * Never give the launch a draft: Work submits it once, after that receipt. */
-export async function resumeWorkTerminal(
+async function resumeWorkTerminal(
 	agent: TerminalAgent,
-	panelId?: string,
+	action?: ResumeAction,
 ): Promise<TerminalAgent | TeamNotice> {
 	const { runtimeBinding: binding } = agent;
 	const conversation = managedConversationId(agent);
-	if (!safeOpaqueId(conversation)) return { reason: "terminal.conversation_unknown" };
+	const fresh = action?.fresh && workStartsFresh(agent);
+	if (!fresh && !safeOpaqueId(conversation)) return { reason: "terminal.conversation_unknown" };
 	const state = useStore.getState();
 	const host = currentHost(agent);
 	if (!host) return { reason: "terminal.host" };
@@ -87,18 +107,14 @@ export async function resumeWorkTerminal(
 		binding.sessionId !== agent.sessionId || !sameManagedCreateSource(currentAgent(agent), agent) ||
 		state.agents.filter(({ id }) => id === agent.id).length !== 1)
 		return { reason: "terminal.changed" };
-	try {
-		await resumeEndedAgent(agent, panelId);
-	} catch (cause) {
-		return resumeFailure(cause);
-	}
+	await resumeEndedAgent(agent, action?.panelId);
 	const next = currentAgent(agent);
 	if (!next?.runtimeBinding.stopFence || !appKeepsRemoteSession(next) ||
 		(binding.stopFence && next.sessionId === agent.sessionId) ||
 		next.runtimeBinding.sessionId !== next.sessionId || next.runtimeBinding.hostId !== host.id ||
 		next.runtimeBinding.workspaceId !== binding.workspaceId || next.projectId !== agent.projectId ||
 		next.worktreePath !== agent.worktreePath || next.provider !== agent.provider ||
-		managedConversationId(next) !== conversation ||
+		(!fresh && managedConversationId(next) !== conversation) ||
 		!sameSshHostOperationalIdentity(currentHost(next), host))
 		return { reason: "terminal.changed" };
 	return next;
@@ -106,65 +122,116 @@ export async function resumeWorkTerminal(
 
 function terminalRefusal(agent: TerminalAgent, text: string): WriteFirstOutcome | undefined {
 	const state = displayState(agent);
-	if (state === "exited") return { taken: false, notice: { reason: "terminal.ended" } };
+	if (state === "exited") return refused("terminal.ended");
 	// Enter could answer a question or approve a request in the terminal. A
 	// failed turn or a usage limit may leave the prompt free: there the Host
 	// refuses the write only while a menu holds the keys.
 	if (state === "blocked" || state === "input")
-		return { taken: false, notice: { reason: "terminal.attention_pending" } };
+		return refused("terminal.attention_pending");
 	// Submitting the message adds one byte for Enter.
 	if (quickDispatchPromptByteLength(text) + 1 > MAX_MANAGED_AGENT_INPUT_BYTES)
-		return { taken: false, notice: { reason: "terminal.too_long" } };
+		return refused("terminal.too_long");
+}
+
+export interface ResumeAction {
+	panelId?: string;
+	fresh: boolean;
+}
+
+/** A session can be live even if the message never reached it. A bare
+ * Resume has no message outcome. The original cause belongs to recovery. */
+export interface TerminalWrite {
+	resumed?: true;
+	outcome?: WriteFirstOutcome;
+	cause?: unknown;
+}
+
+function refused(reason: string): WriteFirstOutcome {
+	return { taken: false, notice: { reason } };
+}
+
+/** Only a catalog-confirmed exit before command dispatch returns undefined.
+ * Nothing after dispatch, including a lost reply, can trigger a second write. */
+async function submit(agent: TerminalAgent, text: string, resumed: boolean): Promise<WriteFirstOutcome | undefined> {
+	const refusal = terminalRefusal(agent, text);
+	if (refusal) return refusal;
+	try {
+		// A create receipt confirms the PTY. The Host waits for the provider
+		// and may keep its first prompt until the startup dialog closes.
+		if (resumed) await sendHmuxInitialAgentPrompt(agent, text);
+		else await sendHmuxAgentCommandInput(agent, text, true, 0);
+	} catch (error) {
+		if (!agentInputNotWritten(error)) return refused("terminal.unconfirmed");
+		if (error instanceof ManagedAgentInputError && error.beforeDispatch) {
+			if (!resumed && error.code === "hmux_session_exited") return undefined;
+			const notice = routeNotice(error.code) ?? routeNotice(error.message);
+			if (notice) return { taken: false, notice };
+		}
+		const code = error instanceof Error && "code" in error ? error.code : undefined;
+		if (code === "pane_changed") return refused("terminal.changed");
+		if (!resumed && code === "hmux_input_draft_pending") {
+			const state = displayState(agent);
+			return refused(state === "limit" || state === "signedOut" ? "terminal.menu" : "terminal.draft");
+		}
+		return refused("terminal.refused");
+	}
+	useAgentAttention.getState().armCompletion(agent.sessionId);
+	return { taken: true };
 }
 
 export async function writeWorkTerminal(
 	agent: TerminalAgent,
 	body: string,
 	files: readonly TeamDraftFile[],
-	resume?: { panelId?: string },
-): Promise<WriteFirstOutcome> {
-	if (resume || needsResume(agent)) {
-		const next = await resumeWorkTerminal(agent, resume?.panelId);
-		if ("reason" in next) return { taken: false, notice: next };
-		agent = next;
-	}
+	action?: ResumeAction,
+): Promise<TerminalWrite> {
+	const uploads = files.flatMap(({ fileName, dataB64 }) =>
+		dataB64 === undefined ? [] : [{ fileName, dataB64 }],
+	);
+	if (uploads.length !== files.length) return { outcome: refused("unknown_attachment") };
+	// The final check also counts remote paths and the submit byte.
+	if (quickDispatchPromptByteLength(files.length ? body.trim() : body) + 1 > MAX_MANAGED_AGENT_INPUT_BYTES)
+		return { outcome: refused("terminal.too_long") };
+
+	const host = currentHost(agent);
 	let text = body;
-	if (files.length) {
-		const beforeUpload = terminalRefusal(agent, body.trim());
-		if (beforeUpload) return beforeUpload;
-		const host = currentHost(agent);
-		const uploads = files.flatMap(({ fileName, dataB64 }) =>
-			dataB64 === undefined ? [] : [{ fileName, dataB64 }],
-		);
-		if (uploads.length !== files.length) return { taken: false, notice: { reason: "unknown_attachment" } };
-		try {
-			const paths = await saveSessionFiles(agent.runtimeBinding.hostId, uploads);
-			text = buildQuickDispatchPrompt(body, paths);
-		} catch {
-			return { taken: false, notice: { reason: "hosting.upload_lost" } };
+	let uploaded = false;
+	const deliver = async (target: TerminalAgent, resumed: boolean) => {
+		if (uploads.length && !uploaded) {
+			const beforeUpload = terminalRefusal(target, body.trim());
+			if (beforeUpload) return beforeUpload;
+			try {
+				const paths = await saveSessionFiles(target.runtimeBinding.hostId, uploads);
+				text = buildQuickDispatchPrompt(body, paths);
+				uploaded = true;
+			} catch {
+				return refused("hosting.upload_lost");
+			}
+			const current = currentAgent(target);
+			if (!current || !sameRemoteManagedBinding(current.runtimeBinding, target.runtimeBinding) ||
+				(host && !sameSshHostOperationalIdentity(currentHost(current), host)) ||
+				(managedConversationId(target) && managedConversationId(current) !== managedConversationId(target)))
+				return refused("terminal.changed");
 		}
-		// A replacement session must never receive the previous one's files.
-		const current = currentAgent(agent);
-		if (!current || !sameRemoteManagedBinding(current.runtimeBinding, agent.runtimeBinding) ||
-			(host && !sameSshHostOperationalIdentity(currentHost(current), host)) ||
-			(managedConversationId(agent) && managedConversationId(current) !== managedConversationId(agent)))
-			return { taken: false, notice: { reason: "terminal.changed" } };
+		return submit(target, text, resumed);
+	};
+
+	if (!action && !needsResume(agent)) {
+		const outcome = await deliver(agent, false);
+		if (outcome) return { outcome };
+		// The catalog saw exit before the app did. Reuse files only on the
+		// very same server and recheck the session before attempting Resume.
+		if (!sameSshHostOperationalIdentity(currentHost(agent), host))
+			return { outcome: refused("terminal.changed") };
 	}
-	// The agent may have asked a question while the server prepared the paths.
-	const refusal = terminalRefusal(agent, text);
-	if (refusal) return refusal;
+
+	let next: TerminalAgent | TeamNotice;
 	try {
-		await sendHmuxAgentCommandInput(agent, text, true, 0);
-	} catch (error) {
-		if (!agentInputNotWritten(error)) return { taken: false, notice: { reason: "terminal.unconfirmed" } };
-		const code = error instanceof Error && "code" in error ? error.code : undefined;
-		// The Host gives one code for the person's unsent text and for an open menu.
-		const state = displayState(agent);
-		const reason = code === "hmux_input_draft_pending"
-			? (state === "limit" || state === "signedOut" ? "terminal.menu" : "terminal.draft")
-			: code === "pane_changed" ? "terminal.changed" : "terminal.refused";
-		return { taken: false, notice: { reason } };
+		next = await resumeWorkTerminal(agent, action);
+	} catch (cause) {
+		return { outcome: { taken: false, notice: resumeFailure(cause) }, cause };
 	}
-	useAgentAttention.getState().armCompletion(agent.sessionId);
-	return { taken: true };
+	if ("reason" in next) return { outcome: { taken: false, notice: next } };
+	if (!body.trim() && !files.length) return { resumed: true };
+	return { resumed: true, outcome: await deliver(next, true) };
 }

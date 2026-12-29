@@ -51,6 +51,7 @@ import type {
 import {
 	sessionStartFailureReason,
 	terminalRecoveryFailure,
+	terminalRecoveryFailureMessageId,
 } from "@/lib/terminal/terminalRecoveryFailure";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { type Agent, PROVIDERS } from "@/types";
@@ -225,10 +226,11 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 			await resumeFromWork(agent);
 			setStoppedLocally(false);
 		} catch (error) {
+			const failure = terminalRecoveryFailure("resume", error);
 			setActionError(
-				// A refused native command throws its text, not an Error.
-				sessionStartFailureReason(terminalRecoveryFailure("resume", error).detail.trim()) ||
-					t("work.side.about.resumeFailed"),
+				failure.busy || failure.heldElsewhere
+					? t(terminalRecoveryFailureMessageId(failure, false))
+					: sessionStartFailureReason(failure.detail.trim()) || t("work.side.about.resumeFailed"),
 			);
 		} finally {
 			setResuming(false);

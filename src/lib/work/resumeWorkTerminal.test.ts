@@ -1,19 +1,27 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
+import {
+	CONVERSATION_WRITER_CONFLICT_CODE,
+	ManagedCreateRejectedError,
+	ManagedCreateRetrySameError,
+} from "@/lib/hmux/managed/managedCreateResolution";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { buildQuickDispatchPrompt } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import { t } from "@/lib/i18n";
 import { normalizePersistedAgents } from "@/lib/persistence/persistedAgents";
+import { MAX_MANAGED_AGENT_INPUT_BYTES, sendHmuxAgentCommandInput } from "@/lib/sessions/managed/managedAgentInput";
 import { applyProjectedConversationIdentity } from "@/lib/sessions/managed/managedConversationIdentity";
 import { draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { noticeText } from "@/lib/team/teamNotices";
 import { sendWriteFirstDraft, writeFirstPlace } from "@/lib/work/sendWriteFirst";
+import { workStartsFresh, writesToWorkTerminal } from "@/lib/work/writeWorkTerminal";
 import { useStore } from "@/store";
 import { managedAgentFixture, stopFenceFixture } from "@/test/agentFixtures";
 
 const ssh = vi.hoisted(() => ({
-	catalog: vi.fn(), create: vi.fn(), input: vi.fn(), upload: vi.fn(), preflight: vi.fn(),
+	catalog: vi.fn(), create: vi.fn(), input: vi.fn(), command: vi.fn(), upload: vi.fn(), preflight: vi.fn(),
 }));
 vi.mock("@/lib/agents/remoteAccountOverlay", () => ({ preflightRemoteAccountLaunch: ssh.preflight }));
 vi.mock("@/lib/ipc", async (original) => ({
@@ -25,7 +33,8 @@ vi.mock("@/lib/ipc", async (original) => ({
 	uploadSshFilesToTempDirectory: ssh.upload,
 	remoteHmuxCatalog: ssh.catalog,
 	remoteHmuxManagedCreateAdvance: ssh.create,
-	remoteHmuxCommandInput: ssh.input,
+	remoteHmuxCommandInput: ssh.command,
+	remoteHmuxInitialAgentPrompt: ssh.input,
 }));
 
 const host = { id: "build", name: "Build", host: "build.test", port: 22, user: "dev", auth: "auto" } as const;
@@ -54,6 +63,14 @@ const place = writeFirstPlace("local", agent.id);
 const draft = () => draftAt(useComposerDrafts.getState(), place);
 const list = { openWith: vi.fn(), workspaceOf: vi.fn() };
 const send = () => sendWriteFirstDraft(place, { profile: "local", agentId: agent.id }, list);
+function resume() {
+	const [current] = useStore.getState().agents;
+	if (!writesToWorkTerminal(current)) throw new Error("Expected a Work terminal");
+	return sendWriteFirstDraft(place, {
+		profile: "local", agentId: agent.id,
+		resume: { agent: current, fresh: workStartsFresh(current), panelId: "work-pane" },
+	}, list);
+}
 let stop: () => void;
 
 beforeEach(() => {
@@ -71,7 +88,7 @@ beforeEach(() => {
 		return { state: "current", receipt: { session: ready.sessions[0], idempotencyKey } };
 	});
 	ssh.upload.mockResolvedValue(["/saved/log.txt"]);
-	ssh.input.mockResolvedValue({ terminalEpoch: "new-epoch" });
+	ssh.input.mockResolvedValue({ terminalEpoch: "new-epoch", recordId: "1", inputBaselineOutputSequence: "0" });
 });
 
 afterEach(() => {
@@ -79,13 +96,14 @@ afterEach(() => {
 	useComposerDrafts.setState(useComposerDrafts.getInitialState());
 	useAgentAttention.setState(useAgentAttention.getInitialState());
 	expect(list.openWith).not.toHaveBeenCalled();
+	expect(ssh.command).not.toHaveBeenCalled();
 });
 
 it("resumes the persisted provider conversation in its checkout before sending one guarded message", async () => {
 	const first = send();
 	expect(await send()).toBeUndefined();
 	expect(draft()).toMatchObject({ ...note, sending: true });
-	expect(await first).toEqual({ taken: true, kept: false });
+	expect(await first).toEqual({ taken: true, kept: false, resumed: true });
 	const { agents: [next], sessionCwd } = useStore.getState();
 	expect(next.id).toBe(agent.id);
 	expect(next.sessionId).not.toBe(agent.sessionId);
@@ -101,7 +119,7 @@ it("resumes the persisted provider conversation in its checkout before sending o
 	expect(ssh.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
 		target: expect.objectContaining({ hostId: host.id }),
 		session: expect.objectContaining({ sessionId: next.sessionId, terminalEpoch: "new-epoch" }),
-		text: buildQuickDispatchPrompt(note.body, ["/saved/log.txt"]), submit: true, draftGuardWaitMs: 0,
+		prompt: buildQuickDispatchPrompt(note.body, ["/saved/log.txt"]),
 	}));
 	expect(useAgentAttention.getState().armedCompletions).toEqual({ [next.sessionId]: true });
 	expect(useAgentAttention.getState().displayStates[agent.id]).not.toBe("exited");
@@ -136,7 +154,7 @@ it("retries an unanswered resume with the same create key and conversation, then
 	expect(await send()).toEqual({ taken: false, kept: false });
 	expect(ssh.input).not.toHaveBeenCalled();
 	expect(draft()).toMatchObject({ ...note, sending: false });
-	expect(await send()).toEqual({ taken: true, kept: false });
+	expect(await send()).toEqual({ taken: true, kept: false, resumed: true });
 	expect(ssh.create).toHaveBeenCalledTimes(2);
 	expect(ssh.create.mock.calls[1][0]).toEqual(ssh.create.mock.calls[0][0]);
 	expect(ssh.create.mock.calls[1][0].conversationId).toBe(conversationId);
@@ -145,9 +163,79 @@ it("retries an unanswered resume with the same create key and conversation, then
 
 it("keeps the files and words together if upload fails", async () => {
 	ssh.upload.mockRejectedValue(new Error("offline"));
-	expect(await send()).toEqual({ taken: false, kept: false });
+	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
 	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "hosting.upload_lost" } });
 	expect(ssh.input).not.toHaveBeenCalled();
+});
+
+it("reports the successful resume independently of a failed upload", async () => {
+	ssh.upload.mockRejectedValue(new Error("offline"));
+	expect(await resume()).toEqual({ taken: false, kept: false, resumed: true });
+	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "hosting.upload_lost" } });
+	expect(ssh.input).not.toHaveBeenCalled();
+});
+
+it.each([
+	["sign-in", new ServerSignInNeededError("Account", "Build")],
+	["writer", new ManagedCreateRejectedError(CONVERSATION_WRITER_CONFLICT_CODE, "held")],
+	["busy", new ManagedCreateRetrySameError("pending", "session_checkout_store_busy", "busy")],
+	["CLI", Object.assign(new Error("Codex is missing"), { reason: "executable_not_found" })],
+] as const)("preserves the original %s failure for the recovery surface with and without a draft", async (kind, cause) => {
+	ssh.preflight.mockRejectedValue(cause);
+	await expect(resume()).rejects.toBe(cause);
+	expect(draft()).toMatchObject({ ...note, sending: false });
+	const reason = noticeText(draft().notice!, undefined);
+	if (kind === "writer") expect(reason).toBe(t("terminal.recovery.heldElsewhere"));
+	if (kind === "busy") expect(reason).toBe(t("terminal.recovery.resumeBusy"));
+	if (kind === "CLI") expect(reason).toContain(cause.message);
+	if (kind === "sign-in") expect(reason).toContain("Account");
+	useComposerDrafts.getState().change(place, () => ({ body: "", files: [] }));
+	await expect(resume()).rejects.toBe(cause);
+	expect(draft().sending).toBe(false);
+	expect(ssh.input).not.toHaveBeenCalled();
+});
+
+it("shares a failed Send with the end bar, including its typed sign-in cause", async () => {
+	const cause = new ServerSignInNeededError("Account", "Build");
+	ssh.preflight.mockRejectedValue(cause);
+	const sending = send();
+	const joined = resume();
+	await expect(joined).rejects.toBe(cause);
+	expect(await sending).toEqual({ taken: false, kept: false });
+	expect(ssh.preflight).toHaveBeenCalledOnce();
+	expect(draft()).toMatchObject({ ...note, sending: false });
+});
+
+it("lets a recovery triggered by the Send lock join before any SSH work begins", async () => {
+	const cause = new ServerSignInNeededError("Account", "Build");
+	ssh.preflight.mockRejectedValueOnce(cause);
+	let joined: ReturnType<typeof resume> | undefined;
+	const unsubscribe = useComposerDrafts.subscribe(() => {
+		if (draft().sending && !joined) joined = resume();
+	});
+	try {
+		const sending = send();
+		await expect(joined).rejects.toBe(cause);
+		expect(await sending).toEqual({ taken: false, kept: false });
+		expect(ssh.preflight).toHaveBeenCalledOnce();
+	} finally {
+		unsubscribe();
+	}
+});
+
+it.each(["resume", "fresh", "fresh with draft"])("holds the Send lock through %s", async (mode) => {
+	const source = mode === "resume" ? ended : { ...agent, runtimeBinding: { ...binding, initialPromptDigest: undefined } };
+	useStore.setState({ agents: [source] });
+	if (mode !== "fresh with draft") useComposerDrafts.getState().change(place, () => ({ body: "", files: [] }));
+	const opening = resume();
+	expect(draft().sending).toBe(true);
+	const joined = resume();
+	expect(await send()).toBeUndefined();
+	await Promise.all([opening, joined]);
+	expect(draft()).toMatchObject({ sending: false, body: "", files: [] });
+	expect(ssh.create).toHaveBeenCalledOnce();
+	expect(ssh.create.mock.calls[0][0].conversationId).toBe(mode === "resume" ? conversationId : undefined);
+	expect(ssh.input).toHaveBeenCalledTimes(mode === "fresh with draft" ? 1 : 0);
 });
 
 it("does not launch at the repository root when the server lost the saved checkout", async () => {
@@ -164,7 +252,7 @@ it("keeps the text written while the previous draft was on its way", async () =>
 		useComposerDrafts.getState().change(place, () => ({ body: "Later" }));
 		return { terminalEpoch: "new-epoch" };
 	});
-	expect(await send()).toEqual({ taken: true, kept: false });
+	expect(await send()).toEqual({ taken: true, kept: false, resumed: true });
 	expect(ssh.input).toHaveBeenCalledOnce();
 	expect(draft()).toMatchObject({ body: "Later", files: [], sending: false });
 });
@@ -189,7 +277,7 @@ it("refuses a different host under the same registration during upload", async (
 		useStore.setState({ sshHosts: [{ ...host, host: "another.test" }] });
 		return ["/saved/log.txt"];
 	});
-	expect(await send()).toEqual({ taken: false, kept: false });
+	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
 	expect(ssh.input).not.toHaveBeenCalled();
 	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.changed" } });
 });
@@ -203,7 +291,7 @@ it("does not send to another provider conversation opened while resolving the SS
 		});
 		return ["/saved/log.txt"];
 	});
-	expect(await send()).toEqual({ taken: false, kept: false });
+	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
 	expect(ssh.create).toHaveBeenCalledOnce();
 	expect(ssh.input).not.toHaveBeenCalled();
 	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.changed" } });
@@ -214,7 +302,7 @@ it("refuses a question on the resumed terminal instead of submitting Enter", asy
 		useAgentAttention.setState({ displayStates: { [agent.id]: "input" } });
 		return ["/saved/log.txt"];
 	});
-	expect(await send()).toEqual({ taken: false, kept: false });
+	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
 	expect(ssh.input).not.toHaveBeenCalled();
 	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.attention_pending" } });
 });
@@ -242,9 +330,66 @@ it("does not send to a session substituted during exit confirmation", async () =
 
 it("never retries unconfirmed input after a successful resume", async () => {
 	ssh.input.mockRejectedValue(new Error("lost reply"));
-	expect(await send()).toEqual({ taken: false, kept: false });
+	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
 	expect(ssh.input).toHaveBeenCalledOnce();
 	expect(ssh.create).toHaveBeenCalledOnce();
 	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.unconfirmed" } });
 	expect(useAgentAttention.getState().armedCompletions).toEqual({});
+});
+
+it.each(["unknown", "waiting"] as const)("continues once when the Host discovers exit while Work shows %s", async (display) => {
+	useAgentAttention.setState({ displayStates: { [agent.id]: display } });
+	expect(await send()).toEqual({ taken: true, kept: false, resumed: true });
+	expect(ssh.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ conversationId, cwd: agent.worktreePath }));
+	expect(ssh.upload).toHaveBeenCalledOnce();
+	expect(ssh.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+		prompt: buildQuickDispatchPrompt(note.body, ["/saved/log.txt"]),
+	}));
+	expect(draft()).toMatchObject({ body: "", files: [], sending: false });
+});
+
+it.each([
+	["hmux_session_exited", "terminal.conversation_unknown"],
+	["remote_hmux_session_not_found", "terminal.end_unconfirmed"],
+	["remote_hmux_host_not_registered", "terminal.host"],
+	["hmux_ssh_unreachable", "terminal.unreachable"],
+] as const)("keeps %s as a refusal before dispatch, without claiming delivery uncertainty", async (code, reason) => {
+	useStore.setState({ agents: [agent] });
+	useAgentAttention.setState({ displayStates: { [agent.id]: "unknown" } });
+	useComposerDrafts.getState().change(place, () => ({ files: [] }));
+	if (code === "remote_hmux_session_not_found") ssh.catalog.mockResolvedValue({ ...catalog("old", "ready"), sessions: [] });
+	if (code === "remote_hmux_host_not_registered") useStore.setState({ sshHosts: [] });
+	if (code === "hmux_ssh_unreachable") ssh.catalog.mockRejectedValue({ code, message: "No route", retryDirective: "reconnect" });
+	await expect(sendHmuxAgentCommandInput(agent, "Hello", true, 0)).rejects.toMatchObject({ code, deliveryState: "not_written" });
+	expect(await send()).toEqual({ taken: false, kept: false });
+	expect(ssh.create).not.toHaveBeenCalled();
+	expect(draft()).toMatchObject({ body: note.body, sending: false, notice: { reason } });
+});
+
+it("accepts a prompt held by the Host without a second submit", async () => {
+	ssh.input.mockResolvedValue({ terminalEpoch: "new-epoch", recordId: "1", held: true });
+	expect(await send()).toEqual({ taken: true, kept: false, resumed: true });
+	expect(ssh.input).toHaveBeenCalledOnce();
+	expect(await send()).toBeUndefined();
+	expect(useAgentAttention.getState().armedCompletions[useStore.getState().agents[0].sessionId]).toBe(true);
+});
+
+it("does not blame unsent terminal text when the provider is still starting", async () => {
+	ssh.input.mockRejectedValue({ code: "hmux_input_draft_pending", message: "waiting", deliveryState: "not_written" });
+	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });
+	expect(draft()).toMatchObject({ ...note, sending: false, notice: { reason: "terminal.refused" } });
+	expect(ssh.input).toHaveBeenCalledOnce();
+});
+
+it.each(["unknown_attachment", "terminal.too_long"] as const)("checks %s before any SSH operation", async (reason) => {
+	const invalid = reason === "unknown_attachment"
+		? { ...note, files: [{ ...file, dataB64: undefined }] }
+		: { ...note, body: "é".repeat(MAX_MANAGED_AGENT_INPUT_BYTES / 2) };
+	useComposerDrafts.getState().change(place, () => invalid);
+	expect(await send()).toEqual({ taken: false, kept: false });
+	expect(ssh.catalog).not.toHaveBeenCalled();
+	expect(ssh.create).not.toHaveBeenCalled();
+	expect(ssh.upload).not.toHaveBeenCalled();
+	expect(ssh.input).not.toHaveBeenCalled();
+	expect(draft()).toMatchObject({ ...invalid, sending: false, notice: { reason } });
 });

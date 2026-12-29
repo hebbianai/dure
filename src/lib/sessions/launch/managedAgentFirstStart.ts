@@ -238,11 +238,18 @@ function guardRemoteStart(expected: Agent) {
 	const hostId = expected.runtimeBinding?.hostId;
 	const host = () => useStore.getState().sshHosts.find((item) => item.id === hostId);
 	const original = host();
-	return (current: Agent | undefined) => {
+	return (current: Agent | undefined, successor?: { sessionId: string; conversationId?: string }) => {
 		if (
 			!current ||
 			!appKeepsRemoteSession(current) ||
-			!sameManagedCreateSource(current, expected) ||
+			(successor
+				? current.sessionId !== successor.sessionId ||
+					current.runtimeBinding?.hostId !== hostId ||
+					current.provider !== expected.provider ||
+					current.projectId !== expected.projectId ||
+					current.worktreePath !== expected.worktreePath ||
+					managedConversationId(current) !== successor.conversationId
+				: !sameManagedCreateSource(current, expected)) ||
 			(original && !sameSshHostOperationalIdentity(host(), original))
 		) {
 			throw new Error("client_agent_runtime_transition_conflict");
@@ -303,9 +310,7 @@ export async function startEndedRemoteAgent(
 	// The pane turns to the new session here, and drops what it said of the
 	// ended one: the start speaks through the pane's health from now on.
 	const next = useStore.getState().agents.find((candidate) => candidate.id === agentId);
-	if (next?.sessionId !== expected || !appKeepsRemoteSession(next) || next.worktreePath !== agent.worktreePath ||
-		next.runtimeBinding?.hostId !== binding.hostId || managedConversationId(next) !== conversationId)
-		throw new Error("client_agent_runtime_transition_conflict");
+	check(next, { sessionId: expected, conversationId });
 	await startAgentFirstSessionInPane(agentId, panelId);
 }
 

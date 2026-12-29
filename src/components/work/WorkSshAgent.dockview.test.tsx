@@ -4,6 +4,7 @@ import {
 	cleanup,
 	fireEvent,
 	render,
+	renderHook,
 	screen,
 	waitFor,
 } from "@testing-library/react";
@@ -15,12 +16,14 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkSideAbout } from "@/components/work/WorkSideAbout";
 import { resumeFromWork } from "@/components/work/useWorkResume";
+import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkConversations } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import * as input from "@/lib/sessions/managed/managedAgentInput";
 import { draftAt, useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
+import { sendWriteFirstDraft } from "@/lib/work/sendWriteFirst";
 import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { t } from "@/lib/i18n";
 import { closeSpacePanes } from "@/lib/spaces/closeSpacePanes";
@@ -223,6 +226,8 @@ it.each([
 			);
 			await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
 			const [resumed] = useStore.getState().agents;
+			await waitFor(() => expect(useWorkSideStore.getState().byRow.get(`local\n${agent.id}`))
+				.toMatchObject({ open: true, tab: "work" }));
 			expect(resumed.id).toBe(agent.id);
 			expect(resumed.sessionId).not.toBe(agent.sessionId);
 			expect(create).toHaveBeenLastCalledWith(
@@ -299,13 +304,16 @@ it("can resume for inspection without resending a draft whose delivery was uncer
 	useStore.setState({ agents: [prompted], projects: [project], sshHosts: [host] });
 	create.mockClear();
 	const send = vi.spyOn(input, "sendHmuxAgentCommandInput");
+	const first = vi.spyOn(input, "sendHmuxInitialAgentPrompt");
 	try {
 		await resumeFromWork(prompted);
 		expect(create).toHaveBeenCalledOnce();
 		expect(send).not.toHaveBeenCalled();
+		expect(first).not.toHaveBeenCalled();
 		expect(draftAt(useComposerDrafts.getState(), place)).toMatchObject({ body: "Did this arrive?", notice });
 	} finally {
 		send.mockRestore();
+		first.mockRestore();
 		useComposerDrafts.setState(useComposerDrafts.getInitialState());
 	}
 });
@@ -327,8 +335,11 @@ it.each(["Send", "Resume", "About", "retry", "change rows"])(
 		useWorkSideStore.setState({ byRow: new Map() });
 		const unwatch = installAgentAttentionWatch();
 		let written!: () => void;
-		const send = vi.spyOn(input, "sendHmuxAgentCommandInput").mockImplementation(
-			() => new Promise((resolve) => { written = () => resolve({ terminalEpoch: stopFenceFixture().terminalEpoch }); }),
+		const command = vi.spyOn(input, "sendHmuxAgentCommandInput");
+		const send = vi.spyOn(input, "sendHmuxInitialAgentPrompt").mockImplementation(
+			() => new Promise((resolve) => { written = () => resolve({
+				terminalEpoch: stopFenceFixture().terminalEpoch, recordId: "1", inputBaselineOutputSequence: "0",
+			}); }),
 		);
 		try {
 			const view = render(<Selection />);
@@ -352,7 +363,8 @@ it.each(["Send", "Resume", "About", "retry", "change rows"])(
 				conversationId: agent.conversationId, cwd: agent.worktreePath,
 				target: expect.objectContaining({ hostId: host.id }), sessionId: next.sessionId,
 			}));
-			expect(send).toHaveBeenCalledExactlyOnceWith(next, "Continue here", true, 0);
+			expect(send).toHaveBeenCalledExactlyOnceWith(next, "Continue here");
+			expect(command).not.toHaveBeenCalled();
 			expect(draft()).toMatchObject({ body: "Continue here", sending: true });
 			if (action === "change rows") {
 				act(() => useWorkConversationStore.getState().select("local\nother"));
@@ -372,6 +384,74 @@ it.each(["Send", "Resume", "About", "retry", "change rows"])(
 			cleanup();
 			useWorkConversationStore.getState().search(null);
 			vi.restoreAllMocks();
+			useComposerDrafts.setState(useComposerDrafts.getInitialState());
+			useAgentAttention.setState(useAgentAttention.getInitialState());
+		}
+	},
+);
+
+it("reconnects a failed exact create and sends the pending draft once", async () => {
+	const place = writeFirstPlace("local", prompted.id);
+	useStore.setState({
+		projects: [project], sshHosts: [host], agents: [prompted], agentActivity: { [prompted.id]: "exited" },
+	});
+	useComposerDrafts.getState().change(place, () => ({ body: "Continue" }));
+	const unwatch = installAgentAttentionWatch();
+	const first = vi.spyOn(input, "sendHmuxInitialAgentPrompt").mockResolvedValue({
+		terminalEpoch: stopFenceFixture().terminalEpoch, recordId: "1", inputBaselineOutputSequence: "0",
+	});
+	create.mockClear().mockRejectedValueOnce(new Error("lost reply"));
+	try {
+		const sent = await sendWriteFirstDraft(place, { profile: "local", agentId: prompted.id });
+		expect(sent).toEqual({ taken: false, kept: false });
+		const pending = useStore.getState().agents[0];
+		const view = renderHook(() => useWorkEndedRecovery(pending, "work-pane"));
+		await act(async () => { expect(await view.result.current.recovery.startSession?.()).toBe(true); });
+		expect(create).toHaveBeenCalledTimes(2);
+		expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0]);
+		expect(first).toHaveBeenCalledExactlyOnceWith(useStore.getState().agents[0], "Continue");
+		expect(draftAt(useComposerDrafts.getState(), place)).toMatchObject({ body: "", files: [], sending: false });
+	} finally {
+		unwatch();
+		cleanup();
+		first.mockRestore();
+		useComposerDrafts.setState(useComposerDrafts.getInitialState());
+		useAgentAttention.setState(useAgentAttention.getInitialState());
+	}
+});
+
+it.each(["Send", "Resume", "About"])(
+	"opens the live terminal and leaves an uncertain message in the box after %s",
+	async (action) => {
+		const key = `local\n${prompted.id}`;
+		const place = writeFirstPlace("local", prompted.id);
+		useStore.setState({
+			projects: [project], sshHosts: [host], agents: [prompted], agentActivity: { [prompted.id]: "exited" },
+		});
+		useWorkConversationStore.getState().select(key);
+		useWorkSideStore.setState({ byRow: new Map() });
+		const unwatch = installAgentAttentionWatch();
+		const send = vi.spyOn(input, "sendHmuxInitialAgentPrompt").mockRejectedValue(new Error("lost reply"));
+		try {
+			render(<Selection />);
+			const box = await screen.findByPlaceholderText(t("team.composer.placeholder", { name: "Ender" }));
+			fireEvent.change(box, { target: { value: "Check once" } });
+			if (action === "Send") fireEvent.click(screen.getByRole("button", { name: t("agents.chat.send") }));
+			else if (action === "About") {
+				render(<AboutSelection />);
+				fireEvent.click(await screen.findByRole("button", { name: t("common.resumeContinue") }));
+			} else await act(async () => { await resumeFromWork(prompted); });
+			expect((await screen.findByTestId("terminal")).textContent).toBe(useStore.getState().agents[0].sessionId);
+			expect(send).toHaveBeenCalledOnce();
+			expect(draftAt(useComposerDrafts.getState(), place)).toMatchObject({
+				body: "Check once", sending: false, notice: { reason: "terminal.unconfirmed" },
+			});
+			expect(screen.getAllByText(t("work.conversation.terminalUnconfirmed"))).toHaveLength(1);
+			expect(useAgentAttention.getState().armedCompletions).toEqual({});
+		} finally {
+			unwatch();
+			cleanup();
+			send.mockRestore();
 			useComposerDrafts.setState(useComposerDrafts.getInitialState());
 			useAgentAttention.setState(useAgentAttention.getInitialState());
 		}

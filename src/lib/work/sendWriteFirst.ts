@@ -6,7 +6,14 @@ import { type DraftPlace, draftAt, useComposerDrafts, writeFirstPlace } from "@/
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
 import { writeFirst } from "@/lib/work/writeFirst";
-import { currentWorkTerminal, type TerminalAgent, writeWorkTerminal } from "@/lib/work/writeWorkTerminal";
+import {
+	currentWorkTerminal,
+	type ResumeAction,
+	type TerminalAgent,
+	type TerminalWrite,
+	writeWorkTerminal,
+} from "@/lib/work/writeWorkTerminal";
+import { noticeText } from "@/lib/team/teamNotices";
 import type { ComposerSent } from "@/lib/team/composerSend";
 
 export { writeFirstPlace };
@@ -15,31 +22,67 @@ export { writeFirstPlace };
  * as one sent does, and its conversation shows once it is in. */
 export const NOT_SENT = "not_sent";
 
-/** Sends the draft at `place` as the first words to `to`, unless it is on
- * its way already or holds no words or files: then nothing is sent and nothing is
- * returned. A refused first send keeps its words, with why; one taken or kept
- * clears them. */
+// Send still locks on the draft. A concurrent recovery action needs the
+// answer from that Send, including a typed failure of the launch.
+const terminalWrites = new Map<DraftPlace, Promise<TerminalWrite>>();
+
+function requireStarted({ resumed, outcome, cause }: TerminalWrite) {
+	if (resumed || outcome?.taken) return;
+	if (cause !== undefined) throw cause;
+	throw new Error(noticeText(outcome?.notice ?? { reason: "terminal.changed" }, undefined));
+}
+
+/** Send takes the draft once. An explicit Resume can also run without a
+ * message, or join a Send already reopening the same terminal. */
 export async function sendWriteFirstDraft(
 	place: DraftPlace,
-	to: { profile: string; agentId: string; resume?: { agent: TerminalAgent; panelId?: string } },
+	to: { profile: string; agentId: string; resume?: ResumeAction & { agent: TerminalAgent } },
 	list: Pick<DirectConversations, "openWith" | "workspaceOf"> = directConversations(),
-): Promise<ComposerSent | undefined> {
+): Promise<(ComposerSent & { resumed?: true }) | undefined> {
 	const { change } = useComposerDrafts.getState();
-	const { body, files, sending } = draftAt(useComposerDrafts.getState(), place);
-	if (sending || (!body.trim() && files.length === 0)) return undefined;
-	change(place, () => ({ sending: true, notice: undefined }));
+	const { body, files, sending, notice } = draftAt(useComposerDrafts.getState(), place);
+	if (sending) {
+		if (to.resume) requireStarted((await terminalWrites.get(place)) ?? {});
+		return undefined;
+	}
+	// Only explicit Send may repeat a possibly delivered message or accept a
+	// changed target. Resume still opens the terminal for inspection.
+	const inspect = to.resume && (notice?.reason === "terminal.unconfirmed" || notice?.reason === "terminal.changed");
+	const deliver = !inspect && (!!body.trim() || files.length > 0);
+	if (!deliver && !to.resume) return undefined;
 	const terminal = to.resume?.agent ?? currentWorkTerminal(to);
-	const outcome = terminal
-		? await writeWorkTerminal(terminal, body, files, to.resume)
-		: await writeFirst(list, to, body, crypto.randomUUID(), files);
-	const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
+	const lock = () => change(place, () => ({ sending: true, ...(deliver ? { notice: undefined } : {}) }));
+	let result: TerminalWrite;
+	try {
+		if (terminal) {
+			// Publish the promise before notifying synchronous subscribers of
+			// the lock. Start the actual write only once the draft is locked.
+			let start!: (operation: Promise<TerminalWrite>) => void;
+			const writing = new Promise<TerminalWrite>((resolve) => { start = resolve; });
+			terminalWrites.set(place, writing);
+			lock();
+			start(writeWorkTerminal(terminal, deliver ? body : "", deliver ? files : [], to.resume));
+			result = await writing;
+		} else {
+			lock();
+			result = { outcome: await writeFirst(list, to, body, crypto.randomUUID(), files) };
+		}
+	} catch (cause) {
+		change(place, () => ({ sending: false }));
+		throw cause;
+	} finally {
+		terminalWrites.delete(place);
+	}
+	const { outcome, resumed } = result;
+	const kept = outcome?.taken === false && outcome.notice.reason === NOT_SENT;
 	change(place, (now) => ({
 		sending: false,
-		notice: outcome.taken ? undefined : outcome.notice,
-		...(outcome.taken || kept ? {
+		...(deliver && outcome ? { notice: outcome.taken ? undefined : outcome.notice } : {}),
+		...(outcome?.taken || kept ? {
 			body: now.body === body ? "" : now.body,
 			files: now.files.filter((file) => !files.includes(file)),
 		} : {}),
 	}));
-	return { taken: outcome.taken, kept };
+	if (to.resume) requireStarted(result);
+	return { taken: outcome?.taken ?? false, kept, ...(resumed ? { resumed } : {}) };
 }

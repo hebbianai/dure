@@ -218,6 +218,23 @@ describe("Work's first message to a terminal agent", () => {
 		expect(noticeText(draft().notice!, undefined)).toBe(t(reason));
 	});
 
+	it.each(["unknown", "not_written"] as const)(
+		"does not replay an exit reported after command dispatch (%s)", async (deliveryState) => {
+			const error = new ManagedAgentInputError("hmux_session_exited", "exited during input");
+			error.deliveryState = deliveryState;
+			vi.mocked(input.sendHmuxAgentCommandInput).mockRejectedValue(error);
+			const first = vi.spyOn(input, "sendHmuxInitialAgentPrompt");
+			change(place, () => ({ body: "Wait" }));
+			expect(await send()).toEqual({ taken: false, kept: false });
+			expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "Wait", true, 0);
+			expect(first).not.toHaveBeenCalled();
+			expect(draft()).toMatchObject({
+				body: "Wait", sending: false,
+				notice: { reason: deliveryState === "unknown" ? "terminal.unconfirmed" : "terminal.refused" },
+			});
+		},
+	);
+
 	it.each(["unknown", "body_written_submit_unknown"] as const)(
 		"keeps the words and warns without retrying when delivery is %s", async (state) => {
 			const error = new ManagedAgentInputError("interrupted", "lost reply");
