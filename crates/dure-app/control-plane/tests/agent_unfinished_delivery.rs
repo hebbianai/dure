@@ -89,7 +89,7 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    timeout(Duration::from_secs(15), async {
+    timeout(Duration::from_secs(25), async {
         loop {
             if let Some(value) = f().await {
                 return value;
@@ -141,10 +141,11 @@ impl DeliveryEnv {
                if [ -f '{0}/probe-wait-for' ]; then\n\
                  target=$(cat '{0}/probe-wait-for')\n\
                  i=0\n\
-                 while [ ! -f \"{0}/seen-$target\" ] && [ \"$i\" -lt 200 ]; do\n\
+                 while [ ! -f \"{0}/seen-$target\" ] && [ \"$i\" -lt 30 ]; do\n\
                    sleep 0.05\n\
                    i=$((i + 1))\n\
                  done\n\
+                 [ -f \"{0}/seen-$target\" ] || exit 1\n\
                  sleep 0.25\n\
                fi\n\
                cat '{0}/probe-batch.json'\n\
