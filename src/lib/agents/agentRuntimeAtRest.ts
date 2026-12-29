@@ -70,7 +70,7 @@ interface ChosenValue {
 
 /** Another provider an agent goes on with, on one of that provider's logins
  * (#2857). It waits alone: any other choice takes its place. */
-export interface WaitingProviderMove {
+interface WaitingProviderMove {
 	readonly provider: Provider;
 	readonly account: ChosenValue;
 }
