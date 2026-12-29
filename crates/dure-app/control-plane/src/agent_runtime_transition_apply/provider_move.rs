@@ -214,6 +214,11 @@ pub(super) async fn admit(
             ));
         }
     }
+    if let Some(reading) = target_obs
+        && reading.used_up_until(observed_at_ms).is_some()
+    {
+        still_at_limit(state, target_provider, target_execution_profile).await?;
+    }
     launch_selection(
         &state.agent_providers,
         source,
@@ -231,6 +236,30 @@ pub(super) async fn admit(
             code.into()
         }
     })
+}
+
+/// Refuses a move onto a login that is still at its limit. It was so when last
+/// read, which may be a while ago, so it is read again first.
+async fn still_at_limit(
+    state: &ServiceState,
+    target_provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> Result<(), crate::BackendDispatchError> {
+    crate::account_usage::read_again(state, target_provider).await;
+    let now_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
+    let reading = state
+        .credential_profiles
+        .observe_profile_login(target_provider, login, now_ms)
+        .await;
+    if reading.is_none_or(|reading| reading.used_up_until(now_ms).is_none()) {
+        return Ok(());
+    }
+    let target = dure_app::provider_display_name(target_provider.as_str());
+    Err(
+        crate::BackendDispatchError::terminal(super::deferred::AT_LIMIT).with_message(&format!(
+            "{target} is still at its limit. Nothing was stopped or changed."
+        )),
+    )
 }
 
 /// What a terminal must show before a move stops it: no unsent text of its

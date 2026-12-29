@@ -16,7 +16,7 @@ import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
-import { compactDuration } from "@/lib/ui/moment";
+import { compactDuration, momentLabel } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListViewStore } from "@/lib/work/workListViewStore";
@@ -51,7 +51,7 @@ import { WORK_ROW_HOVER_DELAY_MS } from "@/components/work/WorkRowHoverCard";
 
 afterEach(() => {
 	cleanup();
-	useAgentAttention.setState({ displayStates: {}, recoveryLimits: {}, recoveryWaits: {}, switchingAccount: {} });
+	useAgentAttention.setState({ displayStates: {}, recoveryLimits: {}, recoveryWaits: {}, recoveryResumesOn: {}, switchingAccount: {} });
 	useStore.setState({ accounts: [] });
 	listed.needs.clear();
 	listed.stopped.clear();
@@ -457,6 +457,12 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
 		expect(words("limited")).toBe(t("agents.row.limitReached", { time: resets }));
 		expect(words("continues")).toBe(t("agents.row.continuesAt", { time: resets }));
+		// At another provider's earlier reset it goes on there (#2857), and no
+		// line end splits the time.
+		act(() => useAgentAttention.setState({ recoveryResumesOn: { continues: "codex" } }));
+		expect(words("continues")).toBe(
+			t("agents.row.continuesOn", { to: "Codex", time: momentLabel(now + 60 * MINUTE, now).replace(/ /g, "\u00a0") }),
+		);
 		expect(words("moves")).toBe(t("agents.row.switchingAccount"));
 		expect(words("asks")).toBe("asks says");
 		// Nobody knows whether it has the person's message (#4301): the row

@@ -4,7 +4,7 @@ import {
 	useAgentAccountChoices,
 } from "@/components/agents/useAgentAccountChoices";
 import type { ProviderMoveOffer } from "@/components/agents/chat/useUsageLimitDecision";
-import { isMoveAsking, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
+import { isMoveAsking, isMoveAtLimit, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -191,12 +191,13 @@ export function useProviderMovePress({
 				offer: move,
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
-				failed: !isSwitchNotFailed(error) && !isMoveAsking(error),
-				// A switch under way finishes by itself: nothing to press again.
+				failed: !isSwitchNotFailed(error) && !isMoveAsking(error) && !isMoveAtLimit(error),
+				// A login still at its limit may have room at the next press. A
+				// switch under way finishes by itself: nothing to press again.
 				// One Dure couldn't learn of in time is offered again, since a
 				// press reads the agent first and one that finds it there moves
 				// nothing (#2662).
-				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error)),
+				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error) || isMoveAtLimit(error)),
 				folderTaken: isOccupiedFolderFailure(error),
 			});
 			throw error;

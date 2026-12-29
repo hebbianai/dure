@@ -1247,6 +1247,39 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
     }
 }
 
+/// A press never moves an agent onto a limit: the login is read again, and
+/// while it is still used up nothing is stopped. With room it moves.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn a_press_moves_no_agent_to_a_login_still_at_its_limit() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    let now_s = now_ms().unwrap() / 1000;
+    let codex_reads = |used: f64| {
+        let read = json!({ "schemaVersion": 1, "snapshots": [{
+            "credentialId": "codex-work", "capturedAt": now_s, "attemptedAt": now_s,
+            "error": null, "rateLimits": [{ "limitId": "codex", "usedPercent": used,
+                "resetsAt": now_s + 3_600, "usedPercentWeekly": 40.0,
+                "weeklyResetsAt": now_s + 72 * 3_600 }] }] });
+        let snapshots = fixture.root.path().join("codex-usage-snapshots.json");
+        std::fs::write(snapshots, read.to_string()).unwrap();
+    };
+    codex_reads(100.0);
+    let press = || go_on_with_codex(&fixture.codex_login);
+    let refused = agent_runtime_transition_apply::apply(state, "press", press())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_wake_at_limit", "{refused:?}");
+    assert_eq!(selected_provider(state).await, "claude");
+    assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
+
+    codex_reads(5.0);
+    agent_runtime_transition_apply::apply(state, "press", press())
+        .await
+        .unwrap();
+    assert_eq!(selected_provider(state).await, "codex");
+}
+
 /// Both providers at their limits: the agent waits for the first reset. Where
 /// that is the other provider's, it goes there once a new reading shows room.
 /// Still full, or not read in time, it goes on at its own reset, which such a
@@ -1477,6 +1510,9 @@ async fn a_wait_for_the_other_provider_is_for_one_login_and_only_while_allowed()
         // The first login's reset comes, and its new reading a little later.
         first_reads(100.0, now - 1_000, now - 10_000);
         state.other_resets.came_at(&agent(), now - 1_000);
+        waits_until(now, now + 10 * 60_000).await;
+        // A setting changed meanwhile, which allows the same, ends no wait.
+        allow(&both).await;
         waits_until(now, now + 10 * 60_000).await;
         first_reads(5.0, now + 5 * HOUR_MS, now);
         state.other_resets.came_at(&agent(), now - 1_000);

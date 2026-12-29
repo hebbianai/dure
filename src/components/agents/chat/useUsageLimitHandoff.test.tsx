@@ -766,16 +766,26 @@ it("offers a move Dure couldn't tell of again, and a press that finds the agent 
 	expect(perform).toHaveBeenLastCalledWith("account-next");
 });
 
-it("offers a move that asks about the folder again, for a person who said no", async () => {
-	const asks = new AccountSwitchFailure(
-		"account_move_asks_folder",
-		"Choose Trust.",
-		new DureBackendRequestError("agent_spawn_waiting_for_folder_trust", "Waiting.", {
-			kind: "operation",
-			disposition: "retry_same",
-		}),
+it.each([
+	{
+		again: "asks about the folder, for a person who said no",
+		said: "account_move_asks_folder",
+		code: "agent_spawn_waiting_for_folder_trust",
+		disposition: "retry_same",
+	},
+	{
+		again: "found the other login still at its limit",
+		said: "account_move_at_limit",
+		code: "agent_runtime_wake_at_limit",
+		disposition: "terminal",
+	},
+] as const)("offers a move again that $again", async ({ said, code, disposition }) => {
+	const kept = new AccountSwitchFailure(
+		said,
+		"Its sentence.",
+		new DureBackendRequestError(code, "Kept.", { kind: "operation", disposition }),
 	);
-	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(asks));
+	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(kept));
 	const hook = renderHook(() => useUsageLimitHandoff(props));
 	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
 	await act(async () => {
