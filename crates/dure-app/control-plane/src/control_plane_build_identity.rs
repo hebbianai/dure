@@ -41,25 +41,8 @@ static BUILD_IDENTITY: LazyLock<BuildIdentityManifest> = LazyLock::new(|| {
 });
 
 /// This build's list: the shared one, then its own platform's names.
-static CAPABILITIES: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let list = capabilities_for(&BUILD_IDENTITY, std::env::consts::OS);
-    // Not every platform offers what is kept for the person. Unit tests stand
-    // in for the app there, so they reach it on each.
-    #[cfg(test)]
-    let list = {
-        let mut list = list;
-        for name in [
-            "agent_runtime.pr_review.person_answer.v1",
-            dure_backend_client::APP_ANSWERS_CAPABILITY,
-        ] {
-            if !list.iter().any(|listed| listed == name) {
-                list.push(name.into());
-            }
-        }
-        list
-    };
-    list
-});
+static CAPABILITIES: LazyLock<Vec<String>> =
+    LazyLock::new(|| capabilities_for(&BUILD_IDENTITY, std::env::consts::OS));
 
 /// What a build for `platform` advertises: the shared list, then the names
 /// that platform's own entry adds, each list in its manifest order.
