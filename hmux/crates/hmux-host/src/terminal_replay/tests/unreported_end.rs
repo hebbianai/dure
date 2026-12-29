@@ -241,7 +241,7 @@ fn only_a_turn_whose_program_is_known_to_rest_after_it_ends() {
 
 // Replay needs a matching identity and a rest. Only the timing tests
 // below need more than a tick. The provider adapter tests its own policy.
-const PROGRAM: ProgramStatusAdapter = ProgramStatusAdapter {
+pub(super) const PROGRAM: ProgramStatusAdapter = ProgramStatusAdapter {
     is_open_review: |_| false,
     ends_turn: at_rest,
     controller_turn: |app, _| {

@@ -72,6 +72,15 @@ pub fn share_directory(path: &Path) {
     dure_backend_client::test_support::for_everyone(path);
 }
 
+/// Opens the folder `path` as far as it is refused although its files are each
+/// checked too.
+pub fn open_too_far(path: &Path) {
+    #[cfg(unix)]
+    share_directory(path);
+    #[cfg(windows)]
+    dure_backend_client::test_support::open_too_far(path);
+}
+
 pub fn assert_private_directory(path: &Path) {
     #[cfg(unix)]
     assert_eq!(

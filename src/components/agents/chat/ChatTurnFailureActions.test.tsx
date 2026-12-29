@@ -697,6 +697,16 @@ describe("a failed turn's actions", () => {
 			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
 		);
 
+		// Another login than the refused one is named before the press.
+		view.rerender(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", account: "Spare", moving: false, run },
+				moveFailure: { provider: "codex", reason, failed: true },
+			}),
+		);
+		expect(button(t("agents.chat.recovery.goOnWithAccount", { provider: "Codex", account: "Spare" }))).toBeTruthy();
+
 		// Where the offer no longer holds, the reason stays on the line.
 		view.rerender(
 			surface({
@@ -730,7 +740,8 @@ describe("a failed turn's actions", () => {
 		);
 
 		// One Dure couldn't learn of in time is offered again: after its
-		// sentence, which says to check first, and last on the line (#2662).
+		// sentence, which says to check first (#2662), and where it stood, so
+		// that no button moves under a press (#2857).
 		const unsure =
 			"Dure couldn't tell in time whether the switch to “Work” went ahead. Check the account it runs on before choosing again.";
 		view.rerender(
@@ -745,10 +756,9 @@ describe("a failed turn's actions", () => {
 		const goOnAgain = button(
 			t("agents.chat.recovery.goOnWith", { provider: "Codex" }),
 		);
-		expect(
-			button(t("agents.chat.recovery.manageAccounts"))?.nextElementSibling,
-		).toBe(goOnAgain);
-		expect(goOnAgain?.nextElementSibling).toBeNull();
+		const manageAgain = button(t("agents.chat.recovery.manageAccounts"));
+		expect(goOnAgain?.nextElementSibling).toBe(manageAgain);
+		expect(manageAgain?.nextElementSibling).toBeNull();
 		expect(unsureLine?.textContent?.split(unsure)).toHaveLength(2);
 		expect(unsureLine?.textContent).not.toContain(
 			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),

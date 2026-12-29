@@ -691,3 +691,247 @@ fn a_file_another_program_holds_for_a_moment_is_replaced() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "first");
     assert_eq!(fs::read_to_string(&second).unwrap(), "second");
 }
+
+/// As Codex's sandbox does at the top of a profile: another account may read
+/// the folder and all that takes its list over.
+fn let_everyone_read(folder: &Path) {
+    icacls(folder, &["/grant", &format!("{EVERYONE}:(OI)(CI)(RX)")]);
+}
+
+#[test]
+fn what_is_in_a_folder_stays_closed_when_the_folder_is_opened() {
+    let base = tempfile::tempdir().unwrap();
+    let home = private_folder(base.path());
+    let inside = home.join("accounts/one");
+    fs::create_dir_all(&inside).unwrap();
+    let login = inside.join("login.json");
+    fs::write(&login, "login").unwrap();
+    // An entry of its own further inside, for somebody who needs it.
+    let given = inside.join("tools");
+    fs::create_dir(&given).unwrap();
+    icacls(&given, &["/grant", &format!("{EVERYONE}:(OI)(CI)(RX)")]);
+    let file = home.join("servers.json");
+    fs::write(&file, "servers").unwrap();
+    let made_open = home.join("made later.json");
+    let accounts = home.join("accounts");
+
+    let first = close_entries(&home, |_| true).unwrap();
+    assert_eq!((first.closed, first.left.len()), (2, 0));
+    let_everyone_read(&home);
+    fs::write(&made_open, "later").unwrap();
+    for closed in [&file, &accounts, &inside, &login] {
+        assert!(Entry::at(closed).unwrap().kept_from_others(), "{closed:?}");
+    }
+    assert!(Entry::at(&given).unwrap().others_may_open());
+    assert!(Entry::at(&made_open).unwrap().others_may_open());
+    assert_only_owner_writes(&home).unwrap();
+    assert!(assert_owner_directory(&home).is_err());
+
+    // The next start closes what was made meanwhile, and only reads the rest.
+    let next = close_entries(&home, |_| true).unwrap();
+    assert_eq!((next.closed, next.left.len()), (1, 0));
+    assert!(Entry::at(&made_open).unwrap().kept_from_others());
+    assert!(Entry::at(&given).unwrap().others_may_open());
+    assert_eq!(close_entries(&home, |_| true).unwrap().closed, 0);
+}
+
+#[test]
+fn what_was_open_before_is_closed_with_all_that_is_inside() {
+    let base = tempfile::tempdir().unwrap();
+    let home = private_folder(base.path());
+    let_everyone_read(&home);
+    let deep = home.join("runtimes/one/two");
+    fs::create_dir_all(&deep).unwrap();
+    let file = deep.join("file");
+    fs::write(&file, "file").unwrap();
+    assert!(Entry::at(&file).unwrap().others_may_open());
+    // Somebody works in the folder, and another program reads the file.
+    let mut works_there = Command::new("cmd")
+        .args(["/C", "pause"])
+        .current_dir(home.join("runtimes"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let reading = fs::File::open(&file).unwrap();
+    let closed = close_entries(&home, |_| true).unwrap();
+    assert_eq!(closed.closed, 1, "{:?}", closed.left);
+    for entry in [&home.join("runtimes"), &deep, &file] {
+        assert!(Entry::at(entry).unwrap().kept_from_others(), "{entry:?}");
+    }
+    drop(reading);
+    works_there.kill().unwrap();
+    works_there.wait().unwrap();
+}
+
+#[test]
+fn what_somebody_makes_inside_meanwhile_is_closed_too() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let base = tempfile::tempdir().unwrap();
+    let home = private_folder(base.path());
+    let accounts = home.join("accounts");
+    for folder in 0..40 {
+        let folder = accounts.join(folder.to_string());
+        fs::create_dir_all(&folder).unwrap();
+        for file in 0..50 {
+            fs::write(folder.join(file.to_string()), "x").unwrap();
+        }
+    }
+    let_everyone_read(&home);
+    let done = AtomicBool::new(false);
+    let made = std::thread::scope(|scope| {
+        let maker = scope.spawn(|| {
+            let mut made = Vec::new();
+            while !done.load(Ordering::Relaxed) {
+                // Among the first and the last that Windows goes through, and
+                // in the folder itself.
+                for place in ["0", "9", "."] {
+                    let folder = accounts.join(place).join(format!("new {}", made.len()));
+                    fs::create_dir(&folder).unwrap();
+                    let login = folder.join("login.json");
+                    fs::write(&login, "login").unwrap();
+                    made.extend([folder, login]);
+                }
+            }
+            made
+        });
+        let closed = close_entries(&home, |_| true);
+        done.store(true, Ordering::Relaxed);
+        let closed = closed.unwrap();
+        assert_eq!(closed.closed, 1, "{:?}", closed.left);
+        maker.join().unwrap()
+    });
+    let open: Vec<_> = made
+        .iter()
+        .filter(|path| !Entry::at(path).unwrap().kept_from_others())
+        .collect();
+    assert!(
+        open.is_empty(),
+        "{} of {}: {open:?}",
+        open.len(),
+        made.len()
+    );
+}
+
+#[test]
+fn a_folder_whose_files_others_may_change_stays_as_it_is() {
+    let base = tempfile::tempdir().unwrap();
+    let home = private_folder(base.path());
+    let folder = home.join("tools");
+    fs::create_dir(&folder).unwrap();
+    // Only for what is inside: of the folder itself it says nothing.
+    icacls(&folder, &["/grant", &format!("{EVERYONE}:(OI)(IO)(M)")]);
+    let file = folder.join("tool");
+    fs::write(&file, "whose?").unwrap();
+    assert!(!Entry::at(&folder).unwrap().others_may_write());
+    assert!(Entry::at(&file).unwrap().others_may_write());
+
+    let closed = close_entries(&home, |_| true).unwrap();
+    assert_eq!((closed.closed, closed.left.len()), (0, 1));
+    assert!(Entry::at(&file).unwrap().others_may_write());
+}
+
+#[test]
+fn nothing_is_closed_in_a_folder_that_others_may_change() {
+    let base = tempfile::tempdir().unwrap();
+    let home = private_folder(base.path());
+    let_everyone_read(&home);
+    let file = home.join("servers.json");
+    fs::write(&file, "servers").unwrap();
+    icacls(&home, &["/grant", &format!("{EVERYONE}:(WD)")]);
+    close_entries(&home, |_| true).unwrap_err();
+    assert!(Entry::at(&file).unwrap().others_may_open());
+}
+
+#[test]
+fn a_file_that_several_close_at_once_is_closed_for_each() {
+    let base = tempfile::tempdir().unwrap();
+    let home = private_folder(base.path());
+    let_everyone_read(&home);
+    for round in 0..30 {
+        let file = home.join(format!("servers {round}.json"));
+        fs::write(&file, "servers").unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        Entry::closed_at(&file).unwrap().kept_from_others()
+                    })
+                })
+                .collect();
+            for reader in readers {
+                assert!(reader.join().unwrap(), "round {round}");
+            }
+        });
+    }
+}
+
+#[test]
+fn links_and_files_with_another_name_stay_as_they_are() {
+    let base = tempfile::tempdir().unwrap();
+    let home = private_folder(base.path());
+    let elsewhere = base.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let_everyone_read(&elsewhere);
+    let shared = elsewhere.join("shared.json");
+    fs::write(&shared, "shared").unwrap();
+    junction(&home.join("link"), &elsewhere);
+    fs::hard_link(&shared, home.join("shared.json")).unwrap();
+    fs::write(home.join("own.json"), "own").unwrap();
+    // A link further inside leads the new list nowhere either.
+    fs::create_dir(home.join("tools")).unwrap();
+    junction(&home.join("tools").join("link"), &elsewhere);
+    // Closed, it would pass for this account's own.
+    let changeable = home.join("changeable.json");
+    fs::write(&changeable, "whose?").unwrap();
+    icacls(&changeable, &["/grant", &format!("{EVERYONE}:M")]);
+    let_everyone_read(&home);
+
+    let closed = close_entries(&home, |_| true).unwrap();
+    assert_eq!(closed.closed, 2);
+    let mut left: Vec<_> = closed.left.iter().map(|(name, _)| name).collect();
+    left.sort();
+    assert_eq!(left, ["changeable.json", "shared.json"]);
+    assert!(Entry::at(&changeable).unwrap().others_may_write());
+    assert!(Entry::at(&elsewhere).unwrap().others_may_open());
+    assert!(Entry::at(&shared).unwrap().others_may_open());
+}
+
+#[test]
+fn a_folder_that_others_may_change_is_refused() {
+    let base = tempfile::tempdir().unwrap();
+    for right in ["W", "D", "DC", "WDAC", "WO", "WA"] {
+        let home = private_folder(&{
+            let place = base.path().join(right);
+            fs::create_dir(&place).unwrap();
+            place
+        });
+        icacls(&home, &["/grant", &format!("{EVERYONE}:({right})")]);
+        assert!(assert_only_owner_writes(&home).is_err(), "{right}");
+    }
+}
+
+/// How long closing takes where a folder holds as much as many accounts do.
+/// By hand: `cargo test -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn closing_a_folder_with_50000_files() {
+    let base = tempfile::tempdir().unwrap();
+    let home = private_folder(base.path());
+    for folder in 0..500 {
+        let folder = home.join(format!("accounts/{folder}"));
+        fs::create_dir_all(&folder).unwrap();
+        for file in 0..100 {
+            fs::write(folder.join(file.to_string()), "x").unwrap();
+        }
+    }
+    let_everyone_read(&home);
+    for pass in ["first", "next"] {
+        let began = Instant::now();
+        let closed = close_entries(&home, |_| true).unwrap();
+        println!("{pass}: {} closed in {:?}", closed.closed, began.elapsed());
+    }
+}

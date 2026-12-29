@@ -1,9 +1,10 @@
+import { terminalApprovalLines } from "./permission-override.mjs";
 import { askingFirstPrompt, firstPromptLines } from "./run-first-prompt.mjs";
 import { randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { shortIds } from "./short-id.mjs";
 import {
@@ -176,12 +177,12 @@ function delegationProvider(requested, coordinatorProvider) {
   const providerId = requested ?? coordinatorProvider;
   if (
     typeof providerId !== "string" ||
-    !Object.hasOwn(PROVIDERS, providerId) ||
+    !ACTIVE_PROVIDER_IDS.includes(providerId) ||
     PROVIDERS[providerId].workflowDelegate !== true
   ) {
     fail("workflow_delegate_provider_unsupported", {
       providerId: typeof providerId === "string" ? providerId : null,
-      supported: Object.keys(PROVIDERS).filter(
+      supported: ACTIVE_PROVIDER_IDS.filter(
         (id) => PROVIDERS[id].workflowDelegate === true,
       ),
     });
@@ -301,6 +302,7 @@ export async function delegateWorkflowTask({
   const asking = askingFirstPrompt(requestBackend);
   let bindingGeneration;
   let receipt;
+  let permissionMode;
   let folder;
   try {
     const binding = await requestBackend(
@@ -354,6 +356,7 @@ export async function delegateWorkflowTask({
       providerId: workerProvider,
       workspaceId: session.workspaceId,
     });
+    permissionMode = response.result.permissionMode;
     folder = receipt.status === "starting" ? waitingFolder(response?.result) : undefined;
     if (receipt.status === "start_failed") {
       fail("workflow_delegate_start_failed", {
@@ -394,6 +397,7 @@ export async function delegateWorkflowTask({
     generation: receipt.generation,
     status: receipt.status,
     worker: receipt.session,
+    ...(permissionMode && { permissionMode }),
     ...(asking.answer() && { firstPrompt: asking.answer() }),
     ...(asking.settlement() && { settlement: asking.settlement() }),
     // The worker starts once the person says in Dure that they trust it.
@@ -430,6 +434,7 @@ export function formatWorkflowDelegation(report) {
   return [
     `\x1b[32m✓\x1b[0m ${report.taskId} delegated to a new ${report.providerId} worker (${report.status})`,
     `worker\t${show(sessionId)} (workspace ${show(workspaceId)})`,
+    ...terminalApprovalLines(report.providerId, report.permissionMode),
     ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: sessionId, workspaceId, backendId: report.profile.id }, report.settlement?.state),
     `wait\tdure wait ${taskArguments(report)}`,
     `result\tdure workflow show ${taskArguments(report)}`,

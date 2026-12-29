@@ -9,7 +9,6 @@ import {
 import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
-import { currentLocalAgents, onLocalAgentNames } from "@/components/team/usePersonalAgents";
 import { t } from "@/lib/i18n";
 import { type PersonalSpaceStatus, personalCalls } from "@/lib/ipc/personalWorkspace";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
@@ -21,6 +20,7 @@ import { createPersonalTeamClient } from "@/lib/team/client/personalTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { withPersonalTeamClient } from "@/lib/team/client/withPersonalTeamClient";
+import { localAgents, onLocalAgentNames } from "@/lib/team/personalAgents";
 import { personalSpace } from "@/lib/team/personalSpace";
 import { channelsTabShown, teamSpace } from "@/lib/team/teamSpace";
 import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
@@ -57,17 +57,15 @@ function Shown({
 	offered,
 	link,
 	hosted,
-	personal,
 	children,
 }: {
 	offered: boolean;
 	link: boolean;
 	hosted: number;
-	personal: boolean;
 	children: ReactNode;
 }) {
 	const joined = useOptionalTeamChannels()?.snapshot.organizations.length ?? 0;
-	const shown = channelsTabShown({ offered, link, hosted }, joined, personal);
+	const shown = channelsTabShown({ offered, link, hosted }, joined);
 	// Until the device listed its workspaces, none is known to be missing.
 	// Then, with none, the tab goes, or never came.
 	const listed = useOptionalTeamFlows()?.snapshot.ready === true;
@@ -102,11 +100,8 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	useEffect(() => personalSpace.start(), []);
 	const link = space?.link === true;
 	const paused = space?.offered === true && !link;
-	// Open, not only on: while it is on and could not be opened, or until the
-	// backend's word that it is, the Channels view has no client to show it.
-	const personalOpen = personal?.workspace !== undefined;
-	// Known not to be there. Not known yet, the stored tab is left as it is.
-	const none = space !== undefined && !link && !paused && personal !== undefined && !personalOpen;
+	// Until the team status is known, leave the stored tab alone.
+	const none = space !== undefined && !link && !paused;
 	useEffect(() => {
 		if (none) leaveChannels();
 	}, [none]);
@@ -120,7 +115,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	const client = useMemo(() => {
 		if (organization === undefined || person === undefined) return team;
 		const mine = createPersonalTeamClient({ organization, person }, personalCalls, {
-			known: currentLocalAgents,
+			known: localAgents,
 			personName: t("team.personal.you"),
 			visible: seen,
 			onVisible: onSeen,
@@ -155,12 +150,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 		<TeamSpaceSaid.Provider value={space}>
 			<PersonalSpaceSaid.Provider value={personal}>
 				<TeamClientSource client={client} flows={flows} attach={attach}>
-					<Shown
-						offered={space?.offered === true}
-						link={link}
-						hosted={space?.hosted ?? 0}
-						personal={personalOpen}
-					>
+					<Shown offered={space?.offered === true} link={link} hosted={space?.hosted ?? 0}>
 						{children}
 					</Shown>
 				</TeamClientSource>

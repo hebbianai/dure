@@ -1,3 +1,5 @@
+import { isShutdownProvider } from "@/lib/agents/providerCatalog";
+import { supportsNativeBypass } from "@/lib/agents/providerPermissions";
 import type {
 	ActionContract,
 	ActionRef,
@@ -9,6 +11,16 @@ import type {
 	WorkflowNode,
 	WorkflowRecord,
 } from "./graphContract";
+
+/** Only a literal is known before execution. The backend checks resolved inputs. */
+export function shutdownProvider(definition: WorkflowDefinition): string | undefined {
+	for (const node of definition.nodes) {
+		const binding = node.inputs.providerId;
+		if (node.action.actionId === "agent" && binding?.kind === "literal" && typeof binding.value === "string" && isShutdownProvider(binding.value)) {
+			return binding.value;
+		}
+	}
+}
 
 export function workflowDraft(record: WorkflowRecord): WorkflowDraft {
 	return {
@@ -116,6 +128,11 @@ export function updateNode(
 	};
 }
 
+export function canSkipPermissions(provider?: InputBinding): boolean {
+	return provider?.kind === "output" ||
+		(provider?.kind === "literal" && typeof provider.value === "string" && supportsNativeBypass(provider.value));
+}
+
 export function updateInput(
 	definition: WorkflowDefinition,
 	nodeId: string,
@@ -127,6 +144,10 @@ export function updateInput(
 	const inputs = { ...node.inputs };
 	if (binding) inputs[field] = binding;
 	else delete inputs[field];
+	if (field === "providerId" && inputs.permissionMode?.kind === "literal"
+		&& inputs.permissionMode.value === "skip_permissions" && !canSkipPermissions(binding)) {
+		inputs.permissionMode = { kind: "literal", value: "default" };
+	}
 	return updateNode(definition, nodeId, { inputs });
 }
 

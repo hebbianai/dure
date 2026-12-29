@@ -1,7 +1,7 @@
 import type { Provider } from "@/types";
 
 export type AgentPart = "installed" | "install" | "next" | "actions" | "add" | "rule" | "reset"
-  | "details" | "permissions" | "pane" | "heavyTurns" | "trusted";
+  | "details" | "permissions" | "pane" | "workingAgents" | "heavyTurns" | "trusted";
 export type SearchEntry = string | { label: string; keywords?: string[]; part?: AgentPart; provider?: Provider };
 
 interface SettingsNavigationItem<Id extends string, Icon> {

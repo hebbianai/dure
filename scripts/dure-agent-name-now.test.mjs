@@ -7,7 +7,6 @@ import { collectAgentStop } from "../cli/lib/agent-stop-command.mjs";
 import { resolveListedTranscriptAgent } from "../cli/lib/agent-transcript-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { callerAgent } from "../cli/lib/caller-agent.mjs";
-import { runChannelCommand } from "../cli/lib/channel-command.mjs";
 import {
   keepsAgentNames,
   listedNow,
@@ -599,86 +598,6 @@ describe("dure remove stale old name and name swap (review point 2)", () => {
 });
 
 describe("other commands reading current backend names (review point 3)", () => {
-  it("channel post --mention and channel read use backend kept names", async () => {
-    const a = listedAgent("agent-a", { name: "codex-1", displayName: "old-a" });
-    const registry = { state: "available", agents: [a] };
-    const backend = profile("local");
-    const posted = [];
-    const requestBackend = vi.fn(async (_p, req) => {
-      if (req.operation === "agent_manager.links") {
-        return { result: namesAnswer({ "agent-a": "New Author" })(req) };
-      }
-      if (req.operation === "team.personal_query") {
-        if (req.body.query.read === "conversations") {
-          return {
-            result: {
-              schemaVersion: 1,
-              answer: {
-                answer: "conversations",
-                with: {
-                  items: [{
-                    conversation: { id: "ch-1", kind: "channel", visibility: "open", name: "general", lastSeq: 1 },
-                    lastReadSeq: 0,
-                    unread: 0,
-                    mentions: 0,
-                  }],
-                },
-              },
-            },
-          };
-        }
-        if (req.body.query.read === "messages") {
-          return {
-            result: {
-              schemaVersion: 1,
-              answer: {
-                answer: "messages",
-                with: {
-                  messages: [{ seq: 1, author: "p-a", body: "hello", createdAtMs: 1000 }],
-                },
-              },
-            },
-          };
-        }
-      }
-      if (req.operation === "team.personal_agents") {
-        return { result: { schemaVersion: 1, agents: [{ agentId: "agent-a", principal: "p-a" }] } };
-      }
-      if (req.operation === "team.personal_command") {
-        posted.push(req.body.command);
-        if (req.body.command.do === "mark_read") {
-          return { result: { schemaVersion: 1, answer: { answer: "marked_read", with: {} } } };
-        }
-        return { result: { schemaVersion: 1, answer: { answer: "posted", with: { seq: 2 } } } };
-      }
-      throw new Error(`Unexpected ${req.operation}`);
-    });
-    const out = [];
-    const err = [];
-    const run = (args) => runChannelCommand(args, {
-      resolveBackend: async () => backend,
-      requestBackend,
-      loadRegistry: () => registry,
-      environment: {},
-      output: (line) => out.push(line),
-      errorOutput: (line) => err.push(line),
-    });
-
-    // Mention by new name succeeds and resolves principal p-a.
-    expect(await run(["post", "general", "hi", "--mention", "New Author"])).toBe(0);
-    expect(posted.at(-1)).toMatchObject({ do: "post", mentions: ["p-a"] });
-
-    // Mention by stale old name is refused.
-    err.length = 0;
-    expect(await run(["post", "general", "hi", "--mention", "old-a"])).toBe(2);
-    expect(err[0]).toContain("No agent old-a");
-
-    // Reading messages prints the backend's current author name.
-    out.length = 0;
-    expect(await run(["read", "general", "--last", "5"])).toBe(0);
-    expect(out.join("\n")).toContain("New Author");
-  });
-
   it("run --parent and manager moves (dure runs parent) use backend kept names", async () => {
     const worker = listedAgent("agent-worker", { name: "codex-1", displayName: "old-worker" });
     const lead = listedAgent("agent-lead", { name: "codex-2", displayName: "old-lead" });

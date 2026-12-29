@@ -86,10 +86,7 @@ function channelsFor(seed: TeamFlowsSeed): TeamChannelsSnapshot {
 	).snapshot;
 	if (seed === "start" || seed === "joiner")
 		return { ...fixture, organizations: [] };
-	return asOwner({
-		...fixture,
-		organizations: fixture.organizations.filter((each) => !each.personal),
-	});
+	return asOwner(fixture);
 }
 
 function withWorkspace(

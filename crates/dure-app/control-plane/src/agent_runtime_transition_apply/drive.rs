@@ -194,9 +194,21 @@ pub(super) async fn drive_prepared(
                         .await
                         .map_err(Into::into);
                 }
-                let owes_handover = transition.intent.moves_provider()
+                let moves_provider = transition.intent.moves_provider();
+                let owes_handover = moves_provider
                     && transition.intent.target_interaction_profile
                         == AgentInteractionProfileV1::NativeCli;
+                if moves_provider && !owes_handover {
+                    // A Chat's handover waits in its queue, which runs nothing
+                    // before the commit: a backend that ends right after it
+                    // still hands over. After the commit it is told again,
+                    // which adds nothing unless this could not queue it.
+                    Box::pin(super::successor_prompt::tell_moved_target(
+                        state,
+                        &transition,
+                    ))
+                    .await;
+                }
                 let attempt = super::native::target_attempt_operation_id(&transition);
                 if owes_handover {
                     super::schedule_notice::begin(state, attempt).await;

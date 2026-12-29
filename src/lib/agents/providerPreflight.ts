@@ -1,4 +1,4 @@
-import { cannotRunHere } from "@/lib/agents/windowsLimits";
+import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { type ProviderPreflight, providerPreflight } from "@/lib/ipc";
 import {
 	PROVIDERS,
@@ -15,6 +15,7 @@ export class ProviderPreflightError extends Error {
 }
 
 export function providerExecutable(provider: Provider): string {
+	requireActiveProvider(provider);
 	const executable = PROVIDERS[provider].cmd.trim().split(/\s+/, 1)[0];
 	if (!executable)
 		throw new Error(`Provider ${provider} has no executable command`);
@@ -29,8 +30,6 @@ export async function requireProjectProvider(
 	options: { terminalEnv?: TerminalEnvironment; includeVersion?: boolean } = {},
 ): Promise<ProviderPreflight | undefined> {
 	if (project.kind !== "local") return undefined;
-	const notHere = cannotRunHere(provider, { hostId: null });
-	if (notHere) throw new Error(notHere);
 	const result = await providerPreflight({
 		provider,
 		command: providerExecutable(provider),

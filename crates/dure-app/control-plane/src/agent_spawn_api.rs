@@ -409,6 +409,22 @@ async fn preview_inner(
             start.is_some_and(|start| start.started_by_agent),
             start_folder,
             |plan| {
+                let plan = if plan.request.permission_mode
+                    == ProviderPermissionModeV1::SkipPermissions
+                    && !dure_provider_adapter::native_provider_launch_overrides(
+                        &plan.request.provider_id,
+                    )
+                    .contains(&dure_app::ProviderLaunchPermissionOverrideV1::BypassApprovals)
+                {
+                    plan.without_inherited_bypass().map_err(|error| {
+                        DomainStoreErrorV1::InvalidRecord {
+                            field: "agentSpawnPlan",
+                            reason: error.to_string(),
+                        }
+                    })?
+                } else {
+                    plan
+                };
                 if matches!(plan.launch, AgentSpawnLaunchPlanV1::StructuredProtocol) {
                     return Ok(plan);
                 }
@@ -1667,6 +1683,60 @@ mod tests {
 
         let replay = fixture.preview(selected, 3).await.unwrap();
         assert_eq!(replay, first);
+    }
+
+    #[tokio::test]
+    async fn approval_choices_need_no_installed_executable_during_preview() {
+        let fixture = ReplayFixture::new().await;
+        let mut intent = request("unchecked");
+        intent.provider_id = ProviderIdV1::new("oh-my-pi").unwrap();
+        fixture.preview(intent.clone(), 2).await.unwrap();
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::RequireApprovals);
+        intent.idempotency_key = "requires-proof".into();
+        fixture.preview(intent.clone(), 3).await.unwrap();
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::BypassApprovals);
+        intent.idempotency_key = "saved-bypass".into();
+        fixture.preview(intent, 4).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unsupported_saved_bypass_uses_provider_rules_but_an_explicit_bypass_fails() {
+        let fixture = ReplayFixture::new().await;
+        let mut intent = request("droid-default");
+        intent.provider_id = ProviderIdV1::new("droid").unwrap();
+        fixture
+            .store
+            .put_provider_launch_defaults(
+                &ProviderLaunchDefaultsPutRequestV1 {
+                    schema_version: PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1,
+                    idempotency_key: "old-default".into(),
+                    expected_revision: 0,
+                    defaults: BTreeMap::from([(
+                        intent.provider_id.clone(),
+                        ProviderLaunchDefaultV1::new(
+                            ProviderLaunchPermissionModeV1::BypassApprovals,
+                        ),
+                    )]),
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        let receipt = fixture.preview(intent.clone(), 2).await.unwrap();
+        assert_eq!(
+            receipt.plan.request.permission_mode,
+            ProviderPermissionModeV1::Default
+        );
+        assert_eq!(fixture.preview(intent.clone(), 3).await.unwrap(), receipt);
+        intent.permission_override = Some(ProviderLaunchPermissionOverrideV1::BypassApprovals);
+        intent.idempotency_key = "explicit-bypass".into();
+        assert!(
+            fixture
+                .preview(intent, 4)
+                .await
+                .unwrap_err()
+                .ends_with("permission_mode_unsupported")
+        );
     }
 
     #[tokio::test]

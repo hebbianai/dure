@@ -4,6 +4,7 @@
  * restarts it between turns; another SSH agent or a plain terminal rehosts
  * through its shared workflow. */
 
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import type { MutableRefObject } from "react";
 import { useCallback } from "react";
@@ -93,13 +94,14 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	hmuxBinding: TerminalPaneBindingV1 | undefined;
 	paneParamsRef: MutableRefObject<Params>;
 }): PaneRehostAction {
-	const restart = useFinishAgentRestart(agent);
+	const active = !agent || isActiveProvider(agent.provider);
+	const restart = useFinishAgentRestart(active ? agent : undefined);
 	const rehostBusy = usePaneActionPending(api.id, "rehost") && !restart;
 	const localPaneRehost = agent
 		? undefined
 		: localHmuxRehostWorkflow(hmuxBinding);
 	const agentSource =
-		agent && hmuxBinding?.runtime === "hmux_managed_v1"
+		active && agent && hmuxBinding?.runtime === "hmux_managed_v1"
 			? managedAgentBuildRehostSource(agent)
 			: undefined;
 	const localAgent =
@@ -112,7 +114,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	// agents and plain terminals do.
 	const paneUpdate = usePaneAgentUpdate(agent?.id);
 	const handoff =
-		localAgent || paneUpdate.refused === undefined
+		active && (localAgent || paneUpdate.refused === undefined)
 			? (paneUpdate.offer ?? paneUpdate.held)
 			: undefined;
 	const updateCandidate = handoff && paneUpdate.offer;

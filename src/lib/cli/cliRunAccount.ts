@@ -3,7 +3,7 @@ import {
 	resolveAgentLaunchCredential,
 } from "@/lib/agents/agentLaunchCredential";
 import {
-	PROVIDER_IDS,
+	ACTIVE_PROVIDER_IDS,
 	providerAccountDirectoryName,
 } from "@/lib/agents/providers";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
@@ -115,7 +115,7 @@ export function cliRunAccountAnswers(state: AccountSelectionState) {
 		};
 	}
 	return {
-		providers: Object.fromEntries(PROVIDER_IDS.map((id) => [id, answers(id)])),
+		providers: Object.fromEntries(ACTIVE_PROVIDER_IDS.map((id) => [id, answers(id)])),
 		extension: answers(),
 	};
 }
@@ -138,7 +138,7 @@ export async function resolveCliRunAccount(
 			"A provider, backend profile and optional account ID are required.",
 		);
 	}
-	const provider = PROVIDER_IDS.find((id) => id === providerId);
+	const provider = ACTIVE_PROVIDER_IDS.find((id) => id === providerId);
 	const decision = decide(dependencies.readState(), provider, account);
 	if (decision.kind === "refuse") throw new Error(decision.message);
 	if (decision.kind === "default")

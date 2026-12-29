@@ -6,7 +6,7 @@ import {
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
-import { START_STEP_FAILED } from "@/lib/agents/startStepFailure";
+import { providerShutdownMessage, START_STEP_FAILED } from "@/lib/agents/startStepFailure";
 import { providerRefusal, providerSetupWords, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
@@ -26,6 +26,7 @@ import {
 import { asRecord as record } from "@/lib/payloadGuards";
 import { isGitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import type { HmuxManagedStopFenceV1, Provider } from "@/types";
+import { PERMISSION_OVERRIDE_MODES } from "../../../cli/lib/contracts/permission-resolution.mjs";
 import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { hasRequiredRuntimeFields as requiredFields } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { validBranch } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
@@ -134,7 +135,9 @@ export class DureAgentRunError extends Error {
 		readonly launchedRun?: DureAgentRunResultV1,
 	) {
 		const key = providerSetupWords(code, details?.reasonCode)?.ipc;
-		super(key ? t(key) : (projectRootRefusalMessage(code) ?? message));
+		const ended = details?.reasonCode === "provider_service_ended" && typeof details.providerId === "string"
+			? providerShutdownMessage(details.providerId) : undefined;
+		super(ended ?? (key ? t(key) : (projectRootRefusalMessage(code) ?? message)));
 		this.name = "DureAgentRunError";
 	}
 }
@@ -610,14 +613,9 @@ function parsePlan(
 		request?.executionProfile,
 	);
 	const expectedOverride = expected.request.permissionOverride ?? null;
-	const expectedPermissionMode =
-		expectedOverride === "require_approvals"
-			? "default"
-			: expectedOverride === "auto_edit"
-				? "auto_edit"
-				: expectedOverride === "bypass_approvals"
-					? "skip_permissions"
-					: undefined;
+	const expectedPermissionMode = expectedOverride
+		? PERMISSION_OVERRIDE_MODES[expectedOverride]
+		: undefined;
 	const requestKeys = [
 		"schemaVersion",
 		"idempotencyKey",

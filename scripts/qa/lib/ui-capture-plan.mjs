@@ -88,8 +88,9 @@ const paneHealthHover = {
 
 const projectReaders = {
   page: "scripts/qa/project-readers.fixture.html",
-  scenes: ["settings-en", "settings-ko", "team-en", "team-ko"],
-  about: "Before merging in Settings and four pull request reviews in the Work Team tab",
+  scenes: ["settings", "team", "files", "long", "reason", "moved", "refused", "read-only", "list"]
+    .flatMap((scene) => ["en", "ko"].map((lang) => scene + "-" + lang)),
+  about: "Project readers in Settings, Team reviews, waiting conversations and review cards with answers or links to the reader and Settings",
 };
 
 const settingsStorage = {
@@ -192,6 +193,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 380, height: 660 },
     about: "The same launch choices in a 380px Work pane",
   },
+  "permission-words": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1060, height: 680 },
+    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude", "permissions-oh-my-pi"],
+    about: "Settings with Hermes bypass off and on beside Cline and Oh My Pi, and the permissions in Work New for Goose, Claude Code and Oh My Pi",
+  },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
@@ -200,6 +207,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
     about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
+  },
+  "work-new-server-permissions": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1100, height: 760 },
+    scenes: ["server-fallback", "server-default-bypass", "server-override", "server-permissions-menu"],
+    about: "Work New targeting a remote server backend: effective approval mode and origin in the run summary (fallback, saved bypass default, per-run override) and Permissions submenu",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -272,8 +285,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
-    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
   },
   "chat-goes-on": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -451,12 +464,6 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1360, height: 780 },
     about: "Space and pane controls",
   },
-  "team-channels-personal": {
-    page: "scripts/qa/team-channels-personal.fixture.html",
-    viewport: { width: 1200, height: 760 },
-    scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
-    about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
-  },
   "work-backend-start": {
     page: "scripts/qa/work-backend-start.fixture.html",
     viewport: { width: 1200, height: 640 },
@@ -506,14 +513,20 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
-    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, and the settings' row for each kind it is on for",
+    scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both", "back-limit", "back-moving", "back-unsent", "back-folder", "back-untold", "back-arrived"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, the settings' row for each kind it is on for, and the way back from Codex to Claude Code",
   },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",
     viewport: { width: 900, height: 520 },
     scenes: ["empty", "few", "many", "narrow", "few-ko", "settings-auto", "settings-busy", "settings-limit", "settings-auto-ko"],
     about: "Work waiting line and Settings › Agents limit for dure turn: empty, few, many, narrow, and Settings Auto/Busy/Limit states",
+  },
+  "work-start-queue": {
+    page: "scripts/qa/work-start-queue.fixture.html",
+    viewport: { width: 920, height: 560 },
+    scenes: ["few", "many", "server", "server-ko", "narrow", "detail-limit", "detail-removed-account", "composer-limited", "few-ko", "settings-auto", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting-in-line band (local and server), detail pane, Start when there is room composer action, and Settings › Agents working-agents limit (#4858)",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
@@ -570,6 +583,25 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 320, height: 760 },
     scenes: ["ready", "ready-ko", "downloading", "failed"],
     about: "Settings › Appearance & language › Dictation speech model picker in a narrow layout",
+  },
+  "macos-perms": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 760, height: 860 },
+    scenes: [
+      "v26-not-allowed",
+      "v27-not-allowed",
+      "v273-not-allowed",
+      "v273-allowed",
+      "v273-not-allowed-ko",
+      "v273-allowed-ko",
+    ],
+    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 before and after allowing",
+  },
+  "macos-perms-narrow": {
+    page: "scripts/qa/macos-perms.fixture.html",
+    viewport: { width: 420, height: 860 },
+    scenes: ["v273-not-allowed", "v273-allowed", "v273-not-allowed-ko", "v273-allowed-ko"],
+    about: "Settings › macOS permissions on macOS 27.3 in a narrow layout",
   },
   "work-versions": {
     page: "scripts/qa/work-versions.fixture.html",

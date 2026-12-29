@@ -140,6 +140,13 @@ pub(crate) fn ensure(home: &Path) -> Result<BackendRuntimeRoot, ControlPlaneErro
     Ok(BackendRuntimeRoot { durable, names })
 }
 
+/// Gives `root` names of its own, for a test whose descriptor is there and not
+/// in the folder [`ensure`] makes.
+#[cfg(test)]
+pub(crate) fn name_for_test(root: &Path) {
+    Names::make(root).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -18,6 +18,44 @@ use security_framework::os::macos::code_signing::{
 
 pub type AuditToken = [u32; 8];
 
+/// The code requirement of what Dure's team released: Developer ID and this
+/// team, and with an identifier only that one program.
+#[macro_export]
+macro_rules! released {
+    () => {
+        concat!(
+            "anchor apple generic",
+            " and certificate 1[field.1.2.840.113635.100.6.2.6]",
+            " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
+            " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
+        )
+    };
+    ($identifier:literal) => {
+        concat!("identifier \"", $identifier, "\" and ", $crate::released!())
+    };
+}
+
+/// What every release of the app has and the session starter doesn't: a version
+/// from 0.1 on. The starter carries the app's identifier with a version below.
+#[macro_export]
+macro_rules! release_version {
+    () => {
+        "info[CFBundleShortVersionString] >= \"0.1\""
+    };
+}
+
+/// The code requirement of the released app alone.
+#[macro_export]
+macro_rules! released_app {
+    () => {
+        concat!(
+            $crate::released!("io.hebbian.ade"),
+            " and ",
+            $crate::release_version!()
+        )
+    };
+}
+
 /// `kSecCSDynamicInformation`: what the kernel holds about a running process.
 const DYNAMIC_INFORMATION: u32 = 1 << 3;
 /// `CS_RUNTIME` and `CS_DEBUGGED` of the kernel's status flags.
@@ -128,5 +166,44 @@ mod tests {
         assert_eq!(sealed_code_hash(&app, &other), None);
         std::fs::write(contents.join("Resources/note"), "two").unwrap();
         assert_eq!(sealed_code_hash(&app, &sample), None);
+    }
+
+    /// The version part of the app's requirement, asked of bundles signed here:
+    /// only a release has the rest of it.
+    #[test]
+    fn the_apps_requirement_leaves_out_a_program_with_its_identifier_and_no_release_version() {
+        released_app!().parse::<SecRequirement>().unwrap();
+        let ours: SecRequirement =
+            concat!("identifier \"io.hebbian.ade\" and ", release_version!())
+                .parse()
+                .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let is_the_app = |name: &str, version: &str| {
+            let app = root.path().join(name);
+            let contents = app.join("Contents");
+            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+            std::fs::copy("/usr/bin/true", contents.join("MacOS/Dure")).unwrap();
+            std::fs::write(
+                contents.join("Info.plist"),
+                format!(
+                    "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Dure</string>\
+                     <key>CFBundleIdentifier</key><string>io.hebbian.ade</string>{version}</dict></plist>"
+                ),
+            )
+            .unwrap();
+            let signed = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&app)
+                .status()
+                .unwrap();
+            assert!(signed.success());
+            sealed_code_hash(&app, &ours).is_some()
+        };
+        let version =
+            |value: &str| format!("<key>CFBundleShortVersionString</key><string>{value}</string>");
+        assert!(is_the_app("Release.app", &version("0.3.96")));
+        assert!(is_the_app("Later.app", &version("1.0.0")));
+        assert!(!is_the_app("Sessions.app", &version("0.0.1")));
+        assert!(!is_the_app("Unversioned.app", ""));
     }
 }

@@ -610,6 +610,7 @@ async fn end_recovery_source(
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     end_recovery_source(&state, &runtime, &agent_id).await;
@@ -786,6 +787,7 @@ async fn an_ended_chat_with_recovery_off_keeps_its_account_and_stays_down() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn closing_an_ended_chat_discards_its_deferred_recovery_account() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     end_recovery_source(&state, &runtime, &agent_id).await;
@@ -848,6 +850,7 @@ async fn closing_an_ended_chat_discards_its_deferred_recovery_account() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     end_recovery_source(&state, &runtime, &agent_id).await;
@@ -889,6 +892,7 @@ async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn account_recovery_worker_starts_without_any_mounted_client() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     let worker = tokio::spawn(crate::agent_conversation::continuation::run(Arc::clone(
@@ -930,6 +934,7 @@ async fn account_recovery_worker_starts_without_any_mounted_client() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn reopened_backend_resumes_after_committed_switch_without_launching_again() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     let record = switched(&state, &agent_id).await;
@@ -968,6 +973,7 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn schedule_prune_leaves_a_turn_held_by_recovery_and_a_chat_moved_to_another_account() {
     use dispatch_stop_tests::schedule_prune::{cleanup, register_chat};
     for by_recovery in [true, false] {
@@ -999,6 +1005,7 @@ async fn schedule_prune_leaves_a_turn_held_by_recovery_and_a_chat_moved_to_anoth
 /// move recovery makes still ends in the turn sent again; after anyone
 /// else's, the agent waits for work.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
     for by_recovery in [true, false] {
         let (_root, state, _, agent_id) = recovery_fixture(false).await;
@@ -1067,6 +1074,7 @@ async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
 /// which starts the turn once the new runtime is idle. A move recovery makes
 /// is continued by recovery's own resend alone.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
     for by_recovery in [false, true] {
         let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
@@ -1255,6 +1263,7 @@ async fn refuse_at_limit(
 /// resends once and never waits twice
 /// (`a_reported_reset_resends_once_on_the_same_account_and_never_waits_twice`).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_continued_turn_the_new_account_refuses_waits_once_for_that_accounts_reset() {
     let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
     let (_root, state, runtime, agent_id) =
@@ -1308,6 +1317,7 @@ async fn a_continued_turn_the_new_account_refuses_waits_once_for_that_accounts_r
 /// is what runs on the new account. It continues the agent, so Dure's notice
 /// would only start a second turn after it, and is not sent.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_message_the_person_sent_before_the_switch_runs_instead_of_its_notice() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     let source = state
@@ -1358,6 +1368,7 @@ async fn a_message_the_person_sent_before_the_switch_runs_instead_of_its_notice(
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn duplicate_recovery_requests_share_the_runtime_and_turn_effects() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     let (left, right) = tokio::join!(
@@ -1382,6 +1393,7 @@ async fn duplicate_recovery_requests_share_the_runtime_and_turn_effects() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn failed_account_recovery_does_not_launch_or_resend_again() {
     let (_root, state, runtime, agent_id) = recovery_fixture(true).await;
     assert!(
@@ -1475,6 +1487,7 @@ async fn pending_recovery_does_not_reopen_a_conversation_closed_by_a_person() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn pending_recovery_survives_startup_reattachment_of_the_same_source_conversation() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     let record = state
@@ -1859,6 +1872,7 @@ async fn forgetting_an_account_over_the_wire_is_idempotent_and_keeps_its_folder(
 /// Recovery never moves an Agent onto an account the person forgot, though
 /// the recovery policy still lists it (#3202).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_never_moves_an_agent_onto_a_forgotten_account() {
     let (_root, state, runtime, agent_id) =
         recovery_pool_fixture(&["forgotten", "working"], &[], |_, _| false).await;
@@ -2179,6 +2193,7 @@ async fn agent_ran(state: &Arc<ServiceState>) -> Vec<String> {
 /// latter may open on its provider's one-time notices, which wait for a
 /// person.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_serves_and_prefers_the_logins_an_agent_ran_on() {
     let (_root, state, _, agent_id) =
         recovery_pool_fixture(&["never-ran", "ran"], &[], |_, _| false).await;
@@ -2242,6 +2257,7 @@ async fn recovery_serves_and_prefers_the_logins_an_agent_ran_on() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn independent_clients_observe_the_same_retained_recovery_and_canonical_send_receipt() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
     let body = json!({ "schemaVersion": 1, "agentId": agent_id });
@@ -2448,6 +2464,7 @@ async fn selected_reference(state: &ServiceState, agent_id: &AgentIdV1) -> Strin
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_target_that_fails_to_start_moves_the_conversation_to_the_next_account() {
     let (_root, state, runtime, agent_id) =
         recovery_pool_fixture(&["broken", "working"], &["broken"], |_, _| false).await;
@@ -2500,6 +2517,7 @@ async fn a_target_that_fails_to_start_moves_the_conversation_to_the_next_account
 /// source left none to start. One kept for the login it switches to sets
 /// that account aside and takes the next, as its first pass does.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_kept_source_read_again_records_why_it_was_kept() {
     const SIGNED_OUT: &str = "codex_app_server_credential_unavailable";
     for (deferred, reason, login, code) in [
@@ -2629,6 +2647,7 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
 /// start does. Kept for the Chat's own login, it stops recovery with why and
 /// sets nothing aside, as before (#2662).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_switch_kept_for_the_chosen_login_takes_the_next_account() {
     for target_login in [true, false] {
         let (_root, state, runtime, agent_id) =
@@ -2675,6 +2694,7 @@ async fn a_switch_kept_for_the_chosen_login_takes_the_next_account() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_tries_each_account_once_when_every_target_fails() {
     let (_root, state, runtime, agent_id) = recovery_pool_fixture(
         &["broken-a", "broken-b"],
@@ -2713,6 +2733,7 @@ async fn recovery_tries_each_account_once_when_every_target_fails() {
 /// stops with that failure's code, tries no other account and sets none
 /// aside, so a later recovery may still use them all.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_launch_failure_every_account_meets_stops_without_setting_accounts_aside() {
     let (_root, state, runtime, agent_id) =
         recovery_pool_fixture(&["conflicted", "working"], &[], |_, _| false).await;
@@ -2751,6 +2772,7 @@ async fn a_launch_failure_every_account_meets_stops_without_setting_accounts_asi
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
     let now = now_ms().unwrap() / 1000;
     let (_root, state, runtime, agent_id) = recovery_pool_fixture(
@@ -2817,6 +2839,7 @@ async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
 /// another model gets it first, though the other account is fresher: the rest
 /// of its week is lost sooner, and work that needs Fable can't use it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
     let now = now_ms().unwrap() / 1000;
     let pool = |state: &mut ServiceState, home: &Path| {
@@ -2954,6 +2977,7 @@ async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_skips_a_login_its_provider_reports_signed_out() {
     let (_root, state, runtime, agent_id) =
         recovery_pool_fixture(&["expired", "working"], &[], |state, home| {
@@ -3767,6 +3791,7 @@ async fn a_pick_taken_in_place_keeps_the_wait_and_the_runtime_that_took_it_goes_
 /// reported reset instead and then resends on the unchanged runtime; a
 /// target that failed after its source stopped still stops recovery.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_switch_with_every_login_set_aside_waits_for_the_reset_instead() {
     let signed_out = |state: &mut ServiceState, home: &Path| {
         state.credential_profiles = Arc::new(
@@ -3932,6 +3957,7 @@ const BOUNDARY_CASES: &[BoundaryCase] = &[
 /// two personal plans, or within a group the policy names. A refused move
 /// leaves the agent on its account, says why, and launches nothing.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
     for case in BOUNDARY_CASES {
         let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
@@ -4100,6 +4126,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
 /// two-personal-plans rules. A refused group move reports `held:
 /// "outside_group"` and `"{C} isn't in a group with {A}."`.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_group_boundary_table_for_limit_and_signed_out() {
     #[derive(Clone, Copy)]
     enum GroupSetup {
@@ -4372,6 +4399,7 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
 /// and what B and D each need; and `agent_spawn_preview::candidate` respects
 /// the group boundary in both directions.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_warns() {
     let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
         "claude",
@@ -4535,6 +4563,7 @@ async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_wa
 /// `agent_spawn_preview::candidate` paths, and moves to `acc-b` once the
 /// accounts can be read again (#4643).
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_attempt() {
     let (root, mut state, runtime, agent_id) = recovery_pool_fixture_on(
         "claude",
@@ -4653,6 +4682,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
             None,
             now,
             false,
+            &dure_app::EffectiveAccountSetV1::Unrestricted,
         )
         .await
         .unwrap_err(),
@@ -4987,6 +5017,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan() {
     let accounts = [
         "work",
@@ -5871,7 +5902,227 @@ async fn occupied_folder_selection_respects_store_limits_groups_wrong_target_and
     );
 }
 
+/// A project's allowed account set (#5136) still bounds occupied-folder
+/// skipping and `allow_own`: a clean folder sharing the blocked folder's
+/// provider account (`own_usable`) that falls outside the project's set must
+/// never be auto-selected or suggested as `details.alternative` (#5218).
+#[cfg(unix)]
 #[tokio::test]
+async fn occupied_folder_never_picks_clean_same_login_folder_outside_project_account_set() {
+    use dure_app::{ProjectAllowedAccountV1, ProjectAllowedAccountsRecordV1};
+    use dure_provider_profile::write_project_accounts;
+
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, _, _) =
+        recovery_pool_fixture(&["work", "outsider", "same", "home"], &[], |state, home| {
+            logins_signed_in(state, home);
+            // `work` and `outsider` share Codex workspace `ws-shared` (so
+            // `outsider` enters `pool.own_usable`), while their distinct
+            // `chatgpt_user_id` values keep `outsider` outside a project set
+            // that allows only `work` (`("ws-shared", "user-1")`).
+            recovery_group_identity::write_codex_account(
+                home,
+                Some("codex-work"),
+                "ws-shared",
+                Some("user-1"),
+                "team",
+            );
+            recovery_group_identity::write_codex_account(
+                home,
+                Some("codex-outsider"),
+                "ws-shared",
+                Some("user-2"),
+                "team",
+            );
+            recovery_group_identity::write_codex_account(
+                home,
+                Some("codex-same"),
+                "ws-shared",
+                Some("user-1"),
+                "team",
+            );
+            recovery_group_identity::write_codex_account(
+                home,
+                Some("codex-home"),
+                "ws-home",
+                Some("user-home"),
+                "plus",
+            );
+            false
+        })
+        .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let home_dir = state.descriptor.database_path.parent().unwrap();
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let login = |id: &str| {
+        policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id)
+            .unwrap()
+            .execution_profile()
+    };
+    let set_policy = async |key: &str, revision, ids: &[&str]| {
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: provider.clone(),
+                    expected_revision: revision,
+                    idempotency_key: key.into(),
+                    enabled: true,
+                    accounts: policy
+                        .accounts
+                        .iter()
+                        .filter(|account| ids.contains(&account.profile.reference_id.as_str()))
+                        .cloned()
+                        .collect(),
+                    continue_after_reset: false,
+                    groups: vec![],
+                    go_on_with: None,
+                    terminals_go_on_with: None,
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    let allowed = |account_id: &str, workspace: &str, user: &str| ProjectAllowedAccountV1 {
+        provider_id: provider.clone(),
+        account_id: account_id.to_owned(),
+        provider_identity: Some(serde_json::to_string(&(workspace, user)).unwrap()),
+    };
+    let write_set = |accounts: Vec<ProjectAllowedAccountV1>| {
+        write_project_accounts(
+            &state.home,
+            &ProjectAllowedAccountsRecordV1 {
+                schema_version: 1,
+                project_id: ProjectIdV1::new("child-result-project").unwrap(),
+                accounts,
+                updated_at_ms: now_ms().unwrap(),
+            },
+        )
+        .unwrap();
+    };
+    let write_usage = |snapshots: Value| {
+        fs::write(
+            home_dir.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion": 1, "snapshots": snapshots}).to_string(),
+        )
+        .unwrap();
+    };
+    let weekly_reading = |id: &str, five_hour: f64, weekly: f64, hours: i64| {
+        json!({
+            "credentialId": id, "capturedAt": now - 60, "attemptedAt": now - 60, "error": null,
+            "rateLimits": [{
+                "limitId": "codex", "usedPercent": five_hour, "resetsAt": now + 600,
+                "usedPercentWeekly": weekly, "weeklyResetsAt": now + hours * 3600
+            }]
+        })
+    };
+    let start_wire = |key: &str, id: &str, choice: &str| {
+        let version = if choice == "automatic" { "v3" } else { "v1" };
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            format!("agent_spawn.account_choice.{version}"),
+        ];
+        wire.body = json!({
+            "schemaVersion": 1, "idempotencyKey": key, "note": "Describe the changes",
+            "providerId": "codex", "place": {"kind": "project", "projectId": "child-result-project"},
+            "worktree": {"kind": "project_root"}, "prepareOnly": true,
+            "executionProfile": login(id), "accountChoice": choice
+        });
+        wire
+    };
+
+    // Occupy `work`'s folder.
+    fs::create_dir_all(home_dir.join("accounts/codex-work/sessions/own")).unwrap();
+
+    // 1. Project allows only `work` (`("ws-shared", "user-1")`). Clean
+    // `outsider` shares `ws-shared` (`own_usable`), but belongs to `user-2`
+    // (outside the project's set). Neither automatic selection nor fixed
+    // refusal may pick or suggest `outsider`.
+    let listed = set_policy("work-and-outsider", policy.revision, &["work", "outsider"]).await;
+    write_set(vec![allowed("work", "ws-shared", "user-1")]);
+    write_usage(json!([weekly_reading("outsider", 10.0, 10.0, 2)]));
+    let auto_refused = dispatch(
+        &state,
+        &start_wire("proj-set-auto-outsider", "work", "automatic"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(auto_refused.code, "credential_overlay_wrong_type");
+    assert_eq!(auto_refused.details, Some(json!({"accountId": "work"})));
+    let fixed_refused = dispatch(
+        &state,
+        &start_wire("proj-set-fixed-outsider", "work", "fixed"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(fixed_refused.code, "credential_overlay_wrong_type");
+    assert_eq!(fixed_refused.details, Some(json!({"accountId": "work"})));
+
+    // 2. Adding `home` to the project's set lets automatic selection skip both
+    // occupied `work` and out-of-set `outsider` (even with a sooner reset) and
+    // start on allowed `home`.
+    let listed = set_policy(
+        "work-outsider-home",
+        listed.revision,
+        &["work", "outsider", "home"],
+    )
+    .await;
+    write_set(vec![
+        allowed("work", "ws-shared", "user-1"),
+        allowed("home", "ws-home", "user-home"),
+    ]);
+    write_usage(json!([
+        weekly_reading("outsider", 10.0, 10.0, 2),
+        weekly_reading("home", 30.0, 20.0, 20)
+    ]));
+    let picked_home = dispatch(
+        &state,
+        &start_wire("proj-set-picks-home", "work", "automatic"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        picked_home["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("home"))
+    );
+
+    // 3. When the project's set excludes `work`'s login altogether (allowing
+    // only `home`), automatic start requesting occupied `work` ignores clean
+    // `same` (same login as `work`, outside the project's set) and starts on
+    // allowed `home`.
+    set_policy("work-same-home", listed.revision, &["work", "same", "home"]).await;
+    write_set(vec![allowed("home", "ws-home", "user-home")]);
+    write_usage(json!([
+        weekly_reading("same", 5.0, 5.0, 1),
+        weekly_reading("home", 30.0, 20.0, 20)
+    ]));
+    let excluded_same = dispatch(
+        &state,
+        &start_wire("proj-set-excludes-same", "work", "automatic"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        excluded_same["receipt"]["plan"]["request"]["executionProfile"],
+        json!(login("home"))
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     let now = now_ms().unwrap() / 1000;
     let (_root, state, runtime, agent) =
@@ -6067,6 +6318,7 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn launch_account_default_requires_a_known_boundary_and_cloud_destination() {
     let now = now_ms().unwrap() / 1000;
     let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |_, home| {
@@ -6164,6 +6416,7 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
 /// that arrives there leaves less room for the next one. A busy one is offered
 /// the same account again.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn one_press_moves_every_agent_of_a_limit_to_the_offered_account() {
     let now = now_ms().unwrap() / 1000;
     for one_busy in [false, true] {
@@ -6359,9 +6612,11 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
     let home = state.descriptor.database_path.parent().unwrap();
     let folder = home.join("checkout");
     fs::create_dir(&folder).unwrap();
+    let folder = dunce::canonicalize(folder).unwrap();
     let trust = |path: &Path| {
         let mut record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        record["projects"] = json!({(folder.to_str().unwrap()):{"hasTrustDialogAccepted":true}});
+        record["projects"] =
+            json!({(crate::fixture_programs::printed(&folder)):{"hasTrustDialogAccepted":true}});
         fs::write(path, record.to_string()).unwrap();
     };
     let request = serde_json::from_value(json!({
@@ -6431,10 +6686,12 @@ async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
     let home = state.descriptor.database_path.parent().unwrap();
     let folder = home.join("checkout");
     fs::create_dir(&folder).unwrap();
+    let folder = dunce::canonicalize(folder).unwrap();
     for id in accounts {
         let path = home.join(format!("accounts/claude-{id}/.claude.json"));
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        record["projects"] = json!({(folder.to_str().unwrap()):{"hasTrustDialogAccepted":true}});
+        record["projects"] =
+            json!({(crate::fixture_programs::printed(&folder)):{"hasTrustDialogAccepted":true}});
         fs::write(path, record.to_string()).unwrap();
     }
     let policy = state
@@ -6470,6 +6727,7 @@ async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
 /// An environment belongs to its login, so Codex takes another account only
 /// where an earlier cloud task of the same project ran with it.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn codex_cloud_takes_another_account_only_where_the_project_ran_before() {
     let now = now_ms().unwrap();
     let (_root, state, _, _) = recovery_pool_fixture(&["fresh", "used-before"], &[], |_, home| {
@@ -6579,6 +6837,7 @@ async fn pending_login_switch(
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
     use agent_runtime_transition_apply::{apply, apply_recovery_locked};
     let (_root, mut state, runtime, agent_id) =
@@ -6758,6 +7017,7 @@ async fn switched(state: &Arc<ServiceState>, agent_id: &AgentIdV1) -> AgentRecov
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
     use dure_app::{AgentGoalStatusV1, AgentGoalStore};
     use futures_util::{SinkExt, StreamExt};
@@ -6855,7 +7115,7 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
             .status,
         AgentGoalStatusV1::Active
     );
-    let replay = || state.agent_conversations.start_recovery_turn(&record);
+    let replay = || state.agent_conversations.start_recovery_turn(&record, None);
     assert_eq!(
         replay().await.unwrap().unwrap().state,
         dure_app::AgentTurnEffectStateV1::Uncertain
@@ -6874,6 +7134,7 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_separate() {
     let (root, state, _, agent) = recovery_pool_fixture(&["work"], &[], |state, home| {
         state.account_usage = crate::account_usage::AccountUsage::new(home, Some(home.to_owned()));
@@ -7087,6 +7348,7 @@ async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
         None,
         now_ms().unwrap(),
         true,
+        &dure_app::EffectiveAccountSetV1::Unrestricted,
     )
     .await
     .unwrap();
@@ -7104,6 +7366,7 @@ async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
         "antigravity",
@@ -7142,6 +7405,7 @@ async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
         None,
         now_ms().unwrap(),
         false,
+        &dure_app::EffectiveAccountSetV1::Unrestricted,
     )
     .await
     .unwrap();

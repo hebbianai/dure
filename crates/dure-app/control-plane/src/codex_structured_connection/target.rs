@@ -88,13 +88,7 @@ pub(crate) async fn probe_target(
                 let Some(result) = message.get("result") else {
                     return Ok(false);
                 };
-                if expected_home.is_some_and(|expected| {
-                    result
-                        .get("codexHome")
-                        .and_then(serde_json::Value::as_str)
-                        .map(Path::new)
-                        != Some(expected)
-                }) {
+                if expected_home.is_some_and(|expected| !runs_in(result, expected)) {
                     return Err(runs_on_another_home().retaining_source());
                 }
                 initialized_seen = true;

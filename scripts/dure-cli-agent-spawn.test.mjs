@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
+import { runPermissions, runUsageProblem } from "../cli/lib/run-usage.mjs";
 import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
 import { accountRefusal } from "../cli/lib/spawn-credential-refusal.mjs";
@@ -699,6 +701,24 @@ describe("agent spawn query contract", () => {
       expect(formatAgentRun(local)).toContain(`Works in your checkout, ${path}. For its own: --worktree.`);
     });
 
+    it("points to terminal approvals for a run without a pane", () => {
+      const value = succeededNativeReceipt();
+      const message = "Oh My Pi shows its questions only in its terminal.";
+      value.plan.request.providerId = "oh-my-pi";
+      for (const state of ["background", "headless"]) {
+        const output = formatAgentRun(applied(value), { presentation: { state } });
+        expect(output).toContain(message);
+        expect(output).toContain("A version before 15.5, or one started by an older Dure, runs commands without asking.");
+      }
+      value.plan.request.permissionMode = "skip_permissions";
+      expect(formatAgentRun(applied(value), { presentation: { state: "background" } })).not.toContain(message);
+      value.plan.request.permissionMode = "default";
+      const presentation = { state: "opened", pane: { spaceId: "s", panelId: "p" } };
+      expect(formatAgentRun(applied(value), { presentation })).not.toContain(message);
+      value.plan.request.providerId = "cline";
+      expect(formatAgentRun(applied(value), { presentation: { state: "background" } })).not.toContain("only in its terminal");
+    });
+
     it("keeps every line in its place, the Session by its short ID and the operation whole for --operation-id", () => {
       const value = succeededNativeReceipt();
       expect([value.operationId, value.plan.agentId, value.plan.launch.sessionId]).toEqual([
@@ -709,12 +729,12 @@ describe("agent spawn query contract", () => {
       expect(formatAgentRun(applied(value), { presentation,
         registration: { state: "failed", error: { code: "client_unreachable" } } }).split("\n")).toEqual([
         `operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded", "agent\tcodex-1",
-        "account\tprovider_default", "session\t01234567", "pane\tspace-1/panel-1",
+        "account\tprovider_default", "permission\tdefault (backend_fallback)", "session\t01234567", "pane\tspace-1/panel-1",
         "registration\tfailed (client_unreachable); inspect with dure runs show 01234567",
       ]);
       // dure spawn's next step takes the whole operation ID and plan token.
       expect(whole).toEqual([`operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded",
-        "agent\tcodex-1", "account\tprovider_default", `session\t${value.plan.launch.sessionId}`]);
+        "agent\tcodex-1", "account\tprovider_default", "permission\tdefault (backend_fallback)", `session\t${value.plan.launch.sessionId}`]);
     });
 
     it("includes --backend and dure runs open when remote background registration fails (#5008)", () => {
@@ -1432,6 +1452,35 @@ describe("agent spawn query contract", () => {
       expect(calls.at(-1).body).not.toHaveProperty("agentNameSupplied");
       expect(calls.at(-1).requiredCapabilities).not.toContain("agent_spawn.agent_name_supplied.v1");
     }
+  });
+
+  it.each(["goose", "cline"])("passes provider rules to an older backend for a %s hand-off after command-line validation", async (provider) => {
+    const { opts } = parseLaunchArgs("run", ["--hand-off", "--provider", provider, prompt]);
+    expect(runUsageProblem(opts, {
+      prompt, positionalPrompt: opts.rest.join(" "), mergePolicies: [], sendDeliveries: [], notifyModes: [],
+    })).toBeNull();
+    const { handOff, permissionOverride } = runPermissions(opts);
+    const intent = { providerId: opts.provider, agentName: `${provider}-1`, permissionOverride };
+    const calls = [];
+    const report = await collectAgentSpawnQuery({
+      action: "preview",
+      projectId: "dure",
+      ...intent,
+      handOff,
+      worktree: worktree(),
+      idempotencyKey: "spawn-request-1",
+      prompt,
+      backend: { profile: profile() },
+      requestBackend: async (_profile, query) => {
+        calls.push(query);
+        return backendResult({ schemaVersion: 1, receipt: receipt(request(intent)) });
+      },
+    });
+    expect(report.complete).toBe(true);
+    expect(calls.map(({ body }) => body.permissionOverride)).toEqual(["require_approvals"]);
+    expect(calls[0].body).not.toHaveProperty("handOff");
+    expect(calls[0].requiredCapabilities).not.toContain("agent_spawn.command_approval.v1");
+    expect(report.receipt.plan.request.permissionMode).toBe("default");
   });
 
   it.each(["codex", "claude"])(
@@ -4730,6 +4779,27 @@ describe("dure run and spawn CLI", () => {
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
 
+  it.each([true, false])("can reuse a live agent after shutdown and keeps the reuse error schema (live %s)", async (live) => {
+    const root = temporaryRoot();
+    const agent = { id: "agent-old", name: "old", projectId: "project-1", provider: "codebuff",
+      sessionId: "managed-old", runtime: "hmux_managed_v1" };
+    const client = await installClientControlFixture(root, live ? { result: { ok: true, agent } }
+      : { error: { code: "agent_reuse_not_found", message: "No live agent" } });
+    try {
+      const result = await runCliAsync(root, ["spawn", "--reuse", "--project", "dure", "--name", "old",
+        "--provider", "codebuff", "--idempotency-key", "reuse-old", "--json", "review"]);
+      expect(client.requests).toMatchObject([{ url: "/agent/reuse", body: { provider: "codebuff", prompt: "review" } }]);
+      expect(result.status).toBe(live ? 0 : 2);
+      const report = JSON.parse(live ? result.stdout : result.stderr.trim().split("\n").at(-1));
+      expect(report.apiVersion).toBe("dure.agent-reuse/v1");
+      if (live) expect(report).toMatchObject({ state: "reused", agent });
+      else expect(report.error.code).toBe("agent_reuse_not_found");
+      expect(existsSync(join(root, "backend"))).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("preserves reuse as a client-only durable successor action", async () => {
     const root = temporaryRoot();
     const client = await installClientControlFixture(root, {
@@ -5059,7 +5129,7 @@ describe("Run preview deadlines", () => {
     const localExchange = async (_endpoint, input, { deadlineMs }) => {
       const { operation, body, requestId } = JSON.parse(input);
       const answer = answers[calls.length];
-      calls.push({ operation, body, deadlineMs });
+      calls.push({ operation, body, deadlineMs, required: JSON.parse(input).expected.requiredCapabilities });
       if (answer === "timeout" || answer >= deadlineMs) {
         vi.advanceTimersByTime(deadlineMs);
         return { kind: "timeout" };
@@ -5087,6 +5157,18 @@ describe("Run preview deadlines", () => {
     expect(profile.deadlineMs).toBe(10_000);
     return { calls, report, warnings };
   }
+
+  it.each(["cline", "oh-my-pi"])("requires the backend approval capability only for an explicit %s choice", async (providerId) => {
+    const permissionOverride = "require_approvals";
+    const refused = await run([], { providerId, permissionOverride });
+    expect(refused.calls).toHaveLength(0);
+    expect(refused.report.error.message).toContain("is older and starts");
+    expect(refused.report.error.message).toContain("leave out --permission-override");
+    expect((await run([], { providerId })).calls.length).toBeGreaterThan(0);
+    const current = await run([], { providerId, permissionOverride, offers: ["agent_spawn.command_approval.v1"] });
+    expect(current.calls[0].body.permissionOverride).toBe(permissionOverride);
+    expect(current.calls[0].required).toContain("agent_spawn.command_approval.v1");
+  });
 
   it("tells a backend that takes it that nobody attends a script's start", async () => {
     const told = async (unattended, offers) => (await run([], { unattended, offers })).calls.map(({ body }) => body.unattended);

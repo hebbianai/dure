@@ -4,7 +4,7 @@
  * command asks before it sends what an older backend would refuse or not
  * understand.
  */
-import { TEAM_CAPABILITY } from "./channel-command.mjs";
+export const TEAM_CAPABILITY = "team.v1";
 
 /** How long asking the backend may take. */
 const STATUS_DEADLINE_MS = 3_000;

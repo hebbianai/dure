@@ -1,4 +1,5 @@
 import {
+	ACTIVE_PROVIDER_IDS,
 	PROVIDER_IDS,
 	PROVIDERS,
 } from "../../../cli/lib/contracts/provider-catalog.mjs";
@@ -8,7 +9,13 @@ import {
 } from "@/lib/workspace/desktop/desktopPlatform";
 import type { InterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 
-export { PROVIDERS, PROVIDER_IDS };
+export { ACTIVE_PROVIDER_IDS, PROVIDERS, PROVIDER_IDS };
+export {
+	isActiveProvider,
+	isShutdownProvider,
+	providerShutdown,
+	scheduledShutdownProvider,
+} from "../../../cli/lib/contracts/provider-catalog.mjs";
 
 /** Providers whose turn end reaches Dure only through the lifecycle plugin
  * that Dure's POSIX launcher installs. On Windows they would never leave
@@ -20,7 +27,7 @@ export function providersForInterfaceMode(
 	mode: InterfaceMode,
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ) {
-	return PROVIDER_IDS.filter(
+	return ACTIVE_PROVIDER_IDS.filter(
 		(id) =>
 			mode === "pro" ||
 			(PROVIDERS[id].basic === true &&

@@ -33,7 +33,6 @@ use crate::claude_sdk_host_client::{
 };
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
-mod turn_settings;
 use dure_provider_profile::transcript::{
     ProviderSessionSettings, read_claude_message_turn_settings,
 };
@@ -1943,6 +1942,3 @@ fn now_ms() -> Result<i64, ClaudeTimelineBridgeError> {
         .map_err(|_| ClaudeTimelineBridgeError::new("clock_invalid"))?;
     i64::try_from(duration.as_millis()).map_err(|_| ClaudeTimelineBridgeError::new("clock_invalid"))
 }
-
-#[cfg(test)]
-mod tests;

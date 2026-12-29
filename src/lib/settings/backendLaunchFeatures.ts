@@ -1,6 +1,10 @@
 import { useCallback, useEffect } from "react";
 import { create } from "zustand";
 import {
+	type ExactResolvedPermission,
+	resolvePlannedPermission,
+} from "../../../cli/lib/contracts/permission-resolution.mjs";
+import {
 	launchFeatureChange,
 	readBackendProviderLaunchDefaults,
 	updateBackendProviderLaunchDefault,
@@ -225,6 +229,16 @@ export interface BackendLaunchFeature {
 	retry(): void;
 }
 
+export function useBackendLaunchDefaults(profileId: string | undefined) {
+	const entry = useEntries((entries) =>
+		profileId ? entries[profileId] : undefined,
+	);
+	useEffect(() => {
+		if (profileId) void read(profileId);
+	}, [profileId]);
+	return entry;
+}
+
 /**
  * One launch feature of `provider` on the backend `profileId` reaches, read
  * when the profile is named and changed there with `set`. Nothing is read
@@ -235,12 +249,7 @@ export function useBackendLaunchFeature(
 	provider: Provider,
 	feature: string,
 ): BackendLaunchFeature {
-	const entry = useEntries((entries) =>
-		profileId ? entries[profileId] : undefined,
-	);
-	useEffect(() => {
-		if (profileId) void read(profileId);
-	}, [profileId]);
+	const entry = useBackendLaunchDefaults(profileId);
 	const set = useCallback(
 		async (enabled: boolean) => {
 			if (profileId) await write(profileId, provider, feature, enabled);
@@ -286,4 +295,55 @@ export function hostLaunchFeatureLine(
 		default:
 			return null;
 	}
+}
+
+/** Where a provider's inherited launch permission stands on another backend. */
+export type BackendLaunchPermissionState =
+	| { readonly status: "reading" }
+	| { readonly status: "unreadable" }
+	| {
+			readonly status: "ready";
+			readonly resolved: ExactResolvedPermission;
+	  };
+
+export function backendLaunchPermissionState(
+	entry: Pick<Entry, "projection" | "failed"> | undefined,
+	provider: Provider,
+): BackendLaunchPermissionState {
+	const projection = entry?.projection;
+	if (!projection) {
+		return entry?.failed ? { status: "unreadable" } : { status: "reading" };
+	}
+	const resolved = resolvePlannedPermission({
+		providerId: provider,
+		permissionOverride: "inherit",
+		defaultsDocument: projection.document,
+	});
+	return resolved ? { status: "ready", resolved } : { status: "unreadable" };
+}
+
+export interface BackendLaunchPermission {
+	readonly state: BackendLaunchPermissionState;
+	retry(): void;
+}
+
+/**
+ * Effective inherited approval mode and origin for `provider` on the remote
+ * backend `profileId` reaches. Shares the per-backend launch-defaults cache
+ * with `useBackendLaunchFeature`; reads nothing without a profile.
+ */
+export function useBackendLaunchPermission(
+	profileId: string | undefined,
+	provider: Provider,
+): BackendLaunchPermission {
+	const entry = useBackendLaunchDefaults(profileId);
+	const retry = useCallback(() => {
+		if (profileId) void read(profileId);
+	}, [profileId]);
+	return {
+		state: profileId
+			? backendLaunchPermissionState(entry, provider)
+			: { status: "reading" },
+		retry,
+	};
 }

@@ -68,6 +68,8 @@ export interface ChatTurnFailureRecovery {
 	 * receipt. */
 	readonly goOnWith?: {
 		readonly provider: Provider;
+		/** The login's name, once another login couldn't take the agent. */
+		readonly account?: string;
 		readonly moving: boolean;
 		readonly run: () => void;
 	};
@@ -454,10 +456,6 @@ export function ChatTurnFailureActions({
 					reason: recovery.moveFailure.reason,
 				})
 			: recovery.moveFailure.reason);
-	// A move Dure couldn't learn of in time is offered again after its
-	// sentence, which says to check where the agent runs first (#2662).
-	const offeredAgain =
-		goOnWith !== undefined && recovery?.moveFailure?.failed === false;
 	const goOnWithActions = goOnWith
 		? [
 				{
@@ -465,8 +463,10 @@ export function ChatTurnFailureActions({
 					label: t(
 						moving
 							? "agents.chat.recovery.goOnWithMoving"
-							: "agents.chat.recovery.goOnWith",
-						{ provider: PROVIDERS[goOnWith.provider].label },
+							: goOnWith.account
+								? "agents.chat.recovery.goOnWithAccount"
+								: "agents.chat.recovery.goOnWith",
+						{ provider: PROVIDERS[goOnWith.provider].label, account: goOnWith.account ?? "" },
 					),
 					run: goOnWith.run,
 					...(!moveFailure && {
@@ -531,11 +531,10 @@ export function ChatTurnFailureActions({
 	});
 	const actions = recovery?.answered
 		? []
-		: offeredAgain
-			? [...goOnWithModelActions, ...failureActions, ...goOnWithActions]
-			: // With no account of its own left with room, the move is the
-				// step that works now.
-				[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
+		: // With no account of its own left with room, the move is the step that
+			// works now. It keeps its place in every state, so that no button
+			// moves under a press.
+			[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
 	// Why no button sends the turn's message again: a sentence, so the
 	// buttons start below it.

@@ -1055,6 +1055,20 @@ describe("durable Run commands", () => {
       return { ...f, run, started, resume };
     }
 
+    it("refuses a shutdown provider by agent name before rehosting", async () => {
+      const f = rebootFixture();
+      f.runtime.receipt.providerId = "codebuff";
+      f.runtime.projectionContext.agent.providerId = "codebuff";
+      f.entry.providerId = "codebuff";
+      const report = await f.resume(true);
+      expect(f.started).toEqual([]);
+      expect(report.ok).toBe(false);
+      expect(formatRunsCommand(report)).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+      const shown = await collectRunsCommand({ ...f, opts: { rest: ["show", f.entry.name] } });
+      expect(formatRunsCommand(shown)).not.toContain("Recover:");
+      expect(formatRunsCommand(shown)).toContain("Codebuff shut down on December 1, 2026. Choose another agent.");
+    });
+
     it("resumes the saved conversation behind the Host-absence fence instead of dialing the dead Host", async () => {
       const f = rebootFixture();
       const report = await f.resume(true);
@@ -5449,6 +5463,43 @@ describe("Closed Agents", () => {
       return f;
     }
 
+    it("checks only backend support for a requested approval restart", async () => {
+      const f = runningFixture({ providerId: "oh-my-pi", permissionMode: "skip_permissions" });
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = "oh-my-pi";
+      const capability = "agent_spawn.command_approval.v1";
+      const options = { confirmRestart: true };
+      expect((await resume(f, "require_approvals", options)).error.message).toContain("is older");
+      expect(transitions(f)).toHaveLength(0);
+      f.backend.profile.expected = { capabilities: [capability] };
+      expect((await resume(f, "require_approvals", options)).ok).toBe(true);
+      expect(operations(f)).not.toContain(capability);
+      expect(transitions(f)).toHaveLength(1);
+    });
+
+    it("previews and removes OpenCode bypass with a provider-rules notice", async () => {
+      const f = runningFixture({ providerId: "opencode", permissionMode: "skip_permissions" });
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = "opencode";
+      const notice = "OpenCode runs commands without asking, unless you changed that in OpenCode.";
+      const preview = await resume(f, "require_approvals");
+      expect(preview).toMatchObject({ ok: true, recovery: { state: "preview" } });
+      expect(formatRunsCommand(preview).split("\n")).toContain(notice);
+      expect(transitions(f)).toEqual([]);
+      const applied = await resume(f, "require_approvals", { confirmRestart: true });
+      expect(applied).toMatchObject({ ok: true, recovery: { state: "completed" } });
+      expect(applied.permissionNotice).toBe(notice);
+      expect(formatRunsCommand(applied).split("\n")).toContain(notice);
+      expect(transitions(f)).toMatchObject([{ body: { targetLaunchSelection: { permissionMode: "default" } } }]);
+    });
+
+    it("refuses an unsupported bypass before restarting Goose", async () => {
+      const f = runningFixture({ providerId: "goose" });
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = "goose";
+      const report = await resume(f, "bypass_approvals", { confirmRestart: true });
+      expect(report.error).toMatchObject({ code: "permission_mode_unsupported",
+        message: "Goose does not support bypass_approvals." });
+      expect(transitions(f)).toEqual([]);
+    });
+
     it("previews, then restarts a running Agent once in that mode with its model and effort", async () => {
       const f = runningFixture();
       const preview = await resume(f, "bypass_approvals");
@@ -7179,6 +7230,19 @@ it("keeps a Chat selection readable even with a future restart state", async () 
   expect(report.continuation).toBeUndefined();
 });
 
+it("shows the current provider's continuation after moving from Codebuff to Codex", async () => {
+  const f = fixture();
+  f.entry.providerId = f.receipt.plan.request.providerId = "codebuff";
+  f.runtime.receipt.providerId = f.runtime.projectionContext.agent.providerId = "codex";
+  f.runtime.pendingNativeRehost = { state: "applying", operationId: "held-1" };
+  const report = await collectRunsCommand(f);
+  expect(report).toMatchObject({ ok: true, run: { providerId: "codebuff" }, runtime: { receipt: { providerId: "codex" } } });
+  expect(report.resumeRefusal).toBeUndefined();
+  expect(report.continuation.finish).toContain("held-1");
+  expect(formatRunsCommand(report)).toContain("Finish: dure hmux rehost finish");
+  expect(formatRunsCommand(report)).not.toContain("Codebuff shut down");
+});
+
 it("finishes on the execution host and only prints Finish for an applying restart", async () => {
   const f = fixture();
   f.backend.profile = { id: "remote-build", transport: { kind: "ssh" } };
@@ -7397,7 +7461,9 @@ describe("one reader for an observed pull request", () => {
   it.each([
     [{ state: "waiting" }, "PR #42 waits for Finch's yes on 7ac412e. Don't merge yet."],
     [{ state: "waiting", previous: "6ae32d9" + "b".repeat(33) }, "Finch's yes was for 6ae32d9. PR #42 now waits for its yes on 7ac412e."],
+    [{ state: "waiting", previous: "6ae32d9" + "b".repeat(33), previousAnsweredBy: "person" }, "The person's yes was for 6ae32d9. PR #42 now waits for Finch's yes on 7ac412e."],
     [{ state: "not-yet", reason: '이전 "결제"\n기록' }, 'Not yet from Finch: 이전 "결제"\n기록'],
+    [{ state: "not-yet", reason: "Keep it.", answeredBy: "person" }, "Not yet from the person: Keep it."],
     [{ state: "yes" }, head],
   ])("shows %j and only lets an approved head through", async (reply, expected) => {
     const { report, text, code, requests, author } = await run(review, reply);

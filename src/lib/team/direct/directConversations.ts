@@ -249,6 +249,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		heard.clear();
 		const personal = createPersonalTeamClient(facts, calls, {
 			known: agents,
+			knownFromRecent: true,
 			personName: options.personName,
 			kept: options.kept(profile),
 			paceMs: PACE_MS,

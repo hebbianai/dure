@@ -34,7 +34,7 @@ import {
 import {
   missingProviderInstallCommands,
   type ProviderInstallCommand,
-  offeredProviderInstallCommand,
+  providerInstallCommand,
 } from "@/lib/agents/providerInstallCommand";
 import { providerInstallBeside } from "@/lib/agents/providerInstallPane";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
@@ -174,7 +174,11 @@ const CAPABILITY_GROUPS: ReadonlyArray<{
 ];
 
 function CapabilityList({ provider }: { provider: Provider }) {
-  const rows = providerCapabilities(provider);
+  const rows = providerCapabilities(provider).map((row) =>
+    row.key === "skipPermissions" && row.supported
+      ? { ...row, detail: t("agents.chat.permissionSkip") }
+      : row,
+  );
   const supported = rows.filter((row) => row.supported);
   const missing = rows.length - supported.length;
   // The count says what it counts: all of them, or how many are not there —
@@ -421,7 +425,7 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
     );
     const rawFiles = RAW_FILES[provider];
     const installCommand =
-      display.key === "missing" ? offeredProviderInstallCommand(provider) : undefined;
+      display.key === "missing" ? providerInstallCommand(provider) : undefined;
     return (
       <Disclosure label={t("common.details")} data-provider-details={provider} open={expanded === provider}
         onOpenChange={open => {

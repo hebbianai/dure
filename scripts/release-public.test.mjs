@@ -165,6 +165,8 @@ test("recovers only missing original assets, retains the failed run, and permits
 
 test.each([
   { jobConclusions: { draft: "failure", build: "failure" } },
+  { jobConclusions: { draft: "failure", "macos-hmux": "failure" } },
+  { jobConclusions: { draft: "failure", "macos-backend": "failure" } },
   { jobConclusions: { draft: "skipped" } },
   { actualVerification: "skipped" },
   { permissions: { "release-admin": "write" } },
@@ -178,6 +180,15 @@ test.each([
   const before = writes(value).length;
   expect(value.run(script, "recover-draft", "v0.2.29").status).toBe(1);
   expect(writes(value)).toHaveLength(before);
+});
+
+test("verification and publication still accept earlier releases that built macOS in one job", () => {
+  const value = fixture();
+  value.change({ parallelMacos: false });
+  success(stage(value));
+  success(value.run(script, "verify", "v0.2.29"));
+  success(value.run(script, "publish", "v0.2.29"));
+  expect(value.state().release.draft).toBe(false);
 });
 
 test("recovery requires clean tracked tooling and rejects a changed recovery receipt", () => {
@@ -1113,8 +1124,10 @@ describe("a Beta builds main's newest commit its checks reached, not one with a 
   });
 
   test.each([
-    ["a workflow", { changing: ".github/workflows/release.yml" }, false],
+    ["a release workflow", { changing: ".github/workflows/release.yml" }, false],
+    ["an unrelated workflow", { changing: ".github/workflows/full-verification-of-main.yml" }, true],
     ["a script's test", { changing: "scripts/build-latest-json.test.mjs" }, true],
+    ["an unrelated QA script", { changing: "scripts/qa/lib/ui-capture-plan.mjs" }, true],
     ["the app", { changing: "src/lib/changed.ts" }, true],
     ["package.json's version alone", { edit: (repo) => editManifest(repo, (manifest) => ({ ...manifest, version: "0.2.29" })) }, true],
     ["package.json beyond its version", { edit: (repo) => editManifest(repo, (manifest) => ({ ...manifest, private: !manifest.private })) }, false],

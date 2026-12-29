@@ -9,7 +9,7 @@ use super::{
     PathOwner, SecurityInfo, StorageError, administrators_sid, current_sids, owner_of,
     well_known_sid,
 };
-use crate::windows_security::OwnedSid;
+use crate::windows_security::{OwnedSid, PrivateSecurityDescriptor, WindowsSecurityError};
 use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io;
@@ -18,10 +18,13 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_ALL, GENERIC_READ, GENERIC_WRITE};
-use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
+use windows_sys::Win32::Security::Authorization::{
+    SE_FILE_OBJECT, SetNamedSecurityInfoW, SetSecurityInfo,
+};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce, INHERIT_ONLY_ACE,
-    OWNER_SECURITY_INFORMATION, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    GetSecurityDescriptorDacl, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA, FILE_BASIC_INFO, FILE_DELETE_CHILD,
@@ -62,9 +65,15 @@ pub struct EntryFacts {
     pub links: u32,
     pub owner: PathOwner,
     pub access: EntryAccess,
+    /// Whether it takes nothing from the list of the folder it is in, now or
+    /// when that list changes.
+    pub own_list: bool,
     /// Whether anyone may change it, or who may, besides those of
     /// [`EntryAccess::OwnerOnly`] and Windows' own installer.
     pub others_may_write: bool,
+    /// [`Self::others_may_write`], or what is in it by a rule of its own that is
+    /// only for that. Windows' stand-ins for whoever makes an entry don't count.
+    pub others_may_write_inside: bool,
     /// Whether anyone else may read or change it, or what is made in it later.
     /// Of a folder a person chose: rights that do neither, and Windows' stand-ins
     /// for whoever owns or makes an entry, don't count.
@@ -123,6 +132,108 @@ pub fn own_entry(path: &Path, file: &File) -> Result<(), StorageError> {
     }
     let source = io::Error::from_raw_os_error(i32::try_from(result).unwrap_or(i32::MAX));
     Err(StorageError::io("own an entry", path, source))
+}
+
+/// [`open_entry`], also with the right to change who may open it through
+/// [`close_entry`].
+pub fn open_entry_to_close(path: &Path) -> Result<File, StorageError> {
+    let handle = super::open_path_handle(
+        path,
+        FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        "open an entry to close it",
+    )?;
+    // SAFETY: ownership of this valid handle moves from OwnedHandle to File.
+    Ok(unsafe { File::from_raw_handle(handle.into_raw()) })
+}
+
+/// Lets only this account and the system open what `file`, from
+/// [`open_entry_to_close`], has open at `path`, whatever the folder it is in
+/// says. What is in a folder takes the same over from it, and keeps entries of
+/// its own.
+pub fn close_entry(path: &Path, file: &File) -> Result<(), StorageError> {
+    let refused = |error: WindowsSecurityError| {
+        StorageError::io("make a private access list", path, error.into_io())
+    };
+    let folder = file
+        .metadata()
+        .map_err(|error| StorageError::io("inspect an open entry", path, error))?
+        .is_dir();
+    let private = if folder {
+        PrivateSecurityDescriptor::for_directories()
+    } else {
+        PrivateSecurityDescriptor::new()
+    }
+    .map_err(refused)?;
+    let (mut present, mut defaulted) = (0, 0);
+    let mut list = null_mut();
+    // SAFETY: the descriptor is live, and the three values are writable.
+    if unsafe {
+        GetSecurityDescriptorDacl(
+            private.as_ptr(),
+            &raw mut present,
+            &raw mut list,
+            &raw mut defaulted,
+        )
+    } == 0
+        || present == 0
+        || list.is_null()
+    {
+        return Err(last_error("read a private access list", path));
+    }
+    let what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    let result = if folder {
+        // Windows hands a new list down to what is inside only by path.
+        let encoded = super::wide_path(path)?;
+        let hand_down = || {
+            // SAFETY: the path is NUL-terminated and lives as long as the
+            // call, and so does the list, a part of the descriptor.
+            unsafe {
+                SetNamedSecurityInfoW(
+                    encoded.as_ptr(),
+                    SE_FILE_OBJECT,
+                    what,
+                    null_mut(),
+                    null_mut(),
+                    list,
+                    null_mut(),
+                )
+            }
+        };
+        // It changes the folder itself last. What somebody makes inside
+        // meanwhile takes the old list over, which the second time ends.
+        match hand_down() {
+            ERROR_SUCCESS => hand_down(),
+            refused => refused,
+        }
+    } else {
+        // SAFETY: the handle is live and was opened to change its list, which
+        // outlives the call as part of the descriptor.
+        unsafe {
+            SetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                what,
+                null_mut(),
+                null_mut(),
+                list,
+                null_mut(),
+            )
+        }
+    };
+    if result != ERROR_SUCCESS {
+        let source = io::Error::from_raw_os_error(i32::try_from(result).unwrap_or(i32::MAX));
+        return Err(StorageError::io("close an entry", path, source));
+    }
+    let now = entry_facts(path, file)?;
+    if now.own_list && now.access == EntryAccess::OwnerOnly {
+        return Ok(());
+    }
+    Err(StorageError::io(
+        "close an entry",
+        path,
+        io::Error::other("another entry took its place"),
+    ))
 }
 
 /// The path the system has for an open file or folder, with every link on the
@@ -190,7 +301,9 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
         } else {
             EntryAccess::Others
         },
+        own_list: security.has_its_own_list(path)?,
         others_may_write: !access_lists || named.others_may_write,
+        others_may_write_inside: !access_lists || named.others_may_write_inside,
         others_may_open: !access_lists || named.others_may_open,
         changed: changed(path, handle)?,
     })
@@ -263,6 +376,7 @@ struct Named {
     /// None but [`EntryAccess::OwnerOnly`]'s.
     only_this_account: bool,
     others_may_write: bool,
+    others_may_write_inside: bool,
     others_may_open: bool,
 }
 
@@ -270,6 +384,7 @@ impl Named {
     const ANYONE: Self = Self {
         only_this_account: false,
         others_may_write: true,
+        others_may_write_inside: true,
         others_may_open: true,
     };
 }
@@ -303,6 +418,7 @@ fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
     let mut named = Named {
         only_this_account: true,
         others_may_write: false,
+        others_may_write_inside: false,
         others_may_open: false,
     };
     // SAFETY: the list is non-null and belongs to the live descriptor.
@@ -337,7 +453,9 @@ fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
         // One that is only for what is made inside a folder says nothing about
         // the folder itself.
         let applies = u32::from(header.AceFlags) & INHERIT_ONLY_ACE == 0;
-        named.others_may_write |= applies && entry.Mask & WRITES != 0 && !is(&installer);
+        let writes = entry.Mask & WRITES != 0 && !is(&installer);
+        named.others_may_write |= applies && writes;
+        named.others_may_write_inside |= writes && (applies || !is(&creator) && !is(&owner));
         named.others_may_open |= entry.Mask & (WRITES | READS) != 0 && !is(&creator) && !is(&owner);
     }
     Ok(named)

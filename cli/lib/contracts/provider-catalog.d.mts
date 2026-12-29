@@ -46,6 +46,8 @@ export type TerminalEnvironment = Partial<
 >;
 
 export interface ProviderSpec {
+  /** ISO calendar date. Retains the provider for history only. */
+  shutdownDate?: string;
   label: string;
   /** The `app` token this provider's program names itself with in its own
    *  status reports (OSC 7501), so such a report reads by the provider's
@@ -89,8 +91,6 @@ export interface ProviderSpec {
     | "copy_and_flag"
     | "native_fork"
     | "native_fork_generated";
-  /** 권한 확인/승인 건너뛰기 플래그 (에이전트 설정에서 켤 때 붙음) */
-  skipPermFlag?: string;
   /** 계정 로그인 명령 (없으면 cmd를 그냥 실행 — claude처럼 실행 시 로그인하는 CLI) */
   loginCmd?: string;
   /** Interactive sign-in on this computer when the installed Dure CLI supports it. */
@@ -161,8 +161,17 @@ export interface ProviderSpec {
   /** The provider's Chat starts a conversation of its own for an agent that
    * goes on from another provider's Chat as the same agent (#2857). */
   takesMovedChat?: boolean;
+  /** The same of a terminal, whose agent goes on in the provider's own. */
+  takesMovedTerminal?: boolean;
   short?: string;
 }
 
 export const PROVIDERS: Record<Provider, ProviderSpec>;
 export const PROVIDER_IDS: Provider[];
+export function isActiveProvider(id: string): id is Provider;
+export function isShutdownProvider(id: unknown): boolean;
+export function activeProviderIds(catalog?: typeof PROVIDERS): Provider[];
+export const ACTIVE_PROVIDER_IDS: Provider[];
+export function providerShutdown(id: string | undefined, language?: string): { provider: string; date: string } | undefined;
+export function shutdownRefusal(id: string | undefined): { code: "provider_service_ended"; message: string } | undefined;
+export function scheduledShutdownProvider(code?: string): string | undefined;

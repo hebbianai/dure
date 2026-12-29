@@ -34,6 +34,23 @@ describe("dure run --when-room", () => {
     expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/explicit --provider with --when-room/);
   });
 
+  it.each(["cline", "oh-my-pi"])("only queues an explicit %s approval choice on a capable backend", async (providerId) => {
+    const capability = "agent_spawn.command_approval.v1";
+    const requestBackend = vi.fn(async () => ({ result: { item: { queueId: "queued" } } }));
+    const start = (offered, permissionOverride) => enqueueAgentRun({
+      projectPath: "/repo", providerId, prompt: "Check", idempotencyKey: "start-choice",
+      permissionOverride, backend: queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, ...offered]), requestBackend,
+    });
+    const refused = await start([], "require_approvals");
+    expect(refused.error.message).toContain("leave out --permission-override");
+    expect(requestBackend).not.toHaveBeenCalled();
+    await start([]);
+    await start([capability], "require_approvals");
+    expect(requestBackend.mock.calls[0][1].requiredCapabilities).not.toContain(capability);
+    expect(requestBackend.mock.calls[1][1].requiredCapabilities).toContain(capability);
+    expect(requestBackend.mock.calls[1][1].body.start.permissionOverride).toBe("require_approvals");
+  });
+
   it("enqueues a start and formats lowercase text after the colon", async () => {
     const requestBackend = vi.fn(async (_profile, envelope) => {
       expect(envelope.operation).toBe("agent_spawn.queue.enqueue");

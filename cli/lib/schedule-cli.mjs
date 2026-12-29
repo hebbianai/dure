@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
+import { shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./command-help.mjs";
 import { classifyMessageArgs, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
+import { permissionRefusal } from "./permission-override.mjs";
 import { fixedByCreate, oneSchedule, scheduleSetProblem, scheduleUsageProblem } from "./schedule-usage.mjs";
 
 const EDIT_OPTIONS = {
@@ -72,6 +74,10 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     return;
   }
   if (!hasCommand(SCHEDULE_COMMANDS, sub)) fail(unknownCommand(SCHEDULE_COMMANDS, sub));
+  if (opts.permissionOverride !== undefined) {
+    const refusal = (sub === "create" || sub === "put") && opts.provider && permissionRefusal(opts.provider, opts.permissionOverride);
+    fail(refusal?.message ?? "dure schedule does not take --permission-override.", 2);
+  }
   if (sub === "prune") {
     await runSchedulePrune(opts, { backendProfileQueryContext, fail, loadServer });
     return;
@@ -124,8 +130,11 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     options: Object.keys(CREATE_OPTIONS) });
   if (problem) fail(`${problem}\n${subcommandUsage(sub)}`);
 
-  if (action !== "inspect") announceRetryKey(idempotencyKey, opts);
   const { collectScheduleCommand, errorReport } = await import("./schedule-client.mjs");
+  const providerId = action === "put" && !sendsToAgent ? opts.provider || "claude" : undefined;
+  const ended = expectedRevision === 0 && shutdownRefusal(providerId);
+  if (ended) return writeScheduleReport(errorReport(action, ended.code, Date.now(), 0, ended), opts);
+  if (action !== "inspect") announceRetryKey(idempotencyKey, opts);
   const { wholeProjectId } = await import("./project-selector.mjs");
   const backend = await backendProfileQueryContext(opts);
   // A project as people type it (project-selector.mjs); the schedule names its whole ID.
@@ -157,7 +166,7 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
       action === "put" && !sendsToAgent && !opts.projectSpecified
         ? backendProjectPathSelector(opts, backend, true)
         : undefined,
-    providerId: action === "put" && !sendsToAgent ? opts.provider || "claude" : undefined,
+    providerId,
     model: action === "put" ? opts.model : undefined,
     effort: action === "put" ? opts.effort : undefined,
     prompt: action === "put" ? prompt : undefined,

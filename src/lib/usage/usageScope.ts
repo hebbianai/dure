@@ -2,12 +2,13 @@
 // 컴포넌트가 아니라 여기에 두는 이유는 "무엇을 집계하는가"가 렌더링과 무관한
 // 순수 규칙이기 때문이다 — PTY/Tauri 없이 검증할 수 있어야 한다.
 
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 /** 로컬 로그 스캔이 실제로 구현된 공급자.
  *
  *  Rust `usage_stats`(src-tauri/src/usage.rs)가 읽는 것은 `~/.claude/projects`와
  *  Codex 로그 둘뿐이다. 디자인의 빈 상태에는 OpenCode 버튼도 있지만 스캔하는
  *  코드가 없으므로 여기에 넣지 않는다 — 넣으면 영원히 0인 카드가 생긴다. */
-export const SCANNABLE_PROVIDERS = ["claude", "codex"] as const;
+export const SCANNABLE_PROVIDERS = (["claude", "codex"] as const).filter(isActiveProvider);
 
 export type ScannableProvider = (typeof SCANNABLE_PROVIDERS)[number];
 

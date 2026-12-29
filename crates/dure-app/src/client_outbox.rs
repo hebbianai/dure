@@ -52,7 +52,7 @@ pub const CLIENT_OUTBOX_ENTRY_TTL_MS_V1: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const CLIENT_OUTBOX_LINK_TTL_MS_V1: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The most entries, and bytes of entries, one read returns. 192 KiB leaves
 /// 64 KiB of the CLI's 256 KiB response bound for the envelope, whose
-/// capability list alone may take 34 KiB.
+/// capability list alone may take 46 KiB at the 352-name advertised limit.
 pub const CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1: usize = 16;
 pub const CLIENT_OUTBOX_MAX_PAGE_BYTES_V1: usize = 192 * 1024;
 /// The most linked computers `client_outbox.clients` lists, most recent

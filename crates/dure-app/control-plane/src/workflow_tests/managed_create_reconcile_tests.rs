@@ -26,7 +26,7 @@ fn launch_request(root: &std::path::Path) -> WorkflowSessionLaunchRequestV1 {
         provider_id: ProviderIdV1::new("codex").unwrap(),
         provider_conversation_ref: Some("conversation-1".into()),
         permission_mode: ProviderPermissionModeV1::Default,
-        provider_executable: "/bin/true".into(),
+        provider_executable: crate::fixture_programs::absolute("/bin/true"),
         provider_arguments: Vec::new(),
         provider_resume: None,
         initial_prompt: None,

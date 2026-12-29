@@ -4,6 +4,8 @@
 //! resulting argv. Keeping the reviewed provider spellings here prevents
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
+use std::sync::LazyLock;
+
 pub mod claude_permission_mode;
 pub mod cli_channel;
 mod codex_account;
@@ -16,10 +18,13 @@ pub mod managed_environment;
 mod managed_input;
 pub mod program_files;
 mod recorded_resume;
+mod shutdown;
+pub use shutdown::provider_shutdown_message;
 
 pub use managed_input::ManagedInput;
 pub use recorded_resume::{
     native_provider_resume_command_selection, native_provider_resume_command_with_selection,
+    resume_with_recorded_approvals,
 };
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
@@ -32,8 +37,9 @@ pub use launch_features::{
 use dure_app::{
     AgentProviderLaunchPlanV1, AgentProviderPreflightPlanV1, AgentProviderPromptTargetV1,
     AgentProviderSessionLaunchPlanV1, AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1,
-    ExtensionFailureCodeV1, ProviderIdV1, ProviderPermissionModeV1, ProviderRuntimeIntegrationV1,
-    agent_provider_launch_prompt_is_valid, managed_hook_integration_required_v1,
+    ExtensionFailureCodeV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
+    ProviderPermissionModeV1, ProviderRuntimeIntegrationV1, agent_provider_launch_prompt_is_valid,
+    managed_hook_integration_required_v1,
 };
 
 const CODEX_MANAGED_STARTUP_CONFIG: &str = "check_for_update_on_startup=false";
@@ -226,12 +232,44 @@ impl PromptDelivery {
     }
 }
 
+/// Whether a normal start asks before running a shell command, with the
+/// provider's own settings unchanged. This is independent of skip support.
+#[derive(Clone, Copy)]
+enum CommandApproval {
+    Asks,
+    DoesNotAsk,
+    Unknown,
+}
+
+impl CommandApproval {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Asks => "asks",
+            Self::DoesNotAsk => "does_not_ask",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// The app can build these commands itself. They have no Host launcher or phone offer.
+pub fn app_only_permissions()
+-> impl Iterator<Item = (&'static str, &'static str, Option<&'static str>)> {
+    [
+        ("charm", CommandApproval::Asks, Some("--yolo")),
+        ("kiro", CommandApproval::Unknown, Some("--trust-all-tools")),
+        ("rovo-dev", CommandApproval::Unknown, None),
+    ]
+    .into_iter()
+    .map(|(id, approval, flag)| (id, approval.as_str(), flag))
+}
+
 #[derive(Clone, Copy)]
 struct NativeProviderAdapter {
     provider_id: &'static str,
     executable: &'static str,
     startup_arguments: &'static [&'static str],
     prompt_delivery: PromptDelivery,
+    command_approval: CommandApproval,
     /// What a launch in the Default mode passes so the provider asks before
     /// it acts, where its own default approves on its own.
     default_arguments: &'static [&'static str],
@@ -254,6 +292,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "claude",
         executable: "claude",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         // A launch prompt on the command line is readable by anyone who can
         // list processes, and `pkill -f` style cleanups that match its text
@@ -276,6 +315,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "codex",
         executable: "codex",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
@@ -297,6 +337,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "kimi",
         executable: "kimi",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::ProviderEvent,
         default_arguments: &[],
@@ -313,6 +354,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "gemini",
         executable: "gemini",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         // The Host types a resumed start's prompt: 0.74.1 can submit one from
         // its arguments before it has loaded the history.
@@ -331,6 +373,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "cursor",
         executable: "cursor-agent",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &["agent"],
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
@@ -347,6 +390,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "copilot",
         executable: "copilot",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--interactive")),
         default_arguments: &[],
@@ -363,6 +407,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "opencode",
         executable: "opencode",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt")),
         default_arguments: &[],
@@ -379,6 +424,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "grok",
         executable: "grok",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
@@ -395,6 +441,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "pi",
         executable: "pi",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedWithoutHook,
         default_arguments: &[],
@@ -411,6 +458,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "amp",
         executable: "amp",
+        // Amp's built-in rules allow some commands (such as "touch *") and
+        // may ask for others.
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Stdin,
         default_arguments: &[],
@@ -427,6 +477,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "droid",
         executable: "droid",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
         default_arguments: &[],
@@ -443,6 +494,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "auggie",
         executable: "auggie",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         // Auggie 1.x stops parsing options and @files at --, but still
         // dispatches a leading slash as a command when it takes the prompt.
@@ -462,6 +514,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "qwen-code",
         executable: "qwen",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::NamedWithoutHook(LaunchFlag::Always(
             "--prompt-interactive",
@@ -481,13 +534,14 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "cline",
         executable: "cline",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &["--tui"],
         // Cline 3.0.77 clears its positional prompt when --id selects a chat.
         prompt_delivery: PromptDelivery::FreshFramedPositional,
-        default_arguments: &[],
+        default_arguments: &["--auto-approve=false"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--auto-approve=true"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--id"]),
@@ -498,12 +552,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "continue",
         executable: "cn",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--auto"),
         // cn --model adds a Hub package. It does not select the active model.
         model_argument: None,
         effort_argument: None,
@@ -513,30 +568,15 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         launch_features: &[],
     },
     NativeProviderAdapter {
-        provider_id: "codebuff",
-        executable: "codebuff",
-        startup_arguments: &[],
-        prompt_delivery: PromptDelivery::FramedPositional,
-        default_arguments: &[],
-        auto_edit_arguments: None,
-        plan_arguments: None,
-        skip_permissions_argument: None,
-        model_argument: None,
-        effort_argument: None,
-        resume: ResumeArgument::Adjacent(&["--continue"]),
-        exact_identity: ExactIdentity::Any,
-        accepts_input_while_working: false,
-        launch_features: &[],
-    },
-    NativeProviderAdapter {
         provider_id: "kilocode",
         executable: "kilo",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt")),
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--dangerously-skip-permissions"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--session"]),
@@ -547,6 +587,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "mistral-vibe",
         executable: "vibe",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
@@ -563,6 +604,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "antigravity",
         executable: "agy",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
         // agy 1.5.30 starts in Auto mode, which approves edits and the commands it
@@ -582,6 +624,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "openclaude",
         executable: "openclaude",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::StdinOrFramedPositional,
         default_arguments: &[],
@@ -598,12 +641,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "oh-my-pi",
         executable: "omp",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::PositionalWithHelpSwitches,
-        default_arguments: &[],
+        default_arguments: &["--approval-mode=always-ask"],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--approval-mode=yolo"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
@@ -616,6 +660,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "command-code",
         executable: "cmd",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FreshFramedPositional,
         default_arguments: &[],
@@ -632,6 +677,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "goose",
         executable: "goose",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &["session"],
         prompt_delivery: PromptDelivery::InstructionsOrText,
         default_arguments: &[],
@@ -648,12 +694,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "hermes",
         executable: "hermes",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &["chat", "--tui"],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("-q")),
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--yolo"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
@@ -689,8 +736,98 @@ impl<'a> NativeProviderConversationReference<'a> {
     }
 }
 
+static ACTIVE_ADAPTERS: LazyLock<Vec<&NativeProviderAdapter>> = LazyLock::new(|| {
+    ADAPTERS
+        .iter()
+        .filter(|adapter| provider_shutdown_message(adapter.provider_id).is_none())
+        .collect()
+});
+
 pub fn reviewed_native_provider_ids() -> impl ExactSizeIterator<Item = &'static str> {
-    ADAPTERS.iter().map(|adapter| adapter.provider_id)
+    ACTIVE_ADAPTERS.iter().map(|adapter| adapter.provider_id)
+}
+
+/// The wire spelling shared by New on the phone and the generated clients.
+pub fn native_provider_command_approval(provider: &ProviderIdV1) -> &'static str {
+    adapter(provider)
+        .map_or(CommandApproval::Unknown, |entry| entry.command_approval)
+        .as_str()
+}
+
+/// Older hosts started these agents without an explicit approval posture.
+/// Both modes now set the same option, including on a recorded restart.
+fn approval_switches(entry: &NativeProviderAdapter) -> Option<(&'static str, &'static str)> {
+    let ([default], Some(skip), None) = (
+        entry.default_arguments,
+        entry.skip_permissions_argument,
+        entry.auto_edit_arguments,
+    ) else {
+        return None;
+    };
+    (default.split_once('=')?.0 == skip.split_once('=')?.0).then_some((*default, skip))
+}
+
+pub fn requires_command_approval_capability(provider: &ProviderIdV1) -> bool {
+    adapter(provider).and_then(approval_switches).is_some()
+}
+
+/// Only a request to ask needs a version check. Older Oh My Pi releases
+/// silently ignore the switch, which is fine for an explicit bypass.
+pub fn terminal_approval_argument(provider: &str) -> Option<&'static str> {
+    if provider != "oh-my-pi" {
+        return None;
+    }
+    approval_switches(adapter(&ProviderIdV1::new(provider).ok()?)?).map(|(ask, _)| ask)
+}
+
+pub fn terminal_approval_option(provider: &str) -> Option<&'static str> {
+    Some(terminal_approval_argument(provider)?.split_once('=')?.0)
+}
+
+/// Match the complete output of `omp --version`, as in the Unix launch prefix.
+pub fn oh_my_pi_supports_approvals(output: &str) -> Option<bool> {
+    let mut parts = output.trim().strip_prefix("omp/")?.split('.');
+    let mut numbers = [0_u32; 3];
+    for n in &mut numbers {
+        let part = parts
+            .next()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))?;
+        *n = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers >= [15, 5, 0])
+}
+
+/// The modes each provider's accepted plans support.
+pub fn native_provider_permission_modes(
+    provider: &ProviderIdV1,
+) -> impl Iterator<Item = ProviderPermissionModeV1> {
+    [
+        ProviderPermissionModeV1::Default,
+        ProviderPermissionModeV1::AutoEdit,
+        ProviderPermissionModeV1::Plan,
+        ProviderPermissionModeV1::SkipPermissions,
+    ]
+    .into_iter()
+    .filter(|mode| {
+        native_provider_launch_plan(
+            provider,
+            mode,
+            None,
+            None,
+            NativeProviderConversationReference::Fresh,
+        )
+        .is_ok_and(|plan| plan.is_some())
+    })
+}
+
+/// Plan is a pane selection and has no Run override.
+pub fn native_provider_launch_overrides(
+    provider: &ProviderIdV1,
+) -> Vec<ProviderLaunchPermissionOverrideV1> {
+    native_provider_permission_modes(provider)
+        .filter(|mode| *mode != ProviderPermissionModeV1::Plan)
+        .map(|mode| ProviderLaunchPermissionOverrideV1::from_concrete(&mode))
+        .collect()
 }
 
 pub fn native_provider_preflight_plan(
@@ -901,6 +1038,9 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     conversation: NativeProviderConversationReference<'_>,
     initial_prompt: Option<&str>,
 ) -> Result<Option<AgentProviderLaunchPlanV1>, ExtensionFailureCodeV1> {
+    if provider_shutdown_message(provider_id.as_str()).is_some() {
+        return Err(failure("provider_service_ended"));
+    }
     let Some(adapter) = adapter(provider_id) else {
         return Ok(None);
     };
@@ -1192,8 +1332,9 @@ fn exact_ulid_identity(value: &str) -> bool {
 }
 
 fn adapter(provider_id: &ProviderIdV1) -> Option<&'static NativeProviderAdapter> {
-    ADAPTERS
+    ACTIVE_ADAPTERS
         .iter()
+        .copied()
         .find(|adapter| adapter.provider_id == provider_id.as_str())
 }
 
@@ -1526,6 +1667,63 @@ mod tests {
     }
 
     #[test]
+    fn app_only_permissions_do_not_register_native_launchers() {
+        for id in ["charm", "kiro", "rovo-dev"] {
+            assert!(
+                native_provider_launch_plan(
+                    &provider(id),
+                    &ProviderPermissionModeV1::SkipPermissions,
+                    None,
+                    None,
+                    NativeProviderConversationReference::Fresh,
+                )
+                .unwrap()
+                .is_none(),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn measured_skip_flags_apply_to_fresh_and_supported_resumed_sessions() {
+        for (id, flag, resume) in [
+            ("continue", "--auto", None),
+            ("hermes", "--yolo", Some("--resume")),
+            (
+                "kilocode",
+                "--dangerously-skip-permissions",
+                Some("--session"),
+            ),
+        ] {
+            let plan = native_provider_session_launch_plan(
+                &provider(id),
+                &ProviderPermissionModeV1::SkipPermissions,
+                None,
+                None,
+                NativeProviderConversationReference::Fresh,
+                "conversation",
+            )
+            .unwrap()
+            .unwrap();
+            let mut expected = if id == "hermes" {
+                vec!["chat", "--tui"]
+            } else {
+                vec![]
+            };
+            expected.push(flag);
+            assert_eq!(plan.launch.arguments, expected, "{id}");
+            assert_eq!(
+                plan.resume_arguments,
+                resume.map(|key| {
+                    expected.extend([key, "conversation"]);
+                    expected.into_iter().map(str::to_owned).collect()
+                }),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn plan_mode_launches_only_where_the_adapter_declares_it() {
         let claude = native_provider_permission_arguments(
             &provider("claude"),
@@ -1674,7 +1872,11 @@ mod tests {
 
     #[test]
     fn every_reviewed_provider_has_one_preflight_plan() {
-        assert_eq!(reviewed_native_provider_ids().len(), 24);
+        let ended = ADAPTERS
+            .iter()
+            .filter(|row| provider_shutdown_message(row.provider_id).is_some())
+            .count();
+        assert_eq!(reviewed_native_provider_ids().len(), ADAPTERS.len() - ended);
         for provider_id in reviewed_native_provider_ids() {
             assert!(native_provider_preflight_plan(&provider(provider_id)).is_some());
         }

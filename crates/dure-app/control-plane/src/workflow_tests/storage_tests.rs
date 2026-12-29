@@ -184,7 +184,7 @@ async fn reclaiming_a_worktree_takes_back_only_the_trust_dure_added() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     let folder = crate::workspace_git::tests::repository().await;
-    let repository = folder.path().canonicalize().unwrap();
+    let repository = dunce::canonicalize(folder.path()).unwrap();
     register_project(
         &state.projects_catalog_path,
         "app".into(),
@@ -432,6 +432,7 @@ fn alpha_remove_body(measured_at: i64, expected: u64) -> Value {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "old conversations can't be removed yet (#1954)")]
 async fn conversation_storage_remove_deletes_only_old_unprotected_project_files_and_updates_snapshot()
  {
     let fx = ConversationStorageFixture::new(true, None).await;
@@ -535,6 +536,7 @@ async fn conversation_storage_remove_deletes_only_old_unprotected_project_files_
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "old conversations can't be removed yet (#1954)")]
 async fn conversation_storage_remove_binds_measurement_time_count_providers_and_rejects_stopped_early()
  {
     let fx = ConversationStorageFixture::new(true, None).await;
@@ -613,6 +615,7 @@ async fn conversation_storage_remove_binds_measurement_time_count_providers_and_
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "old conversations can't be removed yet (#1954)")]
 async fn conversation_storage_remove_rereads_protection_between_batches_and_keeps_resumed_agent() {
     let fx = ConversationStorageFixture::new(true, Some(1)).await;
     let (first, second) = fx.seed_two_old_alpha_claude().await;
@@ -660,46 +663,46 @@ async fn conversation_storage_remove_refuses_non_desktop_ssh_gateway_agent_desce
     let (_, measured_at) = fx.measure().await;
     let body = alpha_remove_body(measured_at, 1);
 
-    assert_eq!(
-        fx.remove(body.clone()).await["error"]["code"],
-        "backend_operation_unavailable"
-    );
-    assert!(old_file.exists());
-
-    let internal_req: BackendRequest = serde_json::from_value(test_request(
+    desktop_refusals(
         &fx.state,
         "storage.conversations.remove",
-        &["storage.conversations.remove.v1"],
-        body.clone(),
-    ))
-    .unwrap();
-    assert_eq!(
-        dispatch(&fx.state, &internal_req).await.unwrap_err().code,
-        "backend_operation_unavailable"
-    );
-    assert!(old_file.exists());
-
-    fx.state
-        .storage_inspection
-        .set_test_allow_desktop_caller(true);
-    let ssh_req = test_request(
-        &fx.state,
-        "storage.conversations.remove",
-        &[
-            "storage.conversations.remove.v1",
-            "backend.transport.ssh_gateway",
-        ],
-        body.clone(),
-    );
-    let ssh_resp: Value = serde_json::from_slice(
-        &exchange_over_test_connection(Arc::clone(&fx.state), &ssh_req).await,
+        "storage.conversations.remove.v1",
+        body,
+        || assert!(old_file.exists()),
     )
-    .unwrap();
-    assert_eq!(ssh_resp["error"]["code"], "backend_operation_unavailable");
-    assert!(old_file.exists());
+    .await;
+}
 
+pub(super) async fn desktop_refusals(
+    state: &Arc<ServiceState>,
+    op: &str,
+    cap: &str,
+    body: Value,
+    unchanged: impl Fn(),
+) {
+    let refused = "backend_operation_unavailable";
+    let send = async |caps: &[&str]| {
+        let req = test_request(state, op, caps, body.clone());
+        let reply: Value =
+            serde_json::from_slice(&exchange_over_test_connection(state.clone(), &req).await)
+                .unwrap();
+        assert_eq!(reply["error"]["code"], refused, "{reply}");
+        unchanged();
+    };
+    state
+        .storage_inspection
+        .set_test_allow_desktop_caller(false);
+    send(&[cap]).await;
+    let internal = serde_json::from_value(test_request(state, op, &[cap], body.clone())).unwrap();
+    assert_eq!(dispatch(state, &internal).await.unwrap_err().code, refused);
+    unchanged();
+    state.storage_inspection.set_test_allow_desktop_caller(true);
+    send(&[cap, "backend.transport.ssh_gateway"]).await;
+    send(&[]).await;
+    // A caller process descended from a live agent session is refused.
+    let self_pid = std::process::id();
     {
-        let mut f = fx.state.phone_hub.secrets.test();
+        let mut f = state.phone_hub.secrets.test();
         f.roots.insert(
             "agent-host".into(),
             hmux_client::ProcessDescriptor {
@@ -707,16 +710,13 @@ async fn conversation_storage_remove_refuses_non_desktop_ssh_gateway_agent_desce
                 start_marker: "host-start".into(),
             },
         );
-        f.parents = Some([(std::process::id(), 999_999)].into());
+        f.parents = Some([(self_pid, 999_999)].into());
     }
-    assert_eq!(
-        fx.remove(body).await["error"]["code"],
-        "backend_operation_unavailable"
-    );
-    assert!(old_file.exists());
+    send(&[cap]).await;
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "old conversations can't be removed yet (#1954)")]
 async fn conversation_storage_remove_stops_between_conversations_on_time_limit_and_drops_cache_before_first_unlink()
  {
     let fx = ConversationStorageFixture::new(true, Some(1)).await;
@@ -749,6 +749,7 @@ async fn conversation_storage_remove_stops_between_conversations_on_time_limit_a
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "old conversations can't be removed yet (#1954)")]
 async fn conversation_storage_protects_ended_agent_with_active_managed_child() {
     let fx = ConversationStorageFixture::new(true, None).await;
     fx.seed_alpha_claude("ag-parent", "conv-parent").await;
@@ -787,6 +788,7 @@ async fn conversation_storage_protects_ended_agent_with_active_managed_child() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "old conversations can't be removed yet (#1954)")]
 async fn conversation_storage_remove_reports_unverified_terminals_without_deleting_or_dropping_cache()
  {
     let fx = ConversationStorageFixture::new(true, None).await;
@@ -821,6 +823,7 @@ async fn conversation_storage_remove_reports_unverified_terminals_without_deleti
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "old conversations can't be removed yet (#1954)")]
 async fn conversation_storage_remove_stops_without_deleting_when_discovery_hits_time_limit() {
     let fx = ConversationStorageFixture::new(true, None).await;
     fx.seed_alpha_claude("ag-1", "conv-1").await;
@@ -840,6 +843,7 @@ async fn conversation_storage_remove_stops_without_deleting_when_discovery_hits_
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "old conversations can't be removed yet (#1954)")]
 async fn conversation_storage_remove_reports_partial_progress_and_error_when_mid_removal_protection_fails()
  {
     let fx = ConversationStorageFixture::new(true, Some(1)).await;
@@ -917,7 +921,7 @@ fn stopped_phase_two_walk_adapts_shape_for_legacy_and_opt_in_callers() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
-    let root = root.canonicalize().unwrap();
+    let root = dunce::canonicalize(root).unwrap();
     git(&root, &["init", "-b", "main"]);
     git(&root, &["config", "user.name", "Dure Test"]);
     git(&root, &["config", "user.email", "test@example.com"]);
