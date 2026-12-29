@@ -12,8 +12,14 @@ import { callerAgent } from "./caller-agent.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
 import { COMPUTER_HELP, parseComputerArgs } from "./computer-options.mjs";
 import { runMacComputerInput } from "./macos-computer-input.mjs";
+import {
+  formatAutomationDenied,
+  formatControlPermissionRequired,
+  formatPermissionPromptTimeout,
+  readMacosControlPermissionPage,
+} from "./macos-computer-permissions.mjs";
 import { captureOptions, describeTree, desktopState } from "./macos-desktop.mjs";
-import { spawnSync } from "./program-launch.mjs";
+import { spawn, spawnSync } from "./program-launch.mjs";
 
 // macOS checks a session's privacy access against the Dure copy that started
 // the session, which can differ from the app the user granted access to.
@@ -33,10 +39,39 @@ function permissionAttribution(controlDirectory) {
   }
 }
 
-/** The permission whose absence this osascript error reports, if any. */
-function missingPermission(stderr) {
-  if (/\(-1743\)/.test(stderr)) return "Automation";
-  return /\(-25211\)|assistive access/i.test(stderr) ? "Accessibility" : undefined;
+/** Triggers macOS's System Events Automation prompt without blocking the CLI
+ *  or killing the child while the person reads the dialog. */
+function promptAutomationInBackground() {
+  if (process.platform !== "darwin") return;
+  try {
+    const child = spawn(
+      "osascript",
+      ["-e", 'tell application "System Events" to return 1'],
+      { detached: true, stdio: "ignore" },
+    );
+    child.unref();
+  } catch {
+    // Missing or unavailable osascript is already reported by the caller's error.
+  }
+}
+
+/** Classifies a permission failure from osascript or JXA and adds bundle attribution. */
+function enrichPermissionError(error, denied) {
+  const message = String(error?.message ?? error);
+  if (message.includes("computer_permission_prompt_open")) {
+    if (/System Events \(Automation\)/.test(message)) promptAutomationInBackground();
+    return denied(message);
+  }
+  if (message.includes("computer_permission_denied") || /permission/i.test(message)) {
+    return denied(message);
+  }
+  if (/\(-1743\)/.test(message)) {
+    return denied(formatAutomationDenied(message));
+  }
+  if (/\(-25211\)|assistive access/i.test(message)) {
+    return denied(formatControlPermissionRequired(readMacosControlPermissionPage(), "", message));
+  }
+  return error;
 }
 
 /** Runs the command and answers what it prints. */
@@ -46,11 +81,11 @@ function runSubcommand(options, controlDirectory) {
   const osa = (script, language = []) => {
     const result = spawnSync("osascript", [...language, "-e", script], { encoding: "utf8", timeout: 15_000 });
     if (result.status !== 0) {
+      if (result.error?.code === "ETIMEDOUT") {
+        throw denied(formatPermissionPromptTimeout());
+      }
       const cause = result.stderr?.trim() || `osascript failed${result.error?.code ? ` (${result.error.code})` : ""}`;
-      const permission = missingPermission(cause);
-      throw permission === undefined
-        ? new Error(cause)
-        : denied(`${cause}\n(${permission} permission is required: System Settings > Privacy & Security > ${permission})`);
+      throw enrichPermissionError(new Error(cause), denied);
     }
     return result.stdout.trim();
   };
@@ -76,7 +111,7 @@ function runSubcommand(options, controlDirectory) {
         }
         receipt = runMacComputerInput(options);
       } catch (error) {
-        throw /permission/i.test(error.message) ? denied(error.message) : error;
+        throw enrichPermissionError(error, denied);
       }
       if (sub === "tree") return describeTree(receipt.tree, app ?? `PID ${receipt.pid}`);
       if (sub === "menu") return `\x1b[32m✓\x1b[0m ${app}: ${options.menu} > ${options.item}`;

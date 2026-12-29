@@ -31,6 +31,14 @@ const cp = require("node:child_process");
 const fs = require("node:fs");
 const fixture = ${JSON.stringify(fixture)};
 Object.defineProperty(process, "platform", { value: "darwin" });
+cp.spawn = (command, args, options) => {
+  const name = require("node:path").basename(command);
+  if (command !== ${JSON.stringify(bin)} + "/" + name || name !== "osascript") {
+    throw new Error("Unexpected background process: " + command);
+  }
+  fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ command: name, args, detached: Boolean(options?.detached) }) + "\\n");
+  return { unref() {} };
+};
 cp.spawnSync = (command, args) => {
   if (command === "/bin/ps" && fixture.sessionBundle) {
     // The Hmux host runs from its own install and is reparented to launchd;
@@ -46,6 +54,9 @@ cp.spawnSync = (command, args) => {
     throw new Error("Unexpected child process: " + command);
   }
   fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ command: name, args }) + "\\n");
+  if (fixture.timeout) {
+    return { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } };
+  }
   if (args[0] === "-l") {
     let activePid = fixture.frontmostPid ?? 7;
     let postedCount = 0;
@@ -70,11 +81,18 @@ cp.spawnSync = (command, args) => {
         if (fixture.desktop) return matching(selector);
         if (selector.unixId) {
           const menuBarItems = { byName: (menu) => ({ menus: [{ menuItems: { byName: (item) => ({
-            click() { record("menu", { pid: selector.unixId, menu, item }); },
+            click() {
+              if (fixture.menuError) throw new Error(fixture.menuError);
+              record("menu", { pid: selector.unixId, menu, item });
+            },
           }) } }] }) };
           return [{ menuBars: [{ menuBarItems }] }];
         }
-        return { unixId: () => { record("resolve", selector); return fixture.pids ?? [42]; } };
+        return { unixId: () => {
+          if (fixture.resolveError) throw new Error(fixture.resolveError);
+          record("resolve", selector);
+          return fixture.pids ?? [42];
+        } };
       } },
       keystroke: () => { throw new Error("Global input is forbidden"); },
       keyCode: () => { throw new Error("Global input is forbidden"); },
@@ -87,7 +105,7 @@ cp.spawnSync = (command, args) => {
       flock: () => ++lockAttempts <= (fixture.busy ?? 0) ? -1 : 0,
       close: () => { if (fixture.trackLock) record("release", {}); return 0; },
       CGEventSourceSecondsSinceLastEventType: () => fixture.typing ? 0 : (fixture.idle ?? 60) + seconds,
-      AXIsProcessTrusted: () => fixture.trusted !== false,
+      AXIsProcessTrusted: () => fixture.trusted !== undefined ? fixture.trusted !== false : fixture.desktop?.accessibility !== false,
       AXUIElementCreateApplication: (pid) => { record("ax", { pid }); return app; },
       AXValueGetValue: (value, type, bytes) => { bytes.values = [value[0], 0, value[1]]; return true; },
       NSApplication: { sharedApplication: { setActivationPolicy: () => {} } },
@@ -125,15 +143,18 @@ cp.spawnSync = (command, args) => {
         return 0;
       },
       AXUIElementCopyAttributeValue: (element, name, result) => {
+        if (fixture.axError) return fixture.axError;
         if (name === "AXValue" && element.AXSubrole === "AXSecureTextField") throw Error("Read a secret");
         result[0] = element[name];
         return result[0] === undefined ? -25205 : 0;
       },
       AXUIElementCopyMultipleAttributeValues: (element, names, options, result) => {
+        if (fixture.axError) return fixture.axError;
         result[0] = array(names.map((name) => element[name]));
         return 0;
       },
       AXUIElementCopyAttributeValues: (element, name, start, count, result) => {
+        if (fixture.axError) return fixture.axError;
         result[0] = array((element[name] ?? []).slice(start, start + count));
         return 0;
       },
@@ -177,8 +198,33 @@ cp.spawnSync = (command, args) => {
         }));
       },
       responsibility_get_pid_responsible_for_pid: (pid) => (fixture.responsible ?? {})[pid] ?? pid,
-      NSWorkspace: { sharedWorkspace: { frontmostApplication: { get processIdentifier() { return activePid; } } } },
-      NSProcessInfo: { processInfo: { get systemUptime() { return seconds; } } },
+      ...(fixture.automationStatuses ? (() => {
+        let probeIndex = 0;
+        return {
+          AECreateDesc: () => 0,
+          AEDisposeDesc: () => 0,
+          AEDeterminePermissionToAutomateTarget: () =>
+            fixture.automationStatuses[Math.min(probeIndex++, fixture.automationStatuses.length - 1)],
+        };
+      })() : {}),
+      NSWorkspace: { sharedWorkspace: {
+        frontmostApplication: { get processIdentifier() { return activePid; } },
+        URLForApplicationWithBundleIdentifier: (bundleId) => ({ isNil: () => false, bundleId }),
+        launchApplicationAtURLOptionsConfigurationError: (url, options) => {
+          record("launch", { bundleId: url.bundleId, options });
+          return {};
+        },
+      } },
+      NSProcessInfo: { processInfo: {
+        get systemUptime() { return seconds; },
+        ...(fixture.macosVersion ? {
+          operatingSystemVersion: {
+            majorVersion: fixture.macosVersion[0],
+            minorVersion: fixture.macosVersion[1],
+            patchVersion: fixture.macosVersion[2] ?? 0,
+          },
+        } : {}),
+      } },
       NSRunLoop: { currentRunLoop: { runUntilDate: (delay) => { seconds += delay; record("wait", { seconds: delay }); } } },
       NSDate: { dateWithTimeIntervalSinceNow: (seconds) => seconds },
       TISCopyCurrentASCIICapableKeyboardLayoutInputSource: () => ({}),
@@ -1011,5 +1057,117 @@ describe("dure computer validation before OS effects", () => {
     const result = run(["computer", "key", "Notes", key]);
     expect(result).toMatchObject({ status: 1, stdout: "", calls: [] });
     expect(result.stderr).toMatch(/key|modifier/i);
+  });
+});
+
+describe("dure computer macOS 27 per-app control and Automation prompt errors", () => {
+  it.each([
+    ["tree", ["tree", "--pid", "42"], {}],
+    ["tree --full", ["tree", "--pid", "42", "--full"], {}],
+    ["press", ["press", "--pid", "42", "Show"], {}],
+    ["fill", ["fill", "--pid", "42", "Name", "after"], {}],
+    ["type", ["type", "--pid", "42", "hello"], {}],
+    ["key", ["key", "--pid", "42", "return"], {}],
+  ])("explains per-app -25211 refusal on macOS 27.3 for %s without acting", (_name, args, extra) => {
+    const result = run(["computer", ...args], {
+      ...controls,
+      ...extra,
+      trusted: true,
+      axError: -25211,
+      macosVersion: [27, 3, 0],
+    });
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("computer_permission_denied");
+    expect(result.stderr).toContain("-25211");
+    expect(result.stderr).toContain("macOS does not let Dure control this app yet");
+    expect(result.stderr).toContain("Answer macOS's permission prompt if one is open");
+    expect(result.stderr).toContain("System & App Protection Override");
+    expect(result.stderr).not.toContain("no accessible window");
+    expect(result.stderr).not.toContain("No unique control matched");
+    expect(result.inputs.some(({ kind }) => ["press", "set", "posted"].includes(kind))).toBe(false);
+  });
+
+  it("explains per-app -25211 refusal on macOS 27.3 for state and menu", () => {
+    const state = run(["computer", "state"], {
+      ...desktop({ accessibility: false }),
+      trusted: true,
+      macosVersion: [27, 3, 0],
+    });
+    expect(state).toMatchObject({ status: 1, stdout: "" });
+    expect(state.stderr).toContain("computer_permission_denied");
+    expect(state.stderr).toContain("macOS does not let Dure control this app yet (-25211)");
+    expect(state.stderr).toContain("System & App Protection Override");
+
+    const menu = run(["computer", "menu", "Notes", "File", "New Note"], {
+      trusted: true,
+      menuError: "osascript is not allowed assistive access. (-25211)",
+      macosVersion: [27, 3, 0],
+    });
+    expect(menu).toMatchObject({ status: 1, stdout: "" });
+    expect(menu.stderr).toContain("computer_permission_denied");
+    expect(menu.stderr).toContain("macOS does not let Dure control this app yet (-25211)");
+    expect(menu.stderr).toContain("System & App Protection Override");
+  });
+
+  it.each([
+    [[26, 5, 0], "Accessibility"],
+    [[27, 0, 1], "Device Control and Data Access"],
+    [[27, 3, 0], "System & App Protection Override"],
+  ])("names the macOS %j privacy page when Dure is not trusted", (macosVersion, page) => {
+    const tree = run(["computer", "tree", "--pid", "42"], { ...controls, trusted: false, macosVersion });
+    expect(tree).toMatchObject({ status: 1, stdout: "" });
+    expect(tree.stderr).toContain(`System Settings > Privacy & Security > ${page}`);
+
+    const typed = run(["computer", "type", "--pid", "42", "hi"], { postAccess: false, macosVersion });
+    expect(typed).toMatchObject({ status: 1, stdout: "" });
+    expect(typed.stderr).toContain(`System Settings > Privacy & Security > ${page}`);
+  });
+
+  it("names Automation when System Events refuses tree --app (-1743)", () => {
+    for (const fixture of [
+      { ...controls, resolveError: "Not authorized to send Apple events to System Events. (-1743)" },
+      { ...controls, automationStatuses: [-1743] },
+    ]) {
+      const result = run(["computer", "tree", "--app", "Notes"], {
+        ...fixture,
+        sessionBundle: "Library/Application Support/Dure/App Backups/Dure-0.3.96-test.app",
+      });
+      expect(result).toMatchObject({ status: 1, stdout: "" });
+      expect(result.stderr).toContain("computer_permission_denied");
+      expect(result.stderr).toContain("Automation permission is required");
+      expect(result.stderr).toContain("System Settings > Privacy & Security > Automation");
+      expect(result.stderr).toContain("retained backup");
+    }
+  });
+
+  it("reports an open Automation prompt immediately instead of timing out, launching System Events silently when needed", () => {
+    const state = run(["computer", "state"], {
+      ...desktop(),
+      automationStatuses: [-600, -1744],
+    });
+    expect(state).toMatchObject({ status: 1, stdout: "" });
+    expect(state.stderr).toContain("computer_permission_prompt_open");
+    expect(state.stderr).toContain("macOS is asking whether Dure may control System Events (Automation)");
+    expect(state.inputs).toContainEqual({ kind: "launch", bundleId: "com.apple.systemevents", options: 0x00010200 });
+    expect(state.calls.some(({ detached }) => detached === true)).toBe(true);
+
+    const tree = run(["computer", "tree", "--app", "Notes"], {
+      ...controls,
+      automationStatuses: [-1744],
+    });
+    expect(tree).toMatchObject({ status: 1, stdout: "" });
+    expect(tree.stderr).toContain("computer_permission_prompt_open");
+    expect(tree.stderr).toContain("Answer macOS's prompt, then retry");
+    expect(tree.calls.some(({ detached }) => detached === true)).toBe(true);
+  });
+
+  it("explains a possible macOS permission prompt on osascript ETIMEDOUT", () => {
+    for (const args of [["apps"], ["state"], ["tree", "--pid", "42"]]) {
+      const result = run(["computer", ...args], { timeout: true });
+      expect(result).toMatchObject({ status: 1, stdout: "" });
+      expect(result.stderr).toContain("computer_permission_prompt_open");
+      expect(result.stderr).toContain("permission prompt may be open");
+      expect(result.stderr).not.toContain("ETIMEDOUT");
+    }
   });
 });

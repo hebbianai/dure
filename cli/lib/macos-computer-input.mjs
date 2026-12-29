@@ -1,5 +1,9 @@
 import { spawnSync } from "./program-launch.mjs";
 import { isDureAppBundle, performComputerInput } from "./computer-input.mjs";
+import {
+  formatPermissionPromptTimeout,
+  jxaPermissionHelpersSource,
+} from "./macos-computer-permissions.mjs";
 import { macAccessibility } from "./macos-desktop.mjs";
 import { showMacPointer } from "./macos-computer-pointer.mjs";
 
@@ -159,7 +163,9 @@ export function createMacComputerDesktop(lockRoot) {
     if (row.info.enabled === false) refuse("That control is disabled. Check tree for an enabled one.");
     ObjC.bindFunction("AXUIElementGetPid", ["int", ["id", "int *"]]);
     var owner = Ref();
-    if ($.AXUIElementGetPid(element, owner) !== 0 || Number(owner[0]) !== target.pid) {
+    var ownerError = $.AXUIElementGetPid(element, owner);
+    if (ownerError === -25211) throw ax.appControlDenied();
+    if (ownerError !== 0 || Number(owner[0]) !== target.pid) {
       refuse("That control is outside the selected app. Check tree for an app-owned control.");
     }
     var before;
@@ -167,9 +173,11 @@ export function createMacComputerDesktop(lockRoot) {
       ObjC.bindFunction("AXUIElementIsAttributeSettable", ["int", ["id", "id", "bool *"]]);
       ObjC.bindFunction("AXUIElementSetAttributeValue", ["int", ["id", "id", "id"]]);
       var writable = Ref();
+      var settableError = $.AXUIElementIsAttributeSettable(element, $("AXValue"), writable);
+      if (settableError === -25211) throw ax.appControlDenied();
       if (["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].indexOf(row.info.role) < 0 ||
           ax.get(element, "AXSubrole") === "AXSecureTextField" || ax.get(element, "AXProtectedContent") ||
-          $.AXUIElementIsAttributeSettable(element, $("AXValue"), writable) !== 0 || !writable[0]) {
+          settableError !== 0 || !writable[0]) {
         refuse("That control is not an editable text field. Choose a writable, non-secure field from tree.");
       }
       if (ax.get(element, "AXValue") === request.text) return;
@@ -177,7 +185,9 @@ export function createMacComputerDesktop(lockRoot) {
       ObjC.bindFunction("AXUIElementCopyActionNames", ["int", ["id", "id *"]]);
       ObjC.bindFunction("AXUIElementPerformAction", ["int", ["id", "id"]]);
       var actions = Ref();
-      if ($.AXUIElementCopyActionNames(element, actions) !== 0 || !actions[0].containsObject($("AXPress"))) {
+      var actionsError = $.AXUIElementCopyActionNames(element, actions);
+      if (actionsError === -25211) throw ax.appControlDenied();
+      if (actionsError !== 0 || !actions[0].containsObject($("AXPress"))) {
         refuse("That control does not support AXPress. Choose a pressable control from tree.");
       }
       before = ax.pressState(row);
@@ -197,6 +207,7 @@ export function createMacComputerDesktop(lockRoot) {
     var status = fill
       ? $.AXUIElementSetAttributeValue(element, $("AXValue"), $(request.text))
       : $.AXUIElementPerformAction(element, $("AXPress"));
+    if (status === -25211) throw ax.appControlDenied();
     // An AX reply can be lost even after the action ran. Repeat only reads.
     for (var attempt = 0; attempt < 3; attempt++) {
       wait([50, 150, 300][attempt]);
@@ -261,9 +272,19 @@ export function createMacComputerDesktop(lockRoot) {
       return function () { $.close(fd); };
     },
     resolve: function (request) {
-      var pids = request.pid !== undefined
-        ? [request.pid]
-        : events.applicationProcesses.whose({ name: request.app }).unixId();
+      if (request.pid === undefined) jxaCheckSystemEventsAutomation();
+      var pids;
+      try {
+        pids = request.pid !== undefined
+          ? [request.pid]
+          : events.applicationProcesses.whose({ name: request.app }).unixId();
+      } catch (error) {
+        var detail = String(error.message || error);
+        if (/\(-1743\)/.test(detail)) {
+          throw jxaPermissionError(formatAutomationDenied(detail), false);
+        }
+        throw error;
+      }
       // Do not collapse an ambiguous name to one candidate just because one
       // process could not be inspected or exited during enumeration.
       if (request.pid !== undefined) {
@@ -298,6 +319,7 @@ export function createMacComputerDesktop(lockRoot) {
         ObjC.bindFunction("AXUIElementSetAttributeValue", ["int", ["id", "id", "id"]]);
         beforeWrite();
         var status = $.AXUIElementSetAttributeValue(ax.app, $("AXManualAccessibility"), $(true));
+        if (status === -25211) throw ax.appControlDenied();
         // Electron creates renderer accessibility objects asynchronously.
         wait(2200);
         if (status !== 0 && !ax.get(ax.app, "AXManualAccessibility")) {
@@ -311,20 +333,43 @@ export function createMacComputerDesktop(lockRoot) {
     },
     send: function (request, target, checkTarget) {
       if (request.sub === "menu") {
-        var process = events.applicationProcesses.whose({ unixId: target.pid })[0];
-        var item = process.menuBars[0].menuBarItems.byName(request.menu).menus[0].menuItems.byName(request.item);
-        checkTarget();
-        item.click();
+        jxaCheckSystemEventsAutomation();
+        try {
+          var process = events.applicationProcesses.whose({ unixId: target.pid })[0];
+          var item = process.menuBars[0].menuBarItems.byName(request.menu).menus[0].menuItems.byName(request.item);
+          checkTarget();
+          item.click();
+        } catch (error) {
+          var detail = String(error.message || error);
+          if (/\(-1743\)/.test(detail)) {
+            throw jxaPermissionError(formatAutomationDenied(detail), false);
+          }
+          if (/\(-25211\)|assistive access/i.test(detail)) {
+            var page = jxaMacosControlPermissionPage();
+            throw jxaPermissionError(
+              $.AXIsProcessTrusted()
+                ? formatAppControlDenied(page)
+                : formatControlPermissionRequired(page, "to click menu items", detail),
+              false,
+            );
+          }
+          throw error;
+        }
         return;
       }
       return withPointer(request, target, function (mark) {
         if (request.sub === "press" || request.sub === "fill") return actOnControl(request, target, checkTarget, mark);
-        if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
+        var controlPage = jxaMacosControlPermissionPage();
+        if (!$.CGPreflightPostEventAccess() || !$.AXIsProcessTrusted()) {
+          throw jxaPermissionError(formatControlPermissionRequired(controlPage, "to send input"), false);
+        }
+        var ax = macAccessibility(target.pid);
+        ax.verifyAccess();
         var layoutKey = createLayoutKeys();
         var keystrokes = request.sub === "type"
           ? textKeystrokes(request.text, layoutKey)
           : [chordKeystroke(request.keyAction, layoutKey)];
-        mark();
+        mark(ax);
         try {
           keystrokes.forEach(function (keystroke) { postKeystroke(target, keystroke, checkTarget); });
         } finally {
@@ -338,8 +383,9 @@ export function createMacComputerDesktop(lockRoot) {
 
 function computerInputScript(request) {
   return `var request = ${JSON.stringify(request)};\n` +
+    `${jxaPermissionHelpersSource()}\n` +
     (request.pointer ? showMacPointer.toString() + "\n" : "") +
-    (request.pointer || ["tree", "press", "fill"].includes(request.sub) ? macAccessibility.toString() + "\n" : "") +
+    (request.pointer || ["tree", "press", "fill", "type", "key"].includes(request.sub) ? macAccessibility.toString() + "\n" : "") +
     `${isDureAppBundle.toString()}\n${performComputerInput.toString()}\n${createMacComputerDesktop.toString()}\n` +
     `JSON.stringify(performComputerInput(request, createMacComputerDesktop(request.lockRoot)));`;
 }
@@ -350,6 +396,9 @@ export function runMacComputerInput(request, { run = spawnSync, platform = proce
     encoding: "utf8", timeout: 45_000,
   });
   if (result.status !== 0) {
+    if (result.error?.code === "ETIMEDOUT") {
+      throw new Error(formatPermissionPromptTimeout());
+    }
     const cause = result.error?.code || result.stderr?.trim() || "osascript failed";
     throw new Error(`computer_native_error: ${cause}. Input status is unknown; inspect the app before retrying.`);
   }
