@@ -3,6 +3,7 @@ import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import {
 	canonicalAddAgentRunIdempotencyKey,
 	createDureAgentRunTransport,
+	DureAgentRunError,
 	launchedRunFromAgentRunError,
 } from "@/lib/ipc/dureAgentRun";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -1138,4 +1139,18 @@ describe("Dure Agent Run transport", () => {
 		).toMatchObject({ agentName: "docs-new", agentNameSupplied: true });
 		expect(await previewed(request)).not.toHaveProperty("agentNameSupplied");
 	});
+});
+
+it("translates a backend shutdown refusal before returning a run error", async () => {
+	const previous = currentLang();
+	try {
+		await ensureLangLoaded("ko");
+		setLang("ko");
+		const failure = new DureAgentRunError("agent_spawn_provider_unavailable", "server text", {
+			providerId: "codebuff", reasonCode: "provider_service_ended",
+		});
+		expect(failure.message).toBe("Codebuff 서비스가 2026년 12월 1일에 종료되었습니다. 다른 에이전트를 선택하세요.");
+	} finally {
+		setLang(previous);
+	}
 });

@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import {
 	chatRuntimeNoteText,
 	exactRuntimeVersion,
@@ -85,7 +86,7 @@ export function catalogAllowsSignIn(
 	failure?: ProviderCatalogFailureReason,
 	remote = false,
 ): boolean {
-	if (failure !== "not_signed_in") return false;
+	if (failure !== "not_signed_in" || !isActiveProvider(provider)) return false;
 	return remote
 		? Boolean(PROVIDERS[provider].backendSignIn)
 		: Boolean(PROVIDERS[provider].loginCmd || PROVIDERS[provider].configEnv);

@@ -1,0 +1,2885 @@
+@ tools
+23624 BEL 11;?
+23634 BEL 0;π: room
+27076 BEL 11;?
+27496 BEL 133;A
+27496 BEL 133;B
+27496 BEL 133;C
+29077 BEL 11;?
+31079 BEL 11;?
+33132 shell 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠋ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Allow tool: bash
+:14  Command: echo hello
+:16  ❯ Approve
+:17    Deny
+:19  up/down navigate  enter select  esc cancel
+:21 ────────────────────────────────────────────────────────────────────────────────
+33133 BEL 11;?
+33580 answered 80 24 3 12 visible none normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠴ Working… ⟦esc⟧
+:11 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:12 ╰─                                                                            ─╯
+35088 BEL 11;?
+36489 edit 80 24 79 11 hidden permission normal
+:0  │ ⟦Timeout: 300s⟧                                                            │
+:1  └────────────────────────────────────────────────────────────────────────────┘
+:5  Edit 🗒 test.txt
+:7  EOF↓added
+:8  (streaming)
+:11  ⠧ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Allow tool: edit
+:16  File: test.txt
+:18  ❯ Approve
+:19    Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+36751 BEL 133;A
+36751 BEL 133;B
+36751 BEL 133;C
+37240 BEL 11;?
+38836 write 80 24 79 9 hidden permission normal
+:2  Write 🗒 test.txt
+:4   1│after
+:5   2│
+:6  … (streaming)
+:9  ⠴ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Allow tool: write
+:14  Path: test.txt
+:15  Content:
+:16  after
+:18  ❯ Approve
+:19    Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+38894 BEL 133;A
+38894 BEL 133;B
+38894 BEL 133;C
+39004 BEL 133;A
+39004 BEL 133;B
+39004 BEL 133;C
+39535 BEL 11;?
+41530 eval 80 24 79 9 hidden permission normal
+:0   2│
+:4  ┌─── ⏳ pending [1/1] ───────────────────────────────────────────────────────┐
+:5  │ 1+2                                                                        │
+:6  └────────────────────────────────────────────────────────────────────────────┘
+:9  ⠇ running js ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Allow tool: eval
+:14  Language: js
+:15  Code:
+:16  1+2
+:18  ❯ Approve
+:19    Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+41727 BEL 11;?
+41767 BEL 133;A
+41767 BEL 133;B
+41767 BEL 133;C
+43172 BEL 133;A
+43172 BEL 133;B
+43172 BEL 133;C
+43541 BEL 11;?
+45542 BEL 11;?
+46005 end 80 24 3 23 visible none normal
+:0  ✔ Edit: 🗒 test.txt:2
+:1  🗒
+:2  ⟦+1 / 1 hunk⟧
+:4   1│before
+:5  +2│added
+:9  ✔ Write: 🗒 test.txt · 2 lines
+:11   1│after
+:12   2│
+:17  Tool call denied by user: eval
+:20  Finished
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+@ input
+10235 BEL 11;?
+10235 BEL 0;π: room
+12615 BEL 11;?
+13065 BEL 133;A
+13065 BEL 133;B
+13065 BEL 133;C
+14706 BEL 11;?
+14763 other 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠦ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Color 1?
+:17 ────────────────────────────────────────────────────────────────────────────────
+:18 │❯ Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+15458 input 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠙ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > ▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+15939 draft 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠦ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > River▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+16531 answered 80 24 3 19 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔ River
+:14  Finished
+:16  ⠙ Working… ⟦esc⟧
+:18 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:19 ╰─                                                                            ─╯
+16561 BEL 11;?
+18578 BEL 11;?
+@ ask
+3404 BEL 11;?
+3404 BEL 0;π: room
+4325 BEL 133;A
+4325 BEL 133;B
+4325 BEL 133;C
+5369 BEL 11;?
+6320 one 80 24 79 9 hidden question normal
+:1  Ask 1 questions
+:2   └─ [color1] · options:2
+:3     Color 1?
+:5       ├─ ☐ Red
+:6       └─ ☐ Blue
+:9  ⠋ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Color 1?
+:15 ────────────────────────────────────────────────────────────────────────────────
+:16 │❯ Red                                                                         │
+:17 │  Blue                                                                        │
+:18 │  Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+6461 BEL 133;A
+6461 BEL 133;B
+6461 BEL 133;C
+7403 BEL 11;?
+7852 two 80 24 79 9 hidden question normal
+:1  Ask 1 questions
+:2   └─ [color2] · options:2
+:3     Color 2?
+:5       ├─ ☐ Red
+:6       └─ ☐ Blue
+:9  ⠼ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Color 2?
+:15 ────────────────────────────────────────────────────────────────────────────────
+:16 │❯ Red                                                                         │
+:17 │  Blue                                                                        │
+:18 │  Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+7866 BEL 133;A
+7866 BEL 133;B
+7866 BEL 133;C
+9023 three 80 24 79 9 hidden question normal
+:1  Ask 1 questions
+:2   └─ [color3] · options:2
+:3     Color 3?
+:5       ├─ ☐ Red
+:6       └─ ☐ Blue
+:9  ⠇ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Color 3?
+:15 ────────────────────────────────────────────────────────────────────────────────
+:16 │❯ Red                                                                         │
+:17 │  Blue                                                                        │
+:18 │  Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+9048 BEL 133;A
+9048 BEL 133;B
+9048 BEL 133;C
+9403 BEL 11;?
+9533 answered 80 24 3 23 visible none normal
+:0       └─ ☐ Blue
+:1  ✔ Ask
+:2   Color 2?
+:3   └─ ☑ Red
+:7  Ask 1 questions
+:8   └─ [color3] · options:2
+:9     Color 3?
+:11       ├─ ☐ Red
+:12       └─ ☐ Blue
+:13  ✔ Ask
+:14   Color 3?
+:15   └─ ☑ Red
+:18  Finished
+:20  ⠸ Working… ⟦esc⟧
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+10051 BEL 133;A
+10051 BEL 133;B
+10051 BEL 133;C
+11420 BEL 11;?
+11621 end 80 24 3 23 visible none normal
+:1       ├─ ☐ Red
+:2       └─ ☐ Blue
+:3  ✔ Ask
+:4   Color 2?
+:5   └─ ☑ Red
+:9  Ask 1 questions
+:10   └─ [color3] · options:2
+:11     Color 3?
+:13       ├─ ☐ Red
+:14       └─ ☐ Blue
+:15  ✔ Ask
+:16   Color 3?
+:17   └─ ☑ Red
+:20  Finished
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+@ multi
+11054 BEL 11;?
+11054 BEL 0;π: room
+13276 BEL 11;?
+13403 BEL 133;A
+13403 BEL 133;B
+13403 BEL 133;C
+15582 BEL 11;?
+16265 multi 80 24 79 9 hidden question normal
+:0   │   ├─ ☐ Red
+:1   │   └─ ☐ Blue
+:2   └─ [color3] · options:2
+:3     Color 3?
+:5       ├─ ☐ Red
+:6       └─ ☐ Blue
+:9  ⠼ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Color 1? (1/3)
+:15 ────────────────────────────────────────────────────────────────────────────────
+:16 │❯ Red                                                                         │
+:17 │  Blue                                                                        │
+:18 │  Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  ←/→ question  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+16894 second 80 24 79 9 hidden question normal
+:0   │   ├─ ☐ Red
+:1   │   └─ ☐ Blue
+:2   └─ [color3] · options:2
+:3     Color 3?
+:5       ├─ ☐ Red
+:6       └─ ☐ Blue
+:9  ⠋ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Color 2? (2/3)
+:15 ────────────────────────────────────────────────────────────────────────────────
+:16 │❯ Red                                                                         │
+:17 │  Blue                                                                        │
+:18 │  Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  ←/→ question  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+17421 BEL 11;?
+17546 third 80 24 79 9 hidden question normal
+:0   │   ├─ ☐ Red
+:1   │   └─ ☐ Blue
+:2   └─ [color3] · options:2
+:3     Color 3?
+:5       ├─ ☐ Red
+:6       └─ ☐ Blue
+:9  ⠧ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Color 3? (3/3)
+:15 ────────────────────────────────────────────────────────────────────────────────
+:16 │❯ Red                                                                         │
+:17 │  Blue                                                                        │
+:18 │  Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  ←/→ question  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+18075 BEL 133;A
+18075 BEL 133;B
+18075 BEL 133;C
+18366 last 80 24 3 23 visible none normal
+:1   │   ├─ ☐ Red
+:2   │   └─ ☐ Blue
+:3   └─ [color3] · options:2
+:4     Color 3?
+:6       ├─ ☐ Red
+:7       └─ ☐ Blue
+:8  ✔ Ask 3 questions
+:9   ├─ ✔ [color1]
+:10     Color 1?
+:11  │  └─ ☑ Red
+:12   ├─ ✔ [color2]
+:13     Color 2?
+:14  │  └─ ☑ Red
+:15   └─ ✔ [color3]
+:16     Color 3?
+:17     └─ ☑ Red
+:20  ⠇ Working… ⟦esc⟧
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+19405 BEL 11;?
+19618 BEL 133;A
+19618 BEL 133;B
+19618 BEL 133;C
+@ narrow
+12050 BEL 11;?
+12050 BEL 0;π: room
+15938 BEL 11;?
+15992 BEL 133;A
+15992 BEL 133;B
+15992 BEL 133;C
+18457 BEL 11;?
+19095 short 60 12 59 11 hidden permission normal
+:1  Allow tool: bash
+:2  Command: echo hi
+:3  echo twice
+:4  echo again
+:6  ❯ Approve
+:7    Deny
+:9  up/down navigate  enter select  esc cancel
+:11 ────────────────────────────────────────────────────────────
+19143 BEL 133;A
+19143 BEL 133;B
+19143 BEL 133;C
+20396 wide 100 30 99 11 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hi
+:7  echo twice
+:8  echo again
+:11  ⠦ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────────────────────────
+:15  Allow tool: bash
+:16  Command: echo hi
+:17  echo twice
+:18  echo again
+:20  ❯ Approve
+:21    Deny
+:23  up/down navigate  enter select  esc cancel
+:25 ────────────────────────────────────────────────────────────────────────────────────────────────────
+20471 BEL 11;?
+21896 shrunk 60 12 59 11 hidden permission normal
+:1  Allow tool: bash
+:2  Command: echo hi
+:3  echo twice
+:4  echo again
+:6  ❯ Approve
+:7    Deny
+:9  up/down navigate  enter select  esc cancel
+:11 ────────────────────────────────────────────────────────────
+22467 escape 60 12 3 11 visible none normal
+:0  │ echo again                                             │
+:1  ├─── Output ─────────────────────────────────────────────┤
+:2  │ Tool call denied by user: bash                         │
+:3  └────────────────────────────────────────────────────────┘
+:6  Finished
+:8  ⠇ Working… ⟦esc⟧
+:10 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────╮
+:11 ╰─                                                        ─╯
+22523 BEL 11;?
+23350 BEL 133;A
+23350 BEL 133;B
+23350 BEL 133;C
+24519 BEL 11;?
+@ short
+10321 BEL 11;?
+10323 BEL 0;π: room
+11489 BEL 133;A
+11489 BEL 133;B
+11489 BEL 133;C
+12323 BEL 11;?
+13448 short 60 12 59 11 hidden question normal
+:1  Color 1?
+:3 ────────────────────────────────────────────────────────────
+:4 │❯ Red                                                     │
+:5 │  Blue                                                    │
+:6 │  Other (type your own)                                   │
+:7 ────────────────────────────────────────────────────────────
+:9  up/down navigate  enter select  esc cancel
+:11 ────────────────────────────────────────────────────────────
+13517 BEL 133;A
+13517 BEL 133;B
+13517 BEL 133;C
+14208 controlC 60 12 3 11 visible none normal
+:0   └─ [color1] · options:2
+:1     Color 1?
+:3       ├─ ☐ Red
+:4       └─ ☐ Blue
+:5  Ask tool was cancelled by the user
+:8  Operation aborted
+:10 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────╮
+:11 ╰─                                                        ─╯
+14326 BEL 11;?
+@ long
+8287 BEL 11;?
+8340 BEL 0;π: room
+11055 BEL 11;?
+11132 BEL 133;A
+11132 BEL 133;B
+11132 BEL 133;C
+12888 long 80 24 79 8 hidden permission normal
+:2  ⏳ Bash: $ echo
+:3  abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef
+:4  abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef
+:5  abcdef
+:8  ⠇ Working… ⟦esc⟧
+:10 ────────────────────────────────────────────────────────────────────────────────
+:12  Allow tool: bash
+:13  Command: echo
+:14  abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef
+:15  abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef
+:16  abcdef
+:18  ❯ Approve
+:19    Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+13046 BEL 11;?
+13526 down 80 24 79 8 hidden permission normal
+:2  ⏳ Bash: $ echo
+:3  abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef
+:4  abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef
+:5  abcdef
+:8  ⠼ Working… ⟦esc⟧
+:10 ────────────────────────────────────────────────────────────────────────────────
+:12  Allow tool: bash
+:13  Command: echo
+:14  abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef
+:15  abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef
+:16  abcdef
+:18    Approve
+:19  ❯ Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+14091 BEL 133;A
+14091 BEL 133;B
+14091 BEL 133;C
+15049 BEL 11;?
+16202 end 80 24 3 19 visible none normal
+:2  TEST
+:6  ┌─── ✘ Bash ─────────────────────────────────────────────────────────────────┐
+:7  │ $ echo                                                                     │
+:8  │ abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabc│
+:9  │ defabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef│
+:10  │ abcdefabcdef                                                               │
+:11  ├─── Output ─────────────────────────────────────────────────────────────────┤
+:12  │ Tool call denied by user: bash                                             │
+:13  └────────────────────────────────────────────────────────────────────────────┘
+:16  Finished
+:18 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:19 ╰─                                                                            ─╯
+@ deny
+12791 BEL 11;?
+12791 BEL 0;π: room
+15916 BEL 11;?
+16010 BEL 133;A
+16010 BEL 133;B
+16010 BEL 133;C
+17922 BEL 11;?
+18714 deny 80 24 79 11 hidden permission normal
+:1  TEST
+:5  Edit 🗒 test.txt
+:7  EOF↓added
+:8  (streaming)
+:11  ⠴ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Allow tool: edit
+:16  File: test.txt
+:18    Approve
+:19  ❯ Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+18994 BEL 133;A
+18994 BEL 133;B
+18994 BEL 133;C
+19556 answered 80 24 3 17 visible none normal
+:2  TEST
+:6  ✘ Edit: 🗒 test.txt
+:7  🗒
+:9  Tool call denied by user: edit
+:12  Finished
+:14  ⠋ Working… ⟦esc⟧
+:16 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:17 ╰─                                                                            ─╯
+19930 BEL 11;?
+@ cancel
+10963 BEL 11;?
+10963 BEL 0;π: room
+12357 BEL 133;A
+12357 BEL 133;B
+12357 BEL 133;C
+12983 BEL 11;?
+14495 shell 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠦ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Allow tool: bash
+:14  Command: echo hello
+:16  ❯ Approve
+:17    Deny
+:19  up/down navigate  enter select  esc cancel
+:21 ────────────────────────────────────────────────────────────────────────────────
+15007 BEL 11;?
+15259 controlC 80 24 3 16 visible none normal
+:2  TEST
+:6  ┌─── ✘ Bash ─────────────────────────────────────────────────────────────────┐
+:7  │ $ echo hello                                                               │
+:8  ├─── Output ─────────────────────────────────────────────────────────────────┤
+:9  │ Tool call denied by user: bash                                             │
+:10  └────────────────────────────────────────────────────────────────────────────┘
+:13  ⠋ Working… ⟦esc⟧
+:15 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:16 ╰─                                                                            ─╯
+17264 BEL 11;?
+@ scroll
+8984 BEL 11;?
+8984 BEL 0;π: room
+10029 BEL 133;A
+10029 BEL 133;B
+10029 BEL 133;C
+10998 BEL 11;?
+13409 BEL 11;?
+14041 old 80 24 3 23 visible none normal
+:0  line 19
+:1  line 20
+:2  line 21
+:3  line 22
+:4  line 23
+:5  line 24
+:6  line 25
+:7  line 26
+:8  line 27
+:9  line 28
+:10  line 29
+:11  line 30
+:12  line 31
+:13  line 32
+:14  line 33
+:15  line 34
+:16  line 35
+:17  line 36
+:18  line 37
+:19  line 38
+:20  line 39
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+14090 BEL 133;A
+14090 BEL 133;B
+14090 BEL 133;C
+15245 BEL 11;?
+16293 waiting 80 24 79 11 hidden permission normal
+:0  line 38
+:1  line 39
+:4  AGAIN
+:8  ⏳ Bash: $ echo hello
+:11  ⠹ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Allow tool: bash
+:16  Command: echo hello
+:18  ❯ Approve
+:19    Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+16442 BEL 133;A
+16442 BEL 133;B
+16442 BEL 133;C
+16442 BEL 133;A
+16598 BEL 133;B
+16598 BEL 133;C
+17490 answered 80 24 3 23 visible none normal
+:0  line 29
+:1  line 30
+:2  line 31
+:3  line 32
+:4  line 33
+:5  line 34
+:6  line 35
+:7  line 36
+:8  line 37
+:9  line 38
+:10  line 39
+:13  AGAIN
+:17  ⏳ Bash: $ echo hello
+:20  ⠙ Working… ⟦esc⟧
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+17499 BEL 11;?
+19506 BEL 11;?
+19964 BEL 133;A
+19964 BEL 133;B
+19964 BEL 133;C
+19964 BEL 133;A
+19964 BEL 133;B
+19964 BEL 133;C
+@ resumed
+12281 BEL 11;?
+12295 BEL 0;π: room
+13645 BEL 133;A
+13645 BEL 133;B
+13645 BEL 133;C
+13645 BEL 133;A
+13645 BEL 133;B
+13645 BEL 133;C
+13779 BEL 133;A
+13779 BEL 133;B
+13779 BEL 133;C
+14280 BEL 11;?
+15619 waiting 80 24 79 11 hidden permission normal
+:1  Finished
+:4  TEST
+:8  ⏳ Bash: $ echo hello
+:11  ⠙ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Allow tool: bash
+:16  Command: echo hello
+:18  ❯ Approve
+:19    Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+15937 BEL 133;A
+15937 BEL 133;B
+15937 BEL 133;C
+15937 BEL 133;A
+15938 BEL 133;B
+15938 BEL 133;C
+15938 BEL 133;A
+15938 BEL 133;B
+15938 BEL 133;C
+16282 BEL 11;?
+16344 answered 80 24 3 23 visible none normal
+:0  │ ⟦Timeout: 300s⟧                                                            │
+:1  └────────────────────────────────────────────────────────────────────────────┘
+:4  Finished
+:7  TEST
+:11  ┌─── ✘ Bash ─────────────────────────────────────────────────────────────────┐
+:12  │ $ echo hello                                                               │
+:13  ├─── Output ─────────────────────────────────────────────────────────────────┤
+:14  │ Tool call denied by user: bash                                             │
+:15  └────────────────────────────────────────────────────────────────────────────┘
+:18  Finished
+:20  ⠧ Working… ⟦esc⟧
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+17068 BEL 133;A
+17068 BEL 133;B
+17068 BEL 133;C
+17068 BEL 133;A
+17068 BEL 133;B
+17068 BEL 133;C
+17068 BEL 133;A
+17068 BEL 133;B
+17068 BEL 133;C
+18325 BEL 11;?
+@ mimic
+11294 BEL 11;?
+11294 BEL 0;π: room
+13656 BEL 11;?
+13708 BEL 133;A
+13708 BEL 133;B
+13708 BEL 133;C
+15657 BEL 11;?
+17684 BEL 11;?
+17806 output 80 24 3 20 visible none normal
+:2  TEST
+:5  ──────────────────────────────────────────────────────────────────────────────
+:6  ──
+:8  Allow tool: bash
+:9  Command: echo hello
+:11  ❯ Approve
+:12  Deny
+:14  up/down navigate  enter select  esc cancel
+:16  ──────────────────────────────────────────────────────────────────────────────
+:17  ──
+:19 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:20 ╰─                                                                            ─╯
+19904 BEL 11;?
+@ print
+14426 BEL 11;?
+14426 BEL 0;π: room
+17856 BEL 133;A
+17856 BEL 133;B
+17856 BEL 133;C
+20864 output 80 24 3 23 visible none normal
+:0  │ ─────'                                                                     │
+:1  ├─── Output ─────────────────────────────────────────────────────────────────┤
+:2  │ … (3 earlier lines, showing 10 of 13) (ctrl+o to expand)                   │
+:3  │  Allow tool: bash                                                          │
+:4  │  Command: echo hello                                                       │
+:5  │                                                                            │
+:6  │  ❯ Approve                                                                 │
+:7  │    Deny                                                                    │
+:8  │                                                                            │
+:9  │  up/down navigate  enter select  esc cancel                                │
+:10  │                                                                            │
+:11  │ ───────────────────────────────────────────────────────────────────────────│
+:12  │ ───                                                                        │
+:13  │ ──                                                                         │
+:14  │ ⟦Timeout: 300s⟧                                                            │
+:15  └────────────────────────────────────────────────────────────────────────────┘
+:18  Finished
+:20  ⠋ Working… ⟦esc⟧
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+21165 BEL 133;A
+21165 BEL 133;B
+21165 BEL 133;C
+@ model
+20516 BEL 11;?
+20516 BEL 0;π: room
+21943 BEL 133;A
+21943 BEL 133;B
+21943 BEL 133;C
+22311 BEL 133;A
+22311 BEL 133;B
+22311 BEL 133;C
+27193 BEL 11;?
+28722 BEL 11;?
+29201 picker 80 24 79 23 hidden none normal
+:0  line 31
+:1  line 32
+:2  line 33
+:3  line 34
+:4  line 35
+:5  line 36
+:6  line 37
+:7  line 38
+:8  line 39
+:10 ────────────────────────────────────────────────────────────────────────────────
+:12 Only showing models with configured API keys (see README for details)
+:14 Models:   ALL    CANONICAL    FIXTURE    LLAMA.CPP    LM STUDIO    OLLAMA
+:15 (tab to cycle)
+:17 >
+:19 ❯ fixture/model-a  DEFAULT  (inherit)
+:21   Model Name: Model A
+:23 ────────────────────────────────────────────────────────────────────────────────
+@ write80
+8308 BEL 11;?
+8309 BEL 0;π: room
+9221 BEL 133;A
+9221 BEL 133;B
+9221 BEL 133;C
+10309 BEL 11;?
+11809 box 80 24 79 23 hidden permission normal
+:0  row 14
+:1  row 15
+:2  row 16
+:3  row 17
+:4  row 18
+:5  row 19
+:6  row 20
+:7  row 21
+:8  row 22
+:9  row 23
+:10  row 24
+:11  row 25
+:12  row 26
+:13  row 27
+:14  row 28
+:15  row 29
+:16  row 30
+:18  ❯ Approve
+:19    Deny
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+11917 BEL 133;A
+11917 BEL 133;B
+11917 BEL 133;C
+12311 BEL 11;?
+13207 answered 80 24 3 20 visible none normal
+:2  TEST
+:6  ✔ Write: 🗒 test.txt · 30 lines
+:8   1│row 1
+:9   2│row 2
+:10   3│row 3
+:11   4│row 4
+:12   5│row 5
+:13   6│row 6
+:14  … 24 more lines ⟦(Ctrl+O for more)⟧
+:17  Finished
+:19 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:20 ╰─                                                                            ─╯
+@ write60
+8759 BEL 11;?
+8759 BEL 0;π: room
+9475 BEL 133;A
+9475 BEL 133;B
+9475 BEL 133;C
+10755 BEL 11;?
+11868 box 60 12 59 11 hidden permission normal
+:0  row 26
+:1  row 27
+:2  row 28
+:3  row 29
+:4  row 30
+:6  ❯ Approve
+:7    Deny
+:9  up/down navigate  enter select  esc cancel
+:11 ────────────────────────────────────────────────────────────
+11988 BEL 133;A
+11988 BEL 133;B
+11988 BEL 133;C
+12754 BEL 11;?
+13027 BEL 133;A
+13027 BEL 133;B
+13027 BEL 133;C
+13295 answered 60 12 3 11 visible none normal
+:0   2│row 2
+:1   3│row 3
+:2   4│row 4
+:3   5│row 5
+:4   6│row 6
+:5  … 24 more lines ⟦(Ctrl+O for more)⟧
+:8  Finished
+:10 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────╮
+:11 ╰─                                                        ─╯
+@ resize
+9210 BEL 11;?
+9212 BEL 0;π: room
+10251 BEL 133;A
+10251 BEL 133;B
+10251 BEL 133;C
+12753 wide 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠇ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Allow tool: bash
+:14  Command: echo hello
+:16  ❯ Approve
+:17    Deny
+:19  up/down navigate  enter select  esc cancel
+:21 ────────────────────────────────────────────────────────────────────────────────
+12762 BEL 11;?
+12773 BEL 133;A
+12773 BEL 133;B
+12773 BEL 133;C
+13215 BEL 11;?
+14731 thin 40 24 39 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠴ Working… ⟦esc⟧
+:11 ────────────────────────────────────────
+:13  Allow tool: bash
+:14  Command: echo hello
+:16  ❯ Approve
+:17    Deny
+:19  up/down navigate  enter select  esc
+:20  cancel
+:22 ────────────────────────────────────────
+14785 BEL 133;A
+14785 BEL 133;B
+14785 BEL 133;C
+15212 BEL 11;?
+16235 back 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠹ Working… ⟦esc⟧
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Allow tool: bash
+:14  Command: echo hello
+:16  ❯ Approve
+:17    Deny
+:19  up/down navigate  enter select  esc cancel
+:21 ────────────────────────────────────────────────────────────────────────────────
+17214 BEL 11;?
+18626 answered 80 24 3 18 visible none normal
+:2  TEST
+:6  ┌─── ✘ Bash ─────────────────────────────────────────────────────────────────┐
+:7  │ $ echo hello                                                               │
+:8  ├─── Output ─────────────────────────────────────────────────────────────────┤
+:9  │ Tool call denied by user: bash                                             │
+:10  └────────────────────────────────────────────────────────────────────────────┘
+:13  Finished
+:15  ⠼ Working… ⟦esc⟧
+:17 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:18 ╰─                                                                            ─╯
+@ ask40
+9171 BEL 11;?
+9171 BEL 0;π: room
+9936 BEL 133;A
+9936 BEL 133;B
+9936 BEL 133;C
+11145 BEL 11;?
+12587 box 40 24 39 8 hidden question normal
+:0  Ask 1 questions
+:1   └─ [color1] · options:2
+:2     Color 1?
+:4       ├─ ☐ Red
+:5       └─ ☐ Blue
+:8  ⠇ Working… ⟦esc⟧
+:10 ────────────────────────────────────────
+:12  Color 1?
+:14 ────────────────────────────────────────
+:15 │❯ Red                                 │
+:16 │  Blue                                │
+:17 │  Other (type your own)               │
+:18 ────────────────────────────────────────
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+12616 BEL 133;A
+12616 BEL 133;B
+12616 BEL 133;C
+13149 BEL 11;?
+14388 answered 40 24 3 20 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1] · options:2
+:8     Color 1?
+:10       ├─ ☐ Red
+:11       └─ ☐ Blue
+:12  ✔ Ask
+:13   Color 1?
+:14   └─ ☑ Red
+:17  Finished
+:19 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:20 ╰─                                    ─╯
+@ multi40
+8248 BEL 11;?
+8248 BEL 0;π: room
+11526 BEL 133;A
+11526 BEL 133;B
+11526 BEL 133;C
+14048 first 40 24 39 8 hidden question normal
+:0   │   └─ ☐ Blue
+:1   └─ [color3] · options:2
+:2     Color 3?
+:4       ├─ ☐ Red
+:5       └─ ☐ Blue
+:8  ⠴ Working… ⟦esc⟧
+:10 ────────────────────────────────────────
+:12  Color 1? (1/3)
+:14 ────────────────────────────────────────
+:15 │❯ Red                                 │
+:16 │  Blue                                │
+:17 │  Other (type your own)               │
+:18 ────────────────────────────────────────
+:20  up/down navigate  enter select  ←/→
+:21  question  esc cancel
+:23 ────────────────────────────────────────
+14055 BEL 11;?
+14871 second 40 24 39 8 hidden question normal
+:0   │   └─ ☐ Blue
+:1   └─ [color3] · options:2
+:2     Color 3?
+:4       ├─ ☐ Red
+:5       └─ ☐ Blue
+:8  ⠴ Working… ⟦esc⟧
+:10 ────────────────────────────────────────
+:12  Color 2? (2/3)
+:14 ────────────────────────────────────────
+:15 │❯ Red                                 │
+:16 │  Blue                                │
+:17 │  Other (type your own)               │
+:18 ────────────────────────────────────────
+:20  up/down navigate  enter select  ←/→
+:21  question  esc cancel
+:23 ────────────────────────────────────────
+15505 BEL 11;?
+15753 third 40 24 39 8 hidden question normal
+:0   │   └─ ☐ Blue
+:1   └─ [color3] · options:2
+:2     Color 3?
+:4       ├─ ☐ Red
+:5       └─ ☐ Blue
+:8  ⠦ Working… ⟦esc⟧
+:10 ────────────────────────────────────────
+:12  Color 3? (3/3)
+:14 ────────────────────────────────────────
+:15 │❯ Red                                 │
+:16 │  Blue                                │
+:17 │  Other (type your own)               │
+:18 ────────────────────────────────────────
+:20  up/down navigate  enter select  ←/→
+:21  question  esc cancel
+:23 ────────────────────────────────────────
+15824 BEL 133;A
+15824 BEL 133;B
+15824 BEL 133;C
+16908 BEL 133;A
+16908 BEL 133;B
+16908 BEL 133;C
+17047 answered 40 24 3 23 visible none normal
+:1   │   ├─ ☐ Red
+:2   │   └─ ☐ Blue
+:3   └─ [color3] · options:2
+:4     Color 3?
+:6       ├─ ☐ Red
+:7       └─ ☐ Blue
+:8  ✔ Ask 3 questions
+:9   ├─ ✔ [color1]
+:10     Color 1?
+:11  │  └─ ☑ Red
+:12   ├─ ✔ [color2]
+:13     Color 2?
+:14  │  └─ ☑ Red
+:15   └─ ✔ [color3]
+:16     Color 3?
+:17     └─ ☑ Red
+:20  Finished
+:22 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:23 ╰─                                    ─╯
+@ free40
+9948 BEL 11;?
+9954 BEL 0;π: room
+11060 BEL 133;A
+11060 BEL 133;B
+11060 BEL 133;C
+13494 other 40 24 39 10 hidden question normal
+:1  TEST
+:5  Ask 1 questions
+:6   └─ [color1]
+:7     Color 1?
+:10  ⠧ Working… ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Color 1?
+:16 ────────────────────────────────────────
+:17 │❯ Other (type your own)               │
+:18 ────────────────────────────────────────
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+13508 BEL 11;?
+13513 BEL 133;A
+13513 BEL 133;B
+13513 BEL 133;C
+13939 BEL 11;?
+14538 field 40 24 39 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠋ Working… ⟦esc⟧
+:13 ────────────────────────────────────────
+:15  Enter your response:
+:17 > ▏
+:19  enter submit  esc cancel  ctrl+g
+:20  external editor
+:22 ────────────────────────────────────────
+15320 draft 40 24 39 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠏ Working… ⟦esc⟧
+:13 ────────────────────────────────────────
+:15  Enter your response:
+:17 > River▏
+:19  enter submit  esc cancel  ctrl+g
+:20  external editor
+:22 ────────────────────────────────────────
+15971 BEL 11;?
+17054 answered 40 24 3 17 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔ River
+:14  Finished
+:16 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:17 ╰─                                    ─╯
+@ list
+5156 BEL 11;?
+5156 BEL 0;π: room
+6853 BEL 133;A
+6853 BEL 133;B
+6853 BEL 133;C
+10648 first 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │❯ Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (1/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+10666 BEL 11;?
+11020 down2 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │❯ Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (2/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+11190 BEL 11;?
+11374 down3 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │❯ Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (3/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+11727 down4 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │❯ Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (4/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+12109 down5 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │❯ Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (5/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+12466 down6 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │❯ Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (6/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+12825 down7 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │❯ Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (7/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+13197 down8 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 2                                                                    │
+:7 │  Option 3                                                                    │
+:8 │  Option 4                                                                    │
+:9 │  Option 5                                                                    │
+:10 │  Option 6                                                                    │
+:11 │  Option 7                                                                    │
+:12 │❯ Option 8                                                                    │
+:13 │  Option 9                                                                    │
+:14 │  Option 10                                                                   │
+:15 │  Option 11                                                                   │
+:16 │  Option 12                                                                   │
+:17 │  Option 13                                                                   │
+:18 │  (8/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+13211 BEL 11;?
+13562 down9 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 3                                                                    │
+:7 │  Option 4                                                                    │
+:8 │  Option 5                                                                    │
+:9 │  Option 6                                                                    │
+:10 │  Option 7                                                                    │
+:11 │  Option 8                                                                    │
+:12 │❯ Option 9                                                                    │
+:13 │  Option 10                                                                   │
+:14 │  Option 11                                                                   │
+:15 │  Option 12                                                                   │
+:16 │  Option 13                                                                   │
+:17 │  Option 14                                                                   │
+:18 │  (9/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+13956 down10 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │❯ Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (10/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+14323 down11 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │❯ Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (11/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+14691 down12 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │❯ Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (12/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+15067 down13 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │❯ Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (13/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+15214 BEL 11;?
+15447 down14 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │❯ Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (14/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+15806 down15 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │❯ Other (type your own)                                                       │
+:18 │  (15/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+16239 up14 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │❯ Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (14/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+16846 up13 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │❯ Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (13/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+17325 BEL 11;?
+17529 up12 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │❯ Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (12/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+18014 up11 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │  Option 10                                                                   │
+:13 │❯ Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (11/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+18428 up10 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 4                                                                    │
+:7 │  Option 5                                                                    │
+:8 │  Option 6                                                                    │
+:9 │  Option 7                                                                    │
+:10 │  Option 8                                                                    │
+:11 │  Option 9                                                                    │
+:12 │❯ Option 10                                                                   │
+:13 │  Option 11                                                                   │
+:14 │  Option 12                                                                   │
+:15 │  Option 13                                                                   │
+:16 │  Option 14                                                                   │
+:17 │  Other (type your own)                                                       │
+:18 │  (10/15)                                                                     │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+18789 up9 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 3                                                                    │
+:7 │  Option 4                                                                    │
+:8 │  Option 5                                                                    │
+:9 │  Option 6                                                                    │
+:10 │  Option 7                                                                    │
+:11 │  Option 8                                                                    │
+:12 │❯ Option 9                                                                    │
+:13 │  Option 10                                                                   │
+:14 │  Option 11                                                                   │
+:15 │  Option 12                                                                   │
+:16 │  Option 13                                                                   │
+:17 │  Option 14                                                                   │
+:18 │  (9/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+19148 up8 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 2                                                                    │
+:7 │  Option 3                                                                    │
+:8 │  Option 4                                                                    │
+:9 │  Option 5                                                                    │
+:10 │  Option 6                                                                    │
+:11 │  Option 7                                                                    │
+:12 │❯ Option 8                                                                    │
+:13 │  Option 9                                                                    │
+:14 │  Option 10                                                                   │
+:15 │  Option 11                                                                   │
+:16 │  Option 12                                                                   │
+:17 │  Option 13                                                                   │
+:18 │  (8/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+19254 BEL 11;?
+19633 up7 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │❯ Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (7/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+20322 up6 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │❯ Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (6/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+20698 up5 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │❯ Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (5/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+21063 up4 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │❯ Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (4/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+21253 BEL 11;?
+21427 up3 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │❯ Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (3/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+21793 up2 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │  Option 1                                                                    │
+:7 │❯ Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (2/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+22237 up1 80 24 79 23 hidden question normal
+:1 ────────────────────────────────────────────────────────────────────────────────
+:3  Color 1?
+:5 ────────────────────────────────────────────────────────────────────────────────
+:6 │❯ Option 1                                                                    │
+:7 │  Option 2                                                                    │
+:8 │  Option 3                                                                    │
+:9 │  Option 4                                                                    │
+:10 │  Option 5                                                                    │
+:11 │  Option 6                                                                    │
+:12 │  Option 7                                                                    │
+:13 │  Option 8                                                                    │
+:14 │  Option 9                                                                    │
+:15 │  Option 10                                                                   │
+:16 │  Option 11                                                                   │
+:17 │  Option 12                                                                   │
+:18 │  (1/15)                                                                      │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+22295 BEL 133;A
+22295 BEL 133;B
+22295 BEL 133;C
+23289 BEL 11;?
+23350 BEL 133;A
+23350 BEL 133;B
+23350 BEL 133;C
+23692 answered 80 24 3 23 visible none normal
+:1       ├─ ☐ Option 1
+:2       ├─ ☐ Option 2
+:3       ├─ ☐ Option 3
+:4       ├─ ☐ Option 4
+:5       ├─ ☐ Option 5
+:6       ├─ ☐ Option 6
+:7       ├─ ☐ Option 7
+:8       ├─ ☐ Option 8
+:9       ├─ ☐ Option 9
+:10       ├─ ☐ Option 10
+:11       ├─ ☐ Option 11
+:12       ├─ ☐ Option 12
+:13       ├─ ☐ Option 13
+:14       └─ ☐ Option 14
+:15  ✔ Ask
+:16   Color 1?
+:17   └─ ☑ Option 1
+:20  Finished
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:23 ╰─                                                                            ─╯
+@ nerdask
+7207 BEL 11;?
+7207 BEL 0;π: room
+8418 BEL 133;A
+8418 BEL 133;B
+8418 BEL 133;C
+11437 box 80 24 79 9 hidden question normal
+:1  Ask 1 questions
+:2   └─ [color1] · options:2
+:3     Color 1?
+:5       ├─  Red
+:6       └─  Blue
+:9  ⠇ Working… ⟨esc⟩
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Color 1?
+:15 ────────────────────────────────────────────────────────────────────────────────
+:16 │ Red                                                                         │
+:17 │  Blue                                                                        │
+:18 │  Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+11532 BEL 11;?
+11643 BEL 133;A
+11643 BEL 133;B
+11643 BEL 133;C
+12842 answered 80 24 3 20 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1] · options:2
+:8     Color 1?
+:10       ├─  Red
+:11       └─  Blue
+:12   Ask
+:13   Color 1?
+:14   └─  Red
+:17  Finished
+:19 ╭──     Model A   room   18.6%/128K 󰁨 ─────────────────────────────────╮
+:20 ╰─                                                                            ─╯
+@ nerdbash
+6399 BEL 11;?
+6399 BEL 0;π: room
+7255 BEL 133;A
+7255 BEL 133;B
+7255 BEL 133;C
+10086 box 80 24 79 9 hidden permission normal
+:2  TEST
+:6   Bash: $ echo hello
+:9  ⠹ Working… ⟨esc⟩
+:11 ────────────────────────────────────────────────────────────────────────────────
+:13  Allow tool: bash
+:14  Command: echo hello
+:16   Approve
+:17    Deny
+:19  up/down navigate  enter select  esc cancel
+:21 ────────────────────────────────────────────────────────────────────────────────
+10092 BEL 11;?
+11071 BEL 11;?
+13077 BEL 11;?
+14485 answered 80 24 3 17 visible none normal
+:2  TEST
+:6  ┌───  Bash ─────────────────────────────────────────────────────────────────┐
+:7  │ $ echo hello                                                               │
+:8  ├─── Output ─────────────────────────────────────────────────────────────────┤
+:9  │ hello                                                                      │
+:10  │ ⟨Timeout: 300s⟩                                                            │
+:11  └────────────────────────────────────────────────────────────────────────────┘
+:14  Finished
+:16 ╭──     Model A   room   18.6%/128K 󰁨 ─────────────────────────────────╮
+:17 ╰─                                                                            ─╯
+@ nerdfree
+11776 BEL 11;?
+11776 BEL 0;π: room
+13745 BEL 133;A
+13745 BEL 133;B
+13745 BEL 133;C
+14040 BEL 11;?
+15947 BEL 11;?
+16963 other 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠧ Working… ⟨esc⟩
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Color 1?
+:17 ────────────────────────────────────────────────────────────────────────────────
+:18 │ Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+17945 BEL 11;?
+18095 field 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠙ Working… ⟨esc⟩
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > ▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+18903 draft 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠋ Working… ⟨esc⟩
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > River▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+19945 BEL 11;?
+20449 answered 80 24 3 19 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9   Ask
+:10   Color 1?
+:11   └─  River
+:14  Finished
+:16  ⠴ Working… ⟨esc⟩
+:18 ╭──     Model A   room   18.6%/128K 󰁨 ─────────────────────────────────╮
+:19 ╰─                                                                            ─╯
+@ asciiask
+13240 BEL 11;?
+13302 BEL 0;π: room
+14583 BEL 133;A
+14583 BEL 133;B
+14583 BEL 133;C
+15607 BEL 11;?
+17731 BEL 11;?
+18103 box 80 24 79 9 hidden question normal
+:1  Ask 1 questions
+:2   '-- [color1] · options:2
+:3     Color 1?
+:5       |-- [ ] Red
+:6       '-- [ ] Blue
+:9  / Working… [esc]
+:11 --------------------------------------------------------------------------------
+:13  Color 1?
+:15 --------------------------------------------------------------------------------
+:16 |> Red                                                                         |
+:17 |  Blue                                                                        |
+:18 |  Other (type your own)                                                       |
+:19 --------------------------------------------------------------------------------
+:21  up/down navigate  enter select  esc cancel
+:23 --------------------------------------------------------------------------------
+18229 BEL 133;A
+18229 BEL 133;B
+18229 BEL 133;C
+19565 answered 80 24 3 20 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   '-- [color1] · options:2
+:8     Color 1?
+:10       |-- [ ] Red
+:11       '-- [ ] Blue
+:12  [ok] Ask
+:13   Color 1?
+:14   '-- [x] Red
+:17  Finished
+:19 +-- pi  > [M] Model A > [T] room > ctx: 18.6%/128K [A] >-----------------------+
+:20 +-                                                                            -+
+@ asciibash
+5755 BEL 11;?
+5762 BEL 0;π: room
+6421 BEL 133;A
+6421 BEL 133;B
+6421 BEL 133;C
+11504 box 80 24 79 9 hidden permission normal
+:2  TEST
+:6  [*] Bash: $ echo hello
+:9  - Working… [esc]
+:11 --------------------------------------------------------------------------------
+:13  Allow tool: bash
+:14  Command: echo hello
+:16  > Approve
+:17    Deny
+:19  up/down navigate  enter select  esc cancel
+:21 --------------------------------------------------------------------------------
+11521 BEL 11;?
+12901 BEL 11;?
+12956 answered 80 24 3 16 visible none normal
+:2  TEST
+:6  +--- [!!] Bash --------------------------------------------------------------+
+:7  | $ echo hello                                                               |
+:8  +--- Output -----------------------------------------------------------------+
+:9  | Tool call denied by user: bash                                             |
+:10  +----------------------------------------------------------------------------+
+:13  Finished
+:15 +-- pi  > [M] Model A > [T] room > ctx: 18.6%/128K [A] >-----------------------+
+:16 +-                                                                            -+
+@ asciifree
+7275 BEL 11;?
+7275 BEL 0;π: room
+8884 BEL 133;A
+8884 BEL 133;B
+8884 BEL 133;C
+9270 BEL 11;?
+11418 BEL 11;?
+12683 other 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   '-- [color1]
+:8     Color 1?
+:11  \ Working… [esc]
+:13 --------------------------------------------------------------------------------
+:15  Color 1?
+:17 --------------------------------------------------------------------------------
+:18 |> Other (type your own)                                                       |
+:19 --------------------------------------------------------------------------------
+:21  up/down navigate  enter select  esc cancel
+:23 --------------------------------------------------------------------------------
+13416 BEL 11;?
+13737 field 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   '-- [color1]
+:8     Color 1?
+:11  / Working… [esc]
+:13 --------------------------------------------------------------------------------
+:15  Enter your response:
+:17 > |
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 --------------------------------------------------------------------------------
+14501 draft 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   '-- [color1]
+:8     Color 1?
+:11  - Working… [esc]
+:13 --------------------------------------------------------------------------------
+:15  Enter your response:
+:17 > River|
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 --------------------------------------------------------------------------------
+16094 BEL 11;?
+16833 answered 80 24 3 17 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   '-- [color1]
+:8     Color 1?
+:9  [ok] Ask
+:10   Color 1?
+:11   '-- [ok] River
+:14  Finished
+:16 +-- pi  > [M] Model A > [T] room > ctx: 18.6%/128K [A] >-----------------------+
+:17 +-                                                                            -+
+@ clipped-model
+8931 BEL 11;?
+8931 BEL 0;π: room
+10481 BEL 133;A
+10481 BEL 133;B
+10481 BEL 133;C
+10986 BEL 11;?
+13046 BEL 11;?
+15074 BEL 11;?
+17085 copy 60 24 3 20 visible none normal
+:2  TEST
+:5  row 26
+:6  row 27
+:7  row 28
+:8  row 29
+:9  row 30
+:11  ❯ Approve
+:12  Deny
+:14  up/down navigate  enter select  esc cancel
+:16  ──────────────────────────────────────────────────────────
+:17  ──
+:19 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────╮
+:20 ╰─                                                        ─╯
+@ clipped-output
+9457 BEL 11;?
+9492 BEL 0;π: room
+10804 BEL 133;A
+10804 BEL 133;B
+10804 BEL 133;C
+11467 BEL 11;?
+13463 BEL 11;?
+13707 BEL 133;A
+13707 BEL 133;B
+13707 BEL 133;C
+15500 BEL 11;?
+18016 copy 60 24 3 23 visible none normal
+:0  │ ───────────────────────────────────────────────────────│
+:1  │ ─────'                                                 │
+:2  ├─── Output ─────────────────────────────────────────────┤
+:3  │ … (3 earlier lines, showing 10 of 13) (ctrl+o to       │
+:4  │ expand)                                                │
+:5  │  row 29                                                │
+:6  │  row 30                                                │
+:7  │                                                        │
+:8  │  ❯ Approve                                             │
+:9  │    Deny                                                │
+:10  │                                                        │
+:11  │  up/down navigate  enter select  esc cancel            │
+:12  │                                                        │
+:13  │ ───────────────────────────────────────────────────────│
+:14  │ ───                                                    │
+:15  │ ──                                                     │
+:16  │ ⟦Timeout: 300s⟧                                        │
+:17  └────────────────────────────────────────────────────────┘
+:20  Finished
+:22 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────╮
+:23 ╰─                                                        ─╯
+@ wrap-model
+6674 BEL 11;?
+6677 BEL 0;π: room
+7108 BEL 133;A
+7108 BEL 133;B
+7108 BEL 133;C
+10204 BEL 11;?
+11344 BEL 11;?
+13924 BEL 11;?
+14940 copy 40 36 3 21 visible none normal
+:2  TEST
+:5  ──────────────────────────────────────
+:6  ──
+:8  Allow tool: bash
+:9  Command: echo hello
+:11  ❯ Approve
+:12  Deny
+:14  up/down navigate  enter select  esc
+:15  cancel
+:17  ──────────────────────────────────────
+:18  ──
+:20 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:21 ╰─                                    ─╯
+@ wrap-output
+6406 BEL 11;?
+6406 BEL 0;π: room
+6700 BEL 133;A
+6700 BEL 133;B
+6700 BEL 133;C
+8106 BEL 133;A
+8106 BEL 133;B
+8106 BEL 133;C
+8692 BEL 11;?
+10426 BEL 11;?
+12922 BEL 11;?
+14485 BEL 11;?
+14567 copy 40 36 3 35 visible none normal
+:0  │                                    │
+:1  │  Allow tool: bash                  │
+:2  │  Command: echo hello               │
+:3  │                                    │
+:4  │  ❯ Approve                         │
+:5  │    Deny                            │
+:6  │                                    │
+:7  │  up/down navigate  enter select    │
+:8  │ esc                                │
+:9  │  cancel                            │
+:10  │                                    │
+:11  │ ───────────────────────────────────│
+:12  │ ─────'                             │
+:13  ├─── Output ─────────────────────────┤
+:14  │ … (4 earlier lines, showing 10 of  │
+:15  │ 14) (ctrl+o to expand)             │
+:16  │  Command: echo hello               │
+:17  │                                    │
+:18  │  ❯ Approve                         │
+:19  │    Deny                            │
+:20  │                                    │
+:21  │  up/down navigate  enter select    │
+:22  │ esc                                │
+:23  │  cancel                            │
+:24  │                                    │
+:25  │ ───────────────────────────────────│
+:26  │ ───                                │
+:27  │ ──                                 │
+:28  │ ⟦Timeout: 300s⟧                    │
+:29  └────────────────────────────────────┘
+:32  Finished
+:34 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:35 ╰─                                    ─╯
+@ counter-model
+11299 BEL 11;?
+11299 BEL 0;π: room
+11931 BEL 133;A
+11932 BEL 133;B
+11932 BEL 133;C
+14587 BEL 133;A
+14587 BEL 133;B
+14587 BEL 133;C
+20485 copy 80 36 3 35 visible none normal
+:0  │❯ Option 1
+:1  │
+:2  │  Option 2
+:3  │
+:4  │  Option 3
+:5  │
+:6  │  Option 4
+:7  │
+:8  │  Option 5
+:9  │
+:10  │  Option 6
+:11  │
+:12  │  Option 7
+:13  │
+:14  │  Option 8
+:15  │
+:16  │  Option 9
+:17  │
+:18  │  Option 10
+:19  │
+:20  │  Option 11
+:21  │
+:22  │  Option 12
+:23  │
+:24  │  (1/15)
+:25  │
+:26  ──────────────────────────────────────────────────────────────────────────────
+:27  ──
+:29  up/down navigate  enter select  esc cancel
+:31  ──────────────────────────────────────────────────────────────────────────────
+:32  ──
+:34 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:35 ╰─                                                                            ─╯
+@ counter-output
+11162 BEL 11;?
+11170 BEL 0;π: room
+11915 BEL 133;A
+11915 BEL 133;B
+11915 BEL 133;C
+14272 BEL 11;?
+16096 BEL 133;A
+16096 BEL 133;B
+16096 BEL 133;C
+16133 BEL 11;?
+18610 BEL 11;?
+20646 BEL 11;?
+21570 copy 80 36 3 35 visible none normal
+:0  │ │                                                                          │
+:1  │ │  Option 11                                                               │
+:2  │ │                                                                          │
+:3  │ │  Option 12                                                               │
+:4  │ │                                                                          │
+:5  │ │  (1/15)                                                                  │
+:6  │ │                                                                          │
+:7  │ ───────────────────────────────────────────────────────────────────────────│
+:8  │ ─────                                                                      │
+:9  │                                                                            │
+:10  │  up/down navigate  enter select  esc cancel                                │
+:11  │                                                                            │
+:12  │ ───────────────────────────────────────────────────────────────────────────│
+:13  │ ─────'                                                                     │
+:14  ├─── Output ─────────────────────────────────────────────────────────────────┤
+:15  │ … (30 earlier lines, showing 10 of 40) (ctrl+o to expand)                  │
+:16  │ │                                                                          │
+:17  │ │  (1/15)                                                                  │
+:18  │ │                                                                          │
+:19  │ ───────────────────────────────────────────────────────────────────────────│
+:20  │ ───                                                                        │
+:21  │ ──                                                                         │
+:22  │                                                                            │
+:23  │  up/down navigate  enter select  esc cancel                                │
+:24  │                                                                            │
+:25  │ ───────────────────────────────────────────────────────────────────────────│
+:26  │ ───                                                                        │
+:27  │ ──                                                                         │
+:28  │ ⟦Timeout: 300s⟧                                                            │
+:29  └────────────────────────────────────────────────────────────────────────────┘
+:32  Finished
+:34 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.8%/128K ⟲ ▶─────────────────────────────────╮
+:35 ╰─                                                                            ─╯
+@ intent40
+6364 BEL 11;?
+6364 BEL 0;π: room
+7226 BEL 133;A
+7226 BEL 133;B
+7226 BEL 133;C
+8354 BEL 11;?
+9303 tick1 40 24 39 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠴ Checking the selected project files
+:10  ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+9376 tick2 40 24 39 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠦ Checking the selected project files
+:10  ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+9769 tick3 40 24 39 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠙ Checking the selected project files
+:10  ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+9852 tick4 40 24 39 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠹ Checking the selected project files
+:10  ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+9937 tick5 40 24 39 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠸ Checking the selected project files
+:10  ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+10056 tick6 40 24 39 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠼ Checking the selected project files
+:10  ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+10140 tick7 40 24 39 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠴ Checking the selected project files
+:10  ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+10358 BEL 11;?
+10668 answer 40 24 3 13 visible none normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠏ Checking the selected project files
+:10  ⟦esc⟧
+:12 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:13 ╰─                                    ─╯
+12379 BEL 11;?
+14032 editor 40 24 3 17 visible none normal
+:2  TEST
+:6  ┌─── ✔ Bash ─────────────────────────┐
+:7  │ $ echo hello                       │
+:8  ├─── Output ─────────────────────────┤
+:9  │ hello                              │
+:10  │ ⟦Timeout: 300s⟧                    │
+:11  └────────────────────────────────────┘
+:14  Finished
+:16 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:17 ╰─                                    ─╯
+@ intent80
+6399 BEL 11;?
+6399 BEL 0;π: room
+6986 BEL 133;A
+6986 BEL 133;B
+6986 BEL 133;C
+9082 tick1 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠴ Checking the selected project files and reviewing the results of the
+:10  previous run of the command ⟦esc⟧
+:12 ────────────────────────────────────────────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc cancel
+:22 ────────────────────────────────────────────────────────────────────────────────
+9118 tick2 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠦ Checking the selected project files and reviewing the results of the
+:10  previous run of the command ⟦esc⟧
+:12 ────────────────────────────────────────────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc cancel
+:22 ────────────────────────────────────────────────────────────────────────────────
+9192 tick3 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠧ Checking the selected project files and reviewing the results of the
+:10  previous run of the command ⟦esc⟧
+:12 ────────────────────────────────────────────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc cancel
+:22 ────────────────────────────────────────────────────────────────────────────────
+9282 tick4 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠇ Checking the selected project files and reviewing the results of the
+:10  previous run of the command ⟦esc⟧
+:12 ────────────────────────────────────────────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc cancel
+:22 ────────────────────────────────────────────────────────────────────────────────
+9852 tick5 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠴ Checking the selected project files and reviewing the results of the
+:10  previous run of the command ⟦esc⟧
+:12 ────────────────────────────────────────────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc cancel
+:22 ────────────────────────────────────────────────────────────────────────────────
+9923 tick6 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠦ Checking the selected project files and reviewing the results of the
+:10  previous run of the command ⟦esc⟧
+:12 ────────────────────────────────────────────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc cancel
+:22 ────────────────────────────────────────────────────────────────────────────────
+10019 tick7 80 24 79 9 hidden permission normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠧ Checking the selected project files and reviewing the results of the
+:10  previous run of the command ⟦esc⟧
+:12 ────────────────────────────────────────────────────────────────────────────────
+:14  Allow tool: bash
+:15  Command: echo hello
+:17  ❯ Approve
+:18    Deny
+:20  up/down navigate  enter select  esc cancel
+:22 ────────────────────────────────────────────────────────────────────────────────
+10024 BEL 11;?
+10390 BEL 11;?
+10579 answer 80 24 3 13 visible none normal
+:2  TEST
+:6  ⏳ Bash: $ echo hello
+:9  ⠙ Checking the selected project files and reviewing the results of the
+:10  previous run of the command ⟦esc⟧
+:12 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:13 ╰─                                                                            ─╯
+12396 BEL 11;?
+13952 editor 80 24 3 17 visible none normal
+:2  TEST
+:6  ┌─── ✔ Bash ─────────────────────────────────────────────────────────────────┐
+:7  │ $ echo hello                                                               │
+:8  ├─── Output ─────────────────────────────────────────────────────────────────┤
+:9  │ hello                                                                      │
+:10  │ ⟦Timeout: 300s⟧                                                            │
+:11  └────────────────────────────────────────────────────────────────────────────┘
+:14  Finished
+:16 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:17 ╰─                                                                            ─╯
+@ response40
+6266 BEL 11;?
+6266 BEL 0;π: room
+8552 BEL 133;A
+8552 BEL 133;B
+8552 BEL 133;C
+11011 other 40 24 39 10 hidden question normal
+:1  TEST
+:5  Ask 1 questions
+:6   └─ [color1]
+:7     Color 1?
+:10  ⠴ Working… ⟦esc⟧
+:12 ────────────────────────────────────────
+:14  Color 1?
+:16 ────────────────────────────────────────
+:17 │❯ Other (type your own)               │
+:18 ────────────────────────────────────────
+:20  up/down navigate  enter select  esc
+:21  cancel
+:23 ────────────────────────────────────────
+11018 BEL 11;?
+11061 BEL 133;A
+11061 BEL 133;B
+11061 BEL 133;C
+11843 field 40 24 39 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠴ Working… ⟦esc⟧
+:13 ────────────────────────────────────────
+:15  Enter your response:
+:17 > ▏
+:19  enter submit  esc cancel  ctrl+g
+:20  external editor
+:22 ────────────────────────────────────────
+12349 short 40 24 39 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠙ Working… ⟦esc⟧
+:13 ────────────────────────────────────────
+:15  Enter your response:
+:17 > River▏
+:19  enter submit  esc cancel  ctrl+g
+:20  external editor
+:22 ────────────────────────────────────────
+12444 BEL 11;?
+13316 long 40 24 39 9 hidden question normal
+:0  TEST
+:4  Ask 1 questions
+:5   └─ [color1]
+:6     Color 1?
+:9  ⠸ Working… ⟦esc⟧
+:11 ────────────────────────────────────────
+:13  Enter your response:
+:15 > River and forest green with a bright
+:16   blue border around the outside of the
+:17   garden and a little orange in the
+:18   center.▏
+:20  enter submit  esc cancel  ctrl+g
+:21  external editor
+:23 ────────────────────────────────────────
+13347 BEL 133;A
+13347 BEL 133;B
+13347 BEL 133;C
+13829 answer 40 24 3 22 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔ River and forest green with a
+:12  bright blue border around the outside
+:13  of the garden and a little orange in
+:14  the center.
+:17  Finished
+:19  ⠏ Working… ⟦esc⟧
+:21 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:22 ╰─                                    ─╯
+14444 BEL 11;?
+16447 BEL 11;?
+17316 editor 40 24 3 20 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔ River and forest green with a
+:12  bright blue border around the outside
+:13  of the garden and a little orange in
+:14  the center.
+:17  Finished
+:19 ╭── π  > ⬢ Model A > 🗑 room ▶──────────╮
+:20 ╰─                                    ─╯
+@ response80
+4623 BEL 11;?
+4639 BEL 0;π: room
+6386 BEL 133;A
+6386 BEL 133;B
+6386 BEL 133;C
+6796 BEL 11;?
+8793 BEL 11;?
+9139 other 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠸ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Color 1?
+:17 ────────────────────────────────────────────────────────────────────────────────
+:18 │❯ Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+9977 field 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠸ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > ▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+10565 short 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠋ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > River▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+10785 BEL 11;?
+11595 long 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠹ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > River and forest green with a bright blue border around the outside of the
+:18   garden and a little orange in the center.▏
+:20  enter submit  esc cancel  ctrl+g external editor
+:22 ────────────────────────────────────────────────────────────────────────────────
+12100 answer 80 24 3 20 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔ River and forest green with a bright blue border around the outside of
+:12  the garden and a little orange in the center.
+:15  Finished
+:17  ⠇ Working… ⟦esc⟧
+:19 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:20 ╰─                                                                            ─╯
+12787 BEL 11;?
+14796 BEL 11;?
+15444 editor 80 24 3 18 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔ River and forest green with a bright blue border around the outside of
+:12  the garden and a little orange in the center.
+:15  Finished
+:17 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:18 ╰─                                                                            ─╯
+@ blank-line
+5840 BEL 11;?
+5840 BEL 0;π: room
+6644 BEL 133;A
+6644 BEL 133;B
+6644 BEL 133;C
+7825 BEL 11;?
+9019 other 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠦ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Color 1?
+:17 ────────────────────────────────────────────────────────────────────────────────
+:18 │❯ Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+9829 BEL 11;?
+9833 field 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠦ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > ▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+10342 short 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠹ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > River▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+10752 newline 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠧ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > River
+:18   ▏
+:20  enter submit  esc cancel  ctrl+g external editor
+:22 ────────────────────────────────────────────────────────────────────────────────
+11159 blank 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠹ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > River
+:19   ▏
+:21  enter submit  esc cancel  ctrl+g external editor
+:23 ────────────────────────────────────────────────────────────────────────────────
+11770 last 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠋ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > River
+:19   Valley▏
+:21  enter submit  esc cancel  ctrl+g external editor
+:23 ────────────────────────────────────────────────────────────────────────────────
+11844 BEL 11;?
+12274 answer 80 24 3 21 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔ River
+:13         Valley
+:16  Finished
+:18  ⠦ Working… ⟦esc⟧
+:20 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:21 ╰─                                                                            ─╯
+13837 BEL 11;?
+15765 editor 80 24 3 19 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔ River
+:13         Valley
+:16  Finished
+:18 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:19 ╰─                                                                            ─╯
+@ list10
+6387 BEL 11;?
+6387 BEL 0;π: room
+6931 BEL 133;A
+6931 BEL 133;B
+6931 BEL 133;C
+8335 BEL 11;?
+9396 start 80 10 79 9 hidden question normal
+:0 │❯ Option 1                                                                    │
+:1 │  Option 2                                                                    │
+:2 │  Option 3                                                                    │
+:3 │  Option 4                                                                    │
+:4 │  (1/15)                                                                      │
+:5 ────────────────────────────────────────────────────────────────────────────────
+:7  up/down navigate  enter select  esc cancel
+:9 ────────────────────────────────────────────────────────────────────────────────
+9803 down2 80 10 79 9 hidden question normal
+:0 │  Option 1                                                                    │
+:1 │❯ Option 2                                                                    │
+:2 │  Option 3                                                                    │
+:3 │  Option 4                                                                    │
+:4 │  (2/15)                                                                      │
+:5 ────────────────────────────────────────────────────────────────────────────────
+:7  up/down navigate  enter select  esc cancel
+:9 ────────────────────────────────────────────────────────────────────────────────
+10287 down3 80 10 79 9 hidden question normal
+:0 │  Option 1                                                                    │
+:1 │  Option 2                                                                    │
+:2 │❯ Option 3                                                                    │
+:3 │  Option 4                                                                    │
+:4 │  (3/15)                                                                      │
+:5 ────────────────────────────────────────────────────────────────────────────────
+:7  up/down navigate  enter select  esc cancel
+:9 ────────────────────────────────────────────────────────────────────────────────
+10340 BEL 11;?
+10708 down4 80 10 79 9 hidden question normal
+:0 │  Option 2                                                                    │
+:1 │  Option 3                                                                    │
+:2 │❯ Option 4                                                                    │
+:3 │  Option 5                                                                    │
+:4 │  (4/15)                                                                      │
+:5 ────────────────────────────────────────────────────────────────────────────────
+:7  up/down navigate  enter select  esc cancel
+:9 ────────────────────────────────────────────────────────────────────────────────
+11125 down5 80 10 79 9 hidden question normal
+:0 │  Option 3                                                                    │
+:1 │  Option 4                                                                    │
+:2 │❯ Option 5                                                                    │
+:3 │  Option 6                                                                    │
+:4 │  (5/15)                                                                      │
+:5 ────────────────────────────────────────────────────────────────────────────────
+:7  up/down navigate  enter select  esc cancel
+:9 ────────────────────────────────────────────────────────────────────────────────
+11538 down6 80 10 79 9 hidden question normal
+:0 │  Option 4                                                                    │
+:1 │  Option 5                                                                    │
+:2 │❯ Option 6                                                                    │
+:3 │  Option 7                                                                    │
+:4 │  (6/15)                                                                      │
+:5 ────────────────────────────────────────────────────────────────────────────────
+:7  up/down navigate  enter select  esc cancel
+:9 ────────────────────────────────────────────────────────────────────────────────
+11574 BEL 133;A
+11574 BEL 133;B
+11574 BEL 133;C
+12052 answer 80 10 3 9 visible none normal
+:0   Color 1?
+:1   └─ ☑ Option 6
+:4  Finished
+:6  ⠏ Working… ⟦esc⟧
+:8 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:9 ╰─                                                                            ─╯
+12336 BEL 11;?
+13260 BEL 133;A
+13260 BEL 133;B
+13260 BEL 133;C
+14350 BEL 11;?
+15456 editor 80 10 3 9 visible none normal
+:0       └─ ☐ Option 14
+:1  ✔ Ask
+:2   Color 1?
+:3   └─ ☑ Option 6
+:6  Finished
+:8 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.7%/128K ⟲ ▶─────────────────────────────────╮
+:9 ╰─                                                                            ─╯
+@ leading-line
+4133 BEL 11;?
+4134 BEL 0;π: room
+4864 BEL 133;A
+4864 BEL 133;B
+4864 BEL 133;C
+6132 BEL 11;?
+7143 other 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠴ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Color 1?
+:17 ────────────────────────────────────────────────────────────────────────────────
+:18 │❯ Other (type your own)                                                       │
+:19 ────────────────────────────────────────────────────────────────────────────────
+:21  up/down navigate  enter select  esc cancel
+:23 ────────────────────────────────────────────────────────────────────────────────
+7960 field 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠴ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 > ▏
+:19  enter submit  esc cancel  ctrl+g external editor
+:21 ────────────────────────────────────────────────────────────────────────────────
+8131 BEL 11;?
+8574 leading 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠹ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 >
+:18   ▏
+:20  enter submit  esc cancel  ctrl+g external editor
+:22 ────────────────────────────────────────────────────────────────────────────────
+9242 last 80 24 79 11 hidden question normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:11  ⠋ Working… ⟦esc⟧
+:13 ────────────────────────────────────────────────────────────────────────────────
+:15  Enter your response:
+:17 >
+:18   River▏
+:20  enter submit  esc cancel  ctrl+g external editor
+:22 ────────────────────────────────────────────────────────────────────────────────
+9765 answer 80 24 3 20 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔
+:12         River
+:15  Finished
+:17  ⠦ Working… ⟦esc⟧
+:19 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:20 ╰─                                                                            ─╯
+10131 BEL 11;?
+12134 BEL 11;?
+13154 editor 80 24 3 18 visible none normal
+:2  TEST
+:6  Ask 1 questions
+:7   └─ [color1]
+:8     Color 1?
+:9  ✔ Ask
+:10   Color 1?
+:11   └─ ✔
+:12         River
+:15  Finished
+:17 ╭── π  > ⬢ Model A > 🗑 room > ◫ 18.6%/128K ⟲ ▶─────────────────────────────────╮
+:18 ╰─                                                                            ─╯

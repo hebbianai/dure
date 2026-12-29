@@ -12,7 +12,7 @@ import {
 	observedProviderCatalog,
 	observedSessionInit,
 } from "@/lib/agents/chat/observedRuntimeFacts";
-import { PROVIDER_IDS } from "@/lib/agents/providers";
+import { ACTIVE_PROVIDER_IDS } from "@/lib/agents/providers";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 
@@ -73,13 +73,13 @@ export function useChatLaunchSelectionOwner(
 		) ?? null;
 	const turnSettings = useObservedTurnSettings(rows, runtimeKey);
 	const provider = binding
-		? (PROVIDER_IDS.find((candidate) => candidate === binding.providerId) ??
+		? (ACTIVE_PROVIDER_IDS.find((candidate) => candidate === binding.providerId) ??
 			null)
 		: null;
 	// Until the session names a provider Dure knows, there are no pills, and
 	// the provider passed stands for none.
 	const launchSelection = useAgentLaunchSelectionOwner({
-		provider: provider ?? PROVIDER_IDS[0],
+		provider: provider ?? ACTIVE_PROVIDER_IDS[0],
 		runtime: "chat",
 		launch: provider ? launch : undefined,
 		observedModel,

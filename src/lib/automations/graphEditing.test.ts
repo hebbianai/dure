@@ -5,6 +5,7 @@ import {
 	defaultPositions,
 	dependencyEdges,
 	removeNode,
+	shutdownProvider,
 	updateInput,
 	updateNode,
 } from "./graphEditing";
@@ -23,6 +24,17 @@ const template = () =>
 	);
 
 describe("graph editing", () => {
+	it("finds a shutdown provider in a saved agent step without changing the graph", () => {
+		const { definition } = template();
+		const review = definition.nodes[1];
+		expect(shutdownProvider(definition)).toBeUndefined();
+		review.inputs.providerId = { kind: "literal", value: "codebuff" };
+		expect(shutdownProvider(definition)).toBe("codebuff");
+		expect(review.inputs.providerId.value).toBe("codebuff");
+		review.inputs.providerId = { kind: "literal", value: "codex" };
+		expect(shutdownProvider(definition)).toBeUndefined();
+	});
+
 	it("keeps the selected bypass when another step supplies the provider", () => {
 		const bypass = updateInput(template().definition, "review", "permissionMode", { kind: "literal", value: "skip_permissions" });
 		const edited = updateInput(bypass, "review", "providerId", { kind: "output", nodeId: "collect", field: "stdout" });
