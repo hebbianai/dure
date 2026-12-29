@@ -32,6 +32,7 @@ function fixture({ failAt = 0, testSupport = false } = {}) {
     capabilities: CONTROL_PLANE_CAPABILITIES };
   fs.writeFileSync(controlPlane, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(contract)}'\n`, { mode: 0o755 });
   fs.writeFileSync(relay, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  if (process.platform === "win32") fs.writeFileSync(path.join(root, "dure-command.exe"), "fixture");
   if (testSupport) fs.appendFileSync(controlPlane, "# DURE_CONTROL_PLANE_TEST_SUPPORT_ONLY\n");
   const original = [controlPlane, relay].map((file) => ({ file, digest: digest(file) }));
   const log = path.join(root, "signing.jsonl");

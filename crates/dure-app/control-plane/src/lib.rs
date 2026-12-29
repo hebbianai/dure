@@ -107,9 +107,13 @@ mod dispatch_deadlines;
 mod exact_path;
 mod file_access;
 mod first_prompt;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
+pub mod fixture_executable;
+#[cfg(all(feature = "test-support", not(test)))]
 mod fixture_executable;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
+pub mod fixture_files;
+#[cfg(all(feature = "test-support", not(test)))]
 mod fixture_files;
 #[cfg(test)]
 mod fixture_programs;
