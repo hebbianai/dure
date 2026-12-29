@@ -476,8 +476,8 @@ async fn seed_recorded_conversation(
 struct ConversationStorageFixture {
     root: TempDir,
     state: ServiceState,
-    _launcher: Arc<StubWorkflowLauncher>,
-    _prompt_deliverer: Arc<StubWorkflowPromptDeliverer>,
+    _launcher: FakeLauncher,
+    _prompt_deliverer: FakePromptDeliverer,
     home: PathBuf,
     alpha: PathBuf,
     alpha_key: String,
