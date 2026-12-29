@@ -91,6 +91,15 @@ function readLegacyStats(
 
 let pendingDelta = { agentsStarted: 0, prsCreated: 0, activeMs: 0 };
 let deltaFlushPromise: Promise<void> | undefined;
+let lastApply: ((stats: AppStats) => void) | undefined;
+
+function hasPendingDelta(): boolean {
+	return (
+		pendingDelta.agentsStarted > 0 ||
+		pendingDelta.prsCreated > 0 ||
+		pendingDelta.activeMs > 0
+	);
+}
 
 function withPendingDelta(base: AppStats): AppStats {
 	return {
@@ -101,31 +110,11 @@ function withPendingDelta(base: AppStats): AppStats {
 	};
 }
 
-/** Commits additive stats increments transactionally against durable storage.
- * Coalesces bursts arriving while the writer lock is held into one write and
- * reconciles the authoritative total back into the caller's store. */
-export function enqueueAppStatsDelta(
-	delta: AppStatsDelta,
-	apply?: (stats: AppStats) => void,
-): void {
-	const agentsStarted = finiteNonNegative(delta.agentsStarted, 0);
-	const prsCreated = finiteNonNegative(delta.prsCreated, 0);
-	const activeMs = finiteNonNegative(delta.activeMs, 0);
-	if (agentsStarted === 0 && prsCreated === 0 && activeMs === 0) return;
-	if (isReadOnlyTauriWindow()) return;
-
-	pendingDelta.agentsStarted += agentsStarted;
-	pendingDelta.prsCreated += prsCreated;
-	pendingDelta.activeMs += activeMs;
-
-	if (deltaFlushPromise) return;
+function startDeltaFlush(): void {
+	if (deltaFlushPromise || !hasPendingDelta()) return;
 	const flush = async (): Promise<void> => {
 		try {
-			while (
-				pendingDelta.agentsStarted > 0 ||
-				pendingDelta.prsCreated > 0 ||
-				pendingDelta.activeMs > 0
-			) {
+			while (hasPendingDelta()) {
 				let taken = { agentsStarted: 0, prsCreated: 0, activeMs: 0 };
 				try {
 					const committed = await durableAppStatsStorage.transact(
@@ -151,7 +140,7 @@ export function enqueueAppStatsDelta(
 							};
 						},
 					);
-					apply?.(withPendingDelta(committed));
+					lastApply?.(withPendingDelta(committed));
 				} catch {
 					// Restore uncommitted increments so a later flush retries them.
 					pendingDelta.agentsStarted += taken.agentsStarted;
@@ -167,8 +156,32 @@ export function enqueueAppStatsDelta(
 	deltaFlushPromise = flush();
 }
 
-/** Waits for any queued stats delta transactions and storage turns to settle. */
+/** Commits additive stats increments transactionally against durable storage.
+ * Coalesces bursts arriving while the writer lock is held into one write and
+ * reconciles the authoritative total back into the caller's store. */
+export function enqueueAppStatsDelta(
+	delta: AppStatsDelta,
+	apply?: (stats: AppStats) => void,
+): void {
+	const agentsStarted = finiteNonNegative(delta.agentsStarted, 0);
+	const prsCreated = finiteNonNegative(delta.prsCreated, 0);
+	const activeMs = finiteNonNegative(delta.activeMs, 0);
+	if (agentsStarted === 0 && prsCreated === 0 && activeMs === 0) return;
+	if (isReadOnlyTauriWindow()) return;
+
+	if (apply) lastApply = apply;
+	pendingDelta.agentsStarted += agentsStarted;
+	pendingDelta.prsCreated += prsCreated;
+	pendingDelta.activeMs += activeMs;
+	startDeltaFlush();
+}
+
+/** Waits for any queued stats delta transactions and storage turns to settle,
+ * retrying any pending increments restored after an earlier transient failure. */
 export async function flushAppStatsStorage(): Promise<void> {
+	if (!deltaFlushPromise && hasPendingDelta()) {
+		startDeltaFlush();
+	}
 	while (deltaFlushPromise) {
 		await deltaFlushPromise;
 	}

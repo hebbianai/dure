@@ -205,10 +205,7 @@ export const useStore = create<AppState>()(
         });
         set({ projects });
       }),
-      ...createAppPrefsStoreSlice(set, {
-        onBumpStats: (delta) =>
-          enqueueAppStatsDelta(delta, applyRehydratedAppStats),
-      }),
+      ...createAppPrefsStoreSlice(set),
       stats: readInitialAppStats(undefined, (stats) =>
         applyRehydratedAppStats(stats),
       ),
@@ -411,16 +408,40 @@ export async function rehydrateAppStoreFromDurableStorage(): Promise<void> {
 	);
 }
 
-/** Applies authoritative stats committed by this or another window. */
+let applyingRemoteStats = false;
+
+/** Applies authoritative stats committed by this or another window without
+ * re-enqueuing them as a new local delta. */
 export function applyRehydratedAppStats(stats: AppStats): void {
 	if (sameAppStats(useStore.getState().stats, stats)) return;
-	useStore.setState({ stats });
+	applyingRemoteStats = true;
+	try {
+		useStore.setState({ stats });
+	} finally {
+		applyingRemoteStats = false;
+	}
 }
 
 // Eagerly migrate any retained chat submissions from legacy `agent-ide` into
 // `agent-ide-chat-submissions` before the first `agent-ide` write strips them.
 void migrateLegacyChatSubmissionsIfNeeded().catch(() => {});
 
-useStore.subscribe(() => {
+useStore.subscribe((state, previous) => {
 	pageWork.counts["write.app"]++;
+	if (!applyingRemoteStats && !sameAppStats(state.stats, previous.stats)) {
+		enqueueAppStatsDelta(
+			{
+				agentsStarted: Math.max(
+					0,
+					state.stats.agentsStarted - previous.stats.agentsStarted,
+				),
+				prsCreated: Math.max(
+					0,
+					state.stats.prsCreated - previous.stats.prsCreated,
+				),
+				activeMs: Math.max(0, state.stats.activeMs - previous.stats.activeMs),
+			},
+			applyRehydratedAppStats,
+		);
+	}
 });

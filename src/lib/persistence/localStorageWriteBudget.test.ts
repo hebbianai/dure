@@ -134,7 +134,12 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 		useStore.setState({
 			agents,
 			agentActivity: Object.fromEntries(agents.map((a) => [a.id, "waiting"])),
-			stats: { agentsStarted: 100, prsCreated: 5, activeMs: 0, since: 1 },
+		});
+		applyRehydratedAppStats({
+			agentsStarted: 100,
+			prsCreated: 5,
+			activeMs: 0,
+			since: 1,
 		});
 		useAgentAttention.setState({ displayStates: {} });
 		await vi.advanceTimersByTimeAsync(0);
@@ -275,6 +280,16 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 		// Must add +1 onto authoritative 105 (= 106), never regress to 101.
 		expect(stored.state.stats.agentsStarted).toBe(106);
 		expect(useStore.getState().stats.agentsStarted).toBe(106);
+
+		// Direct `useStore.setState({ stats })` updates also persist transactionally.
+		useStore.setState((s) => ({
+			stats: { ...s.stats, agentsStarted: s.stats.agentsStarted + 2 },
+		}));
+		await flushAppStatsStorage();
+		const afterDirect = JSON.parse(
+			localStorage.getItem(APP_STATS_STORE_NAME) ?? "{}",
+		) as { state: { stats: { agentsStarted: number } } };
+		expect(afterDirect.state.stats.agentsStarted).toBe(108);
 	});
 
 	it("skips superseded queued projections and avoids write-number churn on read-only reconcile", async () => {
