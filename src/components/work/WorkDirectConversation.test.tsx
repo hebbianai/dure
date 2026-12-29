@@ -40,6 +40,7 @@ import {
 } from "@/test/agentFixtures";
 import { waitingReview } from "@/test/waitingReviewFixture";
 import { focusByKeyboard } from "@/test/keyboardFocus";
+import { letItStand } from "@/test/letItStand";
 import type { Agent, Project, Space } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -359,11 +360,37 @@ describe("suggested replies in Work", () => {
 				render(view());
 			},
 			finish: (result: TeamOutcome) => act(async () => finish(result)),
+			offer: (next: string[]) => rerender(view({
+				...snapshot,
+				messages: new Map([[key, snapshot.messages.get(key)!.map((message) => ({ ...message, choices: next }))]]),
+			})),
 			kept: () => rerender(view({
 				...snapshot, unsent: new Map([[key, [{ change: "post", message: "kept", body: choices[0] }]]]),
 			})),
 		};
 	}
+
+	it("takes no press on choices that are new or have just changed", async () => {
+		const send = show();
+		const press = (name: string) => {
+			fireEvent.pointerDown(screen.getByRole("button", { name }));
+			fireEvent.click(screen.getByRole("button", { name }), { detail: 1 });
+		};
+		await screen.findByRole("button", { name: choices[0] });
+		press(choices[0]);
+		await letItStand();
+		// A press that began on the old choices doesn't send one of the new.
+		fireEvent.pointerDown(screen.getByRole("button", { name: choices[0] }));
+		send.offer(["Delete it", "Keep it"]);
+		fireEvent.click(screen.getByRole("button", { name: "Delete it" }), { detail: 1 });
+		press("Delete it");
+		// They look the same while they wait.
+		expect(screen.getByRole("button", { name: "Delete it" })).toHaveProperty("disabled", false);
+		expect(send.post).not.toHaveBeenCalled();
+		await letItStand();
+		press("Keep it");
+		expect(send.post).toHaveBeenCalledExactlyOnceWith(key, { body: "Keep it", answers: 1, mentions: [], files: [] });
+	});
 
 	it("posts the label once as a reply and returns focus without changing the draft or its files", async () => {
 		useComposerDrafts.getState().change(place, () => ({
@@ -378,6 +405,7 @@ describe("suggested replies in Work", () => {
 		const buttons = within(replies).getAllByRole("button");
 		expect(buttons.map((button) => button.textContent)).toEqual(choices);
 		expect(replies.contains(document.activeElement)).toBe(false);
+		await letItStand();
 		buttons[1].focus();
 		fireEvent.click(buttons[1]);
 		expect(document.activeElement).toBe(box());
@@ -392,7 +420,9 @@ describe("suggested replies in Work", () => {
 
 	it("sends a reply once when the conversation is left and opened again before the host answers", async () => {
 		const send = show();
-		fireEvent.click(await screen.findByRole("button", { name: choices[1] }));
+		const button = await screen.findByRole("button", { name: choices[1] });
+		await letItStand();
+		fireEvent.click(button);
 		send.leaveAndReturn();
 		const again = await screen.findByRole("button", { name: choices[1] });
 		expect(again).toHaveProperty("disabled", true);
@@ -407,7 +437,9 @@ describe("suggested replies in Work", () => {
 
 	it("allows another choice after refusal and leaves a kept reply to the usual unsent list", async () => {
 		const send = show();
-		fireEvent.click(await screen.findByRole("button", { name: choices[1] }));
+		const button = await screen.findByRole("button", { name: choices[1] });
+		await letItStand();
+		fireEvent.click(button);
 		await send.finish({ taken: false, notice: { reason: "denied" } });
 		expect(screen.getByText(t("team.notice.denied"))).toBeTruthy();
 		const again = screen.getByRole("button", { name: choices[0] });

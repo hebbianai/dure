@@ -146,6 +146,13 @@ pub(super) fn open_lock(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// A lock file that the provider itself also makes and takes. It has the access
+/// of the folder it is in, whoever makes it: only who may change that folder
+/// can put another in its place.
+pub(super) fn open_providers_lock(path: &Path) -> io::Result<File> {
+    open_without_following(path, OpenOptions::new().read(true).write(true).create(true))
+}
+
 pub(super) fn trust_lock(folder: &Path) -> io::Result<File> {
     // Windows locks a range in a file. All edits in this folder use the
     // same private file, which stays in place across settings replacements.

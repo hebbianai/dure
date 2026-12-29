@@ -13,7 +13,9 @@ fn account(home: &Path) -> PathBuf {
 fn pending(home: &Path, account: &Path, name: &str) -> PendingLink {
     let canonical = home.join(".codex");
     fs::create_dir_all(&canonical).unwrap();
-    reserve_reviewed_sources(&canonical, &CODEX_OVERLAY_POLICY).unwrap();
+    SharedEntries::default()
+        .reserve_reviewed_sources(&canonical, &CODEX_OVERLAY_POLICY)
+        .unwrap();
     SharedEntries::inspect(home, account, &CODEX_OVERLAY_POLICY)
         .unwrap()
         .pending

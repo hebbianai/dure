@@ -27,6 +27,7 @@ mod claude_shared_state;
 mod cloud_push;
 mod cloud_use;
 mod codex_sandbox;
+mod codex_session_index;
 mod codex_trust;
 #[cfg(unix)]
 #[path = "platform/unix.rs"]
@@ -551,6 +552,8 @@ pub struct OverlayPolicy {
     /// The shared directory the provider fills with a copy of its own when
     /// it starts, which is set aside to make its link (#3866).
     regenerated_copy: Option<regenerated_copy::RegeneratedCopy>,
+    /// Codex rewrites this append file by rename when deleting a named conversation.
+    codex_session_index: Option<&'static str>,
 }
 
 impl OverlayPolicy {
@@ -602,6 +605,7 @@ const CODEX_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     spawn_sync_files: CODEX_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CODEX_FILES,
     regenerated_copy: Some(regenerated_copy::CODEX_SYSTEM_SKILLS),
+    codex_session_index: Some("session_index.jsonl"),
 };
 const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     canonical_directory_name: ".claude",
@@ -613,6 +617,7 @@ const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     spawn_sync_files: CLAUDE_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CLAUDE_FILES,
     regenerated_copy: None,
+    codex_session_index: None,
 };
 static OVERLAY_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_TRANSFER_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -1413,6 +1418,7 @@ struct OverlayTransaction {
     created_directories: Vec<PublishedPath>,
     removed_directories: Vec<overlay_topology::RemovedDirectory>,
     set_aside: Vec<regenerated_copy::SetAsideDirectory>,
+    session_index: Option<codex_session_index::Repair>,
     replacements: Vec<Replacement>,
     committed: bool,
 }
@@ -1437,6 +1443,9 @@ impl OverlayTransaction {
         for set_aside in &self.set_aside {
             set_aside.report();
         }
+        if self.session_index.is_some() {
+            regenerated_copy::report(regenerated_copy::SetAside::CodexSessionIndex);
+        }
         let mut cleanup_error = None;
         for replacement in &self.replacements {
             if let Err(error) = std::fs::remove_file(&replacement.backup) {
@@ -1458,6 +1467,9 @@ impl Drop for OverlayTransaction {
     fn drop(&mut self) {
         if self.committed {
             return;
+        }
+        if let Some(repair) = &self.session_index {
+            repair.restore();
         }
         for replacement in self.replacements.iter().rev() {
             if replacement.published.is_current() {

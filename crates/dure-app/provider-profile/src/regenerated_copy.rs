@@ -26,12 +26,15 @@ use super::{FileGeneration, sync_parent_directory, typed_error};
 pub enum SetAside {
     /// Codex's system skills, in `skills/.system`.
     CodexSystemSkills,
+    /// The account's session index before it rejoined the shared one.
+    CodexSessionIndex,
 }
 
 impl SetAside {
     fn words(self) -> &'static str {
         match self {
             Self::CodexSystemSkills => "codex system skills set aside",
+            Self::CodexSessionIndex => "codex session index set aside",
         }
     }
 }
@@ -174,7 +177,7 @@ pub fn report_to(reporter: fn(SetAside)) {
 }
 
 #[allow(clippy::print_stderr)]
-fn report(what: SetAside) {
+pub(super) fn report(what: SetAside) {
     #[cfg(test)]
     REPORTED.with_borrow_mut(|reported| reported.push(what));
     match REPORTER.get() {

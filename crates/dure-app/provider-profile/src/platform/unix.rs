@@ -234,6 +234,11 @@ pub(super) fn make_directory_again(path: &Path, access: Access) -> std::io::Resu
         .set_permissions(std::fs::Permissions::from_mode(access))
 }
 
+/// A lock file that the provider itself also makes and takes.
+pub(super) fn open_providers_lock(path: &Path) -> std::io::Result<File> {
+    open_lock(path)
+}
+
 pub(super) fn trust_lock(folder: &Path) -> std::io::Result<File> {
     File::open(folder)
 }
