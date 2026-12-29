@@ -5,9 +5,11 @@ import {
   actionError,
   actionNotice,
   agentChatActive,
+  agentChatProviderExited,
   agentChatResponding,
   applyTimelineAnswer,
   choose,
+  deletedMessages,
   finalAnswer,
   lastTurnFailure,
   mergeNewest,
@@ -78,6 +80,61 @@ describe("the last turn's answer", () => {
     expect(finalAnswer(timeline([...first, person(3), message(4, "Half"), ended(5, "turn_canceled")]))).toBeUndefined();
     expect(finalAnswer({ ...timeline(first), turn: { turn_id: "turn-2" } })).toBeUndefined();
     expect(finalAnswer(timeline([]))).toBeUndefined();
+  });
+
+  it("is never the answer before a turn that a deleted message opened (#5097)", () => {
+    // Its computer sends the message without its words, and where the delete
+    // happened a row that names it.
+    const gone: AgentChatItem = { kind: "message", sequence: 3, role: "user", text: "", client_message_id: "m-3" };
+    const deleted: AgentChatItem = { kind: "message_deleted", sequence: 5, client_message_id: "m-3" };
+    const first = [person(1), message(2, "First answer")];
+    expect(finalAnswer(timeline([...first, gone, tool(4), deleted]))).toBeUndefined();
+    // The row that says so hides no answer.
+    expect(finalAnswer(timeline([...first, { ...deleted, client_message_id: "m-1" }]))).toBe("First answer");
+  });
+});
+
+describe("a message its sender deleted (#5097)", () => {
+  const person = (sequence: number, id: string, text = "Fix it"): AgentChatItem => ({
+    kind: "message",
+    sequence,
+    role: "user",
+    text,
+    client_message_id: id,
+  });
+  const deleted = (sequence: number, id: string): AgentChatItem => ({ kind: "message_deleted", sequence, client_message_id: id });
+
+  it("is named by the rows that say so, on every page the chat holds", () => {
+    const older = timeline([person(1, "m-1"), message(2)], null);
+    const newest = timeline([message(8), deleted(9, "m-1")], 8);
+    const held = mergeNewest(older, newest);
+    expect(sequences(held.items)).toEqual([1, 2, 8, 9]);
+    expect([...deletedMessages(held.items)]).toEqual(["m-1"]);
+    expect(deletedMessages(older.items).size).toBe(0);
+  });
+
+  it("leaves an agent that exited reading so when a message is deleted afterwards", () => {
+    const exited: AgentChatItem = { kind: "status", sequence: 8, state: "session_exited" };
+    const at = (items: AgentChatItem[], latest: number): AgentChatTimeline => ({ ...timeline(items), latest });
+    expect(agentChatProviderExited(at([message(7), exited], 8))).toBe(true);
+    expect(agentChatProviderExited(at([message(7), exited, deleted(9, "m-1")], 9))).toBe(true);
+    // Not behind another row, and not where the page's end is not the conversation's.
+    expect(agentChatProviderExited(at([exited, deleted(9, "m-1"), message(10)], 10))).toBe(false);
+    expect(agentChatProviderExited(at([exited, deleted(9, "m-1")], 10))).toBe(false);
+    expect(agentChatProviderExited(at([exited], 9))).toBe(false);
+  });
+
+  it("is no row of its own, and takes with it the row that said its delivery could not be confirmed", () => {
+    const unconfirmed = (id: string): AgentChatItem => ({
+      kind: "error",
+      sequence: 4,
+      code: "agent_conversation_turn_unconfirmed",
+      message: "Message delivery could not be confirmed. Check the conversation before sending again.",
+      client_message_id: id,
+    });
+    // The message is on an earlier page, so that row would stand alone.
+    expect(sequences(shownItems([unconfirmed("m-1"), message(5), deleted(6, "m-1")]))).toEqual([5]);
+    expect(sequences(shownItems([unconfirmed("m-2"), message(5), deleted(6, "m-1")]))).toEqual([4, 5]);
   });
 });
 
